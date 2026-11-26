@@ -1171,6 +1171,14 @@ browser (Safari keeps Cmd+L, T and W for itself).
    chart's Svelte code: `getComputedStyle` reads with forced style and layout about a third,
    `for...in` over Proxies a tenth, the rest JS in the interpreter (compiled code 3 %, parse and
    bytecode 10 % of the load). Back no longer waits for it (#583); the step itself is open.
+   Benchmarks of compiled code (2026-11-26, #661, [jit.md](jit.md#measured)): Octane's zlib
+   (asm.js style code) ran 89 % interpreted, EarleyBoyer a third in the slow path of `instanceof`
+   (whose caches JSC never initialized, patch 0187), JetStream's Air 7 % in that of `===`; unsigned
+   compares, `instanceof`, `typeof` and `===` of other cells now run in WASM: Octane 1.3 times
+   (zlib 6.4 times `BL_JIT=0`, EarleyBoyer 1.6 times), Speedometer 3.1 (NewsSite-Next and
+   TodoMVC-React-Redux) and Turnstile's managed widget unchanged within the spread. Octane is
+   still about 8 % of Chromium's score: calls between compiled functions, values in WASM locals
+   and inlining are open (phase 4).
 2. WebGL contexts of page scripts (feature checks, fingerprinting): every synchronous query of the
    shared host context waits for the GPU process, which is slow while it is busy (a live video,
    compositing). A switch between contexts read the whole GL state back (about 100 queries, more

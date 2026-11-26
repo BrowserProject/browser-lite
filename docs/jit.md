@@ -138,7 +138,33 @@ never baked into the code (the GC resets inline caches).
   `x === undefined` or `x !== null` of an object is false in the out-of-line function without a
   call into C++; before it went to the slow path like any cell. The interpreter does the same in
   its assembly (patch 0185), and also takes the same cell and two strings that are no ropes and
-  are the same text or two atoms without C++ (#656).
+  are the same text or two atoms without C++ (#656). Two other cells are strictly equal only as
+  two strings or two BigInts, so two objects, symbols or cells of different types (a symbol and
+  a string) compare there too; `==` of two symbols is their identity. An object against a
+  primitive (its conversion may run code) and two BigInts stay with C++ (#661).
+- **Unsigned compares** (`below`, `beloweq`, `jbelow`, `jbeloweq`): the bytecode generator emits
+  them for `(a >>> b) < (c >>> d)` and the like (asm.js and emscripten output, Octane's zlib),
+  whose operands are the raw int32 bits of `>>>`; compiled code compares the payloads with
+  `i32.lt_u` and `i32.le_u` like the interpreter, without a tag check or a slow path. Before, a
+  function with one of them was not compiled at all (#661).
+- **`instanceof`** on the interpreter's cached path in a function of the module: the constructor
+  an object whose cached `Symbol.hasInstance` (the instruction's first cache, its modes like
+  `get_by_id`'s; a hit is always a data property) is the global object's
+  `Function.prototype[Symbol.hasInstance]` and whose structure implements the default, the value
+  no object (false) or an object whose chain of stored prototypes reaches the cached `prototype`
+  (true) or null (false) within 64 links. A miss, a constructor that is no object (TypeError), a
+  custom `Symbol.hasInstance` (bound functions too), a `prototype` that is no object, an object in
+  the chain that overrides `[[GetPrototypeOf]]` (a Proxy) or has a poly proto structure, and
+  longer chains go to `llint_slow_path_instanceof` as before. No allocation and no call, so no
+  safepoint. EarleyBoyer spent a third of its time in that slow path. JSC never ran the
+  constructor of an `instanceof`'s metadata (it is not linked like a `get_by_id`'s), so its caches
+  started with a hit count of 0 and never cached a prototype's property: `Symbol.hasInstance` of
+  every function missed, in the interpreter too; patch 0187 links it (#661).
+- **`typeof`** as a value in a function of the module: the VM's type strings of undefined, null,
+  booleans, numbers, strings, symbols and BigInts, `function` for a `JSFunction` and `object` for
+  a plain object or an array (their classes cannot be callable), neither masquerading as
+  undefined; every other cell (host functions, proxies, objects of WebCore) calls
+  `slow_path_typeof` (#661).
 - **Array literals** (`new_array`, `new_array_buffer`) without a call into C++, like JSC's JITs
   make them: the array's cell and its butterfly bumped from the free lists of their allocators
   (within the current interval, else the slow path, never a call between the two), the structure
@@ -263,7 +289,10 @@ DeltaBlue 713 against 2072, Crypto 660 against 4658); page loads take as long as
 code of a load runs once; as long as functions compiled after 50 calls, weather.com loaded 18 %
 slower, #327). The
 modules of the TypeScript compiler (1772 functions) are 11.9 MB of WASM; functions with more than
-100 KB of bytecode stay interpreted (YouTube's bundles gave modules of 19 and 102 MB). With
+256 KB of bytecode stay interpreted (100 KB until #661, when modules were 25 to 40 times their
+bytecode and YouTube's bundles gave modules of 19 and 102 MB; now 5 to 8 times: Octane zlib's hot
+function of 130 KB 0.79 MB, the largest of Mandreel and TypeScript 0.25 MB, of YouTube's home and
+watch pages 32 KB, none of them beyond 100 KB hot). With
 YouTube open the engine's memory is the same as without the JIT, the renderer about 25 MB more.
 React's hydration of blick.ch, one task of cold code (2026-11-11, local, 3 runs each): 3.3 to 3.6 s
 with the JIT, 3.1 to 3.4 s with a 4 times higher warm-up (`JSC_thresholdForJITAfterWarmUp=2000`),
@@ -493,6 +522,23 @@ an addition before, 2x now; a host call about 20 % cheaper. In the engine, the l
 `bench.js` of the LinkedIn report (#424) ran 2 to 4 times faster (murmur 4.4 to 6.0 s against 1.7
 to 2.7 s, Chromium 24 to 44 ms).
 
+Coverage and missing fast paths (#661, 2026-11-26, local, Chromium host, load 4 to 12, medians of
+3 interleaved rounds against the engine before): Octane 2891 against 2224 (1.30 times, 1.16 times
+without zlib), zlib 4652 against 612 (6.4 times `BL_JIT=0`'s 726: it ran 89 % interpreted, its six
+hot functions not compiled for `jbelow` and `jbeloweq`, its largest too large), EarleyBoyer 3411
+against 2154 (a third of it was the slow path of `instanceof`), Mandreel 1166 against 878. In
+profiles the slow paths from compiled code went from 32 % of EarleyBoyer (`instanceof`), 7 % of
+JetStream's Air and acorn (`===` of symbols, Air's enumerations) and 1.9 % of a JetStream subset
+(`typeof`) to under 0.1 % each. In the jsc shell (2 million each, `tests/jsc` style loops)
+`v instanceof C` takes 43 to 78 ms against 206 to 253 ms, with the JIT off 376 against 483 to 524
+ms (patch 0187 alone); `===` of two symbols 20 to 29 against 36 to 50 ms, `typeof` 90 to 97 against
+115 to 139 ms. Speedometer 3.1 (NewsSite-Next and TodoMVC-React-Redux, 3 interleaved rounds) 0.76
+to 1.01 (median 0.97) against 0.78 to 0.97 (median 0.95). peet.ws's managed widget (10 interleaved
+runs each, load 3 to 10): the checkbox 21.3 to 24.1 s after `fo` (median 22.3) against 21.8 to
+24.1 s (median 23.3) for challenges with three `fo` requests, 30.4 to 57.7 s (median 35.0) against
+27.0 to 45.0 s (median 34.3) for those with two; the challenge compiles the same 300 functions into
+2.6 MB, none of them beyond 100 KB of bytecode or with an unsigned compare.
+
 ## Phases
 
 1. Infrastructure: emitter, install, entry and tier-up hooks, functions without calls (loops,
@@ -513,7 +559,9 @@ to 2.7 s, Chromium 24 to 44 ms).
    into C++ or a VM entry, `===` of strings made at run time in WASM (#646): a VM's dispatch 1.8 to
    2 times as fast, Turnstile's managed widget about a quarter sooner. A large function also
    compiles by its sampled time in the interpreter, not only by its fires (#654): the VM's large
-   functions had warmed up for up to 45 s. Next: calls between functions (`compiledCall`,
+   functions had warmed up for up to 45 s. Coverage (#661): unsigned compares, `instanceof`,
+   `typeof` and strict equality of other cells without C++, functions up to 256 KB of bytecode:
+   Octane 1.3 times. Next: calls between functions (`compiledCall`,
    `slow_path_enter`, the VM entry of an interpreted callee: 10 to 13 % of the challenge's second
    phase), values in WASM locals between safepoints (a register written and read again in a
    block is loaded from the frame each time), `===` of ropes, and the third phase of the

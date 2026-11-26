@@ -1,0 +1,15 @@
+diff --git a/Source/JavaScriptCore/bytecode/CodeBlock.cpp b/Source/JavaScriptCore/bytecode/CodeBlock.cpp
+index 5764a696db..4364184e20 100644
+--- a/Source/JavaScriptCore/bytecode/CodeBlock.cpp
++++ b/Source/JavaScriptCore/bytecode/CodeBlock.cpp
+@@ -512,6 +512,10 @@ bool CodeBlock::finishCreation(VM& vm, ScriptExecutable* ownerExecutable, Unlink
+ 
+         LINK(OpGetById)
+         LINK(OpGetLength)
++        // browser-lite: the caches of Symbol.hasInstance and prototype start with their hit count
++        // like a get_by_id's; zeroed, a prototype's property (Function.prototype[Symbol.hasInstance])
++        // was never cached
++        LINK(OpInstanceof)
+ 
+         LINK(OpEnumeratorNext)
+         LINK(OpEnumeratorInByVal)

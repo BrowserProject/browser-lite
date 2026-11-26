@@ -1,7 +1,9 @@
 // `===` and `!==` against a reference that uses no strict equality, in the interpreter (patch 0185:
 // two tags, the same cell and atoms without C++) and in compiled code (docs/jit.md), for every
 // pair of values of every kind: numbers as int32 and double, NaN, -0, atoms, ropes, strings made at
-// run time and substrings, symbols, BigInts, objects, functions, booleans, null and undefined.
+// run time and substrings, symbols (also registered ones), BigInts of equal values, objects,
+// functions, booleans, null and undefined. Then `==` and `!=` of symbols against each other and
+// against objects, whose conversion may give the same symbol.
 // The text of two strings by relational comparison, which takes no path of `===`
 function text(a, b) { return !(a < b || a > b); }
 function same(a, b) {
@@ -28,7 +30,8 @@ const obj = {}, fn = function () {}, sym = Symbol("s");
 const made = ["ab", "c"].join("");
 const values = [0, 1, -1, 1.5, -0, 0.5 + 0.5, NaN, 2 ** 31, Infinity, "", "abc", "ab" + "c", made,
     made.slice(0, 2), "xabcx".substring(1, 4), "abc".repeat(1), "a".repeat(40), "a".repeat(39) + "a", "1", "true",
-    "undefined", true, false, null, undefined, obj, {}, fn, [], sym, Symbol("s"), 1n, 2n ** 70n, 2n ** 70n, String(Number("1"))];
+    "undefined", true, false, null, undefined, obj, {}, fn, [], sym, Symbol("s"), Symbol.for("k"), Symbol.for("k"),
+    Symbol.iterator, Object(sym), 1n, BigInt(1), 0n, -0n, 2n ** 70n, 2n ** 70n, String(Number("1"))];
 // A rope: a concatenation made at run time, not flattened before the comparison
 function rope(s) { return s + ""; }
 function eq(a, b) { return a === b; }
@@ -49,4 +52,31 @@ for (let round = 0; round < 300; round++) {
         }
     }
 }
+
+// Loose equality of symbols: by identity against each other, against an object through the
+// object's conversion to a primitive (called every time), never equal to other primitives
+function looseEq(a, b) { return a == b; }
+function looseNeq(a, b) { return a != b; }
+function looseJump(a, b) { if (a == b) return 1; return 0; }
+let conversions = 0;
+const converts = { [Symbol.toPrimitive]() { ++conversions; return sym; } };
+const loose = [
+    [sym, sym, true], [sym, Symbol("s"), false], [Symbol.for("k"), Symbol.for("k"), true], [Symbol.for("k"), sym, false],
+    [Symbol.iterator, Symbol.iterator, true], [sym, Object(sym), true], [Object(sym), sym, true], [sym, converts, true],
+    [converts, Symbol("s"), false], [sym, obj, false], [sym, "s", false], [sym, 1, false], [sym, undefined, false],
+    [sym, null, false], [1n, BigInt(1), true], [1n, 1, true], [NaN, NaN, false], [-0, 0, true],
+];
+let expectedConversions = 0;
+for (let round = 0; round < 3000; round++) {
+    for (let i = 0; i < loose.length; i++) {
+        const [a, b, expected] = loose[i];
+        if (a === converts || b === converts)
+            expectedConversions += 3;
+        if (looseEq(a, b) !== expected || looseNeq(a, b) === expected || looseJump(a, b) !== +expected)
+            throw new Error("wrong loose result for pair " + i + " in round " + round + ": expected " + expected);
+        ++checked;
+    }
+}
+if (conversions !== expectedConversions)
+    throw new Error("conversions: " + conversions + " instead of " + expectedConversions);
 print("OK " + checked + " comparisons");

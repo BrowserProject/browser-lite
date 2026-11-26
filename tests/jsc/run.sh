@@ -50,6 +50,16 @@ run jit-megamorphic-gc --collectContinuously=1 "$here/jit-megamorphic.js"
 run strict-equality "$here/strict-equality.js"
 if [ "$jit" = 0 ]; then limit=1.3; else limit=3; fi
 run strict-equality-speed "$here/strict-equality-speed.js" -- "$limit"
+# Unsigned compares of uint32 values, instanceof on its cached path and typeof in WASM: the
+# language's results, exceptions and side effects, also with the GC every few allocations
+run jit-unsigned-compare "$here/jit-unsigned-compare.js"
+run jit-instanceof "$here/jit-instanceof.js"
+run jit-instanceof-gc --slowPathAllocsBetweenGCs=10 "$here/jit-instanceof.js"
+run jit-typeof "$here/jit-typeof.js"
+# instanceof finds Function.prototype's Symbol.hasInstance in its cache (patch 0187), interpreted
+# and compiled
+if [ "$jit" = 0 ]; then limit=2; else limit=3.5; fi
+run instanceof-speed "$here/instanceof-speed.js" -- "$limit"
 # Array literals and getters from compiled code, also while the GC collects continuously
 run jit-literals "$here/jit-literals.js"
 run jit-literals-gc --collectContinuously=1 "$here/jit-literals.js"
