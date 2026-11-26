@@ -74,6 +74,7 @@
 #include <wtf/Lock.h>
 #include <wtf/MonotonicTime.h>
 #include <wtf/NeverDestroyed.h>
+#include <wtf/UniqueArray.h>
 
 namespace JSC::LLInt {
 
@@ -205,12 +206,37 @@ struct PropertyCache {
     uint8_t getterMisses { 0 };
 };
 
+// The compiled callee of a call site (emitCompiledCallFunction), the first one of the current
+// epoch, copied from its entry in the callee table, so the next call of the same function needs
+// neither its executable nor the hash. Valid while the epoch is the table's: within one epoch no
+// collection ran, so the cell is still the function it was (a cell freed by a collection may come
+// back as another function) and its CodeBlock still has the compiled code. The cell is only
+// compared with the callee, never read.
+struct CallSiteCache {
+    uint32_t callee { 0 };
+    uint32_t epoch { 0 };
+    uint32_t function { 0 };
+    uint32_t numParameters { 0 };
+    // numCalleeLocals in bytes: the callee's registers below its frame
+    uint32_t localsBytes { 0 };
+    // The site's operands, which the compiler writes: the callee's register (its offset from the
+    // frame in bytes), the callee's frame below the caller's (argv in bytes), argc, the call
+    // site's bits for the caller's frame, a construct
+    int32_t calleeOffset { 0 };
+    uint32_t argvBytes { 0 };
+    uint32_t argc { 0 };
+    uint32_t callSiteBits { 0 };
+    uint32_t isConstruct { 0 };
+};
+
 // A CodeBlock the compiler saw: the table index of its function (0 when it cannot be compiled),
 // by bytecode offset the blocks that start after its loop hints, the caches of its property reads
+// and its call sites, which its compiled code reads and writes at their addresses
 struct Compiled {
     uint32_t function { 0 };
     OffsetMap loops;
     Vector<std::unique_ptr<PropertyCache>> propertyCaches;
+    UniqueArray<CallSiteCache> callSites;
 };
 
 // CodeBlocks of this thread's VM. Tables are per thread, so are the indexes.
@@ -1681,6 +1707,7 @@ public:
     // Blocks after loop hints, by bytecode offset
     OffsetMap takeLoops() { return WTF::move(m_loops); }
     Vector<std::unique_ptr<PropertyCache>> takePropertyCaches() { return WTF::move(m_propertyCaches); }
+    UniqueArray<CallSiteCache> takeCallSites() { return WTF::move(m_callSites); }
 
 private:
     bool scan();
@@ -1956,6 +1983,10 @@ private:
     uint32_t m_callType { 0 };
     uint32_t m_toBooleanType { 0 };
     Vector<std::unique_ptr<PropertyCache>> m_propertyCaches;
+    // One per site of emitCompiledCall, counted by scan
+    UniqueArray<CallSiteCache> m_callSites;
+    unsigned m_callSiteCount { 0 };
+    unsigned m_nextCallSite { 0 };
     // Parameters: the frame and the block to start with
     static constexpr uint32_t cfr = 0;
     static constexpr uint32_t entry = 1;
@@ -2237,16 +2268,19 @@ void Compiler::emitTailCallExit(const JSInstructionStream::Ref& instruction)
 // other callees, too few arguments, deep nesting, a full stack) is left to callFromCompiledCode.
 void Compiler::emitCompiledCall(const JSInstructionStream::Ref& instruction, VirtualRegister callee, unsigned argc, unsigned argv, VirtualRegister dst, bool isConstruct)
 {
-    uint32_t compiledCallFunction = helper(Helper::CompiledCall);
+    RELEASE_ASSERT(m_nextCallSite < m_callSiteCount);
+    CallSiteCache* site = &m_callSites[m_nextCallSite++];
     beginFastPaths();
+    if (callee.isConstant())
+        return;
+    site->calleeOffset = callee.offset() * static_cast<int>(sizeof(Register));
+    site->argvBytes = argv * sizeof(Register);
+    site->argc = argc;
+    site->callSiteBits = CallSiteIndex(BytecodeIndex(instruction.offset())).bits();
+    site->isConstruct = isConstruct;
     m_body->localGet(cfr);
-    loadTag(callee);
-    loadPayload(callee);
-    m_body->i32Const(argv * sizeof(Register));
-    m_body->i32Const(argc);
-    m_body->i32Const(CallSiteIndex(BytecodeIndex(instruction.offset())).bits());
-    m_body->i32Const(isConstruct);
-    m_body->call(compiledCallFunction);
+    codeBlockAddress(site);
+    m_body->call(helper(Helper::CompiledCall));
     m_body->localTee(m_g);
     m_body->i32Const(compiledCallNotDone);
     m_body->op(Op::I32Ne);
@@ -2264,21 +2298,25 @@ void Compiler::emitCompiledCall(const JSInstructionStream::Ref& instruction, Vir
     m_body->end();
 }
 
-// The function of emitCompiledCall: (cfr, callee tag, callee payload, argv in bytes, argc, the
-// call site's bits, construct) -> 0 when it called (the result in the `this` slot of the callee's
-// frame), 1 after an exception, compiledCallNotDone when the callee is not a compiled one in the
-// table or the call needs C++. It writes the header of the callee's frame that the call makes
-// (caller, return pc, callee, argument count) and calls the callee at callEntry, which does the
-// rest of op_enter's work with its own constants.
+// The function of emitCompiledCall: (cfr, the site's CallSiteCache) -> 0 when it called (the result
+// in the `this` slot of the callee's frame), 1 after an exception, compiledCallNotDone when the
+// callee is not a compiled one in the table or the call needs C++. It writes the header of the
+// callee's frame that the call makes (caller, return pc, callee, argument count) and calls the
+// callee at callEntry, which does the rest of op_enter's work with its own constants. The site's
+// operands are in its cache, so a site passes two values.
 void Compiler::emitCompiledCallFunction()
 {
     VM& vm = m_codeBlock->vm();
     auto& table = callTargets(vm);
-    const ValueType parameters[] = { ValueType::I32, ValueType::I32, ValueType::I32, ValueType::I32, ValueType::I32, ValueType::I32, ValueType::I32 };
+    const ValueType parameters[] = { ValueType::I32, ValueType::I32 };
     const ValueType status[] = { ValueType::I32 };
     auto* main = m_body;
     m_body = &m_module.addFunction(m_module.addType(parameters, status), std::size(parameters));
-    constexpr uint32_t calleeTag = 1, callee = 2, argvBytes = 3, argc = 4, callSite = 5, isConstruct = 6;
+    constexpr uint32_t site = 1;
+    uint32_t calleeTag = m_body->addLocal(ValueType::I32);
+    uint32_t callee = m_body->addLocal(ValueType::I32);
+    uint32_t argc = m_body->addLocal(ValueType::I32);
+    uint32_t isConstruct = m_body->addLocal(ValueType::I32);
     uint32_t key = m_body->addLocal(ValueType::I32);
     uint32_t entry = m_body->addLocal(ValueType::I32);
     uint32_t function = m_body->addLocal(ValueType::I32);
@@ -2291,6 +2329,7 @@ void Compiler::emitCompiledCallFunction()
     uint32_t first = m_body->addLocal(ValueType::I32);
     uint32_t moved = m_body->addLocal(ValueType::I32);
     uint32_t level = m_body->addLocal(ValueType::I32);
+    uint32_t localsBytes = m_body->addLocal(ValueType::I32);
     auto field = [](ptrdiff_t offset) { return static_cast<uint32_t>(offset); };
     auto header = [](CallFrameSlot slot, int32_t part) { return static_cast<uint32_t>(static_cast<int>(slot) * sizeof(Register) + part); };
     auto loadAddress = [&](const void* address) {
@@ -2307,6 +2346,11 @@ void Compiler::emitCompiledCallFunction()
         m_body->i32Const(compiledCallNotDone);
         m_body->returnValue();
         m_body->end();
+    };
+    auto storeSite = [&](ptrdiff_t offset, const auto& value) {
+        m_body->localGet(site);
+        value();
+        m_body->i32Store(field(offset));
     };
 
     // The callee: a JSFunction (its executable also through its rare data), its entry in the table
@@ -2458,22 +2502,83 @@ void Compiler::emitCompiledCallFunction()
         m_body->op(Op::I32Shl);
     };
 
+    auto loadSite = [&](ptrdiff_t offset) {
+        m_body->localGet(site);
+        m_body->i32Load(field(offset));
+    };
+
+    // The callee from its register; the site's callee of this epoch: what its cache holds, else the
+    // callee table. The first callee of an epoch fills the cache, so a site of many callees (an
+    // obfuscated VM's dispatch) does not write it at every call.
+    m_body->localGet(cfr);
+    loadSite(OBJECT_OFFSETOF(CallSiteCache, calleeOffset));
+    m_body->op(Op::I32Add);
+    m_body->localTee(temporary);
+    m_body->i32Load(TagOffset);
+    m_body->localSet(calleeTag);
+    m_body->localGet(temporary);
+    m_body->i32Load(PayloadOffset);
+    m_body->localSet(callee);
+    loadSite(OBJECT_OFFSETOF(CallSiteCache, argc));
+    m_body->localSet(argc);
+    m_body->localGet(calleeTag);
+    m_body->i32Const(cellTag);
+    m_body->op(Op::I32Ne);
+    notDoneIf();
+    m_body->block();
+    m_body->localGet(callee);
+    loadSite(OBJECT_OFFSETOF(CallSiteCache, callee));
+    m_body->op(Op::I32Eq);
+    m_body->ifThen(Hint::Likely);
+    loadSite(OBJECT_OFFSETOF(CallSiteCache, epoch));
+    loadAddress(&table.epoch);
+    m_body->op(Op::I32Eq);
+    m_body->ifThen(Hint::Likely);
+    loadSite(OBJECT_OFFSETOF(CallSiteCache, numParameters));
+    m_body->localGet(argc);
+    m_body->op(Op::I32GtU);
+    notDoneIf();
+    loadSite(OBJECT_OFFSETOF(CallSiteCache, function));
+    m_body->localSet(function);
+    loadSite(OBJECT_OFFSETOF(CallSiteCache, localsBytes));
+    m_body->localSet(localsBytes);
+    m_body->br(2);
+    m_body->end();
+    m_body->end();
+    loadSite(OBJECT_OFFSETOF(CallSiteCache, isConstruct));
+    m_body->localSet(isConstruct);
     lookUp(notDoneIf, false);
+    entryLocalsBytes();
+    m_body->localSet(localsBytes);
+    loadSite(OBJECT_OFFSETOF(CallSiteCache, epoch));
+    loadAddress(&table.epoch);
+    m_body->op(Op::I32Ne);
+    m_body->ifThen();
+    storeSite(OBJECT_OFFSETOF(CallSiteCache, callee), [&] { m_body->localGet(callee); });
+    storeSite(OBJECT_OFFSETOF(CallSiteCache, epoch), [&] { loadAddress(&table.epoch); });
+    storeSite(OBJECT_OFFSETOF(CallSiteCache, function), [&] { m_body->localGet(function); });
+    storeSite(OBJECT_OFFSETOF(CallSiteCache, numParameters), [&] {
+        m_body->localGet(entry);
+        m_body->i32Load(field(OBJECT_OFFSETOF(CallTarget, numParameters)));
+    });
+    storeSite(OBJECT_OFFSETOF(CallSiteCache, localsBytes), [&] { m_body->localGet(localsBytes); });
+    m_body->end();
+    m_body->end();
     // Nesting without a probe (roomForCompiledCode)
     loadAddress(&depth);
     loadAddress(&trustedDepth);
     m_body->op(Op::I32GeU);
     notDoneIf();
     m_body->localGet(cfr);
-    m_body->localGet(argvBytes);
+    loadSite(OBJECT_OFFSETOF(CallSiteCache, argvBytes));
     m_body->op(Op::I32Sub);
     m_body->localTee(frame);
     m_body->localSet(first);
-    roomIf(frame, entryLocalsBytes, notDoneIf);
+    roomIf(frame, [&] { m_body->localGet(localsBytes); }, notDoneIf);
 
     // The caller's bytecode offset, the call
     m_body->localGet(cfr);
-    m_body->localGet(callSite);
+    loadSite(OBJECT_OFFSETOF(CallSiteCache, callSiteBits));
     m_body->i32Store(header(CallFrameSlot::argumentCountIncludingThis, TagOffset));
     loadAddress(cloopStackPointerAddress(vm));
     m_body->localSet(saved);
@@ -6786,7 +6891,10 @@ bool Compiler::scan()
             starts.add(targetOf(instruction, label));
             starts.add(next);
         };
-        switch (instruction->opcodeID()) {
+        auto opcode = instruction->opcodeID();
+        if (opcode == op_call || opcode == op_call_ignore_result || opcode == op_construct || opcode == op_super_construct)
+            ++m_callSiteCount;
+        switch (opcode) {
         case op_mov: case op_add: case op_sub: case op_mul: case op_div: case op_mod: case op_inc: case op_dec:
         case op_negate: case op_less: case op_lesseq: case op_greater: case op_greatereq: case op_eq: case op_neq:
         case op_stricteq: case op_nstricteq: case op_bitand: case op_bitor: case op_bitxor: case op_lshift:
@@ -6861,6 +6969,7 @@ bool Compiler::scan()
     for (unsigned i = 0; i < m_starts.size(); ++i)
         m_blockAt.add(m_starts[i], i);
     m_blockCount = m_starts.size();
+    m_callSites = makeUniqueArray<CallSiteCache>(m_callSiteCount);
     for (auto start : loopStarts) {
         if (start < end)
             m_loops.add(start, m_blockAt.get(start));
@@ -7583,6 +7692,7 @@ void wasmJITTierUp(CodeBlock* codeBlock)
             }
             compiled.loops = compiler.takeLoops();
             compiled.propertyCaches = compiler.takePropertyCaches();
+            compiled.callSites = compiler.takeCallSites();
         }
         if (level() >= 2) {
             if (bytes)

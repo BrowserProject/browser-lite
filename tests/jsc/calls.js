@@ -189,6 +189,25 @@ for (let r = 0; r < 2000; r++) {
 for (let i = 0; i < counters.length; i++)
     check("closure scope " + i, callCounter(counters[i], 0), i * 100000 + 2000);
 
+// A call site whose callee goes away in a GC: functions of two codes made again every round, so a
+// new cell may take the address of the last one, and closures of one code
+const plusOne = () => new Function("x", "return x + 1;");
+const timesTwo = () => new Function("x", "return x * 2;");
+function callAfterGC(f, x) { return f(x); }
+for (let round = 0; round < 40; round++) {
+    const one = round & 1;
+    let f = one ? plusOne() : timesTwo();
+    let t = 0;
+    for (let i = 0; i < 400; i++)
+        t += callAfterGC(f, i);
+    check("callee after GC " + round, t, one ? 400 * 399 / 2 + 400 : 400 * 399);
+    f = null;
+    if (typeof gc === "function" && round % 4 === 0)
+        gc();
+    else if (typeof edenGC === "function")
+        edenGC();
+}
+
 // Too few and too many arguments at one compiled site, the parameters and `arguments`
 function fourParameters(a, b, c, d) { return [a, b, c, d, arguments.length].join("/"); }
 function callFour(n, x) {

@@ -222,7 +222,14 @@ never baked into the code (the GC resets inline caches).
   already ran. Before, the caller did that work from what the table holds of the callee, a loop
   over its variables at every call. `compiledCall` is a second function of the module, which the
   sites call (done at every site instead, it made compiled code 20 to 40 % larger and a large VM
-  function slower). Everything else goes through C++: host functions
+  function slower). Each site keeps its first compiled callee of the current epoch
+  (`CallSiteCache`: the cell, the epoch, the callee's table index, its number of parameters and the
+  size of its registers) and its own operands, so it passes two values and a call of that function
+  again reads neither its executable nor the table. The epoch moves at every GC, so a cell freed by
+  a collection and made again as another function never passes for the old one, and the cell is
+  only compared, never read. Other callees at the site go through the table without writing the
+  cache, which a site of many callees (an obfuscated VM's dispatch) would do at every call.
+  Everything else goes through C++: host functions
   like the interpreter calls them, in the callee's realm (`Math.max`, `indexOf`, `push`; those of
   the host functions at their call site above when the fast path does not take the call), and the
   general path, which fills the table, moves the frame down for missing arguments
@@ -351,6 +358,34 @@ alternating 190 against 115 ms, the VM 226 against 145 ms. Octane in the jsc she
 to 916 against 961 to 977, DeltaBlue 864 to 883 against 945 to 952, the score 1446 to 1491
 against 1510 to 1517. A VM function of 45 KB of bytecode with 800 call sites: 988 against 1058 KB
 of WASM, 40 runs 1033 against 863 ms (with the call's work at every site 1.4 MB and slower).
+
+Cheaper calls (#662, 2026-11-26, local, the machine shared at a load of 5 to 16: medians of
+interleaved runs against the build before). `perf` of the `jsc` shell's loop of calls of one callee
+split `compiledCall` (about half of the 25 ns of a call and its loop): the lookup in the callee
+table 28 %, nesting and room 15 %, the frame's header and `op_enter`'s work 25 % (a loop over the
+callee's variables from its entry in the table), `call_indirect` 8 %, the loops after it 15 %, its
+prologue 7 %. With the call entry and the site caches its common path is about 60 machine
+instructions instead of 110, and the loops after it are off that path. `tests/jsc/jit-calls.js` (2
+million calls, fastest of 7, in ns per call with its loop; 6 to 8 runs each): one callee 26 instead
+of 28 at a load of 5, 30 instead of 35 at 8 to 12; 16 callees at one site 41 instead of 52, the VM
+of 8 handlers 90 instead of 107. Octane in the engine (10 runs each, Chromium host): Richards 954
+instead of 880 (1.08 times), DeltaBlue 927 instead of 818 (1.13 times); `compiledCall` 13 % of
+Richards instead of 17 to 20 %, 13 to 14 % of DeltaBlue instead of 19 to 20 %. In Turnstile's
+challenge (peet.ws's managed widget, `BL_JIT=2`, its phase of the most compiled code: from `pat` to
+`ci` or, when the requests come the other way round, to the checkbox) `compiledCall` stays at 8.8
+to 9.2 % (8.9 to 9.1 % before) and calls at 13 to 14 %: the VM calls its handlers from one site, so
+the site cache misses and the lookup by executable in the table stays; its handlers have few
+variables, so the work that moved into them is small. The routes on an emulated phone (4x slowd):
+`compiledCall` 3.7 to 4.1 % of 20min.ch's Back instead of 4.3 to 4.8 %, 2.9 to 3.5 % of blick.ch's
+tap instead of 3.7 to 4.3 %. The C++ call path and `callInFrame` stay at 3.6 to 4.4 % and 5.3 to
+6.1 %: an instrumented build counted 12 million calls through `callFromCompiledCode` on 20min's
+Back, 10 million of them host functions, 0.9 million compiled callees with too few arguments and
+0.9 million interpreted ones (blick: 9.5 million host functions in C++, 2.1 million more through
+the general path, 0.6 million interpreted). The VM entry of an interpreted callee (JSC's generic
+call with its `MarkedArgumentBuffer`, `Interpreter::executeCall` and the copy into a
+`ProtoCallFrame`) takes 0.2 % of 20min's Back and 0.4 % of blick's tap, so it keeps that entry; an
+own entry would only pay above 2 %. Speedometer 3.1 (NewsSite-Next and TodoMVC-React-Redux, 3
+interleaved rounds): 1.22 instead of 1.17.
 
 Code size (#630, 2026-11-19): the module of a VM-like function (`tests/jsc/jit-size.js`, 74 KB of
 bytecode: global variables, closure variables, element and keyed access in 200 cases of a
@@ -569,8 +604,11 @@ runs each, load 3 to 10): the checkbox 21.3 to 24.1 s after `fo` (median 22.3) a
    compiles by its sampled time in the interpreter, not only by its fires (#654): the VM's large
    functions had warmed up for up to 45 s. Coverage (#661): unsigned compares, `instanceof`,
    `typeof` and strict equality of other cells without C++, functions up to 256 KB of bytecode:
-   Octane 1.3 times. Next: calls between functions (`compiledCall`,
-   `slow_path_enter`, the VM entry of an interpreted callee: 10 to 13 % of the challenge's second
-   phase), values in WASM locals between safepoints (a register written and read again in a
-   block is loaded from the frame each time), `===` of ropes, and the third phase of the
-   challenge (from `ci` to the checkbox, 15 to 25 s of mostly compiled code).
+   Octane 1.3 times. Calls (#662): a compiled callee sets up its own frame at its call entry,
+   each call site keeps its compiled callee: `compiledCall` a quarter to a third cheaper,
+   Richards and DeltaBlue 1.08 and 1.13 times. Next: host functions called from compiled code
+   without C++ (most of the C++ call path), compiled callees with too few arguments in WASM, a
+   faster lookup at sites of many callees (Turnstile's VM, where calls stay 13 to 14 %),
+   `slow_path_enter` of interpreted callees, values in WASM locals between safepoints (a register
+   written and read again in a block is loaded from the frame each time), `===` of ropes, and the
+   third phase of the challenge (from `ci` to the checkbox, 15 to 25 s of mostly compiled code).

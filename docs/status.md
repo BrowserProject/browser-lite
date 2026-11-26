@@ -1176,9 +1176,14 @@ browser (Safari keeps Cmd+L, T and W for itself).
    (whose caches JSC never initialized, patch 0187), JetStream's Air 7 % in that of `===`; unsigned
    compares, `instanceof`, `typeof` and `===` of other cells now run in WASM: Octane 1.3 times
    (zlib 6.4 times `BL_JIT=0`, EarleyBoyer 1.6 times), Speedometer 3.1 (NewsSite-Next and
-   TodoMVC-React-Redux) and Turnstile's managed widget unchanged within the spread. Octane is
-   still about 8 % of Chromium's score: calls between compiled functions, values in WASM locals
-   and inlining are open (phase 4).
+   TodoMVC-React-Redux) and Turnstile's managed widget unchanged within the spread. Calls between
+   compiled functions (#662): the callee sets up its own frame at its call entry and each call
+   site keeps its compiled callee, so `compiledCall` is a quarter to a third cheaper (13 % of
+   Richards and DeltaBlue instead of 17 to 20 %, the two 1.08 and 1.13 times as fast); Turnstile's
+   VM, which calls its handlers from one site, gains nothing, and the C++ call path (mostly host
+   functions, 10 of 12 million calls on 20min.ch's Back) is unchanged. Octane is still about 8 % of
+   Chromium's score: host calls without C++, values in WASM locals and inlining are open (phase
+   4 of [jit.md](jit.md)).
 2. WebGL contexts of page scripts (feature checks, fingerprinting): every synchronous query of the
    shared host context waits for the GPU process, which is slow while it is busy (a live video,
    compositing). A switch between contexts read the whole GL state back (about 100 queries, more
