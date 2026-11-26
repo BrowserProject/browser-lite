@@ -41,6 +41,7 @@ public:
     void i32Store(uint32_t offset);
     void i32Store8(uint32_t offset);
     void i32Store16(uint32_t offset);
+    void i64Store(uint32_t offset);
     // f32 values convert on the stack (f64.promote_f32, f32.demote_f64)
     void f32Load(uint32_t offset);
     void f32Store(uint32_t offset);

@@ -40,4 +40,41 @@ function expected(addend) {
 if (callAll(many) !== expected((i) => i & 15) || callAll(one) !== expected(() => 3))
     throw new Error("wrong result");
 compare("many callees at one site", callAll, many, callAll, one, 2);
+
+// Speed of a compiled call (docs/jit.md, Measured): 2 million calls, the fastest of 7 runs, in ns
+// per call including the loop around it: one callee, 16 callees at one site, an obfuscated VM's
+// dispatch to 8 handlers
+const calls = 2000000;
+function add(s, x) { return (s + x) | 0; }
+function callOne() {
+    let s = 0;
+    for (let i = 0; i < calls; i++)
+        s = add(s, i);
+    return s;
+}
+function callSixteen() {
+    let s = 0;
+    for (let i = 0; i < calls; i++)
+        s = many[i & 15](s, i);
+    return s;
+}
+const handlers = [];
+for (let k = 0; k < 8; k++)
+    handlers.push(new Function("state", "state.acc = (state.acc + state.pc * " + (k + 1) + ") | 0; state.pc++;"));
+function dispatch() {
+    const state = { acc: 0, pc: 0 };
+    const program = [0, 3, 1, 7, 2, 5, 4, 6];
+    for (let i = 0; i < calls; i++)
+        handlers[program[i & 7]](state);
+    return state.acc;
+}
+for (const [name, f] of [["one callee", callOne], ["16 callees at one site", callSixteen], ["a VM of 8 handlers", dispatch]]) {
+    let fastest = Infinity;
+    for (let round = 0; round < 7; round++) {
+        const start = now();
+        f();
+        fastest = Math.min(fastest, now() - start);
+    }
+    print(name + ": " + (fastest * 1e6 / calls).toFixed(1) + " ns per call");
+}
 print("OK jit-calls");

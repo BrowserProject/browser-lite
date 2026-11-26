@@ -210,11 +210,19 @@ never baked into the code (the GC resets inline caches).
   its handlers from one site) hits it like a site with one. Its epoch moves at the start and the
   end of every GC (a `HeapObserver`), which empties it; it lives while the VM has compiled code. A
   call of a compiled callee in the table with enough arguments and shallow nesting runs in WASM,
-  without a call into C++: the callee's frame like `op_enter`, the C loop's stack pointer below it
-  (patch 0096 gives its offset and that of the stack's limit), `call_indirect` of the callee and
-  its calls again after a loop's return (see below). That work is a second function of the module,
-  which the sites call with their operands (done at every site instead, it made compiled code 20 to
-  40 % larger and a large VM function slower). Everything else goes through C++: host functions
+  without a call into C++: the module's `compiledCall` writes the header of the callee's frame
+  (caller, return pc, callee, argument count), puts the C loop's stack pointer below its registers
+  (patch 0096 gives its offset and that of the stack's limit) and calls the callee with
+  `call_indirect` at its call entry, and again after a loop's return (see below). The call entry is
+  a block of every compiled function in front of its first block that does the work of `op_enter`
+  and `slow_path_enter` with the constants of its own `CodeBlock`: the frame's `CodeBlock` and the
+  write barrier on it, its variables undefined (up to 16 stores, a loop beyond), its scope register
+  from the callee; C++ calls of compiled functions (`callFromCompiledCode`, `callInFrame`) take it
+  too, the interpreter's entries (`slow_path_enter`, a loop's OSR) start after it, where `op_enter`
+  already ran. Before, the caller did that work from what the table holds of the callee, a loop
+  over its variables at every call. `compiledCall` is a second function of the module, which the
+  sites call (done at every site instead, it made compiled code 20 to 40 % larger and a large VM
+  function slower). Everything else goes through C++: host functions
   like the interpreter calls them, in the callee's realm (`Math.max`, `indexOf`, `push`; those of
   the host functions at their call site above when the fast path does not take the call), and the
   general path, which fills the table, moves the frame down for missing arguments

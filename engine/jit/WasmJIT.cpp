@@ -2,12 +2,12 @@
 // compiler of a CodeBlock's bytecode into one WASM function.
 //
 // The function runs the CodeBlock from one of its basic blocks: (cfr, block) -> status, block 0
-// after op_enter or the one after a loop hint, status 0 when it returned (the value in the
-// frame's `this` slot, an op_ret of the C loop takes it from there), 1 on an exception (the C loop
-// unwinds), 2 plus a block to be called again from there (runCompiled), -1 at a tail call, which
-// the interpreter or the compiled caller makes in its place (finishTailCall). Virtual registers stay in
-// the frame, as tag and payload in linear memory, so a safepoint inside sees every value like in
-// the interpreter.
+// after op_enter, the one after a loop hint, or callEntry for a call, which does op_enter's work
+// first; status 0 when it returned (the value in the frame's `this` slot, an op_ret of the C loop
+// takes it from there), 1 on an exception (the C loop unwinds), 2 plus a block to be called again
+// from there (runCompiled), -1 at a tail call, which the interpreter or the compiled caller makes
+// in its place (finishTailCall). Virtual registers stay in the frame, as tag and payload in linear
+// memory, so a safepoint inside sees every value like in the interpreter.
 #include "config.h"
 #include "LLIntWasmJIT.h"
 #include "MachineStack.h"
@@ -118,8 +118,6 @@ struct CallTarget {
     uint32_t function { 0 };
     unsigned numParameters { 0 };
     unsigned numCalleeLocals { 0 };
-    unsigned numVars { 0 };
-    VirtualRegister scopeRegister;
     // A host function (`function` is 0), called without the generic path
     TaggedNativeFunction hostFunction { };
 };
@@ -372,7 +370,7 @@ CallTarget* fillCallTarget(VM& vm, FunctionExecutable* executable, CodeBlock* co
     auto& table = callTargets(vm);
     uintptr_t key = CallTargets::key(executable, isConstruct);
     auto& target = table.slot(key);
-    target = { key, table.epoch, codeBlock, function, codeBlock->numParameters(), codeBlock->numCalleeLocals(), codeBlock->numVars(), codeBlock->scopeRegister() };
+    target = { key, table.epoch, codeBlock, function, codeBlock->numParameters(), codeBlock->numCalleeLocals() };
     return &target;
 }
 
@@ -450,9 +448,11 @@ const JSInstruction* instructionAt(const JSInstruction* pc, int offset)
 constexpr unsigned maximumDepth = 1000;
 thread_local unsigned depth;
 
-// Within one outermost run of compiled code (a script, an event handler): the deepest depth found
-// with room and the depth found without (0: none)
-thread_local unsigned roomyDepth;
+// Within one outermost run of compiled code (a script, an event handler): the depth below which
+// calls need no probe (64, or 8 beyond the deepest depth found with room) and the depth found
+// without room (0: none)
+constexpr unsigned shallowDepth = 64;
+thread_local unsigned trustedDepth = shallowDepth;
 thread_local unsigned crampedDepth;
 
 // Room for one more level of compiled code: shallow nesting cannot run out; deeper, within one
@@ -460,11 +460,13 @@ thread_local unsigned crampedDepth;
 // probed, so code that recurses around one depth does not probe on every call
 bool roomForCompiledCode()
 {
-    if (!depth)
-        roomyDepth = crampedDepth = 0;
+    if (!depth) {
+        trustedDepth = shallowDepth;
+        crampedDepth = 0;
+    }
     if (depth >= maximumDepth)
         return false;
-    if (depth < 64 || depth < roomyDepth + 8)
+    if (depth < trustedDepth)
         return true;
     if (crampedDepth && depth >= crampedDepth)
         return false;
@@ -472,7 +474,7 @@ bool roomForCompiledCode()
         crampedDepth = depth;
         return false;
     }
-    roomyDepth = depth;
+    trustedDepth = std::min(depth + 8, maximumDepth);
     return true;
 }
 
@@ -496,6 +498,13 @@ constexpr int32_t loopIterationsPerCall = 10000;
 // JSC's Function.prototype.call and apply and Reflect.apply (`return this.@apply(...)`) leave no
 // frame that a stack walk sees (the incumbent realm of postMessage, Error.stack).
 constexpr int32_t tailCallStatus = -1;
+
+// The block a call starts a compiled function at: the work of op_enter and slow_path_enter with
+// the constants of its CodeBlock (its frame's CodeBlock slot and the barrier, its variables
+// undefined, its scope register from the callee), then block 0. Its callers wrote the rest of the
+// frame's header and `this` and the arguments. The interpreter's entries (slow_path_enter, a loop's
+// OSR) start at block 0 or a loop's block, op_enter already ran there.
+constexpr uint32_t callEntry = UINT32_MAX;
 
 // The call of an op_tail_call that a compiled function returned at, for emitCompiledCallFunction,
 // which makes it in WASM for a compiled callee; argc 0 at an op_tail_call_varargs
@@ -675,10 +684,10 @@ JSValue callInFrame(VM& vm, JSGlobalObject* globalObject, ThrowScope& scope, Cal
 {
     if constexpr (!isConstruct)
         callee = unwrapForwardingCall(vm, calleeFrame, callee, argumentCount);
-    auto setUpFrame = [&](CodeBlock* calleeCodeBlock) {
+    // The header of the callee's frame; a compiled callee's call entry sets its CodeBlock
+    auto setUpFrame = [&] {
         calleeFrame->setCallerFrame(callFrame);
         calleeFrame->setReturnPC(nullptr);
-        calleeFrame->setCodeBlock(calleeCodeBlock);
         calleeFrame->uncheckedR(VirtualRegister(CallFrameSlot::callee)) = callee;
         calleeFrame->setArgumentCountIncludingThis(argumentCount);
     };
@@ -708,15 +717,10 @@ JSValue callInFrame(VM& vm, JSGlobalObject* globalObject, ThrowScope& scope, Cal
                         shiftedFrame->uncheckedR(virtualRegisterForArgumentIncludingThis(i)) = jsUndefined();
                     calleeFrame = shiftedFrame;
                 }
-                setUpFrame(cache->codeBlock);
-                // What op_enter and slow_path_enter do
-                for (int local = CodeBlock::llintBaselineCalleeSaveSpaceAsVirtualRegisters(); local < static_cast<int>(cache->numVars); ++local)
-                    calleeFrame->uncheckedR(virtualRegisterForLocal(local)) = jsUndefined();
-                vm.writeBarrier(cache->codeBlock);
-                calleeFrame->uncheckedR(cache->scopeRegister) = function->scope();
+                setUpFrame();
                 auto* previous = vm.cloopStack().currentStackPointer();
                 vm.cloopStack().setCurrentStackPointer(top);
-                auto status = runCompiled(cache->function, calleeFrame, 0);
+                auto status = runCompiled(cache->function, calleeFrame, callEntry);
                 if (status == tailCallStatus)
                     status = finishTailCall(calleeFrame);
                 vm.cloopStack().setCurrentStackPointer(previous);
@@ -761,7 +765,8 @@ JSValue callInFrame(VM& vm, JSGlobalObject* globalObject, ThrowScope& scope, Cal
                 cacheHostFunction(vm, function);
                 calleeGlobalObject = function->realm();
             }
-            setUpFrame(nullptr);
+            setUpFrame();
+            calleeFrame->setCodeBlock(nullptr);
             // The whole frame is in use, its caller and return pc too: a host function that enters
             // the VM again puts its entry frame below
             auto* previous = vm.cloopStack().currentStackPointer();
@@ -803,7 +808,7 @@ UGPRPair callFromCompiledCode(CallFrame* callFrame, const JSInstruction* pc)
     unsigned argumentCount = bytecode.m_argc;
     if constexpr (!isConstruct)
         callee = unwrapForwardingCall(vm, calleeFrame, callee, argumentCount);
-    if (callee.isCell() && callee.asCell()->type() == JSFunctionType && (depth < 64 || depth < roomyDepth + 8)) {
+    if (callee.isCell() && callee.asCell()->type() == JSFunctionType && depth < trustedDepth) {
         auto* function = uncheckedDowncast<JSFunction>(callee.asCell());
         auto* cache = cachedCallTarget(vm, function->executable(), isConstruct);
         auto* top = cache ? reinterpret_cast<Register*>(calleeFrame) - cache->numCalleeLocals : nullptr;
@@ -836,16 +841,11 @@ UGPRPair callFromCompiledCode(CallFrame* callFrame, const JSInstruction* pc)
             callFrame->setCurrentVPC(pc);
             calleeFrame->setCallerFrame(callFrame);
             calleeFrame->setReturnPC(nullptr);
-            calleeFrame->setCodeBlock(cache->codeBlock);
             calleeFrame->uncheckedR(VirtualRegister(CallFrameSlot::callee)) = callee;
             calleeFrame->setArgumentCountIncludingThis(argumentCount);
-            for (int local = CodeBlock::llintBaselineCalleeSaveSpaceAsVirtualRegisters(); local < static_cast<int>(cache->numVars); ++local)
-                calleeFrame->uncheckedR(virtualRegisterForLocal(local)) = jsUndefined();
-            vm.writeBarrier(cache->codeBlock);
-            calleeFrame->uncheckedR(cache->scopeRegister) = function->scope();
             auto* previous = vm.cloopStack().currentStackPointer();
             vm.cloopStack().setCurrentStackPointer(top);
-            auto status = runCompiled(cache->function, calleeFrame, 0);
+            auto status = runCompiled(cache->function, calleeFrame, callEntry);
             if (status == tailCallStatus)
                 status = finishTailCall(calleeFrame);
             vm.cloopStack().setCurrentStackPointer(previous);
@@ -1689,6 +1689,8 @@ private:
     bool m_tooLarge { false };
     void emitInstruction(const JSInstructionStream::Ref&, unsigned block);
     void emitTrapCheck(const JSInstructionStream::Ref&);
+    // The work of a call at callEntry, in front of block 0
+    void emitCallEntry();
 
     unsigned targetOf(const JSInstructionStream::Ref& instruction, int label)
     {
@@ -2255,15 +2257,7 @@ void Compiler::emitCompiledCall(const JSInstructionStream::Ref& instruction, Vir
     m_body->end();
     if (dst.isValid()) {
         // The result in the `this` slot of the callee's frame
-        m_body->localGet(cfr);
-        m_body->i32Const(argv * sizeof(Register));
-        m_body->op(Op::I32Sub);
-        m_body->localTee(m_b);
-        m_body->i32Load(static_cast<uint32_t>(static_cast<int>(CallFrameSlot::thisArgument) * sizeof(Register) + TagOffset));
-        m_body->localSet(m_t1);
-        m_body->localGet(m_b);
-        m_body->i32Load(static_cast<uint32_t>(static_cast<int>(CallFrameSlot::thisArgument) * sizeof(Register) + PayloadOffset));
-        m_body->localSet(m_t2);
+        load(VirtualRegister(static_cast<int>(CallFrameSlot::thisArgument) - static_cast<int>(argv)), m_t1, m_t2);
         storeTagAndPayload(dst, m_t1, m_t2);
     }
     fastPathDone();
@@ -2273,7 +2267,9 @@ void Compiler::emitCompiledCall(const JSInstructionStream::Ref& instruction, Vir
 // The function of emitCompiledCall: (cfr, callee tag, callee payload, argv in bytes, argc, the
 // call site's bits, construct) -> 0 when it called (the result in the `this` slot of the callee's
 // frame), 1 after an exception, compiledCallNotDone when the callee is not a compiled one in the
-// table or the call needs C++
+// table or the call needs C++. It writes the header of the callee's frame that the call makes
+// (caller, return pc, callee, argument count) and calls the callee at callEntry, which does the
+// rest of op_enter's work with its own constants.
 void Compiler::emitCompiledCallFunction()
 {
     VM& vm = m_codeBlock->vm();
@@ -2294,6 +2290,7 @@ void Compiler::emitCompiledCallFunction()
     uint32_t end = m_body->addLocal(ValueType::I32);
     uint32_t first = m_body->addLocal(ValueType::I32);
     uint32_t moved = m_body->addLocal(ValueType::I32);
+    uint32_t level = m_body->addLocal(ValueType::I32);
     auto field = [](ptrdiff_t offset) { return static_cast<uint32_t>(offset); };
     auto header = [](CallFrameSlot slot, int32_t part) { return static_cast<uint32_t>(static_cast<int>(slot) * sizeof(Register) + part); };
     auto loadAddress = [&](const void* address) {
@@ -2306,7 +2303,7 @@ void Compiler::emitCompiledCallFunction()
         m_body->i32Store(0);
     };
     auto notDoneIf = [&] {
-        m_body->ifThen();
+        m_body->ifThen(Hint::Unlikely);
         m_body->i32Const(compiledCallNotDone);
         m_body->returnValue();
         m_body->end();
@@ -2380,21 +2377,25 @@ void Compiler::emitCompiledCallFunction()
         if (hosts)
             m_body->end();
     };
-    // Room in the JS stack below the frame in the local for the callee's locals: their end into top
-    auto roomIf = [&](uint32_t frameLocal, const auto& failIf) {
+    // Room in the JS stack below the frame in the local for the callee's locals (their size in
+    // bytes pushed by localsBytes): their end into top
+    auto roomIf = [&](uint32_t frameLocal, const auto& localsBytes, const auto& failIf) {
         m_body->localGet(frameLocal);
-        m_body->localGet(entry);
-        m_body->i32Load(field(OBJECT_OFFSETOF(CallTarget, numCalleeLocals)));
-        m_body->i32Const(3);
-        m_body->op(Op::I32Shl);
+        localsBytes();
         m_body->op(Op::I32Sub);
         m_body->localTee(top);
         loadAddress(cloopStackLimitAddress(vm));
         m_body->op(Op::I32LtU);
         failIf();
     };
-    // The call in the frame: the callee's frame like op_enter and slow_path_enter, runCompiled with
-    // the stack pointer below it, the status into result
+    auto entryLocalsBytes = [&] {
+        m_body->localGet(entry);
+        m_body->i32Load(field(OBJECT_OFFSETOF(CallTarget, numCalleeLocals)));
+        m_body->i32Const(3);
+        m_body->op(Op::I32Shl);
+    };
+    // The call in the frame: the header of the callee's frame, the callee at its call entry with
+    // the stack pointer below its registers (runCompiled), the status into result
     auto runInFrame = [&] {
         m_body->localGet(frame);
         m_body->localGet(cfr);
@@ -2402,11 +2403,6 @@ void Compiler::emitCompiledCallFunction()
         m_body->localGet(frame);
         m_body->i32Const(0);
         m_body->i32Store(field(CallFrame::returnPCOffset()));
-        m_body->localGet(frame);
-        m_body->localGet(entry);
-        m_body->i32Load(field(OBJECT_OFFSETOF(CallTarget, codeBlock)));
-        m_body->localTee(temporary);
-        m_body->i32Store(header(CallFrameSlot::codeBlock, 0));
         m_body->localGet(frame);
         m_body->i32Const(cellTag);
         m_body->i32Store(header(CallFrameSlot::callee, TagOffset));
@@ -2416,84 +2412,38 @@ void Compiler::emitCompiledCallFunction()
         m_body->localGet(frame);
         m_body->localGet(argc);
         m_body->i32Store(header(CallFrameSlot::argumentCountIncludingThis, PayloadOffset));
-        writeBarrier(temporary);
-        // Its variables undefined: locals from the callee save space up to numVars, downwards
-        m_body->localGet(frame);
-        m_body->localGet(entry);
-        m_body->i32Load(field(OBJECT_OFFSETOF(CallTarget, numVars)));
-        m_body->i32Const(3);
-        m_body->op(Op::I32Shl);
-        m_body->op(Op::I32Sub);
-        m_body->localSet(end);
-        m_body->localGet(frame);
-        m_body->i32Const((CodeBlock::llintBaselineCalleeSaveSpaceAsVirtualRegisters() + 1) * sizeof(Register));
-        m_body->op(Op::I32Sub);
-        m_body->localSet(temporary);
-        m_body->block();
-        m_body->loop();
-        m_body->localGet(temporary);
-        m_body->localGet(end);
-        m_body->op(Op::I32LtU);
-        m_body->brIf(1);
-        m_body->localGet(temporary);
-        m_body->i32Const(static_cast<int32_t>(JSValue::UndefinedTag));
-        m_body->i32Store(TagOffset);
-        m_body->localGet(temporary);
-        m_body->i32Const(0);
-        m_body->i32Store(PayloadOffset);
-        m_body->localGet(temporary);
-        m_body->i32Const(sizeof(Register));
-        m_body->op(Op::I32Sub);
-        m_body->localSet(temporary);
-        m_body->br(0);
-        m_body->end();
-        m_body->end();
-        // Its scope register
-        m_body->localGet(entry);
-        m_body->i32Load(field(OBJECT_OFFSETOF(CallTarget, scopeRegister)));
-        m_body->i32Const(3);
-        m_body->op(Op::I32Shl);
-        m_body->localGet(frame);
-        m_body->op(Op::I32Add);
-        m_body->localTee(temporary);
-        m_body->i32Const(cellTag);
-        m_body->i32Store(TagOffset);
-        m_body->localGet(temporary);
-        m_body->localGet(callee);
-        m_body->i32Load(JSCallee::offsetOfScopeChain());
-        m_body->i32Store(PayloadOffset);
         storeAddress(cloopStackPointerAddress(vm), top);
         loadAddress(&depth);
+        m_body->localTee(level);
         m_body->i32Const(1);
         m_body->op(Op::I32Add);
         m_body->localSet(temporary);
         storeAddress(&depth, temporary);
         m_body->localGet(frame);
-        m_body->i32Const(0);
+        m_body->i32Const(static_cast<int32_t>(callEntry));
         m_body->localGet(function);
         m_body->callIndirect(0);
         m_body->localSet(result);
-        m_body->block();
-        m_body->loop();
+        // Its loops return to be called again (the loop out of the common path: V8 checks for
+        // interrupts at every loop header it passes)
         m_body->localGet(result);
         m_body->i32Const(reenterStatus);
-        m_body->op(Op::I32LtS);
-        m_body->brIf(1);
+        m_body->op(Op::I32GeS);
+        m_body->ifThen(Hint::Unlikely);
+        m_body->loop();
         m_body->localGet(frame);
         m_body->localGet(result);
         m_body->i32Const(reenterStatus);
         m_body->op(Op::I32Sub);
         m_body->localGet(function);
         m_body->callIndirect(0);
-        m_body->localSet(result);
-        m_body->br(0);
+        m_body->localTee(result);
+        m_body->i32Const(reenterStatus);
+        m_body->op(Op::I32GeS);
+        m_body->brIf(0);
         m_body->end();
         m_body->end();
-        loadAddress(&depth);
-        m_body->i32Const(1);
-        m_body->op(Op::I32Sub);
-        m_body->localSet(temporary);
-        storeAddress(&depth, temporary);
+        storeAddress(&depth, level);
     };
     // The end of the frame's arguments, aligned: where the frame of its tail call ends (the
     // interpreter's prepareForTailCall), for a frame with argc arguments
@@ -2509,24 +2459,17 @@ void Compiler::emitCompiledCallFunction()
     };
 
     lookUp(notDoneIf, false);
-    // Shallow nesting (roomForCompiledCode without a probe)
+    // Nesting without a probe (roomForCompiledCode)
     loadAddress(&depth);
-    m_body->localTee(temporary);
-    m_body->i32Const(64);
+    loadAddress(&trustedDepth);
     m_body->op(Op::I32GeU);
-    m_body->localGet(temporary);
-    loadAddress(&roomyDepth);
-    m_body->i32Const(8);
-    m_body->op(Op::I32Add);
-    m_body->op(Op::I32GeU);
-    m_body->op(Op::I32And);
     notDoneIf();
     m_body->localGet(cfr);
     m_body->localGet(argvBytes);
     m_body->op(Op::I32Sub);
     m_body->localTee(frame);
     m_body->localSet(first);
-    roomIf(frame, notDoneIf);
+    roomIf(frame, entryLocalsBytes, notDoneIf);
 
     // The caller's bytecode offset, the call
     m_body->localGet(cfr);
@@ -2540,6 +2483,10 @@ void Compiler::emitCompiledCallFunction()
     // place of the callee's, like the interpreter's prepareForTailCall, and a compiled callee in the
     // table is called here again (a chain of them neither nests nor grows the JS stack); else
     // finishTailCall makes the call
+    m_body->localGet(result);
+    m_body->i32Const(tailCallStatus);
+    m_body->op(Op::I32Eq);
+    m_body->ifThen(Hint::Unlikely);
     m_body->block();
     m_body->loop();
     m_body->localGet(result);
@@ -2579,7 +2526,7 @@ void Compiler::emitCompiledCallFunction()
     m_body->localGet(key);
     m_body->op(Op::I32LtU);
     finishIf();
-    roomIf(moved, finishIf);
+    roomIf(moved, entryLocalsBytes, finishIf);
     m_body->localGet(moved);
     m_body->localSet(frame);
     m_body->localGet(argc);
@@ -2663,6 +2610,7 @@ void Compiler::emitCompiledCallFunction()
     m_body->localGet(frame);
     m_body->i32Load(header(CallFrameSlot::thisArgument, PayloadOffset));
     m_body->i32Store(header(CallFrameSlot::thisArgument, PayloadOffset));
+    m_body->end();
     m_body->end();
     storeAddress(cloopStackPointerAddress(vm), saved);
     storeAddress(&vm.topCallFrame, cfr);
@@ -6944,6 +6892,70 @@ void Compiler::emitTrapCheck(const JSInstructionStream::Ref& instruction)
     m_body->end();
 }
 
+// What op_enter and slow_path_enter do for this CodeBlock, with its constants (the C loop's
+// op_enter reads them from the CodeBlock at every call): the frame's CodeBlock and the barrier on
+// it, the variables undefined (unrolled up to 16, a loop beyond), the scope register from the
+// callee. No safepoint: the trap check of the function's entry follows, with the frame complete.
+void Compiler::emitCallEntry()
+{
+    m_body->localGet(cfr);
+    codeBlockAddress(m_codeBlock);
+    m_body->i32Store(static_cast<uint32_t>(static_cast<int>(CallFrameSlot::codeBlock) * sizeof(Register)));
+    codeBlockAddress(m_codeBlock);
+    m_body->localSet(m_e);
+    writeBarrier(m_e);
+
+    int first = static_cast<int>(CodeBlock::llintBaselineCalleeSaveSpaceAsVirtualRegisters());
+    int last = static_cast<int>(m_codeBlock->numVars()) - 1;
+    if (last >= first) {
+        constexpr unsigned unrolled = 16;
+        uint32_t undefined = m_body->addLocal(ValueType::I64);
+        m_body->i64Const(static_cast<int64_t>(static_cast<uint64_t>(static_cast<uint32_t>(JSValue::UndefinedTag)) << 32));
+        m_body->localSet(undefined);
+        static_assert(PayloadOffset == 0 && TagOffset == 4);
+        if (static_cast<unsigned>(last - first + 1) <= unrolled) {
+            for (int local = first; local <= last; ++local) {
+                m_body->localGet(m_base);
+                m_body->localGet(undefined);
+                m_body->i64Store(slot(virtualRegisterForLocal(local)));
+            }
+        } else {
+            // From the last variable (the lowest address) up to the first
+            m_body->localGet(m_base);
+            m_body->i32Const(slot(virtualRegisterForLocal(last)));
+            m_body->op(Op::I32Add);
+            m_body->localSet(m_a);
+            m_body->localGet(m_base);
+            m_body->i32Const(slot(virtualRegisterForLocal(first)) + sizeof(Register));
+            m_body->op(Op::I32Add);
+            m_body->localSet(m_b);
+            m_body->loop();
+            m_body->localGet(m_a);
+            m_body->localGet(undefined);
+            m_body->i64Store(0);
+            m_body->localGet(m_a);
+            m_body->i32Const(sizeof(Register));
+            m_body->op(Op::I32Add);
+            m_body->localTee(m_a);
+            m_body->localGet(m_b);
+            m_body->op(Op::I32Ne);
+            m_body->brIf(0);
+            m_body->end();
+        }
+    }
+
+    VirtualRegister scope = m_codeBlock->scopeRegister();
+    RELEASE_ASSERT(scope.isValid());
+    m_body->localGet(m_base);
+    m_body->i32Const(cellTag);
+    m_body->i32Store(slot(scope) + TagOffset);
+    m_body->localGet(m_base);
+    m_body->localGet(cfr);
+    m_body->i32Load(static_cast<uint32_t>(static_cast<int>(CallFrameSlot::callee) * sizeof(Register) + PayloadOffset));
+    m_body->i32Load(JSCallee::offsetOfScopeChain());
+    m_body->i32Store(slot(scope) + PayloadOffset);
+}
+
 void Compiler::emitInstruction(const JSInstructionStream::Ref& instruction, unsigned block)
 {
     auto isObject = [&] {
@@ -7450,6 +7462,15 @@ std::optional<std::vector<uint8_t>> Compiler::compile()
     m_body->i32Const(m_baseBias);
     m_body->op(Op::I32Sub);
     m_body->localSet(m_base);
+    // A call: op_enter's work, then block 0
+    m_body->localGet(entry);
+    m_body->i32Const(static_cast<int32_t>(callEntry));
+    m_body->op(Op::I32Eq);
+    m_body->ifThen();
+    emitCallEntry();
+    m_body->i32Const(0);
+    m_body->localSet(entry);
+    m_body->end();
     m_body->localGet(entry);
     m_body->localSet(m_block);
     m_body->i32Const(loopIterationsPerCall);
