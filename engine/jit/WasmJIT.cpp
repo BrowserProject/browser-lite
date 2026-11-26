@@ -19,6 +19,7 @@
 #include "BuiltinExecutables.h"
 #include "BytecodeGenerator.h"
 #include "BytecodeStructs.h"
+#include "BytecodeUseDef.h"
 #include "CallData.h"
 #include "CellState.h"
 #include "ConstructData.h"
@@ -83,7 +84,8 @@ using namespace WasmJIT;
 namespace {
 
 // On by default: BL_JIT=0 turns it off, 2 also logs what it compiles, 3 also writes the modules
-// to files (node)
+// to files (node), 4 logs like 2 without the register cache (Compiler::loadTag), for A/B runs
+// and bisects
 EM_JS(int, wasmJITSwitch, (), {
     const value = typeof process === 'object' && process.env ? process.env.BL_JIT : undefined;
     return value === undefined || value === '' ? 1 : Number(value) || 0;
@@ -103,6 +105,16 @@ int level()
 bool enabled()
 {
     return level() > 0;
+}
+
+bool logsCompiles()
+{
+    return level() >= 2;
+}
+
+bool usesRegisterCache()
+{
+    return level() != 4;
 }
 
 using OffsetMap = HashMap<unsigned, unsigned, WTF::IntHash<unsigned>, WTF::UnsignedWithZeroKeyHashTraits<unsigned>>;
@@ -1773,7 +1785,8 @@ private:
         uint32_t address { noLocal };
     };
 
-    // Value of an operand: tag or payload, from the frame, the constant pool or locals
+    // Value of an operand: tag or payload, from the frame, the constant pool or locals; a register
+    // of the frame from the register cache when it holds it, else from memory into the cache
     void loadTag(const Operand&);
     void loadPayload(const Operand&);
     // Tag and payload into the locals
@@ -1789,6 +1802,8 @@ private:
     {
         address(operand);
         payload();
+        // After `payload`, which may read the register itself
+        forgetRegister(operand);
         m_body->i32Store(slot(operand) + PayloadOffset);
         address(operand);
         m_body->i32Const(tag);
@@ -1799,6 +1814,69 @@ private:
     uint32_t slot(const Operand&) const;
     // Pushes the address of a register (the destination a fast path function writes)
     void registerAddress(VirtualRegister);
+
+    // The register cache: within a basic block the tag and the payload of a register that the
+    // compiled function read are kept in WASM locals of a pool, so further reads take the local
+    // instead of memory. Memory stays the truth: every store still writes the frame, so at every
+    // safepoint every value is in its register (#60) and frames look like the interpreter's. A
+    // value holds only within the WASM scope (FunctionBody::scope) where its local was set, and it
+    // is dropped where its register may change otherwise: at every block start, at every store of
+    // compiled code to the register, when the register's address goes to a function, after a WASM
+    // loop starts and after a call of the current instruction (a slow path, a function of the
+    // module, a callee) for the registers that call may write (registerClobbers).
+    struct CachedValue {
+        int reg { 0 };
+        bool isTag { false };
+        bool valid { false };
+        uint32_t local { 0 };
+        FunctionBody::Scope scope;
+        uint64_t lastUse { 0 };
+    };
+    static constexpr unsigned registerCacheSize = 32;
+    // The local holding the operand's tag or payload here, if any
+    std::optional<uint32_t> cachedValue(const Operand&, bool isTag);
+    // A local of the pool for the operand's tag or payload, which the caller sets
+    std::optional<uint32_t> newCachedValue(const Operand&, bool isTag, FunctionBody::Scope, bool fromInstructionStart);
+    // A read of a register that later instructions of the block read again: a load of it at the
+    // start of the current instruction into a local of the pool, so this read and the next ones
+    // take the local (a register read once in a block costs what it did before)
+    std::optional<uint32_t> cacheOnRead(const Operand&, bool isTag);
+    // Where the current instruction's code starts, and its calls and loops so far
+    size_t m_instructionStart { 0 };
+    FunctionBody::Scope m_instructionScope;
+    uint32_t m_instructionCalls { 0 };
+    uint32_t m_instructionLoops { 0 };
+    uint64_t m_instructionClock { 0 };
+    unsigned m_instructionIndex { 0 };
+    // Which registers the instructions of a basic block read again later in it
+    struct RegisterReuse {
+        // Registers it reads and later instructions of the block read again
+        Vector<int, 4> readAgain;
+        // Registers it writes and later instructions of the block read
+        Vector<int, 2> writtenAndRead;
+    };
+    void computeRegisterReuse(unsigned start, unsigned end);
+    Vector<RegisterReuse> m_registerReuse;
+    bool isCacheable(const Operand&) const;
+    // Drops values that changed or may have changed: the register's, every one (block starts), or
+    // after calls of the current instruction those of the registers it may write
+    void forgetRegister(const Operand&);
+    void invalidateRegisterCache();
+    void syncRegisterCache();
+    // The registers that calls of the instruction may change: its definitions (JSC's own analysis
+    // of what each bytecode writes), for a call also the frame of the callee, which overlaps the
+    // caller's registers from its argv; every register for the rest of calls and eval, iterators,
+    // arguments objects, traps and the generic slow paths
+    void setRegisterClobbers(const JSInstructionStream::Ref&);
+    CachedValue m_registerCache[registerCacheSize];
+    bool m_registerCacheOn { false };
+    uint64_t m_registerCacheClock { 0 };
+    uint32_t m_registerCacheCalls { 0 };
+    uint32_t m_registerCacheLoops { 0 };
+    Vector<int, 4> m_clobbers;
+    // Registers from this offset down also change at a call (its callee's frame)
+    std::optional<int> m_clobbersBelow;
+    bool m_clobbersAll { false };
     // Pushes whether the tag in the local is a number's (int32 or double)
     void isNumberTag(uint32_t tagLocal);
     // Pushes a number operand as f64, its tag in the local
@@ -2043,6 +2121,7 @@ uint32_t Compiler::slot(const Operand& operand) const
 
 void Compiler::registerAddress(VirtualRegister reg)
 {
+    forgetRegister(reg);
     m_body->localGet(m_base);
     m_body->i32Const(slot(reg));
     m_body->op(Op::I32Add);
@@ -2056,6 +2135,13 @@ void Compiler::loadTag(const Operand& operand)
     }
     if (operand.isConstant()) {
         m_body->i32Const(static_cast<int32_t>(m_codeBlock->getConstant(operand.reg).tag()));
+        return;
+    }
+    auto local = cachedValue(operand, true);
+    if (!local)
+        local = cacheOnRead(operand, true);
+    if (local) {
+        m_body->localGet(*local);
         return;
     }
     address(operand);
@@ -2072,8 +2158,193 @@ void Compiler::loadPayload(const Operand& operand)
         m_body->i32Const(m_codeBlock->getConstant(operand.reg).payload());
         return;
     }
+    auto local = cachedValue(operand, false);
+    if (!local)
+        local = cacheOnRead(operand, false);
+    if (local) {
+        m_body->localGet(*local);
+        return;
+    }
     address(operand);
     m_body->i32Load(slot(operand) + PayloadOffset);
+}
+
+bool Compiler::isCacheable(const Operand& operand) const
+{
+    // Not the frame's header, which calls and trap checks write through the frame pointer
+    return m_registerCacheOn && !operand.inLocals() && operand.address == noLocal && !operand.reg.isConstant()
+        && (operand.reg.isLocal() || operand.reg.offset() >= static_cast<int>(CallFrameSlot::thisArgument));
+}
+
+std::optional<uint32_t> Compiler::cachedValue(const Operand& operand, bool isTag)
+{
+    if (!isCacheable(operand))
+        return std::nullopt;
+    syncRegisterCache();
+    for (auto& value : m_registerCache) {
+        if (value.valid && value.reg == operand.reg.offset() && value.isTag == isTag) {
+            if (!m_body->isOpen(value.scope)) {
+                value.valid = false;
+                return std::nullopt;
+            }
+            value.lastUse = ++m_registerCacheClock;
+            return value.local;
+        }
+    }
+    return std::nullopt;
+}
+
+std::optional<uint32_t> Compiler::newCachedValue(const Operand& operand, bool isTag, FunctionBody::Scope scope, bool fromInstructionStart)
+{
+    // A free local, else the least recently used one; one that the current instruction used already
+    // is not set at its start
+    CachedValue* victim = nullptr;
+    for (auto& value : m_registerCache) {
+        if (value.valid && !m_body->isOpen(value.scope))
+            value.valid = false;
+        if (fromInstructionStart && value.lastUse > m_instructionClock)
+            continue;
+        if (!victim || (victim->valid && (!value.valid || value.lastUse < victim->lastUse)))
+            victim = &value;
+    }
+    if (!victim)
+        return std::nullopt;
+    victim->reg = operand.reg.offset();
+    victim->isTag = isTag;
+    victim->valid = true;
+    victim->scope = scope;
+    victim->lastUse = ++m_registerCacheClock;
+    return victim->local;
+}
+
+std::optional<uint32_t> Compiler::cacheOnRead(const Operand& operand, bool isTag)
+{
+    if (!isCacheable(operand) || !m_registerReuse[m_instructionIndex].readAgain.contains(operand.reg.offset()))
+        return std::nullopt;
+    // The load goes to the instruction's start, where the register has the value this read sees:
+    // the instruction does not write it, and no call or loop of it ran yet
+    syncRegisterCache();
+    if (m_body->calls() != m_instructionCalls || m_body->loops() != m_instructionLoops || !m_body->isOpen(m_instructionScope))
+        return std::nullopt;
+    auto local = newCachedValue(operand, isTag, m_instructionScope, true);
+    if (!local)
+        return std::nullopt;
+    size_t start = m_body->code().size();
+    address(operand);
+    m_body->i32Load(slot(operand) + (isTag ? TagOffset : PayloadOffset));
+    m_body->localSet(*local);
+    m_body->moveCodeBack(start, m_instructionStart);
+    return local;
+}
+
+void Compiler::computeRegisterReuse(unsigned start, unsigned end)
+{
+    auto& instructions = m_codeBlock->instructions();
+    Vector<unsigned, 32> offsets;
+    for (unsigned offset = start; offset < end; offset += instructions.at(offset)->size())
+        offsets.append(offset);
+    m_registerReuse.clear();
+    m_registerReuse.grow(offsets.size());
+    // Registers that instructions after the current one read before they write them
+    HashSet<int, IntHash<int>, WTF::SignedWithZeroKeyHashTraits<int>> readLater;
+    for (size_t i = offsets.size(); i--;) {
+        auto instruction = instructions.at(offsets[i]);
+        Vector<int, 8> uses;
+        Vector<int, 4> defs;
+        for (unsigned checkpoint = 0; checkpoint < instruction->numberOfCheckpoints(); ++checkpoint) {
+            computeUsesForBytecodeIndex(m_codeBlock, instruction.ptr(), checkpoint, [&](VirtualRegister reg) {
+                if (!reg.isConstant())
+                    uses.append(reg.offset());
+            });
+            computeDefsForBytecodeIndex(m_codeBlock, instruction.ptr(), checkpoint, [&](VirtualRegister reg) {
+                defs.append(reg.offset());
+            });
+        }
+        auto& reuse = m_registerReuse[i];
+        for (int reg : uses) {
+            if (readLater.contains(reg) && !defs.contains(reg) && !reuse.readAgain.contains(reg))
+                reuse.readAgain.append(reg);
+        }
+        for (int reg : defs) {
+            if (readLater.contains(reg) && !reuse.writtenAndRead.contains(reg))
+                reuse.writtenAndRead.append(reg);
+            readLater.remove(reg);
+        }
+        for (int reg : uses)
+            readLater.add(reg);
+    }
+}
+
+void Compiler::forgetRegister(const Operand& operand)
+{
+    if (!isCacheable(operand))
+        return;
+    syncRegisterCache();
+    for (auto& value : m_registerCache) {
+        if (value.reg == operand.reg.offset())
+            value.valid = false;
+    }
+}
+
+void Compiler::invalidateRegisterCache()
+{
+    for (auto& value : m_registerCache)
+        value.valid = false;
+}
+
+void Compiler::syncRegisterCache()
+{
+    if (m_body->loops() != m_registerCacheLoops) {
+        // A value read in the loop before a store in it would be stale in its next iteration
+        m_registerCacheLoops = m_body->loops();
+        invalidateRegisterCache();
+    }
+    if (m_body->calls() == m_registerCacheCalls)
+        return;
+    m_registerCacheCalls = m_body->calls();
+    if (m_clobbersAll) {
+        invalidateRegisterCache();
+        return;
+    }
+    for (auto& value : m_registerCache) {
+        if (value.valid && ((m_clobbersBelow && value.reg < *m_clobbersBelow) || m_clobbers.contains(value.reg)))
+            value.valid = false;
+    }
+}
+
+void Compiler::setRegisterClobbers(const JSInstructionStream::Ref& instruction)
+{
+    m_clobbers.shrink(0);
+    m_clobbersBelow = std::nullopt;
+    m_clobbersAll = false;
+    auto callFrameAt = [&](unsigned argv, unsigned argc) {
+        // The callee's frame from argv down: its header, `this` and arguments overlap the caller's
+        // registers, its locals and a frame moved down for missing arguments lie below them
+        m_clobbersBelow = static_cast<int>(CallFrameSlot::thisArgument) + static_cast<int>(argc) - static_cast<int>(argv);
+    };
+    switch (instruction->opcodeID()) {
+    case op_call: callFrameAt(instruction->as<OpCall>().m_argv, instruction->as<OpCall>().m_argc); break;
+    case op_call_ignore_result: callFrameAt(instruction->as<OpCallIgnoreResult>().m_argv, instruction->as<OpCallIgnoreResult>().m_argc); break;
+    case op_construct: callFrameAt(instruction->as<OpConstruct>().m_argv, instruction->as<OpConstruct>().m_argc); break;
+    case op_super_construct: callFrameAt(instruction->as<OpSuperConstruct>().m_argv, instruction->as<OpSuperConstruct>().m_argc); break;
+    case op_tail_call: case op_call_varargs: case op_tail_call_varargs: case op_construct_varargs:
+    case op_super_construct_varargs: case op_call_direct_eval: case op_iterator_open: case op_iterator_next:
+    case op_get_from_arguments: case op_put_to_arguments: case op_check_traps: case op_loop_hint:
+    case op_catch: case op_enter:
+#define BL_JIT_CASE(name) case op_##name:
+        BL_JIT_COMMON_SLOW_PATH_OPS(BL_JIT_CASE)
+        BL_JIT_LLINT_SLOW_PATH_OPS(BL_JIT_CASE)
+#undef BL_JIT_CASE
+        m_clobbersAll = true;
+        return;
+    default:
+        break;
+    }
+    for (unsigned checkpoint = 0; checkpoint < instruction->numberOfCheckpoints(); ++checkpoint) {
+        computeDefsForBytecodeIndex(m_codeBlock, instruction.ptr(), checkpoint, [&](VirtualRegister reg) {
+            m_clobbers.append(reg.offset());
+        });
+    }
 }
 
 void Compiler::load(const Operand& operand, uint32_t tagLocal, uint32_t payloadLocal)
@@ -2086,6 +2357,7 @@ void Compiler::load(const Operand& operand, uint32_t tagLocal, uint32_t payloadL
 
 void Compiler::storeTagAndPayload(const Operand& operand, uint32_t tagLocal, uint32_t payloadLocal)
 {
+    forgetRegister(operand);
     address(operand);
     m_body->localGet(tagLocal);
     m_body->i32Store(slot(operand) + TagOffset);
@@ -2096,6 +2368,7 @@ void Compiler::storeTagAndPayload(const Operand& operand, uint32_t tagLocal, uin
 
 void Compiler::storeTag(const Operand& operand, int32_t tag, uint32_t payloadLocal)
 {
+    forgetRegister(operand);
     address(operand);
     m_body->i32Const(tag);
     m_body->i32Store(slot(operand) + TagOffset);
@@ -2107,6 +2380,7 @@ void Compiler::storeTag(const Operand& operand, int32_t tag, uint32_t payloadLoc
 // A double in the register's 8 bytes, as the interpreter stores them (not made int32)
 void Compiler::storeDouble(const Operand& operand, uint32_t doubleLocal)
 {
+    forgetRegister(operand);
     address(operand);
     m_body->localGet(doubleLocal);
     m_body->f64Store(slot(operand));
@@ -3598,6 +3872,7 @@ void Compiler::emitGetById(const JSInstructionStream::Ref& instruction)
                     m_body->localSet(m_d);
                 }
                 uint32_t bias = propertyBase(m_d, offset);
+                forgetRegister(bytecode.m_dst);
                 address(bytecode.m_dst);
                 m_body->localGet(m_d);
                 m_body->i32Load(bias + TagOffset);
@@ -7779,6 +8054,8 @@ std::optional<std::vector<uint8_t>> Compiler::compile()
 
     m_base = m_body->addLocal(ValueType::I32);
     m_baseBias = (m_codeBlock->numCalleeLocals() + 16) * sizeof(Register);
+    for (auto& value : m_registerCache)
+        value.local = m_body->addLocal(ValueType::I32);
     m_body->localGet(cfr);
     m_body->i32Const(m_baseBias);
     m_body->op(Op::I32Sub);
@@ -7823,12 +8100,26 @@ std::optional<std::vector<uint8_t>> Compiler::compile()
         m_blockDepth = m_body->depth();
         unsigned end = block + 1 < m_blockCount ? m_starts[block + 1] : instructions.size();
         m_calleeNames.clear();
-        for (unsigned offset = m_starts[block]; offset < end;) {
+        // Jumps, loops and exception handlers enter here
+        m_registerCacheOn = usesRegisterCache();
+        invalidateRegisterCache();
+        if (m_registerCacheOn)
+            computeRegisterReuse(m_starts[block], end);
+        for (unsigned offset = m_starts[block], index = 0; offset < end; ++index) {
             auto instruction = instructions.at(offset);
+            setRegisterClobbers(instruction);
+            m_instructionIndex = index;
+            m_instructionStart = m_body->code().size();
+            m_instructionScope = m_body->scope();
+            m_instructionCalls = m_body->calls();
+            m_instructionLoops = m_body->loops();
+            m_instructionClock = m_registerCacheClock;
             emitInstruction(instruction, block);
+            syncRegisterCache();
             offset += instruction->size();
         }
     }
+    m_registerCacheOn = false;
     m_body->end();
     m_body->unreachable();
     m_body->end();
@@ -7896,7 +8187,7 @@ void wasmJITTierUp(CodeBlock* codeBlock)
         Compiler compiler(codeBlock);
         auto bytes = compiler.compile();
         if (bytes) {
-            compiled.function = wasmJITInstall(bytes->data(), bytes->size(), level() >= 3);
+            compiled.function = wasmJITInstall(bytes->data(), bytes->size(), level() == 3);
             if (compiled.function) {
                 ++table->compiledCodeBlocks;
                 Locker locker { compiledCodeBlocksLock };
@@ -7906,7 +8197,7 @@ void wasmJITTierUp(CodeBlock* codeBlock)
             compiled.getByIdSites = compiler.takeGetByIdSites();
             compiled.callSites = compiler.takeCallSites();
         }
-        if (level() >= 2) {
+        if (logsCompiles()) {
             if (bytes)
                 dataLogLn("[jit] ", *codeBlock, ": ", bytes->size(), " bytes, ", compiler.branchHints(), " branch hints, function ", compiled.function, ", warm after ", fired, " fires and ", static_cast<int>(interpreted.milliseconds()), " ms interpreted");
             else

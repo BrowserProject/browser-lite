@@ -99,6 +99,27 @@ never baked into the code (the GC resets inline caches).
   operands (base and destination register, metadata, name, instruction), so a read that was cold
   or megamorphic at the compile takes 24 bytes instead of 75. A write that replaced a property leaves out the code of
   transitions: `o.p = s` 179 bytes instead of 369.
+- **Register cache** (#664): within a basic block, compiled code keeps the tag and the payload of a
+  register that later instructions of the block read again in WASM locals of a pool (32 locals
+  of the function), instead of loading it from the frame at every read. JSC's own
+  analysis of what each bytecode reads and writes (`BytecodeUseDef`) tells which registers the
+  rest of the block reads; the load of such a register moves to the start of the instruction that
+  first reads it (so it runs on every path of that instruction), and that read and the later ones
+  take the local. A register read once costs what it did before. Stores still write the frame,
+  always: the frame is the truth, at every safepoint every value is in its register (#60), and
+  frames look exactly like the interpreter's. A value in a local holds only within the WASM block,
+  loop or branch where its local was set (`FunctionBody::scope`), and it is dropped at every basic
+  block's start (jumps, loop heads, exception handlers, entries), at every store of the register,
+  when its address goes to a function of the module, when a WASM loop starts and after every call
+  of the instruction (slow paths, the module's functions, callees, the trap check) for the
+  registers that call may write: what the bytecode defines, for a call also the callee's frame
+  from its `argv` down (its header, `this` and arguments overlap the caller's registers, a callee
+  may write its parameters), and every register for varargs calls, eval, iterators, arguments
+  objects, traps, `catch` and the generic slow paths. JS code that a slow path runs (getters,
+  `valueOf`, proxies) cannot write the caller's registers otherwise: sloppy `arguments` objects
+  keep their own copy of the arguments (`get_from_arguments`), eval and `with` move variables into
+  scope objects, and generators save their registers through scope access and resume at a block
+  start. `BL_JIT=4` compiles without the cache (and logs like 2), for A/B runs and bisects.
 - **Branch hints**: the module has a section of branch hints (the custom section
   `metadata.code.branch_hint` of the WebAssembly standard; a browser without them ignores it). The
   slow path after a fast path missed, the exits at an exception, the trap checks and the double
@@ -294,7 +315,8 @@ never baked into the code (the GC resets inline caches).
   (per outermost run); without room the interpreter takes the calls. JSC's own recursion checks
   probe too (patch 0075, [architecture](architecture.md#javascript)).
 - **GC**: at its safepoints (trap checks, calls) every live value is in the frame and the
-  `CLoopStack` pointer is current, as in the interpreter (#60); nothing lives in WASM locals across
+  `CLoopStack` pointer is current, as in the interpreter (#60); the register cache keeps values in
+  WASM locals only between safepoints, and nothing lives only in WASM locals across
   them. A compiled function checks the traps at its entry too, like the interpreter's stack check:
   calls between compiled functions check no limit that a trap moves, so code of calls without a
   loop reached no safepoint at all (no watchdog, no pause of a hidden view for the user, #585). JSC's generic call to a callee that is not compiled yet enters the VM again; between that
@@ -621,6 +643,12 @@ instead of 3.0 %, 0.9 % of blick.ch's tap instead of 3.3 % (with `megamorphicGet
 to 30.5 s after the widget's start (median 26.5) against 27.1 to 38.1 s (median 30.4); Speedometer
 3.1 (NewsSite-Next and TodoMVC-React-Redux, 3 interleaved rounds) 0.90 to 1.31 (median 1.30) against
 0.87 to 1.28 (median 1.16).
+
+Values in WASM locals (#664, 2026-11-26, `jsc` shell, the machine shared at a load of 5 to 30).
+Reads only: per statement of the dispatch in `tests/jsc/jit-size.js` `s = s ^ c` takes 82 bytes
+instead of 94 and `s = o.p` 113 instead of 121 (`if (s) t = u` 76 as before), the VM-like
+function's module 567 instead of 569 KB; its dispatch ran 9.9 to 10.6 thousand steps per ms
+against 10.2 to 10.4 (3 interleaved runs each, within the spread).
 
 ## Phases
 

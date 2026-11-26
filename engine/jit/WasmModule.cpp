@@ -1,6 +1,7 @@
 #include "config.h"
 #include "WasmModule.h"
 
+#include <algorithm>
 #include <cstring>
 
 namespace JSC::LLInt::WasmJIT {
@@ -78,17 +79,25 @@ void FunctionBody::op(uint8_t opcode) { m_code.push_back(opcode); }
 void FunctionBody::prefixedOp(uint8_t opcode) { m_code.push_back(0xfc); unsignedLEB(m_code, opcode); }
 void FunctionBody::select() { m_code.push_back(0x1b); }
 // Blocks without results (empty block type 0x40)
-void FunctionBody::block() { m_code.push_back(0x02); m_code.push_back(0x40); ++m_depth; }
-void FunctionBody::loop() { m_code.push_back(0x03); m_code.push_back(0x40); ++m_depth; }
+void FunctionBody::block() { m_code.push_back(0x02); m_code.push_back(0x40); open(); }
+void FunctionBody::loop() { m_code.push_back(0x03); m_code.push_back(0x40); open(); ++m_loops; }
 // Before the instruction it belongs to: the offset is that of the if or br_if
 void FunctionBody::hint(Hint hint) { m_hints.push_back({ static_cast<uint32_t>(m_code.size()), hint }); }
 
-void FunctionBody::ifThen() { m_code.push_back(0x04); m_code.push_back(0x40); ++m_depth; }
+void FunctionBody::ifThen() { m_code.push_back(0x04); m_code.push_back(0x40); open(); }
 void FunctionBody::ifThen(Hint hint) { this->hint(hint); ifThen(); }
-void FunctionBody::ifThen(ValueType result) { m_code.push_back(0x04); m_code.push_back(static_cast<uint8_t>(result)); ++m_depth; }
+void FunctionBody::ifThen(ValueType result) { m_code.push_back(0x04); m_code.push_back(static_cast<uint8_t>(result)); open(); }
 void FunctionBody::ifThen(ValueType result, Hint hint) { this->hint(hint); ifThen(result); }
-void FunctionBody::elseThen() { m_code.push_back(0x05); }
-void FunctionBody::end() { m_code.push_back(0x0b); --m_depth; }
+void FunctionBody::elseThen() { m_code.push_back(0x05); m_scopes.back() = ++m_serial; }
+void FunctionBody::end()
+{
+    m_code.push_back(0x0b);
+    // The function's own end has no scope
+    if (m_depth) {
+        --m_depth;
+        m_scopes.pop_back();
+    }
+}
 void FunctionBody::br(uint32_t depth) { m_code.push_back(0x0c); unsignedLEB(m_code, depth); }
 void FunctionBody::brIf(uint32_t depth) { m_code.push_back(0x0d); unsignedLEB(m_code, depth); }
 void FunctionBody::brIf(uint32_t depth, Hint hint) { this->hint(hint); brIf(depth); }
@@ -102,6 +111,16 @@ void FunctionBody::brTable(std::span<const uint32_t> depths, uint32_t defaultDep
     unsignedLEB(m_code, defaultDepth);
 }
 
+void FunctionBody::moveCodeBack(size_t start, size_t to)
+{
+    size_t length = m_code.size() - start;
+    std::rotate(m_code.begin() + to, m_code.begin() + start, m_code.end());
+    for (auto& hint : m_hints) {
+        if (hint.first >= to)
+            hint.first += hint.first >= start ? -static_cast<uint32_t>(start - to) : static_cast<uint32_t>(length);
+    }
+}
+
 void FunctionBody::returnValue() { m_code.push_back(0x0f); }
 void FunctionBody::unreachable() { m_code.push_back(0x00); }
 void FunctionBody::drop() { m_code.push_back(0x1a); }
@@ -110,6 +129,7 @@ void FunctionBody::call(uint32_t functionIndex)
 {
     m_code.push_back(0x10);
     unsignedLEB(m_code, functionIndex);
+    ++m_calls;
 }
 
 void FunctionBody::callIndirect(uint32_t typeIndex)
@@ -117,6 +137,7 @@ void FunctionBody::callIndirect(uint32_t typeIndex)
     m_code.push_back(0x11);
     unsignedLEB(m_code, typeIndex);
     m_code.push_back(0);
+    ++m_calls;
 }
 
 uint32_t Module::addType(std::span<const ValueType> parameters, std::span<const ValueType> results)

@@ -80,6 +80,20 @@ public:
     const std::vector<std::pair<uint32_t, Hint>>& hints() const { return m_hints; }
     // Blocks, loops and ifs open at this point, for branch depths
     uint32_t depth() const { return m_depth; }
+    // The innermost block, loop or if open at this point (an else starts another one): a local
+    // set there holds its value on every path to a later point while it is open
+    struct Scope {
+        uint32_t depth { 0 };
+        uint32_t serial { 0 };
+    };
+    Scope scope() const { return { m_depth, m_depth ? m_scopes.back() : 0 }; }
+    bool isOpen(Scope scope) const { return scope.depth <= m_depth && (!scope.depth || m_scopes[scope.depth - 1] == scope.serial); }
+    // Moves the code from `start` to the end back to `to` (code emitted later that runs earlier),
+    // with the branch hints between
+    void moveCodeBack(size_t start, size_t to);
+    // Calls (call, call_indirect) and loops emitted so far
+    uint32_t calls() const { return m_calls; }
+    uint32_t loops() const { return m_loops; }
     // The function's name in the module's name section, which CPU profiles show
     void setName(std::string name) { m_name = std::move(name); }
     const std::string& name() const { return m_name; }
@@ -92,6 +106,11 @@ private:
     std::vector<std::pair<uint32_t, Hint>> m_hints;
     uint32_t m_parameterCount { 0 };
     uint32_t m_depth { 0 };
+    std::vector<uint32_t> m_scopes;
+    uint32_t m_serial { 0 };
+    uint32_t m_calls { 0 };
+    uint32_t m_loops { 0 };
+    void open() { ++m_depth; m_scopes.push_back(++m_serial); }
     std::string m_name;
 };
 

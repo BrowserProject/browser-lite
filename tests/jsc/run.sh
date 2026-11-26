@@ -65,6 +65,10 @@ run instanceof-speed "$here/instanceof-speed.js" -- "$limit"
 # with the GC collecting continuously
 run jit-property-inline "$here/jit-property-inline.js"
 run jit-property-inline-gc --collectContinuously=1 "$here/jit-property-inline.js"
+# Values of registers in WASM locals within a basic block (the register cache): reads after every
+# kind of clobber point, also with the GC every few allocations
+run jit-locals "$here/jit-locals.js"
+run jit-locals-gc --slowPathAllocsBetweenGCs=10 "$here/jit-locals.js"
 # Array literals and getters from compiled code, also while the GC collects continuously
 run jit-literals "$here/jit-literals.js"
 run jit-literals-gc --collectContinuously=1 "$here/jit-literals.js"
