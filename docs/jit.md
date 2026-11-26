@@ -92,7 +92,13 @@ never baked into the code (the GC resets inline caches).
   the module per opcode, called with the frame, the instruction and the operands' values, which
   returns whether the instruction threw or jumped. A constant operand's tag check is left out.
   Inline, `if (s) t = u` was about 260 bytes of WASM, `s = s ^ c` about 230, now about 75 and 90
-  (`tests/jsc/jit-size.js` checks both).
+  (`tests/jsc/jit-size.js` checks both). Reads by name whose site was warm when its function
+  compiled check that case inline before they call the module's function (below), about 40 bytes
+  more per read: `s = o.p` about 120 bytes instead of 77 (`jit-size.js` checks at most 137). The call of
+  the module's function passes only the frame and the site's `GetByIdSite`, which holds the
+  operands (base and destination register, metadata, name, instruction), so a read that was cold
+  or megamorphic at the compile takes 24 bytes instead of 75. A write that replaced a property leaves out the code of
+  transitions: `o.p = s` 179 bytes instead of 369.
 - **Branch hints**: the module has a section of branch hints (the custom section
   `metadata.code.branch_hint` of the WebAssembly standard; a browser without them ignores it). The
   slow path after a fast path missed, the exits at an exception, the trap checks and the double
@@ -134,6 +140,21 @@ never baked into the code (the GC resets inline caches).
   and the miss in C++ fills it (`getMegamorphic`) instead of replacing the interpreter's cache at every new
   shape. React's reads of `props`, elements and fibers of many shapes took the interpreter's slow
   path for every read before (#656).
+- **Property access inline** (`get_by_id`, `get_length`, `put_by_id`): a site whose interpreter
+  cache was filled when its function compiled checks that case at the site, like JSC's baseline
+  JIT, instead of calling the module's `getById` for every read (a third of Richards' time and a
+  fifth of DeltaBlue's was that function, #663). The base is a cell and the cache, read at run
+  time (never baked, so a GC's reset, a watchpoint's and the interpreter's repatching stay
+  visible), still has the mode, structure and offset it had then; the value is loaded from the
+  address that offset gives, a constant from the object or below its butterfly (a prototype's
+  property from the cache's `cachedSlot`). A site of two shapes (patch 0179) checks its second one
+  too. An array's length needs no cache: a `JSArray` with a butterfly and a public length up to
+  INT32_MAX. A write that replaced a property checks the structure, that no transition was cached
+  since and the offset, and stores after the write barrier; sites of transitions keep their code.
+  A miss calls the module's function as before (second structure, megamorphic cache, getters,
+  C++), and a site that was cold, unset or megamorphic at the compile only calls it. No call in
+  the inline path, so no safepoint. A site whose check misses more than it hits stays so until its
+  function compiles again.
 - **Strict equality**: two values of different tags are strictly equal only as two numbers, so
   `x === undefined` or `x !== null` of an object is false in the out-of-line function without a
   call into C++; before it went to the slow path like any cell. The interpreter does the same in
@@ -582,6 +603,25 @@ runs each, load 3 to 10): the checkbox 21.3 to 24.1 s after `fo` (median 22.3) a
 27.0 to 45.0 s (median 34.3) for those with two; the challenge compiles the same 300 functions into
 2.6 MB, none of them beyond 100 KB of bytecode or with an unsigned compare.
 
+Property access inline (#663, 2026-11-26, local, Chromium host, load 3 to 9, medians of
+interleaved runs against the build of #662). The module's `getById` took 35 % of Richards and 26 %
+of DeltaBlue and 12.3 % of a JetStream subset (Air, Basic, Babylon, cdjs, UniPoker, async-fs,
+hash-map, ai-astar, stanford-crypto-aes, json-parse-inspector, base64-SP, tagcloud-SP, acorn-wtb),
+1.4 %, 7.5 % and 2.7 % now (with `megamorphicGetById` 1.8 % of DeltaBlue, 1.3 % of the subset: sites
+of more shapes than two). Octane (10 runs each): Richards 1793 against 971 (1.85 times), DeltaBlue
+1233 against 929 (1.33 times); the JetStream subset's geomean 26.6 against 24.0 (3 runs each,
+1.11 times; Babylon 1.33, ai-astar, cdjs and tagcloud 1.22 to 1.23, json-parse-inspector 0.96). In
+the `jsc` shell (3 million iterations, fastest of 7): two own properties of one object 28 to 31
+against 56 to 62 ms, an array's length 17 to 19 against 33 to 57 ms, an out-of-line property 27 to
+30 against 38 to 51 ms, two shapes at one site 25 to 31 against 41 to 48 ms, a prototype's method
+32 to 44 against 48 to 57 ms; a write that replaces 23 to 29 against 25 to 30 ms (it was inline).
+On the routes at a fourth of the CPU (profiles, one each): `getById` 1.2 % of 20min.ch's Back
+instead of 3.0 %, 0.9 % of blick.ch's tap instead of 3.3 % (with `megamorphicGetById` 2.2 against
+3.8 % and 1.4 against 4.2 %). peet.ws's managed widget (5 interleaved runs each): the checkbox 25.2
+to 30.5 s after the widget's start (median 26.5) against 27.1 to 38.1 s (median 30.4); Speedometer
+3.1 (NewsSite-Next and TodoMVC-React-Redux, 3 interleaved rounds) 0.90 to 1.31 (median 1.30) against
+0.87 to 1.28 (median 1.16).
+
 ## Phases
 
 1. Infrastructure: emitter, install, entry and tier-up hooks, functions without calls (loops,
@@ -606,9 +646,12 @@ runs each, load 3 to 10): the checkbox 21.3 to 24.1 s after `fo` (median 22.3) a
    `typeof` and strict equality of other cells without C++, functions up to 256 KB of bytecode:
    Octane 1.3 times. Calls (#662): a compiled callee sets up its own frame at its call entry,
    each call site keeps its compiled callee: `compiledCall` a quarter to a third cheaper,
-   Richards and DeltaBlue 1.08 and 1.13 times. Next: host functions called from compiled code
+   Richards and DeltaBlue 1.08 and 1.13 times. Property access by name checks the shapes its site
+   had when the function compiled inline (#663): Richards 1.85 and DeltaBlue 1.33 times, a
+   JetStream subset 1.11 times. Next: host functions called from compiled code
    without C++ (most of the C++ call path), compiled callees with too few arguments in WASM, a
    faster lookup at sites of many callees (Turnstile's VM, where calls stay 13 to 14 %),
    `slow_path_enter` of interpreted callees, values in WASM locals between safepoints (a register
-   written and read again in a block is loaded from the frame each time), `===` of ropes, and the
-   third phase of the challenge (from `ci` to the checkbox, 15 to 25 s of mostly compiled code).
+   written and read again in a block is loaded from the frame each time), `===` of ropes, reads by
+   name at sites that saw their shapes only after the compile (they call the module's function
+   until the function compiles again), and the third phase of the challenge (from `ci` to the checkbox, 15 to 25 s of mostly compiled code).

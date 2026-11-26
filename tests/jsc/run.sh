@@ -60,6 +60,11 @@ run jit-typeof "$here/jit-typeof.js"
 # and compiled
 if [ "$jit" = 0 ]; then limit=2; else limit=3.5; fi
 run instanceof-speed "$here/instanceof-speed.js" -- "$limit"
+# Reads and writes by name checked inline against the shape their site had when its function
+# compiled: the language's results after shapes, prototypes, getters and the cache changed, also
+# with the GC collecting continuously
+run jit-property-inline "$here/jit-property-inline.js"
+run jit-property-inline-gc --collectContinuously=1 "$here/jit-property-inline.js"
 # Array literals and getters from compiled code, also while the GC collects continuously
 run jit-literals "$here/jit-literals.js"
 run jit-literals-gc --collectContinuously=1 "$here/jit-literals.js"
@@ -97,8 +102,9 @@ else
 fi
 
 # Bytes of WASM per statement (the dispatch with 5 copies of a statement against 1 in its 200
-# cases): at most half of what they were with everything inline (about 260 and 230)
-for kind in ifmov:130 xor:115; do
+# cases): at most half of what they were with everything inline (about 260 and 230); a read by
+# name at most 60 bytes more than the 77 it took without its inline check
+for kind in ifmov:130 xor:115 prop:137; do
     name="${kind%%:*}"
     limit="${kind#*:}"
     per="$(BL_JIT=2 node "$jsc" "$here/jit-size.js" 2>&1 | sed -n "s/^\[jit\] stmt_${name}_\([15]\)#.*: \([0-9]*\) bytes.*/\1 \2/p" | sort | awk '{ size[$1] = $2 } END { if (size[1] && size[5]) printf "%.0f", (size[5] - size[1]) / 800 }')"

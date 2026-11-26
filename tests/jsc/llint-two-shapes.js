@@ -95,16 +95,21 @@ function make(k) {
     o.x = 1;
     return o;
 }
-function loop(objects, n) {
-    let sum = 0;
-    const mask = objects.length - 1;
-    for (let i = 0; i < n; i++) {
-        const o = objects[i & mask];
-        sum += o.x + o.x + o.x + o.x;
-    }
-    return sum;
+// A loop of its own for each measurement, compiled while its reads see the shapes it is measured
+// with: compiled code checks the shapes a read's cache had then inline
+function makeLoop(shapes) {
+    return new Function("objects", "n", `
+        // ${shapes} shapes
+        let sum = 0;
+        const mask = objects.length - 1;
+        for (let i = 0; i < n; i++) {
+            const o = objects[i & mask];
+            sum += o.x + o.x + o.x + o.x;
+        }
+        return sum;`);
 }
 function time(shapes) {
+    const loop = makeLoop(shapes);
     const objects = [];
     for (let s = 0; s < shapes; s++)
         objects.push(make(s));

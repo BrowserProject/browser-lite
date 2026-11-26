@@ -1181,9 +1181,14 @@ browser (Safari keeps Cmd+L, T and W for itself).
    site keeps its compiled callee, so `compiledCall` is a quarter to a third cheaper (13 % of
    Richards and DeltaBlue instead of 17 to 20 %, the two 1.08 and 1.13 times as fast); Turnstile's
    VM, which calls its handlers from one site, gains nothing, and the C++ call path (mostly host
-   functions, 10 of 12 million calls on 20min.ch's Back) is unchanged. Octane is still about 8 % of
-   Chromium's score: host calls without C++, values in WASM locals and inlining are open (phase
-   4 of [jit.md](jit.md)).
+   functions, 10 of 12 million calls on 20min.ch's Back) is unchanged. Reads by name (#663) check
+   the shapes their site had when the function compiled inline, where every read called the
+   module's `getById` (35 % of Richards, 26 % of DeltaBlue, 12 % of a JetStream subset): Richards
+   1.85 and DeltaBlue 1.33 times as fast, the JetStream subset 1.11 times, `getById` 1.2 and 0.9 %
+   of 20min.ch's Back and blick.ch's tap instead of 3.0 and 3.3 %; Turnstile and Speedometer no
+   slower. Sites that see their shapes only after the compile still call it. Octane is still a
+   small part of Chromium's score: host calls without C++, values in WASM locals and inlining are
+   open (phase 4 of [jit.md](jit.md)).
 2. WebGL contexts of page scripts (feature checks, fingerprinting): every synchronous query of the
    shared host context waits for the GPU process, which is slow while it is busy (a live video,
    compositing). A switch between contexts read the whole GL state back (about 100 queries, more

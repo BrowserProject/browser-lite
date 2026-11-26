@@ -191,11 +191,13 @@ CallTarget* cachedCallTarget(VM& vm, ExecutableBase* executable, bool isConstruc
     return &target;
 }
 
-// More own properties of a get_by_id than the interpreter's cache holds (two structures, patch 0179):
-// the structures and offsets it had before, valid until the next GC. And how often the misses of
-// a get_by_id or get_length looked for a getter and found none (getByIdFromCompiledCode).
-struct PropertyCache {
-    WTF_DEPRECATED_MAKE_STRUCT_FAST_ALLOCATED(PropertyCache);
+// A get_by_id or get_length site of compiled code. More own properties than the interpreter's
+// cache holds (two structures, patch 0179): the structures and offsets it had before, valid until
+// the next GC. How often its misses looked for a getter and found none (getByIdFromCompiledCode).
+// And its operands, which the compiler writes and the module's getById function reads, so a site
+// passes only the frame and this.
+struct GetByIdSite {
+    WTF_DEPRECATED_MAKE_STRUCT_FAST_ALLOCATED(GetByIdSite);
     static constexpr unsigned size = 4;
     static constexpr uint8_t getterMissesBeforeGivingUp = 4;
     HeapVersion markingVersion { 0 };
@@ -204,6 +206,19 @@ struct PropertyCache {
     int32_t offsets[size] { };
     unsigned next { 0 };
     uint8_t getterMisses { 0 };
+    // The interpreter's cache (GetByIdModeMetadata), the name, the instruction and its
+    // getByIdFromCompiledCode
+    uint32_t metadata { 0 };
+    uint32_t uid { 0 };
+    uint32_t pc { 0 };
+    uint32_t slowPath { 0 };
+    // The base at (frame & baseFrameMask) + baseOffset: a register (mask all ones, its offset
+    // from the frame in bytes) or a constant (mask 0, the address of constantBase)
+    int32_t baseFrameMask { 0 };
+    int32_t baseOffset { 0 };
+    // The destination's offset from the frame in bytes
+    int32_t dstOffset { 0 };
+    EncodedJSValue constantBase { };
 };
 
 // The compiled callee of a call site (emitCompiledCallFunction), the first one of the current
@@ -230,12 +245,12 @@ struct CallSiteCache {
 };
 
 // A CodeBlock the compiler saw: the table index of its function (0 when it cannot be compiled),
-// by bytecode offset the blocks that start after its loop hints, the caches of its property reads
+// by bytecode offset the blocks that start after its loop hints, the sites of its reads by name
 // and its call sites, which its compiled code reads and writes at their addresses
 struct Compiled {
     uint32_t function { 0 };
     OffsetMap loops;
-    Vector<std::unique_ptr<PropertyCache>> propertyCaches;
+    Vector<std::unique_ptr<GetByIdSite>> getByIdSites;
     UniqueArray<CallSiteCache> callSites;
 };
 
@@ -1365,7 +1380,7 @@ bool interpreterCacheIsFull(const GetByIdModeMetadata& metadata)
 // Then the interpreter's slow path, and the structure it cached also into the property cache of
 // a get_by_id (more own properties than the interpreter's cache holds).
 template<typename Bytecode>
-UGPRPair getByIdFromCompiledCode(CallFrame* callFrame, const JSInstruction* pc, PropertyCache* cache)
+UGPRPair getByIdFromCompiledCode(CallFrame* callFrame, const JSInstruction* pc, GetByIdSite* site)
 {
     constexpr bool isGetLength = std::is_same_v<Bytecode, OpGetLength>;
     constexpr SlowPath slowPath = isGetLength ? llint_slow_path_get_length : llint_slow_path_get_by_id;
@@ -1378,10 +1393,10 @@ UGPRPair getByIdFromCompiledCode(CallFrame* callFrame, const JSInstruction* pc, 
     auto* object = asObject(base);
     auto& space = vm.heap.objectSpace();
     if constexpr (!isGetLength) {
-        if (cache->markingVersion == space.markingVersion() && cache->edenVersion == space.edenVersion()) {
-            for (unsigned i = 0; i < PropertyCache::size; ++i) {
-                if (cache->structures[i] == object->structureID()) {
-                    callFrame->uncheckedR(bytecode.m_dst) = object->getDirect(cache->offsets[i]);
+        if (site->markingVersion == space.markingVersion() && site->edenVersion == space.edenVersion()) {
+            for (unsigned i = 0; i < GetByIdSite::size; ++i) {
+                if (site->structures[i] == object->structureID()) {
+                    callFrame->uncheckedR(bytecode.m_dst) = object->getDirect(site->offsets[i]);
                     return encodeResult(pc, callFrame);
                 }
             }
@@ -1390,7 +1405,7 @@ UGPRPair getByIdFromCompiledCode(CallFrame* callFrame, const JSInstruction* pc, 
     UniquedStringImpl* uid = vm.propertyNames->length.impl();
     if constexpr (!isGetLength)
         uid = codeBlock->identifier(bytecode.m_property).impl();
-    bool getters = keyedReadIsCacheable(vm, object, uid) && cache->getterMisses < PropertyCache::getterMissesBeforeGivingUp;
+    bool getters = keyedReadIsCacheable(vm, object, uid) && site->getterMisses < GetByIdSite::getterMissesBeforeGivingUp;
     if (getters) {
         auto* entry = findLoadEntry(vm.ensureMegamorphicCache(), object->structureID(), uid);
         JSCell* holder = entry ? entry->m_holder : nullptr;
@@ -1425,25 +1440,25 @@ UGPRPair getByIdFromCompiledCode(CallFrame* callFrame, const JSInstruction* pc, 
     auto result = slowPath(callFrame, pc);
     if (getters && !interpreterCacheHas(metadata, structureID) && !vm.exceptionForInspection()) {
         if (!getMegamorphic(vm, codeBlock->globalObject(), callFrame, object, uid, MegamorphicWalk::CacheGetters).asBoolean())
-            ++cache->getterMisses;
+            ++site->getterMisses;
     }
     if constexpr (!isGetLength) {
         if (metadata.mode != GetByIdMode::Default || !metadata.defaultMode.structureID)
             return result;
-        if (cache->markingVersion != space.markingVersion() || cache->edenVersion != space.edenVersion()) {
-            uint8_t getterMisses = cache->getterMisses;
-            *cache = { };
-            cache->markingVersion = space.markingVersion();
-            cache->edenVersion = space.edenVersion();
-            cache->getterMisses = getterMisses;
+        if (site->markingVersion != space.markingVersion() || site->edenVersion != space.edenVersion()) {
+            std::ranges::fill(site->structures, StructureID());
+            std::ranges::fill(site->offsets, 0);
+            site->next = 0;
+            site->markingVersion = space.markingVersion();
+            site->edenVersion = space.edenVersion();
         }
-        for (auto structure : cache->structures) {
+        for (auto structure : site->structures) {
             if (structure == metadata.defaultMode.structureID)
                 return result;
         }
-        unsigned entry = cache->next++ % PropertyCache::size;
-        cache->structures[entry] = metadata.defaultMode.structureID;
-        cache->offsets[entry] = metadata.defaultMode.cachedOffset;
+        unsigned entry = site->next++ % GetByIdSite::size;
+        site->structures[entry] = metadata.defaultMode.structureID;
+        site->offsets[entry] = metadata.defaultMode.cachedOffset;
     }
     return result;
 }
@@ -1706,7 +1721,7 @@ public:
     size_t branchHints() const { return m_module.hintCount(); }
     // Blocks after loop hints, by bytecode offset
     OffsetMap takeLoops() { return WTF::move(m_loops); }
-    Vector<std::unique_ptr<PropertyCache>> takePropertyCaches() { return WTF::move(m_propertyCaches); }
+    Vector<std::unique_ptr<GetByIdSite>> takeGetByIdSites() { return WTF::move(m_getByIdSites); }
     UniqueArray<CallSiteCache> takeCallSites() { return WTF::move(m_callSites); }
 
 private:
@@ -1970,6 +1985,10 @@ private:
     void propertyAddress(uint32_t objectLocal, uint32_t offsetLocal, uint32_t addressLocal);
     // Loads the property into m_a (tag) and m_b (payload)
     void loadProperty(uint32_t objectLocal, uint32_t offsetLocal);
+    // Turns the object in the local into the base address of its property at the offset (known
+    // when compiling, checked against the cache at run time): the object itself for inline storage,
+    // else below its butterfly; returns the offset from that base to load and store at
+    uint32_t propertyBase(uint32_t objectLocal, PropertyOffset);
     // Pushes an address that belongs to the CodeBlock: its metadata, a site's cache, a field or cell
     // of its global object. Every such address of the fast paths goes through here.
     void codeBlockAddress(const void* address) { m_body->i32Const(reinterpret_cast<uintptr_t>(address)); }
@@ -1982,7 +2001,7 @@ private:
     uint32_t m_checkType { 0 };
     uint32_t m_callType { 0 };
     uint32_t m_toBooleanType { 0 };
-    Vector<std::unique_ptr<PropertyCache>> m_propertyCaches;
+    Vector<std::unique_ptr<GetByIdSite>> m_getByIdSites;
     // One per site of emitCompiledCall, counted by scan
     UniqueArray<CallSiteCache> m_callSites;
     unsigned m_callSiteCount { 0 };
@@ -3467,43 +3486,154 @@ void Compiler::loadProperty(uint32_t objectLocal, uint32_t offsetLocal)
     m_body->localSet(m_b);
 }
 
+uint32_t Compiler::propertyBase(uint32_t objectLocal, PropertyOffset offset)
+{
+    if (offset < firstOutOfLineOffset)
+        return sizeof(JSObjectWithButterfly) + offset * sizeof(EncodedJSValue);
+    // (offset minus firstOutOfLineOffset plus 2) * 8 below the butterfly
+    m_body->localGet(objectLocal);
+    m_body->i32Load(JSObject::butterflyOffset());
+    m_body->i32Const((offset - firstOutOfLineOffset + 2) * sizeof(EncodedJSValue));
+    m_body->op(Op::I32Sub);
+    m_body->localSet(objectLocal);
+    return 0;
+}
+
 // The interpreter's inline cache (metadata) in its modes: own property, prototype's property,
-// array length, unset (undefined)
+// array length, unset (undefined). A site that had an own or a prototype's property (Default or
+// ProtoLoad) or array lengths when its function compiled checks that case inline first, against
+// the metadata read at run time: its mode, its first structure and the offset it had then (so the
+// address is a constant; another offset is a miss). Array lengths need no metadata. A miss and
+// every other site call the module's getById with the site's operands.
 template<typename Bytecode>
 void Compiler::emitGetById(const JSInstructionStream::Ref& instruction)
 {
     auto bytecode = instruction->as<Bytecode>();
-    m_propertyCaches.append(makeUnique<PropertyCache>());
-    PropertyCache* propertyCache = m_propertyCaches.last().get();
+    auto& modeMetadata = bytecode.metadata(m_codeBlock).m_modeMetadata;
+    m_getByIdSites.append(makeUnique<GetByIdSite>());
+    GetByIdSite* site = m_getByIdSites.last().get();
     UniquedStringImpl* uid = m_codeBlock->vm().propertyNames->length.impl();
     if constexpr (std::is_same_v<Bytecode, OpGetById>)
         uid = m_codeBlock->identifier(bytecode.m_property).impl();
-    loadTag(bytecode.m_base);
-    loadPayload(bytecode.m_base);
-    m_body->i32Const(reinterpret_cast<uintptr_t>(&bytecode.metadata(m_codeBlock).m_modeMetadata));
-    registerAddress(bytecode.m_dst);
-    m_body->i32Const(reinterpret_cast<uintptr_t>(uid));
-    m_body->call(helper(Helper::GetById));
-    m_body->localSet(m_next);
-    m_body->localGet(m_next);
-    m_body->op(Op::I32Eqz);
-    m_body->ifThen(Hint::Unlikely);
+    site->metadata = reinterpret_cast<uintptr_t>(&modeMetadata);
+    site->uid = reinterpret_cast<uintptr_t>(uid);
+    site->pc = reinterpret_cast<uintptr_t>(instruction.ptr());
+    site->slowPath = reinterpret_cast<uintptr_t>(&getByIdFromCompiledCode<Bytecode>);
+    if (bytecode.m_base.isConstant()) {
+        site->constantBase = JSValue::encode(m_codeBlock->getConstant(bytecode.m_base));
+        site->baseOffset = reinterpret_cast<uintptr_t>(&site->constantBase);
+    } else {
+        site->baseFrameMask = -1;
+        site->baseOffset = bytecode.m_base.offset() * static_cast<int>(sizeof(Register));
+    }
+    site->dstOffset = bytecode.m_dst.offset() * static_cast<int>(sizeof(Register));
+    GetByIdMode mode = modeMetadata.mode;
+    bool inlineProperty = (mode == GetByIdMode::Default && modeMetadata.defaultMode.structureID) || (mode == GetByIdMode::ProtoLoad && modeMetadata.protoLoadMode.structureID);
+    bool inlineLength = mode == GetByIdMode::ArrayLength && uid == m_codeBlock->vm().propertyNames->length.impl();
+    if (inlineProperty || inlineLength) {
+        m_body->block();
+        uint32_t done = m_body->depth();
+        loadTag(bytecode.m_base);
+        m_body->i32Const(cellTag);
+        m_body->op(Op::I32Eq);
+        m_body->ifThen(Hint::Likely);
+        loadPayload(bytecode.m_base);
+        m_body->localSet(m_d);
+        if (inlineLength) {
+            // A JSArray with a butterfly: its length is the public length, unless above INT32_MAX
+            m_body->localGet(m_d);
+            m_body->i32Load8U(JSCell::indexingTypeAndMiscOffset());
+            m_body->localTee(m_t2);
+            m_body->i32Const(IsArray);
+            m_body->op(Op::I32And);
+            m_body->localGet(m_t2);
+            m_body->i32Const(IndexingShapeMask);
+            m_body->op(Op::I32And);
+            m_body->i32Const(0);
+            m_body->op(Op::I32Ne);
+            m_body->op(Op::I32And);
+            m_body->ifThen(Hint::Likely);
+            m_body->localGet(m_d);
+            m_body->i32Load(JSObject::butterflyOffset());
+            m_body->i32Const(Butterfly::offsetOfPublicLength());
+            m_body->op(Op::I32Add);
+            m_body->i32Load(0);
+            m_body->localTee(m_b);
+            m_body->i32Const(0);
+            m_body->op(Op::I32GeS);
+            m_body->ifThen(Hint::Likely);
+            storeInt32(bytecode.m_dst, m_b);
+            m_body->br(m_body->depth() - done);
+            m_body->end();
+            m_body->end();
+        } else {
+            // ProtoLoad's structure and offset overlay Default's (and Unset's structure): the mode first
+            static_assert(OBJECT_OFFSETOF(GetByIdModeMetadata, protoLoadMode.structureID) == OBJECT_OFFSETOF(GetByIdModeMetadata, defaultMode.structureID));
+            static_assert(OBJECT_OFFSETOF(GetByIdModeMetadata, protoLoadMode.cachedOffset) == OBJECT_OFFSETOF(GetByIdModeMetadata, defaultMode.cachedOffset));
+            bool protoLoad = mode == GetByIdMode::ProtoLoad;
+            // One structure of the cache with its offset: the mode, the structure, the offset
+            auto shape = [&](ptrdiff_t structureField, bool secondOffset, PropertyOffset offset) {
+                m_body->localGet(m_d);
+                m_body->i32Load(JSCell::structureIDOffset());
+                m_body->localGet(m_t1);
+                m_body->i32Load(structureField);
+                m_body->op(Op::I32Eq);
+                m_body->localGet(m_t1);
+                m_body->i32Load8U(OBJECT_OFFSETOF(GetByIdModeMetadata, mode));
+                m_body->i32Const(static_cast<int32_t>(mode));
+                m_body->op(Op::I32Eq);
+                m_body->op(Op::I32And);
+                m_body->localGet(m_t1);
+                if (secondOffset)
+                    m_body->i32Load16S(OBJECT_OFFSETOF(GetByIdModeMetadata, secondCachedOffset));
+                else
+                    m_body->i32Load(OBJECT_OFFSETOF(GetByIdModeMetadata, defaultMode.cachedOffset));
+                m_body->i32Const(offset);
+                m_body->op(Op::I32Eq);
+                m_body->op(Op::I32And);
+                m_body->ifThen(Hint::Likely);
+                if (protoLoad) {
+                    m_body->localGet(m_t1);
+                    m_body->i32Load(OBJECT_OFFSETOF(GetByIdModeMetadata, protoLoadMode.cachedSlot));
+                    m_body->localSet(m_d);
+                }
+                uint32_t bias = propertyBase(m_d, offset);
+                address(bytecode.m_dst);
+                m_body->localGet(m_d);
+                m_body->i32Load(bias + TagOffset);
+                m_body->i32Store(slot(bytecode.m_dst) + TagOffset);
+                address(bytecode.m_dst);
+                m_body->localGet(m_d);
+                m_body->i32Load(bias + PayloadOffset);
+                m_body->i32Store(slot(bytecode.m_dst) + PayloadOffset);
+                m_body->br(m_body->depth() - done);
+                m_body->end();
+            };
+            codeBlockAddress(&modeMetadata);
+            m_body->localSet(m_t1);
+            shape(OBJECT_OFFSETOF(GetByIdModeMetadata, defaultMode.structureID), false, protoLoad ? modeMetadata.protoLoadMode.cachedOffset : modeMetadata.defaultMode.cachedOffset);
+            // A site of two shapes (patch 0179) checks its second one too
+            if (!protoLoad && modeMetadata.defaultMode.secondStructureID)
+                shape(OBJECT_OFFSETOF(GetByIdModeMetadata, defaultMode.secondStructureID), true, modeMetadata.secondCachedOffset);
+        }
+        m_body->end();
+    }
     m_body->localGet(cfr);
-    m_body->i32Const(reinterpret_cast<uintptr_t>(instruction.ptr()));
-    m_body->i32Const(reinterpret_cast<uintptr_t>(propertyCache));
-    m_body->i32Const(reinterpret_cast<uintptr_t>(&getByIdFromCompiledCode<Bytecode>));
-    m_body->callIndirect(m_callType);
+    m_body->i32Const(reinterpret_cast<uintptr_t>(site));
+    m_body->call(helper(Helper::GetById));
     checkException(instruction);
-    m_body->end();
+    if (inlineProperty || inlineLength)
+        m_body->end();
 }
 
-// (base tag and payload, the cache's mode metadata, destination address, the name's uid) -> 1
-// when done: the interpreter's cache, then the VM's megamorphic cache, which the misses of a site
-// that saw more structures than the interpreter's cache holds fill (getByIdFromCompiledCode)
+// (frame, site) -> what getByIdFromCompiledCode returns (1 when a fast path did it): the
+// interpreter's cache, then the VM's megamorphic cache, which the misses of a site that saw more
+// structures than the interpreter's cache holds fill (getByIdFromCompiledCode), then C++
 void Compiler::emitGetByIdFunction()
 {
-    const ValueType parameters[] = { ValueType::I32, ValueType::I32, ValueType::I32, ValueType::I32, ValueType::I32 };
-    constexpr uint32_t baseTag = 0, basePayload = 1, cache = 2, dstAddress = 3, uid = 4;
+    const ValueType parameters[] = { ValueType::I32, ValueType::I32 };
+    const ValueType result[] = { ValueType::I64 };
+    constexpr uint32_t frame = 0, site = 1, baseTag = 2, basePayload = 3, cache = 4, dstAddress = 5, uid = 6;
     const Operand dst = Operand::at(dstAddress);
     auto mode = [&](GetByIdMode value) {
         m_body->localGet(m_t1);
@@ -3520,7 +3650,37 @@ void Compiler::emitGetByIdFunction()
         loadCached(offset);
         m_body->op(Op::I32Eq);
     };
-    emitFastPathFunction(parameters, [&] {
+    auto siteField = [&](ptrdiff_t offset) {
+        m_body->localGet(site);
+        m_body->i32Load(offset);
+    };
+    auto* main = m_body;
+    auto locals = std::tuple { m_a, m_b, m_c, m_d, m_e, m_g, m_t1, m_t2, m_next, m_wide, m_x, m_y };
+    m_body = &m_module.addFunction(m_module.addType(parameters, result), std::size(parameters));
+    for (uint32_t local = baseTag; local <= uid; ++local)
+        m_body->addLocal(ValueType::I32);
+    addScratchLocals();
+    m_body->localGet(frame);
+    siteField(OBJECT_OFFSETOF(GetByIdSite, baseFrameMask));
+    m_body->op(Op::I32And);
+    siteField(OBJECT_OFFSETOF(GetByIdSite, baseOffset));
+    m_body->op(Op::I32Add);
+    m_body->localTee(baseTag);
+    m_body->i32Load(PayloadOffset);
+    m_body->localSet(basePayload);
+    m_body->localGet(baseTag);
+    m_body->i32Load(TagOffset);
+    m_body->localSet(baseTag);
+    siteField(OBJECT_OFFSETOF(GetByIdSite, metadata));
+    m_body->localSet(cache);
+    m_body->localGet(frame);
+    siteField(OBJECT_OFFSETOF(GetByIdSite, dstOffset));
+    m_body->op(Op::I32Add);
+    m_body->localSet(dstAddress);
+    siteField(OBJECT_OFFSETOF(GetByIdSite, uid));
+    m_body->localSet(uid);
+    beginFastPaths();
+    {
         m_body->localGet(baseTag);
         m_body->i32Const(cellTag);
         m_body->op(Op::I32Eq);
@@ -3624,7 +3784,19 @@ void Compiler::emitGetByIdFunction()
             m_body->end();
         }
         m_body->end();
-    });
+    }
+    m_body->localGet(m_next);
+    m_body->ifThen();
+    m_body->i64Const(1);
+    m_body->returnValue();
+    m_body->end();
+    m_body->localGet(frame);
+    siteField(OBJECT_OFFSETOF(GetByIdSite, pc));
+    m_body->localGet(site);
+    siteField(OBJECT_OFFSETOF(GetByIdSite, slowPath));
+    m_body->callIndirect(m_callType);
+    m_body = main;
+    std::tie(m_a, m_b, m_c, m_d, m_e, m_g, m_t1, m_t2, m_next, m_wide, m_x, m_y) = locals;
 }
 
 // (base cell, the name's uid, destination address) -> 1 when the VM's megamorphic cache had the
@@ -3715,11 +3887,51 @@ void Compiler::emitGetByIdDirect(const JSInstructionStream::Ref& instruction)
 }
 
 // The interpreter's cache: a store into an existing property, or a cached transition without a
-// new butterfly (its prototype chain checked when the cache has one); the write barrier first
+// new butterfly (its prototype chain checked when the cache has one); the write barrier first. A
+// site that replaced a property when its function compiled stores only that inline: the cache's
+// structure, no transition cached since and the offset it had then; else the slow path.
 void Compiler::emitPutById(const JSInstructionStream::Ref& instruction)
 {
     auto bytecode = instruction->as<OpPutById>();
     auto& cache = bytecode.metadata(m_codeBlock);
+    if (cache.m_oldStructureID && !cache.m_newStructureID) {
+        PropertyOffset offset = cache.m_offset;
+        writeBarrierOnOperands(bytecode.m_base, bytecode.m_value);
+        beginFastPaths();
+        loadTag(bytecode.m_base);
+        m_body->i32Const(cellTag);
+        m_body->op(Op::I32Eq);
+        m_body->ifThen(Hint::Likely);
+        loadPayload(bytecode.m_base);
+        m_body->localTee(m_d);
+        m_body->i32Load(JSCell::structureIDOffset());
+        codeBlockAddress(&cache);
+        m_body->localTee(m_t1);
+        m_body->i32Load(OBJECT_OFFSETOF(OpPutById::Metadata, m_oldStructureID));
+        m_body->op(Op::I32Eq);
+        m_body->localGet(m_t1);
+        m_body->i32Load(OBJECT_OFFSETOF(OpPutById::Metadata, m_newStructureID));
+        m_body->op(Op::I32Eqz);
+        m_body->op(Op::I32And);
+        m_body->localGet(m_t1);
+        m_body->i32Load(OBJECT_OFFSETOF(OpPutById::Metadata, m_offset));
+        m_body->i32Const(offset);
+        m_body->op(Op::I32Eq);
+        m_body->op(Op::I32And);
+        m_body->ifThen(Hint::Likely);
+        uint32_t bias = propertyBase(m_d, offset);
+        m_body->localGet(m_d);
+        loadTag(bytecode.m_value);
+        m_body->i32Store(bias + TagOffset);
+        m_body->localGet(m_d);
+        loadPayload(bytecode.m_value);
+        m_body->i32Store(bias + PayloadOffset);
+        fastPathDone();
+        m_body->end();
+        m_body->end();
+        endFastPaths(llint_slow_path_put_by_id, instruction);
+        return;
+    }
     auto storeValue = [&] {
         m_body->i32Const(reinterpret_cast<uintptr_t>(&cache.m_offset));
         m_body->i32Load(0);
@@ -7691,7 +7903,7 @@ void wasmJITTierUp(CodeBlock* codeBlock)
                 compiledCodeBlocks().add(codeBlock);
             }
             compiled.loops = compiler.takeLoops();
-            compiled.propertyCaches = compiler.takePropertyCaches();
+            compiled.getByIdSites = compiler.takeGetByIdSites();
             compiled.callSites = compiler.takeCallSites();
         }
         if (level() >= 2) {

@@ -51,6 +51,16 @@ for (var r = 0; r < 300; r++) {
     for (var f of statementRuns)
         f(2000);
 }
+// A read by name whose site's cache had one shape when its function compiled checks that shape
+// inline before it calls the module's function (77 bytes per read before, about 120 now):
+// functions without a loop, which compile after their warm-up, when every read ran
+var o = { p: 3 };
+for (var copies of [1, 5]) {
+    var reads = new Function("return function stmt_prop_" + copies + "(o) {\n  var s = 0;\n"
+        + Array(200 * copies).fill("  s = o.p;\n").join("") + "  return s;\n};")();
+    for (var r = 0; r < 40000; r++)
+        reads(o);
+}
 var result = 0;
 for (var r = 0; r < 300; r++)
     result = vmDispatch(5000);
