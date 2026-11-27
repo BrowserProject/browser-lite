@@ -16,8 +16,13 @@ the WebKit version in `versions.env` (#665 in [decisions.md](decisions.md)).
 
 - User agent, the header and `navigator.userAgent`: WebKitGTK's `Mozilla/5.0 (X11; Linux x86_64)
   AppleWebKit/605.1.15 (KHTML, like Gecko) Version/60.5 Safari/605.1.15` (its
-  `UserAgentGLib.cpp`; on a WebKit update the engine's default follows that file), without
-  WebKitGTK's site quirks. `appVersion` is the same without `Mozilla/`, `platform` is
+  `UserAgentGLib.cpp`; on a WebKit update the engine's default follows that file). Like
+  WebKitGTK the sites of WebKit's user agent quirks (`UserAgentQuirks.cpp`, #669) get the form it
+  gives them while site specific quirks are on: a Mac platform (PayPal, WhatsApp, Chase, Outlook,
+  Atlassian, DuckDuckGo, Yahoo and Taobao on desktops, ...), a `Chrome/300.0.0.0` token (Google
+  Docs, Bank of America, Typekit, SoundCloud, www.apple.com, ...) or Firefox's (Red Hat Bugzilla,
+  Bilibili); in the request header, `navigator.userAgent` and the site's workers, `platform`
+  stays. `appVersion` is the same without `Mozilla/`, `platform` is
   `Linux x86_64`, `vendor` `Apple Computer, Inc.` (WebKit's on every port), `userAgentData`
   does not exist.
 - APIs: what WebKit has. None that only Chromium or Firefox have: no `window.chrome`,
@@ -42,7 +47,8 @@ On a phone or tablet host (coarse pointer without hover) the user agent is WebKi
 `Mozilla/5.0 (Linux; like Android 4.4) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/60.5
 Mobile Safari/605.1.15`, and `platform` is `Linux aarch64`, like GNOME Web on a Linux phone;
 size, pixel ratio, touch and orientation are always the host's. There is no device emulation
-(#668). Google Maps refuses the mobile user agent ([status.md](status.md), Open: features).
+(#668). Google Maps refuses the mobile user agent and WebKit's quirks have no entry for it, the
+same as GNOME Web on a Linux phone (accepted, [status.md](status.md), Open: features).
 
 ## State 2026-10-30 (local)
 

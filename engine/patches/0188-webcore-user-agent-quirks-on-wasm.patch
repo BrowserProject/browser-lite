@@ -1,0 +1,198 @@
+diff --git a/Source/WebCore/PlatformWasm.cmake b/Source/WebCore/PlatformWasm.cmake
+index b5b65202a2..3cb997ee2d 100644
+--- a/Source/WebCore/PlatformWasm.cmake
++++ b/Source/WebCore/PlatformWasm.cmake
+@@ -75,6 +75,8 @@ list(APPEND WebCore_SOURCES
+     platform/wasm/ScrollbarsControllerWasm.cpp
+     platform/wasm/SystemFontDatabaseWasm.cpp
+     platform/wasm/UserAgentWasm.cpp
++    # WebKitGTK's user agent quirks per site (UserAgentWasm.cpp)
++    platform/glib/UserAgentQuirks.cpp
+     platform/wasm/WasmPlatform.cpp
+ )
+ 
+diff --git a/Source/WebCore/platform/glib/UserAgentQuirks.cpp b/Source/WebCore/platform/glib/UserAgentQuirks.cpp
+index ff25ea1d79..e07b91fc06 100644
+--- a/Source/WebCore/platform/glib/UserAgentQuirks.cpp
++++ b/Source/WebCore/platform/glib/UserAgentQuirks.cpp
+@@ -28,10 +28,25 @@
+ 
+ #include "PublicSuffixStore.h"
+ #include <wtf/URL.h>
++
++#if PLATFORM(WASM)
++#include "WasmPlatform.h"
++#else
+ #include <wtf/glib/ChassisType.h>
++#endif
+ 
+ namespace WebCore {
+ 
++// On WASM the host is a phone or tablet when the user agent is the mobile one
++static bool isMobileChassis()
++{
++#if PLATFORM(WASM)
++    return WasmPlatform::mobileScreen();
++#else
++    return chassisType() == WTF::ChassisType::Mobile;
++#endif
++}
++
+ // When editing the quirks in this file, be sure to update
+ // Tools/TestWebKitAPI/Tests/WebCore/UserAgentQuirks.cpp.
+ //
+@@ -115,11 +130,11 @@ static bool urlRequiresFirefoxBrowser(const String& domain, [[maybe_unused]] con
+ static bool urlRequiresMacintoshPlatform(const String& domain, const String& baseDomain)
+ {
+     // At least finance.yahoo.com displays a mobile version with WebKitGTK's standard user agent.
+-    if (chassisType() != WTF::ChassisType::Mobile && baseDomain == "yahoo.com"_s)
++    if (!isMobileChassis() && baseDomain == "yahoo.com"_s)
+         return true;
+ 
+     // taobao.com displays a mobile version with WebKitGTK's standard user agent.
+-    if (chassisType() != WTF::ChassisType::Mobile && baseDomain == "taobao.com"_s)
++    if (!isMobileChassis() && baseDomain == "taobao.com"_s)
+         return true;
+ 
+     // web.whatsapp.com completely blocks users with WebKitGTK's standard user agent.
+diff --git a/Source/WebCore/platform/wasm/UserAgentWasm.cpp b/Source/WebCore/platform/wasm/UserAgentWasm.cpp
+index a1352bf3dc..1e539f700e 100644
+--- a/Source/WebCore/platform/wasm/UserAgentWasm.cpp
++++ b/Source/WebCore/platform/wasm/UserAgentWasm.cpp
+@@ -27,23 +27,62 @@
+ #include "UserAgent.h"
+ 
+ #include "WasmPlatform.h"
++#include "glib/UserAgentQuirks.h"
+ #include <wtf/URL.h>
++#include <wtf/text/MakeString.h>
++#include <wtf/text/StringBuilder.h>
+ 
+ namespace WebCore {
+ 
+-// The user agent comes from the embedder (default: Safari-like, see WasmPlatform.cpp).
+-// Sites detect WebKit most reliably when "Safari" and "Version/X" are in it.
++// WebKitGTK's user agent of this WebKit version (UserAgentGLib.cpp): pages see a WebKit browser
++// on Linux like GNOME Web, the one of its mobile chassis while the host is a phone or tablet,
++// and the sites of its quirks (UserAgentQuirks.cpp) what they need
++static String buildUserAgentString(const UserAgentQuirks& quirks)
++{
++    bool mobile = WasmPlatform::mobileScreen();
++    StringBuilder uaString;
++    uaString.append("Mozilla/5.0 ("_s);
++    if (quirks.contains(UserAgentQuirks::NeedsMacintoshPlatform))
++        uaString.append(UserAgentQuirks::stringForQuirk(UserAgentQuirks::NeedsMacintoshPlatform));
++    else if (quirks.contains(UserAgentQuirks::NeedsAndroidPlatform))
++        uaString.append(UserAgentQuirks::stringForQuirk(UserAgentQuirks::NeedsAndroidPlatform));
++    else
++        uaString.append(mobile ? "Linux; like Android 4.4"_s : "X11; Linux x86_64"_s);
++
++    if (quirks.contains(UserAgentQuirks::NeedsFirefoxBrowser)) {
++        uaString.append(UserAgentQuirks::stringForQuirk(UserAgentQuirks::NeedsFirefoxBrowser));
++        return uaString.toString();
++    }
++
++    uaString.append(") AppleWebKit/605.1.15 (KHTML, like Gecko) "_s);
++    if (quirks.contains(UserAgentQuirks::NeedsChromeBrowser))
++        uaString.append(UserAgentQuirks::stringForQuirk(UserAgentQuirks::NeedsChromeBrowser), ' ');
++    else
++        uaString.append("Version/60.5 "_s);
++    if (mobile)
++        uaString.append("Mobile "_s);
++    uaString.append("Safari/605.1.15"_s);
++    return uaString.toString();
++}
+ 
+ String standardUserAgent(const String& applicationName, const String& applicationVersion)
+ {
++    auto userAgent = WasmPlatform::userAgent();
++    if (userAgent.isEmpty())
++        userAgent = buildUserAgentString({ });
+     if (applicationName.isEmpty())
+-        return WasmPlatform::userAgent();
+-    return makeString(WasmPlatform::userAgent(), ' ', applicationName, '/', applicationVersion.isEmpty() ? "605.1.15"_s : applicationVersion);
++        return userAgent;
++    return makeString(userAgent, ' ', applicationName, '/', applicationVersion.isEmpty() ? "605.1.15"_s : applicationVersion);
+ }
+ 
+-String standardUserAgentForURL(const URL&)
++// The user agent of a site of the quirks, null for every other one (the embedder applies it
++// while the site specific quirks are on, like WebKitGTK's WebPage::platformUserAgent)
++String standardUserAgentForURL(const URL& url)
+ {
+-    return WasmPlatform::userAgent();
++    auto quirks = UserAgentQuirks::quirksForURL(url);
++    if (quirks.isEmpty())
++        return { };
++    return buildUserAgentString(quirks);
+ }
+ 
+ } // namespace WebCore
+diff --git a/Source/WebCore/platform/wasm/WasmPlatform.cpp b/Source/WebCore/platform/wasm/WasmPlatform.cpp
+index 7cf88a6af7..88ef50b640 100644
+--- a/Source/WebCore/platform/wasm/WasmPlatform.cpp
++++ b/Source/WebCore/platform/wasm/WasmPlatform.cpp
+@@ -38,12 +38,12 @@ static ScreenInfo& screenStorage()
+ }
+ 
+ // Workers read navigator.platform on their own thread
+-static std::atomic<bool> mobileScreen;
++static std::atomic<bool> mobileScreenStorage;
+ 
+ void setScreenInfo(const ScreenInfo& info)
+ {
+     screenStorage() = info;
+-    mobileScreen = info.mobile;
++    mobileScreenStorage = info.mobile;
+ }
+ 
+ const ScreenInfo& screenInfo()
+@@ -51,10 +51,10 @@ const ScreenInfo& screenInfo()
+     return screenStorage();
+ }
+ 
+-// WebKitGTK's user agent of this WebKit version (UserAgentGLib.cpp), on a phone or tablet the
+-// one of its mobile chassis: pages see a WebKit browser on Linux like GNOME Web
+-static constexpr auto desktopUserAgent = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/60.5 Safari/605.1.15"_s;
+-static constexpr auto mobileUserAgent = "Mozilla/5.0 (Linux; like Android 4.4) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/60.5 Mobile Safari/605.1.15"_s;
++bool mobileScreen()
++{
++    return mobileScreenStorage;
++}
+ 
+ static String& userAgentStorage()
+ {
+@@ -69,15 +69,13 @@ void setUserAgent(const String& userAgent)
+ 
+ String userAgent()
+ {
+-    if (auto& userAgent = userAgentStorage(); !userAgent.isEmpty())
+-        return userAgent;
+-    return mobileScreen ? mobileUserAgent : desktopUserAgent;
++    return userAgentStorage();
+ }
+ 
+ // The system and machine like WebKitGTK's (uname): Linux phones and tablets are ARM
+ String platform()
+ {
+-    return mobileScreen ? "Linux aarch64"_s : "Linux x86_64"_s;
++    return mobileScreen() ? "Linux aarch64"_s : "Linux x86_64"_s;
+ }
+ 
+ static std::atomic<unsigned> hardwareConcurrencyStorage;
+diff --git a/Source/WebCore/platform/wasm/WasmPlatform.h b/Source/WebCore/platform/wasm/WasmPlatform.h
+index 14dcc1f7af..87635039b1 100644
+--- a/Source/WebCore/platform/wasm/WasmPlatform.h
++++ b/Source/WebCore/platform/wasm/WasmPlatform.h
+@@ -78,8 +78,10 @@ struct ScreenInfo {
+ 
+ WEBCORE_EXPORT void setScreenInfo(const ScreenInfo&);
+ WEBCORE_EXPORT const ScreenInfo& screenInfo();
++// The screen is mobile (ScreenInfo::mobile), from any thread: the mobile user agent and platform
++WEBCORE_EXPORT bool mobileScreen();
+ 
+-// Empty = WebKitGTK's on Linux, the mobile one on a mobile screen
++// The user agent of the embedder, empty = the standard one (UserAgentWasm.cpp)
+ WEBCORE_EXPORT void setUserAgent(const String&);
+ WEBCORE_EXPORT String userAgent();
+ // navigator.platform in windows and workers, of the screen like the user agent

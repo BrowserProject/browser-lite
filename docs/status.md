@@ -530,7 +530,8 @@ Where the project stands, what was measured, what is open. Numbers like #142 ref
 - **Settings**: user agent, languages, time zone, color scheme,
   JavaScript, images, Global Privacy Control (#193 to #196).
 - **Identity** (#665, [compatibility.md](compatibility.md#identity)): pages and servers see one
-  browser, WebKitGTK 2.54 on Linux like GNOME Web: its user agent (`Version/60.5`), `Linux x86_64`,
+  browser, WebKitGTK 2.54 on Linux like GNOME Web: its user agent (`Version/60.5`, its mobile one
+  on phones and tablets, #668, and its per site quirks, #669), `Linux x86_64`,
   no API that only Chromium or Firefox has, WebKit's WebGL names, no Apple or Windows font names.
   On the network the TLS ClientHello has WebKitGTK's JA4 (`t13d2913h2_723694b0fccc_5671b5df5029`),
   HTTP/2 its Akamai fingerprint (`4:6291456;1:65536;2:0|15663105|0|m,s,a,p`), and the request
@@ -1583,8 +1584,11 @@ browser (Safari keeps Cmd+L, T and W for itself).
 - Google Maps on a phone or tablet host (#668): Google answers WebKitGTK's mobile user agent
   (`Linux; like Android 4.4`) with "Update your browser to use Google Maps" (2026-11-27, local,
   Chromium's phone emulation; with the former iPhone user agent the map loads). Google search and
-  the other 18 sites checked send their phone page; eBay an older one. Not changed: no special
-  case for a site (owner decision).
+  the other 18 sites checked send their phone page; eBay an older one. WebKit's user agent quirks
+  (#669) have no entry for Maps; Maps loads with a `Chrome` token, the Mac platform or the desktop
+  form, and refuses every phone user agent that names Android without Chrome (also WebKitGTK's
+  `Android 12.0.0` quirk form). Accepted (owner decision): no rule of our own, the same as GNOME
+  Web on a Linux phone.
 - Google Maps on a host without a GPU (SwiftShader): with WebKit's "Apple GPU" (#665) Maps draws
   with WebGL again and the readback of its frames holds the engine thread, as before #496
   (2026-11-27, local, core host with SwiftShader, 3 interleaved runs each, after the consent page:

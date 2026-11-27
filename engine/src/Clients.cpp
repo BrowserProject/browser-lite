@@ -75,6 +75,7 @@
 #include <WebCore/ResourceRequest.h>
 #include <WebCore/ResourceResponse.h>
 #include <WebCore/SandboxFlags.h>
+#include <WebCore/Settings.h>
 #include <WebCore/SharedBuffer.h>
 #include <WebCore/StringWithDirection.h>
 #include <WebCore/SubresourceLoader.h>
@@ -904,9 +905,15 @@ void FrameLoaderClient::committedLoad(DocumentLoader* loader, const SharedBuffer
     loader->commitData(data);
 }
 
+// Like WebKitGTK (WebPage::userAgent): while site specific quirks are on, a site of WebKit's user
+// agent quirks gets its own user agent (UserAgentQuirks.cpp), every other one the standard one
 String FrameLoaderClient::userAgent(const URL& url) const
 {
-    return standardUserAgentForURL(url);
+    if (!url.isNull() && m_frameLoader->frame().settings().needsSiteSpecificQuirks()) {
+        if (auto userAgent = standardUserAgentForURL(url); !userAgent.isNull())
+            return userAgent;
+    }
+    return standardUserAgent();
 }
 
 RefPtr<LocalFrame> FrameLoaderClient::createFrame(const AtomString& name, HTMLFrameOwnerElement& ownerElement)
