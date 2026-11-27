@@ -517,7 +517,7 @@ for (const version of [1, 2]) {
 }
 const gl = document.createElement('canvas').getContext('webgl');
 result('extensions', gl ? gl.getSupportedExtensions().length : -1);
-// The GPU as WEBGL_debug_renderer_info tells it (pages choose their renderer by it)
+// The GPU as WEBGL_debug_renderer_info tells it
 for (const version of [1, 2]) {
   const context = document.createElement('canvas').getContext(version === 2 ? 'webgl2' : 'webgl');
   const info = context && context.getExtension('WEBGL_debug_renderer_info');
@@ -640,28 +640,14 @@ check(
 const extensions = Number(await result('extensions'));
 check('WebGL 1: extensions', extensions > 5, String(extensions));
 
-// The page sees the GPU the host browser draws with, as the host tells it to its own pages: Google
-// Maps leaves its WebGL renderer for a software one like SwiftShader, which would otherwise take
-// the engine thread for most of a second per frame (#496)
-const hostGPU = await page.evaluate(() =>
-  [1, 2].map((version) => {
-    const context = document.createElement('canvas').getContext(version === 2 ? 'webgl2' : 'webgl');
-    const info = context?.getExtension('WEBGL_debug_renderer_info');
-    return info
-      ? JSON.stringify([
-          context.getParameter(info.UNMASKED_VENDOR_WEBGL),
-          context.getParameter(info.UNMASKED_RENDERER_WEBGL),
-        ])
-      : 'none';
-  }),
-);
+// The page is told WebKit's fixed GPU names, like WebKitGTK and Safari, not the host's GPU (#665)
 for (const version of [1, 2]) {
   const value = await result('gpu' + version);
   const gpu = value && value !== 'none' ? decodeURIComponent(value) : value;
   check(
-    `WebGL ${version}: WEBGL_debug_renderer_info names the host's GPU`,
-    gpu === hostGPU[version - 1],
-    `${gpu} (host ${hostGPU[version - 1]})`,
+    `WebGL ${version}: WEBGL_debug_renderer_info names WebKit's GPU`,
+    gpu === JSON.stringify(['Apple Inc.', 'Apple GPU']),
+    gpu,
   );
 }
 

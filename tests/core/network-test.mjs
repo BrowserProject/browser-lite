@@ -6,8 +6,8 @@
 // response with fetch(); the script writes everything into the title. Then the failures: bad
 // certificates (self-signed, wrong name, expired), refused connection, unknown name, failing
 // navigations (error page with reason, reload, back, the view keeps the address, a redirect to a
-// restricted port, HTTP 500 and 404 without a body), Safari's HTTP/2 settings and request
-// headers (#283), a request again on a new connection when a pooled one dies under it, many
+// restricted port, HTTP 500 and 404 without a body), WebKitGTK's HTTP/2 settings and request
+// headers (#665), a request again on a new connection when a pooled one dies under it, many
 // hanging connections (limit of curl) and a relay that restarts during the session
 // (also navigator.onLine and the error page "No connection" that reloads itself, a form only after
 // "Resend"). Last, reasons only a stand-in relay delivers reliably (no answer, blocked, address
@@ -61,22 +61,6 @@ function webSocketEcho() {
     socket.onerror = () => { clearTimeout(timer); resolve('ws-error'); };
   });
 }
-async function webSocketStreamEcho() {
-  if (typeof WebSocketStream !== 'function')
-    return 'wss-missing';
-  try {
-    const stream = new WebSocketStream('ws://' + location.host + '/echo');
-    const { readable, writable } = await stream.opened;
-    const writer = writable.getWriter();
-    await writer.write('stream');
-    const { value } = await readable.getReader().read();
-    stream.close();
-    const closed = await stream.closed;
-    return 'wsstream:' + value + ':' + closed.closeCode;
-  } catch (e) {
-    return 'wsstream-error:' + e.name;
-  }
-}
 function secure() {
   // HTTPS and WSS against the local TLS server (test CA through window.blTestOptions)
   return fetch(SECURE.good + '/secure.txt').then((r) => r.text()).then((text) => new Promise((resolve) => {
@@ -89,11 +73,10 @@ function secure() {
 }
 fetch('/data.txt').then((r) => r.text()).then(async (text) => {
   const ws = await webSocketEcho();
-  const wsStream = await webSocketStreamEcho();
   const tls = await secure();
   const video = document.createElement('video');
   const media = video instanceof HTMLMediaElement && typeof video.pause === 'function' ? 'media-ok' : 'media-missing';
-  document.title = 'E2E|' + document.cookie + '|' + text.trim() + '|' + ws + '|' + tls + '|' + wsStream + '|' + media;
+  document.title = 'E2E|' + document.cookie + '|' + text.trim() + '|' + ws + '|' + tls + '|' + media;
 }, (e) => { document.title = 'E2E|fetch-error|' + e; });
 `;
 
@@ -358,7 +341,6 @@ check('page loaded (redirect + script)', title.startsWith('E2E|'), title);
 check('cookie set', title.includes('|bl=1|'));
 check('fetch() with gzip', title.includes('|hello-gzip|'));
 check('WebSocket (echo, umlauts)', title.includes('|ws:echo:ping-äöü|'));
-check('WebSocketStream (echo)', /\|wsstream:echo:stream:(1000|1005)\|/.test(title), title);
 check('HTTPS + WSS with an own CA (TLS in WASM)', title.includes('|tls-ok,wss:tls|'), title);
 check('<video> is an HTMLMediaElement', title.includes('|media-ok'), title.split('|').pop());
 check(
@@ -417,32 +399,32 @@ check(
 );
 await screenshot(page, 'network');
 
-// Safari 26 on the network (#283): its HTTP/2 SETTINGS, pseudo-header and header order, Priority
-// and Accept-Encoding, Accept-Language with qualities
+// WebKitGTK on the network (#665): its HTTP/2 SETTINGS (libsoup), pseudo-header and header order,
+// Accept-Encoding without zstd, Accept-Language with WebKitGTK's qualities, no Priority
 await go(`${h2URL}/fingerprint`);
 await waitTitle('H2', 60000);
 const h2Names = h2.headers.filter((_, i) => i % 2 === 0);
 const h2Value = (name) => h2.headers[h2.headers.indexOf(name) + 1];
 check(
-  'HTTP/2 SETTINGS like Safari',
+  'HTTP/2 SETTINGS like WebKitGTK',
   h2.settings?.enablePush === false &&
-    h2.settings.maxConcurrentStreams === 100 &&
-    h2.settings.initialWindowSize === 2097152,
+    h2.settings.headerTableSize === 65536 &&
+    h2.settings.initialWindowSize === 6291456,
   JSON.stringify(h2.settings),
 );
-// The cookie of the first page (same host, another port) comes last like in Safari
+// The cookie of the first page (same host, another port) comes before the fetch metadata
 check(
-  'navigation headers in Safari order',
-  h2Names.join(',').replace(/,cookie$/, '') ===
-    ':method,:scheme,:authority,:path,sec-fetch-dest,user-agent,accept,sec-fetch-site,sec-fetch-mode,accept-language,priority,accept-encoding',
+  'navigation headers in WebKitGTK order',
+  h2Names.join(',').replace(',cookie,', ',') ===
+    ':method,:scheme,:authority,:path,accept,user-agent,accept-encoding,accept-language,sec-fetch-dest,sec-fetch-mode,sec-fetch-site',
   h2Names.join(','),
 );
 check(
-  'Priority, Accept-Encoding and Accept-Language like Safari',
-  h2Value('priority') === 'u=0, i' &&
-    h2Value('accept-encoding') === 'gzip, deflate, br, zstd' &&
-    /^[a-zA-Z-]+(,[a-zA-Z-]+;q=0\.[1-9])*$/.test(h2Value('accept-language') ?? ''),
-  `${h2Value('priority')} / ${h2Value('accept-encoding')} / ${h2Value('accept-language')}`,
+  'Accept-Encoding and Accept-Language like WebKitGTK, no Priority',
+  h2Value('accept-encoding') === 'gzip, deflate, br' &&
+    !h2Names.includes('priority') &&
+    /^[a-zA-Z-]+(,[a-zA-Z-]+;q=0\.[0-9]{2})*$/.test(h2Value('accept-language') ?? ''),
+  `${h2Value('accept-encoding')} / ${h2Value('accept-language')}`,
 );
 
 // A pooled connection that dies under a request before any response byte (seen on DuckDuckGo): the

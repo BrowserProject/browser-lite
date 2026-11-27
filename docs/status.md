@@ -212,10 +212,7 @@ Where the project stands, what was measured, what is open. Numbers like #142 ref
   no frame without a visible change (damage tracking, #220), a small change such as a spinner shown only in the damage tiles it touches (#454; on iPhone Safari 18 emptied tiles kept showing stale pieces of earlier frames and pages until #463), animations of only opacity and transform (pulsing placeholders and dots) run by the host browser itself without engine frames (#478, #518), the page left kept in view from the commit of the next page until that one paints (paint holding like Chrome and Safari, at most 4 s, #568; before, every navigation showed a white view until the new page's first paint, seconds on GitHub or behind a slow stylesheet), the first paint right after the first visible layout, before
   waiting scripts (#246), frames between the tasks of a busy page (#359: 40 tasks of 100 ms got
   33 to 36 frames instead of 7 or 8), GPU blur and shadow, CSS Paint
-  Worklet, WebGL 1 and 2 with the host's GPU named to pages (#496: on a host with SwiftShader Google
-  Maps drew with WebGL, every frame held the engine thread about 650 ms in `readPixels`, its
-  controls came after 20 to 70 s and a search often moved no map; now it leaves WebGL like Chrome
-  there, controls after 4 to 10 s), recovery after GPU loss. WebGL also in dedicated, nested
+  Worklet, WebGL 1 and 2 with WebKit's fixed GPU names "Apple Inc." and "Apple GPU" (#665), recovery after GPU loss. WebGL also in dedicated, nested
   and shared workers on the worker's own thread, a canvas handed over with
   `transferControlToOffscreen` shows its frames with layers, and a drawing buffer with depth keeps
   the stencil a page asks for (#528: pixi.js took WebGL as missing and play2048.co said "Something
@@ -532,13 +529,19 @@ Where the project stands, what was measured, what is open. Numbers like #142 ref
   in Chrome too, as Chrome's find also ignores fixed and sticky boxes).
 - **Settings**: device emulation with Safari user agents, languages, time zone, color scheme,
   JavaScript, images, Global Privacy Control (#193 to #196).
-- **Network identity**: the TLS ClientHello has Safari 26's JA4 (`t13d2013h2_a09f3c656075_7f0f34a4126d`)
-  and HTTP/2 its Akamai fingerprint (`2:0;3:100;4:2097152;9:1|10420225|0|m,s,a,p`), request headers
-  come in Safari's order with its values, compared with real Safari 26 on tls.peet.ws and a header
-  logging server (#283). Bot managed sites (Amazon, Nike, Zalando, Ticketmaster, Best Buy, Lowe's,
-  Costco, adidas, leboncoin, StockX, Indeed) load from the test machine; Home Depot (Akamai), Hermes
-  and G2 (DataDome) block that IP also for Chromium, Walmart and Zillow (HUMAN) ask for press and
-  hold after repeated automated visits, with the old and the new fingerprint alike.
+- **Identity** (#665, [compatibility.md](compatibility.md#identity)): pages and servers see one
+  browser, WebKitGTK 2.54 on Linux like GNOME Web: its user agent (`Version/60.5`), `Linux x86_64`,
+  no API that only Chromium or Firefox has, WebKit's WebGL names, no Apple or Windows font names.
+  On the network the TLS ClientHello has WebKitGTK's JA4 (`t13d2913h2_723694b0fccc_5671b5df5029`),
+  HTTP/2 its Akamai fingerprint (`4:6291456;1:65536;2:0|15663105|0|m,s,a,p`), and the request
+  headers come in its order with its values: measured against WebKitGTK 2.54.3 of Debian 13
+  (libsoup 3.6.5, GnuTLS 3.8.9) on tls.peet.ws and a header logging server, equal but for what
+  curl and OpenSSL cannot do (architecture.md, Network). Before (#283) the engine claimed
+  Safari 26 on Linux with Safari's network fingerprint, Chrome-only APIs and the host's GPU.
+  Bot managed sites (Amazon, Nike, Zalando, Ticketmaster, Best Buy, Lowe's,
+  Costco, adidas, leboncoin, StockX, Indeed) loaded from the test machine with the Safari
+  fingerprint; Home Depot (Akamai), Hermes and G2 (DataDome) block that IP also for Chromium,
+  Walmart and Zillow (HUMAN) ask for press and hold after repeated automated visits.
 - **Device identity** (#634): `window.screenX/Y` and `outerWidth/Height` are the host window's and
   input events (mouse, pointer, touch, wheel, drag, also in cross-site frames) carry real screen
   coordinates, `screen.availLeft/availTop` are the host's, an emulated phone keeps everything
@@ -546,11 +549,9 @@ Where the project stands, what was measured, what is open. Numbers like #142 ref
   headed with the window at 120,60). `navigator.hardwareConcurrency` is Safari's 4 or 8 for the
   host's processors (it was always 4). The engine's polyfills and the WebAssembly API print as
   `[native code]` like JSC's builtins. Checked and left as they are: `navigator.plugins` is empty
-  and `pdfViewerEnabled` false (Safari 26 lists 5 PDF plugins and true), which is honest, since
-  the engine shows no PDFs (#130); some polyfilled APIs have no Safari counterpart
-  (`navigator.vibrate`, `scheduler`), and errors thrown inside a polyfill show `browser-lite` as
-  the file of their frames in `Error.stack`. DataDome blocks on www.nytimes.com because of a Linux Safari, these
-  polyfills and the host's WebGL names together (Open: features). `performance.timing` has the
+  and `pdfViewerEnabled` false (WebKitGTK and Safari list 5 PDF plugins and true), which is
+  honest, since the engine shows no PDFs (#130), and errors thrown inside a polyfill show
+  `browser-lite` as the file of their frames in `Error.stack`. `performance.timing` has the
   network phases like Safari (#644).
 - **Browsers and devices** (2026-10-28, real devices through BrowserStack): macOS Safari 18.4
   (incl. profile sync), iPhone 16 and iPad Air 13 on iOS 18 (Wikipedia mobile, YouTube, MP4 with
@@ -586,7 +587,7 @@ Where the project stands, what was measured, what is open. Numbers like #142 ref
   #282): request handler chain, scripts (isolated worlds) and CSS in pages by match patterns,
   messages, storage, UI slots rendered by the demo; no extensions yet, and without one nothing of
   it runs.
-- **Yardstick**: 257 of 280 checks like Chromium.
+- **Yardstick**: 251 of 284 checks like Chromium; APIs only Chromium has are left out (#665).
 - **CI and deploy**: every push to `main` builds, tests and deploys the public demo;
   all jobs on GitHub-hosted runners, the server sits behind a Cloudflare Tunnel and the deploy
   logs in over SSH through it with a key of its own and an Access service token (#335, #482).
@@ -1550,40 +1551,34 @@ browser (Safari keeps Cmd+L, T and W for itself).
 
 ## Open: features
 
-- DataDome's slider on www.nytimes.com is passed but the next request is blocked (2026-11-22,
-  local, headed Chromium host 1280x800, fresh profiles, the slider dragged once like a person,
-  plain Chromium on the same IP in the same minutes passed every time). The challenge itself
-  succeeds: the check answers `passed` with a cookie, the page sets it and reloads, and the reload
-  with that cookie gets the hard block ("You have been blocked"). Plain Chromium through a TLS
-  terminating proxy (curl_cffi as Chrome 152, the same JA4, Akamai HTTP/2 fingerprint and header
-  order) failed the same way, so the verdict at the reload uses more than the slider. What the
-  captcha reads was recorded in its frame (diagnosis only, an extension script in the main world
-  logging getters and calls) and compared with real Safari 26.4 on BrowserStack (macOS Tahoe).
-  Under a Safari identity it checks `getOwnPropertyDescriptor(window, ...)` for `EyeDropper`,
-  `WebSocketStream` and `WebSocketError`, reads `navigator.connection` (the engine's prints as
-  `[object EventTarget]`), `deviceMemory`, `getBattery()`, `keyboard` (`[object Object]`), `gpu`
-  (absent: "noGpu"), `plugins`, `mimeTypes`, `pdfViewerEnabled`, `platform`, the WebGL unmasked
-  vendor and renderer, `performance.timing` and the navigation entry, and measures 50 font families.
-  Experiments that changed only what the frames see (not shipped): the slider passed in 8 of 8 runs
-  with all three of a macOS identity (the demo's Mac device: `Macintosh` user agent, `MacIntel`),
-  no `navigator.connection`, `deviceMemory`, `getBattery`, `keyboard` and `vibrate`, and the WebGL
-  vendor and renderer Safari reports ("Apple Inc.", "Apple GPU"); every combination of two of them
-  was blocked (each tried, 1 to 2 runs), so were the default identity with any of them alone, the
-  window globals alone, the WebKit extras alone (`Touch`, `TouchEvent`, `requestIdleCallback`,
-  `CloseWatcher`, `Temporal`), a WebGPU stub and `pdfViewerEnabled` true. Not the cause: the broken
-  `performance.timing` (fixed, #644) and the font matching (#645), with and without them the same.
-  Each of the three needs the owner, so none is changed: the default desktop identity is Safari on
-  Linux (`X11; Linux x86_64`, a Safari that does not exist; the demo's default device), the
-  polyfills are decisions #90, #106 and #120, and #496 gives pages the host's GPU (Google Maps draws
-  with WebGL on SwiftShader otherwise). Proposal: a macOS desktop identity as default, the
-  Chrome-only polyfills only under a Chrome-like identity (none today, so off), and Safari's
-  "Apple Inc." and "Apple GPU" as unmasked WebGL names under a Safari identity, with the Maps case
-  of #496 measured again. The Moto G71 (iPhone identity through the public demo) was not retried:
-  the same polyfills and the host's Mali renderer apply there. The engine step that runs the
+- DataDome's slider on www.nytimes.com is passed but the next request is blocked, also with the
+  WebKitGTK identity of #665 (2026-11-27, local, headed Chromium host 1280x800 under Xvfb, fresh
+  profiles, the slider dragged once like a person: 3 of 3 runs blocked before and after #665;
+  plain Chromium on the same IP in the same hour passed). The challenge itself succeeds: the check
+  answers `passed` with a cookie, the page sets it and reloads, and the reload with that cookie
+  gets the hard block ("You have been blocked"). Plain Chromium through a TLS terminating proxy
+  (curl_cffi as Chrome 152, the same JA4, Akamai HTTP/2 fingerprint and header order) failed the
+  same way (2026-11-22), so the verdict at the reload uses more than the slider. What the captcha
+  reads (recorded in its frame, 2026-11-22): globals like `EyeDropper` and `WebSocketStream`,
+  `navigator.connection`, `deviceMemory`, `getBattery()`, `keyboard`, `gpu`, `plugins`,
+  `mimeTypes`, `pdfViewerEnabled`, `platform`, the WebGL unmasked vendor and renderer,
+  `performance.timing` and the navigation entry, and 50 font families. Then the slider passed in 8
+  of 8 runs with a macOS identity (the demo's Mac device), no Chrome-only APIs and "Apple GPU"
+  together; #665 brings the last two for every identity, so most likely the platform remains:
+  DataDome takes WebKit on Linux, as it took Safari on Linux, for a bot. Not changed: the owner chose the
+  honest Linux identity, and the Mac device of the demo settings is a device emulation.
+  The Moto G71 (iPhone identity through the public demo) was not retried. The engine step that runs the
   captcha's script is 3.1 to 3.3 s at a load of 3 to 5 (7.3 to 10.5 s at a load of 13 to 30 in
   the survey); its profile is mostly the captcha's own code in the interpreter and the JIT
   (`CLoop::execute`, `llint_slow_path_get_by_val`), the getters it calls about a seventh
   (`offsetWidth` with font matching, computed style), see #645.
+- Google Maps on a host without a GPU (SwiftShader): with WebKit's "Apple GPU" (#665) Maps draws
+  with WebGL again and the readback of its frames holds the engine thread, as before #496
+  (2026-11-27, local, core host with SwiftShader, 3 interleaved runs each, after the consent page:
+  the map's controls after 11.0, 15.4 and 22.2 s instead of 11.6, 12.5 and 17.6 s; in the next
+  30 s the engine answered a ping in a median of 51, 565 and 419 ms instead of 51 ms every run).
+  Hosts with a GPU are not affected. Not changed: telling pages the host's GPU contradicts the
+  WebKit identity; an asynchronous readback (#496) would help.
 - Spell checking (#624): only the English dictionary (en_US of SCOWL) ships, so pages whose first
   language is not English are not checked; more dictionaries are a `dict-*` line pair in
   `deps/sources.txt` each, after a look at their licenses (most are GPL or LGPL). Chrome's Spell
@@ -1759,11 +1754,10 @@ browser (Safari keeps Cmd+L, T and W for itself).
   a message event it extends with `waitUntil()`: a worker that reports after
   `WindowClient.navigate()` took the window to another origin loses that request
   (`serviceworker-test.mjs` logs the outcome instead).
-- Network: WebTransport, streams as request body, Storage Buckets,
-  WebSocketStream without read backpressure (#120). Fingerprint (#283): no GREASE, OpenSSL's
-  extension order and point formats (JA3 and peetprint differ from Safari's), Safari's header order
-  only approximated for header sets not measured (cross-origin GET, beacons); the TCP/IP
-  fingerprint is the relay's.
+- Network: WebTransport, streams as request body, Storage Buckets. Fingerprint (#665): OpenSSL's
+  extension order and point formats (JA3 and peetprint differ from WebKitGTK's), no TLS 1.0 and
+  1.1 offered, no RFC 7540 priority in HEADERS frames, `Host` first and `Connection` last on
+  HTTP/1.1; the TCP/IP fingerprint is the relay's.
 - Storage: localStorage reaches SQLite 100 ms after a change (#303), a change in the last 100 ms
   before the tab closes can be lost; with `/data` in memory (second tab) uploads sit in WASM
   memory. WebKit's memory cache is shared by all views of a running engine, only the HTTP cache

@@ -1,15 +1,7 @@
 import { BrowserLiteError } from '../errors.js';
-import { installFileSystemAccess } from './devices/fs-access.js';
 import { installGamepad } from './devices/gamepad.js';
 import { installGeolocation } from './devices/geolocation.js';
-import { installImageDecoder } from './devices/image-decoder.js';
 import { installNotifications, type NotificationHandler } from './devices/notifications.js';
-import {
-  installBattery,
-  installEyeDropper,
-  installKeyboard,
-  installNetworkInfo,
-} from './devices/platform.js';
 import { installSensors } from './devices/sensors.js';
 import { installSpeech, startSpeech } from './devices/speech.js';
 import { installTouch } from './devices/touch.js';
@@ -21,13 +13,7 @@ type Switch =
   | 'gamepad'
   | 'speech'
   | 'notifications'
-  | 'fileSystemAccess'
   | 'clipboard'
-  | 'eyedropper'
-  | 'battery'
-  | 'keyboard'
-  | 'networkInfo'
-  | 'imageDecoder'
   | 'touch';
 
 /**
@@ -54,14 +40,8 @@ const PARTS: Record<Switch, Part> = {
     feature: 'notifications',
     install: (ctx, option) => installNotifications(ctx, option as NotificationHandler | undefined),
   },
-  fileSystemAccess: { feature: 'fs-access', install: installFileSystemAccess },
   // Only the navigator.clipboard API of the pages; copy and cut always reach the host
   clipboard: { feature: 'clipboard' },
-  eyedropper: { feature: 'eyedropper', install: installEyeDropper },
-  battery: { feature: 'battery', install: installBattery },
-  keyboard: { feature: 'keyboard', install: installKeyboard },
-  networkInfo: { feature: 'network-info', install: installNetworkInfo },
-  imageDecoder: { feature: 'image-decoder', install: installImageDecoder },
   touch: { feature: null, install: installTouch },
 };
 

@@ -32,9 +32,9 @@ export function webrtc(): HostService {
 }
 
 /**
- * Devices and platform APIs (geolocation, sensors, gamepads, speech, notifications, file system
- * access, navigator.clipboard, eyedropper, battery, keyboard, network information, image decoder,
- * touch input). Every part is on unless set to false; `notifications` also takes a handler.
+ * Devices and platform APIs (geolocation, sensors, gamepads, speech, notifications,
+ * navigator.clipboard, touch input). Every part is on unless set to false; `notifications` also
+ * takes a handler.
  */
 export function devices(options?: DevicesOptions): HostService {
   return new DevicesService(options);

@@ -438,10 +438,8 @@ transform feedback object, so no page sees another page's data. After each frame
 pixels with `readPixels` into the page or, with compositing, into a layer. A lost context reports
 `webglcontextlost` at its next `clear` or draw, never synchronously from `makeContextCurrent`
 (WebGL often holds `objectGraphLock` there, #157).
-`WEBGL_debug_renderer_info` names the GPU the host browser tells its own pages about (its
-unmasked vendor and renderer, read once per host context; patch 0108): pages choose their
-renderer by it, Google Maps for example leaves WebGL to a software renderer like SwiftShader
-(#496).
+`WEBGL_debug_renderer_info` gives WebKit's fixed "Apple Inc." and "Apple GPU" like WebKitGTK and
+Safari, not the host's GPU (#665).
 Like ANGLE, packed depth stencil (and in WebGL 2 24 bit depth) is on from the start, so a
 drawing buffer with depth keeps its stencil (patch 0122).
 Workers have WebGL like in Chrome and Firefox (#528): every engine thread is a Web Worker of the
@@ -737,14 +735,19 @@ worker does not see it, a closed view ends it, and like Chrome it is refused dur
 pagehide and beforeunload.
 
 TLS happens inside the engine, so the relay only sees encrypted bytes. On the network the engine
-looks like Safari 26 (#283; patch 0060 with `platform/wasm/NetworkFingerprintWasm.cpp`, curl patch
-`deps/patches/curl/0002`), because bot managers compare that with the user agent: Safari's cipher
-suites (ChaCha20-Poly1305 first, #65), groups with key shares for X25519MLKEM768 and X25519,
-signature algorithms, `status_request`, SCT and zlib certificate compression, so the ClientHello
-has Safari's JA4; HTTP/2 with Safari's SETTINGS, windows and pseudo-header order (Akamai
-fingerprint); request headers in Safari's order with its `Accept-Language`, `Priority` (urgency
-from the load priority) and `Accept-Encoding`. OpenSSL has no GREASE and its own extension order,
-so JA3 differs; the TCP/IP fingerprint is the relay's. All loaders share one request path (`LoaderStrategy.cpp`: cookies, at most 20
+looks like the browser its user agent names, WebKitGTK on Linux (#665; patch 0060 with
+`platform/wasm/NetworkFingerprintWasm.cpp`, curl patch `deps/patches/curl/0002`), because bot
+managers compare that with the user agent: GnuTLS's cipher suites, groups (key shares for P-256
+and X25519), signature algorithms and extensions (`status_request`, session ticket,
+`record_size_limit`, padding; no extended master secret, SCT or certificate compression), so the
+ClientHello has WebKitGTK's JA4; ChaCha20-Poly1305 stays first (#65), JA4 sorts the suites.
+HTTP/2 with libsoup's SETTINGS, windows and pseudo-header order (Akamai fingerprint); request
+headers in libsoup's order: WebKit's own in the order of the request, then `Accept-Encoding`
+(`br` only over TLS), `Accept-Language` in WebKitGTK's format, `Connection`, `Cookie` and the
+fetch metadata. Not like WebKitGTK: OpenSSL's extension order and point formats (JA3 differs),
+no TLS 1.0 and 1.1 and no `http/1.0` in ALPN, no RFC 7540 priority in HEADERS frames (nghttp2
+dropped it), on HTTP/1.1 `Host` first and `Connection` last (curl); the TCP/IP fingerprint is
+the relay's. All loaders share one request path (`LoaderStrategy.cpp`: cookies, at most 20
 redirects, CORS and CSP for pings); its responses carry curl's load timing up to the headers like
 `NetworkDataTaskCurl`, which `performance.timing` reads, converted from the time origin like the
 timeline's entries (patch 0178), and an https load on an open connection has `fetchStart` as its

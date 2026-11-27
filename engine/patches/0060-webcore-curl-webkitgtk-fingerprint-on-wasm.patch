@@ -134,7 +134,7 @@ diff --git a/Source/WebCore/platform/wasm/NetworkFingerprintWasm.cpp b/Source/We
 new file mode 100644
 --- /dev/null
 +++ b/Source/WebCore/platform/wasm/NetworkFingerprintWasm.cpp
-@@ -0,0 +1,215 @@
+@@ -0,0 +1,214 @@
 +/*
 + * Copyright (C) 2026 browser-lite contributors
 + *
@@ -167,9 +167,7 @@ new file mode 100644
 +#include "ResourceRequest.h"
 +#include <algorithm>
 +#include <mutex>
-+#include <openssl/evp.h>
 +#include <openssl/ssl.h>
-+#include <span>
 +#include <wtf/Language.h>
 +#include <wtf/text/StringBuilder.h>
 +
@@ -178,9 +176,9 @@ new file mode 100644
 +using SecurityCallback = int (*)(const SSL*, const SSL_CTX*, int, int, int, void*, void*);
 +static SecurityCallback opensslSecurityCallback;
 +
-+// Safari offers rsa_pkcs1_sha1, OpenSSL leaves SHA-1 out of the offer from
-+// security level 1 on. It is offered, but a server signature with it is still
-+// refused (SSL_SECOP_SIGALG_CHECK goes to OpenSSL's callback).
++// GnuTLS offers rsa_pkcs1_sha1 and ecdsa_sha1, OpenSSL leaves SHA-1 out of the
++// offer from security level 1 on. They are offered, but a server signature with
++// them is still refused (SSL_SECOP_SIGALG_CHECK goes to OpenSSL's callback).
 +static int securityCallback(const SSL* ssl, const SSL_CTX* context, int operation, int bits, int nid, void* other, void* extra)
 +{
 +    if (operation == SSL_SECOP_SIGALG_SUPPORTED && nid == NID_sha1)
@@ -188,161 +186,162 @@ new file mode 100644
 +    return opensslSecurityCallback(ssl, context, operation, bits, nid, other, extra);
 +}
 +
++// record_size_limit (RFC 8449), which OpenSSL does not implement: the client
++// takes full records (16384 bytes plus the content type of TLS 1.3) and keeps
++// the limit of a server below that for what it sends
++static constexpr unsigned recordSizeLimitExtension = 28;
++
++static int addRecordSizeLimit(SSL*, unsigned, unsigned, const unsigned char** out, size_t* length, X509*, size_t, int*, void*)
++{
++    static constexpr unsigned char limit[] = { 0x40, 0x01 };
++    *out = limit;
++    *length = sizeof(limit);
++    return 1;
++}
++
++static int parseRecordSizeLimit(SSL* ssl, unsigned, unsigned, const unsigned char* data, size_t length, X509*, size_t, int* alert, void*)
++{
++    if (length != 2) {
++        *alert = SSL_AD_DECODE_ERROR;
++        return 0;
++    }
++    unsigned limit = data[0] << 8 | data[1];
++    if (limit < 64) {
++        *alert = SSL_AD_ILLEGAL_PARAMETER;
++        return 0;
++    }
++    // OpenSSL sends records of at least 512 bytes
++    if (limit <= SSL3_RT_MAX_PLAIN_LENGTH)
++        SSL_set_max_send_fragment(ssl, std::max(limit - 1, 512u));
++    return 1;
++}
++
 +void configureSSLContext(void* sslContext)
 +{
 +    auto* context = static_cast<SSL_CTX*>(sslContext);
 +
-+    // Safari's order including its duplicate rsa_pss_rsae_sha384, which only the
-+    // NID form keeps (the string form drops duplicates)
-+    static constexpr int signatureAlgorithms[] = {
-+        NID_sha256, EVP_PKEY_EC,
-+        NID_sha256, EVP_PKEY_RSA_PSS,
-+        NID_sha256, EVP_PKEY_RSA,
-+        NID_sha384, EVP_PKEY_EC,
-+        NID_sha384, EVP_PKEY_RSA_PSS,
-+        NID_sha384, EVP_PKEY_RSA_PSS,
-+        NID_sha384, EVP_PKEY_RSA,
-+        NID_sha512, EVP_PKEY_RSA_PSS,
-+        NID_sha512, EVP_PKEY_RSA,
-+        NID_sha1, EVP_PKEY_RSA,
-+    };
-+    SSL_CTX_set1_sigalgs(context, signatureAlgorithms, std::size(signatureAlgorithms));
++    SSL_CTX_set1_sigalgs_list(context,
++        "RSA+SHA256:rsa_pss_pss_sha256:rsa_pss_rsae_sha256:ECDSA+SHA256:ed25519:"
++        "RSA+SHA384:rsa_pss_pss_sha384:rsa_pss_rsae_sha384:ECDSA+SHA384:ed448:"
++        "RSA+SHA512:rsa_pss_pss_sha512:rsa_pss_rsae_sha512:ECDSA+SHA512:"
++        "RSA+SHA1:ECDSA+SHA1");
 +    static std::once_flag once;
 +    std::call_once(once, [context] {
 +        opensslSecurityCallback = SSL_CTX_get_security_callback(context);
 +    });
 +    SSL_CTX_set_security_callback(context, securityCallback);
 +
-+    SSL_CTX_set_options(context, SSL_OP_NO_ENCRYPT_THEN_MAC);
++    SSL_CTX_set_options(context, SSL_OP_NO_ENCRYPT_THEN_MAC | SSL_OP_NO_EXTENDED_MASTER_SECRET | SSL_OP_NO_RX_CERTIFICATE_COMPRESSION | SSL_OP_TLSEXT_PADDING);
++    SSL_CTX_clear_options(context, SSL_OP_NO_TICKET);
 +    SSL_CTX_set_post_handshake_auth(context, 0);
-+
-+    // status_request and signed_certificate_timestamp; the SCTs are accepted
-+    // as they are, like without the extension
 +    SSL_CTX_set_tlsext_status_type(context, TLSEXT_STATUSTYPE_ocsp);
-+    SSL_CTX_enable_ct(context, SSL_CT_VALIDATION_PERMISSIVE);
-+
-+    int certificateCompression[] = { TLSEXT_comp_cert_zlib };
-+    SSL_CTX_set1_cert_comp_preference(context, certificateCompression, std::size(certificateCompression));
++    // Fails harmlessly when curl hands the same context again
++    SSL_CTX_add_custom_ext(context, recordSizeLimitExtension, SSL_EXT_CLIENT_HELLO | SSL_EXT_TLS1_2_SERVER_HELLO | SSL_EXT_TLS1_3_ENCRYPTED_EXTENSIONS,
++        addRecordSizeLimit, nullptr, nullptr, parseRecordSizeLimit, nullptr);
 +}
 +
-+// Safari: "en-US,en;q=0.9", every language followed by its base language, with
-+// falling quality
-+static String acceptLanguage()
++// Epiphany's list of languages (ephy_langs_sanitise): the user's languages, the
++// base language of a regional one behind all regional ones of that base
++static Vector<String> languageList()
 +{
 +    Vector<String> languages;
-+    auto add = [&](const String& language) {
-+        if (!language.isEmpty() && !languages.containsIf([&](auto& item) { return equalIgnoringASCIICase(item, language); }))
-+            languages.append(language);
-+    };
 +    for (auto& language : userPreferredLanguages()) {
-+        add(language);
-+        if (auto dash = language.find('-'); dash != notFound)
-+            add(language.left(dash));
++        if (!language.isEmpty() && !languages.contains(language))
++            languages.append(language);
 +    }
++    for (size_t i = 0; i < languages.size(); ++i) {
++        auto dash = languages[i].find('-');
++        if (dash == notFound)
++            continue;
++        bool found = false;
++        for (size_t j = i + 1; j < languages.size(); ++j) {
++            if (!languages[j].contains('-') && languages[i].startsWith(languages[j]))
++                found = true;
++        }
++        if (!found)
++            languages.append(languages[i].left(dash));
++    }
++    for (size_t i = 0; i + 1 < languages.size(); ++i) {
++        for (size_t j = languages.size() - 1; j > i; --j) {
++            if (languages[i] == languages[j])
++                languages.removeAt(j);
++        }
++    }
++    for (size_t i = languages.size() < 2 ? 0 : languages.size() - 1; i-- > 0;) {
++        for (size_t j = languages.size() - 1; j > i; --j) {
++            if (!languages[i].contains('-') && languages[j].contains('-') && languages[j].startsWith(languages[i])) {
++                languages.insert(j + 1, languages[i]);
++                languages.removeAt(i);
++                break;
++            }
++        }
++    }
++    return languages;
++}
 +
++// WebKitGTK: "en-US,en;q=0.90", the qualities falling by 0.10 (0.05 from 10
++// languages on, 0.01 from 20 on)
++static String acceptLanguage()
++{
++    auto languages = languageList();
++    if (languages.isEmpty())
++        return "en"_s;
++    int delta = languages.size() < 10 ? 10 : languages.size() < 20 ? 5 : 1;
 +    StringBuilder builder;
 +    for (size_t i = 0; i < languages.size(); ++i) {
 +        if (i)
 +            builder.append(',');
 +        builder.append(languages[i]);
-+        if (i)
-+            builder.append(";q=0."_s, std::max<int>(10 - static_cast<int>(i), 1));
++        int quality = 100 - static_cast<int>(i) * delta;
++        if (quality > 0 && quality < 100)
++            builder.append(";q=0."_s, quality / 10, quality % 10);
 +    }
 +    return builder.toString();
 +}
 +
-+// Safari maps the load priority to an urgency (RFC 9218), always incremental
-+static ASCIILiteral urgency(ResourceLoadPriority priority)
++static bool isFetchMetadata(const std::optional<HTTPHeaderName>& name)
 +{
-+    switch (priority) {
-+    case ResourceLoadPriority::VeryHigh:
-+        return "u=0, i"_s;
-+    case ResourceLoadPriority::High:
-+        return "u=1, i"_s;
-+    case ResourceLoadPriority::Medium:
-+        return "u=3, i"_s;
-+    case ResourceLoadPriority::Low:
-+        return "u=5, i"_s;
-+    case ResourceLoadPriority::VeryLow:
-+        return "u=7, i"_s;
-+    }
-+    return "u=3, i"_s;
++    return name == HTTPHeaderName::SecFetchDest || name == HTTPHeaderName::SecFetchMode || name == HTTPHeaderName::SecFetchSite;
 +}
-+
-+// Safari's order of the headers WebKit sets. It comes from a hash table and
-+// depends on its size: one order up to 6 headers (requests without a body),
-+// another one from 7 on (with a body or an Origin). Other headers follow.
-+static constexpr HTTPHeaderName shortOrder[] = {
-+    HTTPHeaderName::SecFetchDest,
-+    HTTPHeaderName::UserAgent,
-+    HTTPHeaderName::Accept,
-+    HTTPHeaderName::Referer,
-+    HTTPHeaderName::SecFetchSite,
-+    HTTPHeaderName::SecFetchMode,
-+};
-+static constexpr HTTPHeaderName longOrder[] = {
-+    HTTPHeaderName::Accept,
-+    HTTPHeaderName::ContentType,
-+    HTTPHeaderName::Origin,
-+    HTTPHeaderName::SecFetchSite,
-+    HTTPHeaderName::SecFetchMode,
-+    HTTPHeaderName::UserAgent,
-+    HTTPHeaderName::Referer,
-+    HTTPHeaderName::SecFetchDest,
-+    HTTPHeaderName::ContentLength,
-+};
 +
 +Vector<RequestHeader> requestHeaders(const ResourceRequest& request, unsigned long long bodySize)
 +{
-+    struct Entry {
-+        std::optional<HTTPHeaderName> name;
-+        RequestHeader header;
-+    };
-+    Vector<Entry> leading;
-+    // Set by the page or the engine: kept, but at Safari's place
-+    String acceptLanguageValue;
++    Vector<RequestHeader> headers;
 +    String acceptEncodingValue;
-+    String priorityValue;
 +    String cookieValue;
++    String fetchMetadata[3];
 +    for (auto& field : request.httpHeaderFields()) {
-+        if (field.keyAsHTTPHeaderName == HTTPHeaderName::AcceptLanguage)
-+            acceptLanguageValue = field.value;
-+        else if (field.keyAsHTTPHeaderName == HTTPHeaderName::AcceptEncoding)
++        auto name = field.keyAsHTTPHeaderName;
++        if (name == HTTPHeaderName::AcceptEncoding)
 +            acceptEncodingValue = field.value;
-+        else if (field.keyAsHTTPHeaderName == HTTPHeaderName::Cookie)
++        else if (name == HTTPHeaderName::Cookie)
 +            cookieValue = field.value;
-+        else if (!field.keyAsHTTPHeaderName && equalLettersIgnoringASCIICase(field.key, "priority"_s))
-+            priorityValue = field.value;
++        else if (isFetchMetadata(name))
++            fetchMetadata[*name == HTTPHeaderName::SecFetchDest ? 0 : *name == HTTPHeaderName::SecFetchMode ? 1 : 2] = field.value;
 +        else
-+            leading.append({ field.keyAsHTTPHeaderName, { field.key, field.value } });
++            headers.append({ field.key, field.value });
 +    }
 +
 +    // curl sends a body for every method but GET and HEAD (CurlRequest::setupTransfer)
 +    auto& method = request.httpMethod();
 +    bool hasBody = method != "GET"_s && method != "HEAD"_s;
 +    if (hasBody && !request.hasHTTPHeaderField(HTTPHeaderName::ContentLength))
-+        leading.append({ HTTPHeaderName::ContentLength, { "Content-Length"_s, String::number(bodySize) } });
-+
-+    std::span<const HTTPHeaderName> order = longOrder;
-+    if (leading.size() <= std::size(shortOrder))
-+        order = shortOrder;
-+    auto rank = [&](const Entry& entry) {
-+        auto position = entry.name ? std::ranges::find(order, *entry.name) : order.end();
-+        return static_cast<size_t>(position - order.begin());
-+    };
-+    std::ranges::stable_sort(leading, { }, rank);
-+
-+    Vector<RequestHeader> headers;
-+    headers.reserveInitialCapacity(leading.size() + 6);
-+    for (auto& entry : leading)
-+        headers.append(WTF::move(entry.header));
-+    headers.append({ "Accept-Language"_s, acceptLanguageValue.isNull() ? acceptLanguage() : acceptLanguageValue });
-+    headers.append({ "Priority"_s, priorityValue.isNull() ? String { urgency(request.priority()) } : priorityValue });
-+    headers.append({ "Accept-Encoding"_s, acceptEncodingValue.isNull() ? String { "gzip, deflate, br, zstd"_s } : acceptEncodingValue });
++        headers.append({ "Content-Length"_s, String::number(bodySize) });
++    // libsoup offers Brotli only over TLS
++    if (acceptEncodingValue.isNull())
++        acceptEncodingValue = request.url().protocolIs("https"_s) ? "gzip, deflate, br"_s : "gzip, deflate"_s;
++    headers.append({ "Accept-Encoding"_s, acceptEncodingValue });
++    if (!request.hasHTTPHeaderField(HTTPHeaderName::AcceptLanguage))
++        headers.append({ "Accept-Language"_s, acceptLanguage() });
++    // Only on HTTP/1.1, curl leaves it out on HTTP/2
++    headers.append({ "Connection"_s, "Keep-Alive"_s });
 +    if (!cookieValue.isNull())
 +        headers.append({ "Cookie"_s, cookieValue });
-+    // Only on HTTP/1.1, curl leaves it out on HTTP/2
-+    headers.append({ "Connection"_s, "keep-alive"_s });
++    static constexpr ASCIILiteral fetchMetadataNames[] = { "Sec-Fetch-Dest"_s, "Sec-Fetch-Mode"_s, "Sec-Fetch-Site"_s };
++    for (size_t i = 0; i < std::size(fetchMetadataNames); ++i) {
++        if (!fetchMetadata[i].isNull())
++            headers.append({ fetchMetadataNames[i], fetchMetadata[i] });
++    }
 +    // Without it curl adds Content-Type: application/x-www-form-urlencoded
 +    if (hasBody && !request.hasHTTPHeaderField(HTTPHeaderName::ContentType))
 +        headers.append({ "Content-Type"_s, String { } });
@@ -354,7 +353,7 @@ diff --git a/Source/WebCore/platform/wasm/NetworkFingerprintWasm.h b/Source/WebC
 new file mode 100644
 --- /dev/null
 +++ b/Source/WebCore/platform/wasm/NetworkFingerprintWasm.h
-@@ -0,0 +1,85 @@
+@@ -0,0 +1,97 @@
 +/*
 + * Copyright (C) 2026 browser-lite contributors
 + *
@@ -385,11 +384,13 @@ new file mode 100644
 +#include <wtf/Vector.h>
 +#include <wtf/text/WTFString.h>
 +
-+// browser-lite: the network fingerprint of Safari 26 (TLS ClientHello and HTTP
-+// request headers), so that bot managers that compare it with the user agent
-+// treat the engine like Safari. The HTTP/2 settings are in the curl patch
-+// deps/patches/curl/0002-safari-h2-settings.patch. Measured with tls.peet.ws
-+// and a header logging server, see docs/architecture.md (Network).
++// browser-lite: the network fingerprint of WebKitGTK on Linux (GnuTLS ClientHello
++// and libsoup's request headers, Debian 13 and Ubuntu defaults), the browser the
++// user agent names, so that bot managers that compare it with the user agent see
++// one browser. The HTTP/2 settings are in the curl patch
++// deps/patches/curl/0002-webkitgtk-h2-settings.patch. Measured with tls.peet.ws
++// and a header logging server against WebKitGTK 2.54, see docs/architecture.md
++// (Network).
 +
 +namespace WebCore {
 +class ResourceRequest;
@@ -397,36 +398,45 @@ new file mode 100644
 +
 +namespace WebCore::NetworkFingerprint {
 +
-+// Safari's TLS 1.2 suites, but ChaCha20 first: WebAssembly has no AES
++// GnuTLS's TLS 1.2 suites, but ChaCha20 first: WebAssembly has no AES
 +// instructions and ChaCha20 is several times faster in software
 +inline constexpr auto tls12Ciphers =
 +    "ECDHE-ECDSA-CHACHA20-POLY1305:"
 +    "ECDHE-RSA-CHACHA20-POLY1305:"
 +    "ECDHE-ECDSA-AES256-GCM-SHA384:"
-+    "ECDHE-ECDSA-AES128-GCM-SHA256:"
-+    "ECDHE-RSA-AES256-GCM-SHA384:"
-+    "ECDHE-RSA-AES128-GCM-SHA256:"
++    "ECDHE-ECDSA-AES256-CCM:"
 +    "ECDHE-ECDSA-AES256-SHA:"
++    "ECDHE-ECDSA-AES128-GCM-SHA256:"
++    "ECDHE-ECDSA-AES128-CCM:"
 +    "ECDHE-ECDSA-AES128-SHA:"
++    "ECDHE-RSA-AES256-GCM-SHA384:"
 +    "ECDHE-RSA-AES256-SHA:"
++    "ECDHE-RSA-AES128-GCM-SHA256:"
 +    "ECDHE-RSA-AES128-SHA:"
 +    "AES256-GCM-SHA384:"
-+    "AES128-GCM-SHA256:"
++    "AES256-CCM:"
 +    "AES256-SHA:"
++    "AES128-GCM-SHA256:"
++    "AES128-CCM:"
 +    "AES128-SHA:"
-+    "ECDHE-ECDSA-DES-CBC3-SHA:"
-+    "ECDHE-RSA-DES-CBC3-SHA:"
-+    "DES-CBC3-SHA";
++    "DHE-RSA-AES256-GCM-SHA384:"
++    "DHE-RSA-CHACHA20-POLY1305:"
++    "DHE-RSA-AES256-CCM:"
++    "DHE-RSA-AES256-SHA:"
++    "DHE-RSA-AES128-GCM-SHA256:"
++    "DHE-RSA-AES128-CCM:"
++    "DHE-RSA-AES128-SHA";
 +
-+// Safari's TLS 1.3 suites, ChaCha20 first as above
-+inline constexpr auto tls13Ciphers = "TLS_CHACHA20_POLY1305_SHA256:TLS_AES_256_GCM_SHA384:TLS_AES_128_GCM_SHA256";
++// GnuTLS's TLS 1.3 suites, ChaCha20 first as above
++inline constexpr auto tls13Ciphers = "TLS_CHACHA20_POLY1305_SHA256:TLS_AES_256_GCM_SHA384:TLS_AES_128_GCM_SHA256:TLS_AES_128_CCM_SHA256";
 +
-+// Groups, '*' = key share in the ClientHello (hybrid post-quantum and X25519 like Safari)
-+inline constexpr auto groups = "*X25519MLKEM768:*X25519:P-256:P-384:P-521";
++// GnuTLS's groups, '*' = key share in the ClientHello (P-256 and X25519)
++inline constexpr auto groups = "*P-256:P-384:P-521:*X25519:X448:ffdhe2048:ffdhe3072:ffdhe4096:ffdhe6144:ffdhe8192";
 +
 +// The TLS settings OpenSSL only offers on the SSL_CTX: signature algorithms,
-+// OCSP and SCT requests, certificate compression, no encrypt-then-MAC and no
-+// post-handshake authentication (curl's ssl ctx callback, argument SSL_CTX*)
++// OCSP request, session tickets, record size limit and padding; no extended
++// master secret, encrypt-then-MAC, certificate compression and post-handshake
++// authentication (curl's ssl ctx callback, argument SSL_CTX*)
 +void configureSSLContext(void* sslContext);
 +
 +// Request header for curl; a null value removes a header curl would add itself
@@ -435,8 +445,9 @@ new file mode 100644
 +    String value;
 +};
 +
-+// The request headers in Safari's order, with its Accept-Language, Priority,
-+// Accept-Encoding and Connection, and the body length of requests with a body
++// The request headers in libsoup's order: WebKit's own in the request's order,
++// then Accept-Encoding, Accept-Language, Connection, Cookie and the fetch
++// metadata, and the body length of requests with a body
 +Vector<RequestHeader> requestHeaders(const ResourceRequest&, unsigned long long bodySize);
 +
 +} // namespace WebCore::NetworkFingerprint

@@ -255,7 +255,7 @@ const char* const webrtcPolyfillSource = R"JS((bridge) => {
   // many classes, track hooks and the event loop cost time in every frame
   // otherwise (ad iframes), even if the page uses no WebRTC.
   if (enabled.has('webrtc') && !('RTCPeerConnection' in globalThis))
-    lazyGlobals(['RTCPeerConnection', 'webkitRTCPeerConnection', 'RTCSessionDescription', 'RTCIceCandidate', 'RTCDataChannel', 'RTCPeerConnectionIceEvent', 'RTCPeerConnectionIceErrorEvent', 'RTCDataChannelEvent', 'RTCError', 'RTCErrorEvent', 'RTCStatsReport', 'RTCRtpSender', 'RTCRtpReceiver', 'RTCRtpTransceiver', 'RTCTrackEvent'], buildRTC);
+    lazyGlobals(['RTCPeerConnection', 'RTCSessionDescription', 'RTCIceCandidate', 'RTCDataChannel', 'RTCPeerConnectionIceEvent', 'RTCPeerConnectionIceErrorEvent', 'RTCDataChannelEvent', 'RTCError', 'RTCErrorEvent', 'RTCStatsReport', 'RTCRtpSender', 'RTCRtpReceiver', 'RTCRtpTransceiver', 'RTCTrackEvent'], buildRTC);
 
   function buildRTC() {
     // randomUUID only exists on secure pages
@@ -991,7 +991,6 @@ const char* const webrtcPolyfillSource = R"JS((bridge) => {
     class RTCStatsReport extends Map {}
 
     define(globalThis, 'RTCPeerConnection', RTCPeerConnection);
-    define(globalThis, 'webkitRTCPeerConnection', RTCPeerConnection);
     define(globalThis, 'RTCSessionDescription', RTCSessionDescription);
     define(globalThis, 'RTCIceCandidate', RTCIceCandidate);
     define(globalThis, 'RTCDataChannel', RTCDataChannel);

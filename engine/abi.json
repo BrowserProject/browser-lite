@@ -1,5 +1,5 @@
 {
-  "abiVersion": 49,
+  "abiVersion": 50,
   "about": "Contract of engine.js/engine.wasm with its host (@browser-lite/core). Checked against engine/src, engine/js and engine/patches by tests/contract/abi-test.mjs. Strings passed into exports are UTF-8 allocated with malloc (stringToNewUTF8); the engine frees them. An empty env value counts as unset (the default applies) unless its doc says otherwise. Exports are callable from any thread and do their work asynchronously on the engine thread unless 'thread' says otherwise. abiVersion goes up with every change of exports, module hooks, events or their meaning; the engine announces it as Module.blAbiVersion and the core refuses an engine with another version. View ids are chosen by the host (from 1); views the engine opens itself (window.open) get ids from 2^20 and are announced with the event 'new-view'.",
   "closeReasons": ["closed", "reset", "refused", "unreachable", "name-not-resolved", "timeout", "blocked", "throttled", "invalid", "transport-down"],
   "exports": [
@@ -260,12 +260,6 @@
     { "name": "pip", "doc": "Picture-in-picture through the host <video>. Off: requestPictureInPicture missing." },
     { "name": "capture", "doc": "getUserMedia/getDisplayMedia through the host. Off: they reject with NotAllowedError." },
     { "name": "webrtc", "doc": "RTCPeerConnection through the host (bypasses the transport). Off: no RTCPeerConnection." },
-    { "name": "fs-access", "doc": "showOpenFilePicker and friends. Off: missing." },
-    { "name": "image-decoder", "doc": "WebCodecs ImageDecoder. Off: missing." },
-    { "name": "eyedropper", "doc": "EyeDropper. Off: missing." },
-    { "name": "battery", "doc": "navigator.getBattery. Off: missing." },
-    { "name": "keyboard", "doc": "navigator.keyboard. Off: missing." },
-    { "name": "network-info", "doc": "navigator.connection and deviceMemory. Off: missing." },
     { "name": "geolocation", "doc": "Geolocation through the host. Off: permission denied." },
     { "name": "sensors", "doc": "deviceorientation/devicemotion through the host. Off: no events." },
     { "name": "gamepad", "doc": "Gamepads through the host. Off: getGamepads() stays empty." },
@@ -274,14 +268,8 @@
     { "name": "clipboard", "doc": "navigator.clipboard and ClipboardItem for the pages. Off: both missing. Copy and cut in the page reach the host ('clipboard' event) either way." }
   ],
   "hostCalls": {
-    "eyedropper": ["eyedropper"],
-    "battery": ["battery"],
-    "keyboard": ["keyboard-lock", "keyboard-unlock", "keyboard-layout"],
-    "fs-access": ["fs-open", "fs-save", "fs-directory", "fs-file", "fs-writable", "fs-write", "fs-child", "fs-list", "fs-remove", "fs-resolve", "fs-same", "fs-permission"],
     "webrtc": ["rtc-create", "rtc-op", "rtc-poll", "rtc-send", "rtc-channel", "rtc-channel-close", "rtc-close", "rtc-close-all", "rtc-receive", "rtc-track"],
-    "pip": ["pip-enter", "pip-exit", "pip-wait"],
-    "image-decoder": ["image-open", "image-decode", "image-close", "image-supported"],
-    "network-info": ["network-info"]
+    "pip": ["pip-enter", "pip-exit", "pip-wait"]
   },
   "env": [
     { "name": "BL_FEATURES", "type": "list", "default": "all", "class": "core-owned", "readBy": "engine/src/EngineConfig.cpp", "doc": "Comma list of features (see features); unset = all, empty = none." },

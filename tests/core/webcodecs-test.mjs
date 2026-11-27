@@ -1,6 +1,6 @@
 // WebCodecs (engine/src/media/WebCodecsWasm.cpp, VideoFrameWasm.cpp, engine/js/webcodecs-host.js):
 // VideoFrame from a canvas and from I420 data, encode and decode VP8 (also in a worker), encode
-// and decode Opus, convert AudioData, ImageDecoder.
+// and decode Opus, convert AudioData.
 //
 //   node tests/core/webcodecs-test.mjs [engine-dir]
 import {
@@ -138,26 +138,6 @@ const part = async (name, run) => {
   log('bogus', (await VideoDecoder.isConfigSupported({ codec: 'vp8x' })).supported);
   });
 
-  // ImageDecoder: a blue PNG from a canvas
-  await part('imagedecoder', async () => {
-    const canvas = document.createElement('canvas');
-    canvas.width = 20;
-    canvas.height = 10;
-    const context = canvas.getContext('2d');
-    context.fillStyle = 'rgb(0, 0, 255)';
-    context.fillRect(0, 0, 20, 10);
-    const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/png'));
-    const decoder = new ImageDecoder({ data: await blob.arrayBuffer(), type: 'image/png' });
-    await decoder.tracks.ready;
-    const { image } = await decoder.decode();
-    const pixels = new Uint8Array(image.allocationSize());
-    await image.copyTo(pixels);
-    log('imagedecoder', [await ImageDecoder.isTypeSupported('image/png'), decoder.tracks.length, decoder.tracks.selectedTrack.frameCount,
-      image.codedWidth + 'x' + image.codedHeight, pixels[0] < 30 && pixels[2] > 220].join(','));
-    image.close();
-    decoder.close();
-  });
-
   // Encode and decode Opus (440 Hz)
   await part('opus', async () => {
   const audioChunks = [];
@@ -274,11 +254,6 @@ check(
   'unknown codec refused',
   (await result('bogus', 30000)) === 'false',
   results.get('bogus') || err('support'),
-);
-check(
-  'ImageDecoder (PNG -> VideoFrame)',
-  (await result('imagedecoder', 60000)) === 'true,1,1,20x10,true',
-  results.get('imagedecoder') || err('imagedecoder'),
 );
 check(
   'Opus encoded',

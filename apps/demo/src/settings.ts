@@ -30,7 +30,7 @@ interface DeviceProfile {
   screen?: { width: number; height: number; pixelRatio: number };
 }
 
-// Only WebKit (Safari) user agents; the default is the one of the engine (Linux). The iPad
+// Only WebKit user agents; the default is the engine's (WebKitGTK on Linux, #665). The iPad
 // reports itself as a Mac like real iPadOS, so sites see what they see on an iPad and detect it
 // by navigator.maxTouchPoints like there. Android without a Chrome token, like the WebKit
 // browsers Android had: sites see Android, and "Mobile" on phones.

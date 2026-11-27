@@ -37,8 +37,7 @@ Safari, which has no element fullscreen, [core README](../packages/core/README.m
 A same-origin frame has most of these by default. A cross-origin frame (for example on a
 subdomain) needs all of them, and its documents and resources need
 `Cross-Origin-Resource-Policy: cross-origin` or `same-site`. In Chromium a cross-origin frame
-also cannot show File System Access pickers or ask for notification permission (platform rule,
-not tested).
+also cannot ask for notification permission (platform rule, not tested).
 
 COOP `same-origin` puts the page into its own browsing context group: `window.opener` between the
 browser page and other pages of the site is cut. `checkSupport()` reports what is missing, and

@@ -23,9 +23,10 @@ what that means and what to do before going to production. Setup details: [embed
 | Profile on the server | `createProfileStore` stores cookies (sign-ins) unencrypted | `authorize` is required, with its own token audience (`profile`) so a relay token never opens it; the store also checks `Host` (DNS rebinding) and refuses simple cross-site requests |
 
 The relay sees only encrypted bytes (TLS happens inside the engine), but it sees target host
-names and ports, and timing. To look like Safari the engine offers Safari's TLS parameters (#283),
-including its three 3DES suites (last, servers pick them only without AES) and `rsa_pkcs1_sha1`
-(offered, but a server signature with SHA-1 is still refused).
+names and ports, and timing. The engine offers the TLS parameters of the WebKit browser on Linux
+its user agent names (WebKitGTK with GnuTLS, #665), also `rsa_pkcs1_sha1` and `ecdsa_sha1`
+(offered, a server signature with SHA-1 is still refused). Like GnuTLS it sends no extended
+master secret extension; TLS 1.0 and 1.1, which GnuTLS still offers, stay off.
 
 ## Internationalized addresses
 

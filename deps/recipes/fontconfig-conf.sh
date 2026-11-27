@@ -2,7 +2,8 @@
 # fontconfig configuration for the WASM file system.
 # Emscripten's --preload-file cannot handle symlinks, so the wanted rules are
 # copied from conf.avail into conf.d as regular files, plus own rules (Noto as
-# default, substitutes for Arial/Helvetica/Times). Not 49-sansserif: it appends
+# default, substitutes for Arial/Helvetica/Times/Courier like Linux's metric aliases,
+# the ui-* generic families). Not 49-sansserif: it appends
 # sans-serif to unknown families, which our strong alias makes Noto Sans, so a
 # stack like "SFMono-Regular, Menlo, monospace" never got past its first name.
 build() {
@@ -42,27 +43,16 @@ build() {
   <alias binding="same"><family>system-ui</family><prefer><family>Noto Sans</family></prefer></alias>
   <alias binding="same"><family>Arial</family><accept><family>Noto Sans</family></accept></alias>
   <alias binding="same"><family>Helvetica</family><accept><family>Noto Sans</family></accept></alias>
-  <alias binding="same"><family>Helvetica Neue</family><accept><family>Noto Sans</family></accept></alias>
-  <alias binding="same"><family>Segoe UI</family><accept><family>Noto Sans</family></accept></alias>
-  <alias binding="same"><family>Roboto</family><accept><family>Noto Sans</family></accept></alias>
   <alias binding="same"><family>Times</family><accept><family>Noto Serif</family></accept></alias>
   <alias binding="same"><family>Times New Roman</family><accept><family>Noto Serif</family></accept></alias>
-  <alias binding="same"><family>Georgia</family><accept><family>Noto Serif</family></accept></alias>
   <alias binding="same"><family>Courier</family><accept><family>Noto Sans Mono</family></accept></alias>
   <alias binding="same"><family>Courier New</family><accept><family>Noto Sans Mono</family></accept></alias>
-  <alias binding="same"><family>Menlo</family><accept><family>Noto Sans Mono</family></accept></alias>
-  <alias binding="same"><family>Consolas</family><accept><family>Noto Sans Mono</family></accept></alias>
-  <!-- browser-lite: names of Apple and other system fonts that stacks list before a generic -->
+  <!-- browser-lite: the generic families of CSS Fonts 4. Names of fonts a Linux system does not
+       have (Apple and Windows fonts) stay unknown, so stacks go on to their next family and
+       pages see the fonts of a Linux system (#665) -->
   <alias binding="same"><family>ui-monospace</family><accept><family>Noto Sans Mono</family></accept></alias>
-  <alias binding="same"><family>SFMono-Regular</family><accept><family>Noto Sans Mono</family></accept></alias>
-  <alias binding="same"><family>SF Mono</family><accept><family>Noto Sans Mono</family></accept></alias>
-  <alias binding="same"><family>Monaco</family><accept><family>Noto Sans Mono</family></accept></alias>
-  <alias binding="same"><family>Lucida Console</family><accept><family>Noto Sans Mono</family></accept></alias>
   <alias binding="same"><family>ui-sans-serif</family><accept><family>Noto Sans</family></accept></alias>
   <alias binding="same"><family>ui-rounded</family><accept><family>Noto Sans</family></accept></alias>
-  <alias binding="same"><family>-apple-system</family><accept><family>Noto Sans</family></accept></alias>
-  <alias binding="same"><family>BlinkMacSystemFont</family><accept><family>Noto Sans</family></accept></alias>
-  <alias binding="same"><family>SF Pro Text</family><accept><family>Noto Sans</family></accept></alias>
   <alias binding="same"><family>ui-serif</family><accept><family>Noto Serif</family></accept></alias>
 </fontconfig>
 XML

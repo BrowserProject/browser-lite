@@ -123,8 +123,8 @@ export interface Preferences {
   images?: boolean;
   globalPrivacyControl?: boolean;
   /**
-   * Data saver: every request carries `Save-Data: on` and `navigator.connection.saveData` is
-   * true, so sites that honour it send lighter pages and images. Default false.
+   * Data saver: every request carries `Save-Data: on`, so sites that honour it send lighter
+   * pages and images. Default false.
    */
   saveData?: boolean;
   /**

@@ -104,13 +104,13 @@ can resolve and copy them; how to serve them or load the parts into the site's o
 | `extensions` | none | Host of `createExtensionHost()`, see [Extensions](#extensions) |
 | `permissions` | in memory | `PermissionStore` with remembered decisions |
 | `errorPage` | engine default | HTML template of the error page (placeholders in the engine README) |
-| `userAgent`, `platform` | engine default | `navigator.userAgent`, `navigator.platform` |
+| `userAgent`, `platform` | engine default | `navigator.userAgent`, `navigator.platform`; the default is WebKitGTK's on Linux ([Identity](../../docs/compatibility.md#identity)) |
 | `languages` | host languages | `navigator.languages` and Accept-Language |
 | `timeZone` | host time zone | IANA name |
 | `colorScheme` | `system` | `light`, `dark` or `system` (follows the host); `prefers-reduced-motion` and `prefers-contrast` always follow the host |
 | `device` | host screen | `{ width, height, pixelRatio, touch?, mobile? }` emulated device; `browser.setDevice()` changes it at runtime (a rotated phone: the views keep at most the new size, `screen`, `screen.orientation` and its `change` event follow) |
 | `maxPixelRatio` | no limit | Highest pixel ratio the pages render at on the host screen (at least 1, `browser.setMaxPixelRatio()` changes it; an emulated `device` keeps its own); above it the host scales the views up, the engine paints fewer pixels |
-| `preferences` | all on, GPC and data saver off | `{ javascript, images, globalPrivacyControl, saveData, spellcheck }` (`saveData`: `Save-Data: on` on every request, `navigator.connection.saveData`; `spellcheck`: misspelled words in text fields underlined like Chrome, with the dictionary of the first of `languages`, English for now) |
+| `preferences` | all on, GPC and data saver off | `{ javascript, images, globalPrivacyControl, saveData, spellcheck }` (`saveData`: `Save-Data: on` on every request; `spellcheck`: misspelled words in text fields underlined like Chrome, with the dictionary of the first of `languages`, English for now) |
 | `keepSessionCookies` | `false` | Session cookies survive a restart |
 | `engine` | | `gpu`, `compositing`, `safepointGC`, `httpCache`, `scriptTimeoutSeconds`, `extraCA` (PEM), `log`, `env` (experimental `BL_*`, `JSC_*`, `FC_*` switches; keys the core sets are rejected, but `BL_MEMORY_PRESSURE_MB` and `BL_MEMORY_RELEASE_MB` override the values the core picks for the host: a budget of 512 MB on iPhone and iPad, caches released from 512 instead of 192 MB on hosts with 8 GB of memory or more) |
 | `onProgress` | none | Progress of the start for a loading indicator: `{ phase, loaded, total }`, `download` with the uncompressed bytes of `engine.wasm` and `engine.data` (total from `manifest.json`, 0 when unknown) only when the files do not come from the cache, then `start` |
@@ -311,8 +311,10 @@ extension with the global `extension`), `onMessage` and `postMessage`, `storage`
 - `capture()`: camera, microphone and screen; the pages see as many cameras and microphones as the
   host has (none without one) and wait for the host device to open before `getUserMedia` resolves.
 - `webrtc()`: opt-in; the connections bypass the transport and reveal the IP of the device.
-- `devices({ ... })`: geolocation, sensors, gamepad, speech, notifications, fileSystemAccess,
-  clipboard, eyedropper, battery, keyboard, networkInfo, imageDecoder, touch (all on by default).
+- `devices({ ... })`: geolocation, sensors, gamepad, speech, notifications, clipboard, touch (all
+  on by default). APIs that no WebKit browser has (EyeDropper, Battery, Keyboard, Network
+  Information, ImageDecoder, File System Access pickers) are not offered: pages see a WebKit
+  browser ([Identity](../../docs/compatibility.md#identity)).
   With `touch` fingers on the canvas are touches for the page; what it leaves to the browser
   scrolls, taps, opens the menu on a long press and zooms with two fingers, also when the page
   answers late ([Input](../../docs/architecture.md#input)).

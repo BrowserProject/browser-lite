@@ -69,12 +69,13 @@ index 7660c42e7f..b6ee29389e 100644
  #include <wtf/NeverDestroyed.h>
  
  namespace WebCore::WasmPlatform {
-@@ -46,16 +47,19 @@ const ScreenInfo& screenInfo()
+@@ -46,16 +47,20 @@ const ScreenInfo& screenInfo()
      return screenStorage();
  }
  
-+// WebKit pages most likely expect a Safari-like user agent.
-+static constexpr auto defaultUserAgent = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15"_s;
++// WebKitGTK's user agent of this WebKit version (UserAgentGLib.cpp): pages see a
++// WebKit browser on Linux like GNOME Web.
++static constexpr auto defaultUserAgent = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/60.5 Safari/605.1.15"_s;
 +static constexpr auto defaultPlatform = "Linux x86_64"_s;
 +
  static String& userAgentStorage()
@@ -92,7 +93,7 @@ index 7660c42e7f..b6ee29389e 100644
  }
  
  String userAgent()
-@@ -63,6 +67,27 @@ String userAgent()
+@@ -63,6 +68,27 @@ String userAgent()
      return userAgentStorage();
  }
  
@@ -135,7 +136,7 @@ index b951887044..0d803cbe8b 100644
  WEBCORE_EXPORT void setScreenInfo(const ScreenInfo&);
  WEBCORE_EXPORT const ScreenInfo& screenInfo();
  
-+// Empty = default (Safari-like on Linux)
++// Empty = default (WebKitGTK's on Linux)
  WEBCORE_EXPORT void setUserAgent(const String&);
  WEBCORE_EXPORT String userAgent();
 +// navigator.platform in windows and workers, empty = default matching the user agent

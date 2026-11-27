@@ -14,7 +14,7 @@ comes with WebKit.
 - `test.sh`: smoke test against the finished sysroot (`tests/smoke.cpp`).
 - `tools/fc-precache.c`: generates the fontconfig cache at build time.
 - `patches/<name>/`: our patches of a lib. curl: preconnected connections stay in the pool
-  (0001), Safari's HTTP/2 settings (0002), a new HTTP/2 connection takes more requests only once
+  (0001), WebKitGTK's HTTP/2 settings (0002), a new HTTP/2 connection takes more requests only once
   the server announced its stream limit (0003), a Content-Encoding with a coding curl cannot
   decode leaves the body as it is, like in browsers (0004).
 

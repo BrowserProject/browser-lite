@@ -318,13 +318,7 @@ test('features of the services', () => {
     'gamepad',
     'speech',
     'notifications',
-    'fs-access',
     'clipboard',
-    'eyedropper',
-    'battery',
-    'keyboard',
-    'network-info',
-    'image-decoder',
   ]);
   assert.ok(devices({ notifications: { show() {} } }).features.includes('notifications'));
   assert.ok(!devices({ notifications: false }).features.includes('notifications'));
@@ -333,12 +327,6 @@ test('features of the services', () => {
     'gamepad',
     'speech',
     'notifications',
-    'fs-access',
-    'eyedropper',
-    'battery',
-    'keyboard',
-    'network-info',
-    'image-decoder',
   ]);
 });
 

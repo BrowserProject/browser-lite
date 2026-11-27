@@ -70,12 +70,9 @@ css:trig-functions
 css:typed-om
 css:view-timeline
 css:zoom
-dev:battery
 dev:clipboard-item
 dev:clipboard-text
-dev:device-memory
 dev:device-orientation
-dev:eyedropper
 dev:fullscreen
 dev:gamepad
 dev:geolocation
@@ -87,7 +84,6 @@ dev:pointer-lock
 dev:screen-orientation
 dev:sw-notifications
 dev:touch-events
-dev:vibrate
 dev:wake-lock
 dom:abortsignal-any
 dom:abortsignal-timeout
@@ -105,7 +101,6 @@ dom:highlight-api
 dom:inert
 dom:input-showPicker
 dom:intersection-observer
-dom:keyboard-lock
 dom:moveBefore
 dom:mutation-observer
 dom:navigation-api
@@ -118,8 +113,6 @@ dom:readable-stream-from
 dom:reporting-observer
 dom:requestIdleCallback
 dom:resize-observer
-dom:scheduler-postTask
-dom:scheduler-yield
 dom:scrollIntoView-options
 dom:scrollend-event
 dom:select-showPicker
@@ -148,7 +141,6 @@ gfx:font-face
 gfx:font-variations
 gfx:image-bitmap
 gfx:image-decode
-gfx:image-decoder
 gfx:offscreen-canvas
 gfx:offscreen-canvas-2d
 gfx:path2d
@@ -225,12 +217,10 @@ net:eventsource
 net:fetch
 net:fetch-keepalive
 net:fetch-priority
-net:file-system-access
 net:indexeddb
 net:local-storage
 net:message-channel
 net:navigation-preload
-net:network-information
 net:online
 net:opfs
 net:service-worker
@@ -238,7 +228,6 @@ net:shared-worker
 net:storage-manager
 net:web-locks
 net:websocket
-net:websocket-stream
 net:worker
 perf:event-timing
 perf:lcp

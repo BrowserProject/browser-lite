@@ -9,6 +9,39 @@ A failure of the test's own host page is not the site's: `host page failed` (its
 example `ERR_NETWORK_CHANGED`), `host page did not start` (its scripts did not run within 30 s) or
 `engine did not start`, each at once instead of after the time limit (#430).
 
+## Identity
+
+Pages see one browser: a WebKit browser on Linux like GNOME Web (Epiphany), that is WebKitGTK of
+the WebKit version in `versions.env` (#665 in [decisions.md](decisions.md)).
+
+- User agent, the header and `navigator.userAgent`: WebKitGTK's `Mozilla/5.0 (X11; Linux x86_64)
+  AppleWebKit/605.1.15 (KHTML, like Gecko) Version/60.5 Safari/605.1.15` (its
+  `UserAgentGLib.cpp`; on a WebKit update the engine's default follows that file), without
+  WebKitGTK's site quirks. `appVersion` is the same without `Mozilla/`, `platform` is
+  `Linux x86_64`, `vendor` `Apple Computer, Inc.` (WebKit's on every port), `userAgentData`
+  does not exist.
+- APIs: what WebKit has. None that only Chromium or Firefox have: no `window.chrome`,
+  `scheduler`, `navigator.vibrate`, `getBattery`, `keyboard`, `connection` and `deviceMemory`, no
+  `EyeDropper`, `WebSocketStream`, `ImageDecoder`, File System Access pickers or
+  `webkitRTCPeerConnection`. WebKit APIs that Safari has and WebKitGTK builds without stay:
+  WebAuthn without an authenticator (#298), `webkitSpeechRecognition`, WebRTC and
+  picture-in-picture through the host.
+- `navigator.plugins` and `mimeTypes` are empty and `pdfViewerEnabled` is false: the engine shows
+  no PDFs (#130); WebKitGTK with its PDF.js lists five PDF plugins.
+- WebGL: `WEBGL_debug_renderer_info` gives "Apple Inc." and "Apple GPU", WebKit's fixed names on
+  every port; limits and extensions are those of the host's GPU.
+- `hardwareConcurrency` is 4 or 8 like in every WebKit; screen and window geometry are the
+  host's (#634).
+- Fonts: Noto as the generic families; Arial, Helvetica, Times, Times New Roman, Courier and
+  Courier New resolve to Noto like Linux's metric aliases (with Liberation there); names of Apple
+  and Windows fonts are unknown.
+- Network: the TLS ClientHello, HTTP/2 settings and request headers of WebKitGTK
+  ([architecture.md](architecture.md#network)).
+
+The demo's device setting can still claim a Mac, iPhone, iPad or Android device (user agent and
+`platform`, #194), and phones and tablets get the iPhone or iPad device by default (#332); the
+rest of the identity, the network included, stays the one above.
+
 ## State 2026-10-30 (local)
 
 40 further sites (Google Maps, Office, Outlook, DeepL, ChatGPT, Notion, Stripe, Airbnb, Etsy,
@@ -113,8 +146,8 @@ starts without stored data.
 
 ## Yardstick against Chromium
 
-`tests/core/parity-test.mjs` loads `tests/fixtures/features.html` (280 checks) in the host Chromium
-and in browser-lite. State 2026-10-16: **257 of 280 like Chromium (91.8 %)**. Missing:
+`tests/core/parity-test.mjs` loads `tests/fixtures/features.html` (284 checks) in the host Chromium
+and in browser-lite. State 2026-11-27: **251 of 284 like Chromium (88.4 %)**. Missing:
 
 - Not in WebKit: layout shift and long animation frame entries, `interpolate-size`, streams as
   request body, Storage Buckets, Background Sync, `document.featurePolicy`, IdleDetector.
@@ -122,8 +155,10 @@ and in browser-lite. State 2026-10-16: **257 of 280 like Chromium (91.8 %)**. Mi
   (#121 in [decisions.md](decisions.md)).
 - WebAuthn without an authenticator (#298): `PublicKeyCredential` and `navigator.credentials`
   exist, no passkeys, `create()`/`get()` refuse.
-- Open without a decision ([status.md](status.md)): password credentials, Payment Request, Web MIDI/USB/HID/Serial, WebXR, EME, WebGPU, Push. Left out on purpose: only
-  `userAgentData` (#90).
+- Open without a decision ([status.md](status.md)): password credentials, Payment Request, Web MIDI/USB/HID/Serial, WebXR, EME, WebGPU, Push.
+- Left out on purpose: what only Chromium has (#665): `userAgentData`, `scheduler`,
+  `navigator.vibrate`, Battery, Keyboard, Network Information and `deviceMemory`, EyeDropper,
+  `WebSocketStream`, `ImageDecoder` and the File System Access pickers.
 
 browser-lite already has `Math.sumPrecise`, Temporal and `ReadableStream.from`, which the host
 Chromium lacks. The list of differences is in the CI run.

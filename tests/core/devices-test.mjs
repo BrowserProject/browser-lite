@@ -1,10 +1,10 @@
 // Devices and permissions (devices service of the core, engine/src/DeviceClients.cpp): selecting
 // with the mouse, touch (tap, swiping scrolls), the color scheme, reduced motion and contrast of
 // the system, location, notifications and speech recognition through the permission handler,
-// File System Access, orientation and motion, platform features of the polyfills, an open
-// permission request when the view closes (aborted, not stored), permissions.query with the stored
-// decisions, answers of the host bridge on a quiet and on an abandoned page, the gamepad listener
-// of the host only while a page uses gamepads.
+// orientation and motion, platform features of the polyfills and no APIs that WebKit browsers lack,
+// an open permission request when the view closes (aborted, not stored), permissions.query with the
+// stored decisions, answers of the host bridge (WebRTC) on a quiet and on an abandoned page, the
+// gamepad listener of the host only while a page uses gamepads.
 //
 //   node tests/core/devices-test.mjs [engine-dir]
 import {
@@ -39,7 +39,6 @@ const PAGE = `<!doctype html><html><head><title>Devices test</title>
   #geo { position: absolute; left: 20px; top: 200px; width: 200px; height: 40px; }
   #notify { position: absolute; left: 260px; top: 200px; width: 200px; height: 40px; }
   #speech { position: absolute; left: 500px; top: 200px; width: 200px; height: 40px; }
-  #files { position: absolute; left: 740px; top: 200px; width: 200px; height: 40px; }
   #date { position: absolute; left: 20px; top: 280px; width: 200px; height: 40px; font-size: 20px; }
   #snap { position: absolute; left: 20px; top: 470px; width: 300px; height: 100px; display: flex; overflow-x: auto; scroll-snap-type: x mandatory; }
   #snap div { flex: 0 0 300px; scroll-snap-align: start; }
@@ -60,7 +59,6 @@ const PAGE = `<!doctype html><html><head><title>Devices test</title>
 <button id="geo">Location</button>
 <button id="notify">Notification</button>
 <button id="speech">Speak</button>
-<button id="files">Files</button>
 <input id="date" type="date" value="2026-10-30">
 <div id="nopan">No panning</div>
 <div id="pd">Keeps the focus</div>
@@ -148,27 +146,6 @@ const PAGE = `<!doctype html><html><head><title>Devices test</title>
     recognition.onend = () => result('speechend', events.join('+'));
     recognition.start();
   });
-  // File System Access through the host (stand-ins in the host for the test)
-  document.getElementById('files').addEventListener('click', async () => {
-    try {
-      const [handle] = await showOpenFilePicker({ types: [{ description: 'Text', accept: { 'text/plain': ['.txt'] } }] });
-      const file = await handle.getFile();
-      result('fsopen', handle.kind + ':' + handle.name + ':' + (await file.text()).replace(/ /g, '_') + ':' + (handle instanceof FileSystemFileHandle));
-      const save = await showSaveFilePicker({ suggestedName: 'result.txt' });
-      const writable = await save.createWritable();
-      await writable.write('Saved ');
-      await writable.write(new TextEncoder().encode('from the page'));
-      await writable.close();
-      const directory = await showDirectoryPicker();
-      const names = [];
-      for await (const [name, entry] of directory.entries())
-        names.push(name + '/' + entry.kind);
-      const created = await directory.getFileHandle('new.txt', { create: true });
-      result('fsdir', names.sort().join(',') + ':' + created.name + ':' + (directory instanceof FileSystemDirectoryHandle));
-    } catch (e) {
-      result('fserror', e.name + ':' + e.message);
-    }
-  });
   document.getElementById('notify').addEventListener('click', async () => {
     const permission = await Notification.requestPermission();
     result('notifypermission', permission);
@@ -176,13 +153,6 @@ const PAGE = `<!doctype html><html><head><title>Devices test</title>
   });
   // Platform features added by settings or polyfills (engine/src/WebPlatformExtras.cpp)
   (async () => {
-    const order = [];
-    await Promise.all([scheduler.postTask(() => order.push('a')), scheduler.postTask(() => order.push('b'), { delay: 5 })]);
-    const controller = new TaskController();
-    const task = scheduler.postTask(() => 1, { signal: controller.signal, delay: 50 });
-    controller.abort();
-    const aborted = await task.then(() => false, (e) => e.name === 'AbortError');
-    result('scheduler', order.join('') + (aborted ? '+abort' : ''));
     const platform = await PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable();
     const capabilities = await PublicKeyCredential.getClientCapabilities();
     const refused = await navigator.credentials
@@ -203,15 +173,15 @@ const PAGE = `<!doctype html><html><head><title>Devices test</title>
     result('movebefore', child.parentNode === to);
     result('estimate', typeof (await navigator.storage.estimate()).quota);
     result('orientation', screen.orientation.type);
-    // APIs of the host through the bridge of the polyfills (the bridge itself is invisible)
-    result('hostbridge', typeof __blHost + ',' + typeof EyeDropper + ',' + typeof navigator.keyboard?.lock);
-    const battery = await navigator.getBattery();
-    result('battery', typeof battery.level + ',' + typeof battery.charging + ',' + (battery instanceof EventTarget));
-    await new Promise((resolve) => setTimeout(resolve, 500));
-    const connection = navigator.connection;
-    result('netinfo', [typeof connection.effectiveType, typeof connection.downlink, connection instanceof EventTarget, typeof navigator.deviceMemory].join(','));
-    const layout = await navigator.keyboard.getLayoutMap().then((map) => 'map:' + (map instanceof Map), (e) => 'error:' + e.name);
-    result('keyboardlayout', layout);
+    // The bridge of the polyfills is invisible, and no API that WebKit browsers lack is there
+    // (pages see a WebKit browser, #665)
+    result('hostbridge', typeof __blHost);
+    const absent = ['scheduler', 'TaskController', 'EyeDropper', 'WebSocketStream', 'ImageDecoder', 'showOpenFilePicker', 'webkitRTCPeerConnection', 'chrome']
+      .filter((name) => name in globalThis);
+    for (const name of ['vibrate', 'getBattery', 'keyboard', 'connection', 'deviceMemory', 'userAgentData'])
+      if (name in navigator)
+        absent.push('navigator.' + name);
+    result('nonwebkit', absent.join(',') || 'none');
     const cache = await caches.open('test');
     await cache.put('/a?x=1', new Response('hello'));
     await cache.put('/a?x=1', new Response('new'));
@@ -223,10 +193,10 @@ const PAGE = `<!doctype html><html><head><title>Devices test</title>
 // Host bridge (engine/src/WebPlatformExtras.cpp): on a page without timers the promise must still
 // be resolved; the answer for an abandoned page is dropped silently
 const HOST_PAGES = {
-  '/hostcall': `<!doctype html><title>Host call</title><script>ImageDecoder.isTypeSupported('image/png')
-  .then((value) => console.log('RESULT hostsupported=' + value), (e) => console.log('RESULT hostsupported=' + e.name))</script>`,
-  '/away': `<!doctype html><title>Away</title><script>ImageDecoder.isTypeSupported('image/x-slow')
-  .then(() => console.log('RESULT stale=called'), () => console.log('RESULT stale=rejected')); location.href = '/after'</script>`,
+  '/hostcall': `<!doctype html><title>Host call</title><script>const pc = new RTCPeerConnection(); pc.createDataChannel('x');
+  pc.createOffer().then((offer) => console.log('RESULT hostsupported=' + offer.type), (e) => console.log('RESULT hostsupported=' + e.name))</script>`,
+  '/away': `<!doctype html><title>Away</title><script>const pc = new RTCPeerConnection(); pc.createDataChannel('slow');
+  pc.createOffer().then(() => console.log('RESULT stale=called'), () => console.log('RESULT stale=rejected')); location.href = '/after'</script>`,
   '/after': `<!doctype html><title>After</title><script>console.log('RESULT after=1')</script>`,
   '/gamepad': `<!doctype html><title>Gamepad</title><script>addEventListener('gamepadconnected', () => {});
   console.log('RESULT gamepads=' + navigator.getGamepads().length)</script>`,
@@ -287,85 +257,15 @@ await context.addInitScript(() => {
   }
   window.SpeechRecognition = window.webkitSpeechRecognition = FakeRecognition;
 
-  // File System Access of the host as a stand-in (files in memory)
-  const files = new Map([
-    ['note.txt', 'Hello file'],
-    ['image.png', 'png'],
-  ]);
-  window.__fakeFiles = files;
-  class FakeFile {
-    constructor(name) {
-      this.kind = 'file';
-      this.name = name;
-    }
-    async getFile() {
-      return new File([files.get(this.name) ?? ''], this.name, {
-        type: 'text/plain',
-        lastModified: 1000,
-      });
-    }
-    async createWritable() {
-      const name = this.name;
-      const parts = [];
-      return {
-        async write(data) {
-          parts.push(typeof data === 'string' ? data : new TextDecoder().decode(data.data ?? data));
-        },
-        async seek() {},
-        async truncate() {},
-        async close() {
-          files.set(name, parts.join(''));
-        },
-        async abort() {},
-      };
-    }
-    async isSameEntry(other) {
-      return other.name === this.name;
-    }
-    async queryPermission() {
-      return 'granted';
-    }
-    async requestPermission() {
-      return 'granted';
-    }
-  }
-  class FakeDirectory {
-    constructor() {
-      this.kind = 'directory';
-      this.name = 'folder';
-    }
-    async getFileHandle(name, options = {}) {
-      if (!files.has(name) && !options.create) throw new DOMException('Not found', 'NotFoundError');
-      if (!files.has(name)) files.set(name, '');
-      return new FakeFile(name);
-    }
-    async *values() {
-      for (const name of [...files.keys()]) yield new FakeFile(name);
-    }
-    async removeEntry(name) {
-      files.delete(name);
-    }
-    async queryPermission() {
-      return 'granted';
-    }
-  }
-  window.showOpenFilePicker = async () => [new FakeFile('note.txt')];
-  window.showSaveFilePicker = async (options) => new FakeFile(options?.suggestedName || 'new.txt');
-  window.showDirectoryPicker = async () => new FakeDirectory();
-
-  // Slow answer of the host for the test of the abandoned page
-  if (typeof ImageDecoder === 'function') {
-    const isTypeSupported = ImageDecoder.isTypeSupported.bind(ImageDecoder);
-    ImageDecoder.isTypeSupported = (type) =>
-      type === 'image/x-slow'
-        ? new Promise((resolve) =>
-            setTimeout(() => {
-              window.__slowAnswered = true;
-              resolve(false);
-            }, 2000),
-          )
-        : isTypeSupported(type);
-  }
+  // Slow answer of the host for the test of the abandoned page: its offer comes after 2 s
+  const createOffer = RTCPeerConnection.prototype.createOffer;
+  RTCPeerConnection.prototype.createOffer = function (...args) {
+    if (!window.__slowOffer) return createOffer.apply(this, args);
+    return new Promise((resolve) => setTimeout(resolve, 2000)).then(() => {
+      window.__slowAnswered = true;
+      return createOffer.apply(this, args);
+    });
+  };
 });
 const page = await context.newPage();
 const results = collect(page, /RESULT (\w+)=(.*?)(\s+\(|$)/);
@@ -392,7 +292,7 @@ async function at(x, y) {
   return [box.x + x, box.y + y];
 }
 
-await openHost(page, stack.app({ url: siteURL }));
+await openHost(page, stack.app({ url: siteURL, services: 'default,webrtc' }));
 const host = (expression, arg) => page.evaluate(expression, arg);
 const answer = (kind, value) =>
   host(
@@ -403,11 +303,6 @@ const answer = (kind, value) =>
   );
 check('page ready', (await result('ready', TIMEOUT)) === '1');
 check('touch screen detected (ontouchstart)', (await result('ontouchstart')) === 'true');
-check(
-  'scheduler.postTask/yield with abort',
-  (await result('scheduler')) === 'ab+abort',
-  results.get('scheduler'),
-);
 check(
   'WebAuthn without an authenticator: no passkeys, get() refused',
   (await result('webauthn')) === 'false,false,NotAllowedError',
@@ -420,25 +315,11 @@ check(
 );
 check('moveBefore', (await result('movebefore')) === 'true');
 check('navigator.storage.estimate', (await result('estimate')) === 'number');
+check('host bridge invisible', (await result('hostbridge')) === 'undefined');
 check(
-  'host bridge invisible, EyeDropper and keyboard.lock there',
-  (await result('hostbridge')) === 'undefined,function,function',
-  results.get('hostbridge'),
-);
-check(
-  'navigator.connection and deviceMemory',
-  (await result('netinfo')) === 'string,number,true,number',
-  results.get('netinfo'),
-);
-check(
-  'navigator.getBattery() from the host',
-  (await result('battery')) === 'number,boolean,true',
-  results.get('battery'),
-);
-check(
-  'navigator.keyboard.getLayoutMap() from the host',
-  (await result('keyboardlayout')) === 'map:true',
-  results.get('keyboardlayout'),
+  'no APIs that WebKit browsers lack',
+  (await result('nonwebkit')) === 'none',
+  results.get('nonwebkit'),
 );
 check(
   'screen.orientation',
@@ -724,24 +605,7 @@ check(
   (await page.evaluate(() => window.__speechLang)) === 'en-GB',
 );
 
-// 8) File System Access: open a file, save, read a folder (through the host)
-await page.mouse.click(...(await at(840, 220)));
-check(
-  'showOpenFilePicker + getFile',
-  (await result('fsopen', 15000)) === 'file:note.txt:Hello_file:true',
-  results.get('fsopen') || results.get('fserror'),
-);
-check(
-  'showDirectoryPicker + entries + getFileHandle(create)',
-  (await result('fsdir', 15000)) === 'image.png/file,note.txt/file,result.txt/file:new.txt:true',
-  results.get('fsdir') || results.get('fserror'),
-);
-check(
-  'showSaveFilePicker + createWritable writes at the host',
-  (await page.evaluate(() => window.__fakeFiles.get('result.txt'))) === 'Saved from the page',
-);
-
-// 9) Orientation and motion: the core forwards the events of the host while the page listens
+// 8) Orientation and motion: the core forwards the events of the host while the page listens
 // (the listener in the host comes with a little delay)
 for (let i = 0; i < 30 && !(results.has('orient') && results.has('motion')); i++) {
   await page.evaluate(() => {
@@ -764,7 +628,7 @@ check(
 );
 check('devicemotion arrives', (await result('motion', 5000)) === '10', results.get('motion'));
 
-// 10) Close a view with an open permission request: the request is aborted and not stored
+// 9) Close a view with an open permission request: the request is aborted and not stored
 await answer('camera', 'wait');
 await openView(page, `${siteURL}?second-view`);
 await page
@@ -780,7 +644,7 @@ check(
 await page.evaluate(() => window.blTest.view().close({ force: true }));
 check('closed view: request aborted', !!(await waitEvent(page, 'permission-aborted:camera', 5000)));
 
-// 11) permissions.query answers with the stored decisions (engine/src/Permissions.cpp); the
+// 10) permissions.query answers with the stored decisions (engine/src/Permissions.cpp); the
 // camera is still open after the closed view, also in the engine
 const queryPermissions = () =>
   page.evaluate(() =>
@@ -822,13 +686,16 @@ check(
   results.get('permissions'),
 );
 
-// 12) Host bridge: answer on a quiet page, answer after leaving the page
+// 11) Host bridge: answer on a quiet page, answer after leaving the page
 await load(page, `${siteURL}hostcall`);
 check(
   'host call: promise resolved on a quiet page',
-  (await result('hostsupported', 15000)) === 'true',
+  (await result('hostsupported', 15000)) === 'offer',
   results.get('hostsupported'),
 );
+await page.evaluate(() => {
+  window.__slowOffer = true;
+});
 await load(page, `${siteURL}away`);
 check(
   'host call: page left before the answer comes',
@@ -848,7 +715,7 @@ check(
   lateLines.join(' | '),
 );
 
-// 13) Gamepads (core services/devices/gamepad.ts): the host listens for gamepads only while a
+// 12) Gamepads (core services/devices/gamepad.ts): the host listens for gamepads only while a
 // page uses them, otherwise Chromium polls the devices for the whole session
 const gamepadListeners = () => page.evaluate(() => window.__gamepadListeners.size);
 check('gamepad: no host listener while no page uses gamepads', (await gamepadListeners()) === 0);

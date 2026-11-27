@@ -178,7 +178,7 @@ const pages = http.createServer((req, res) => {
     return res
       .writeHead(200, { 'Content-Type': 'text/html' })
       .end(
-        "<title>features</title><script>document.title = 'features:' + [typeof AudioContext, typeof navigator.getBattery, 'clipboard' in navigator, typeof EyeDropper, 'geolocation:' + typeof navigator.geolocation].join(':');</script>",
+        "<title>features</title><script>document.title = 'features:' + [typeof AudioContext, 'clipboard' in navigator, 'geolocation:' + typeof navigator.geolocation].join(':');</script>",
       );
   if (url.pathname === '/notify')
     return res
@@ -681,9 +681,7 @@ try {
   check(
     'default services: features present',
     await waitFor(
-      () =>
-        window.blTest.view()?.title ===
-        'features:function:function:true:function:geolocation:object',
+      () => window.blTest.view()?.title === 'features:function:true:geolocation:object',
     ),
     await page.evaluate(() => window.blTest.view()?.title),
   );
@@ -997,9 +995,7 @@ try {
   check(
     'services: [] gives the pages no features',
     await waitFor(
-      () =>
-        window.blTest.view()?.title ===
-        'features:undefined:undefined:false:undefined:geolocation:object',
+      () => window.blTest.view()?.title === 'features:undefined:false:geolocation:object',
     ),
     await page.evaluate(() => window.blTest.view()?.title),
   );
