@@ -210,6 +210,37 @@ function knownTags(n, o) {
     return [i, j, flag, flag ? 1 : 2];
 }
 
+// Int32 constants and the results of comparisons, whose tags the compiler knows: bit operations
+// and comparisons of two known int32 take no other path
+function knownInt32(n) {
+    let a = 5, b = 7;
+    const c = a & b;
+    const less = c < a;
+    let d = a ^ b;
+    d = d << 2;
+    a = n;
+    const e = a | b;
+    return [c, less, d, less ? 1 : 2, e, c > d];
+}
+
+// Elements read twice in a block, through the inline path, holes, other indices and types
+function elements(a, k) {
+    let e = a[k];
+    e = e + a[k];
+    const f = a[k] | 0;
+    a[k] = e;
+    return [e, f, a[k], a[k + 1]];
+}
+// A global variable read twice, while its type and kind change (a getter on the global object)
+globalThis.globalValue = 1;
+function globals(n) {
+    let g = globalValue;
+    g = g + globalValue;
+    globalValue = n;
+    const h = globalValue;
+    return [g, h, globalValue + 1];
+}
+
 // Reads by name and elements of values written in the block (inline paths and their misses)
 function properties(o, a, k) {
     let v = o.p;
@@ -267,6 +298,21 @@ for (let round = 0; round < rounds; round++) {
     same("callerReads", callerReads(round), [round, round + 1, round * 5 + 1, round * 5 + 4, round * 2 + 1]);
     const o = round % 3 ? round : { valueOf() { return -1; } };
     same("knownTags", knownTags(round % 7, o), [(round % 3 ? round : -1) + 1, 5 + round % 7, !(round % 7 > 3), round % 7 > 3 ? 2 : 1]);
+    same("knownInt32", knownInt32(round % 3 ? round : 2.5), [5, false, 8, 2, (round % 3 ? round : 2) | 7, false]);
+    const elementInputs = [[[1, 2, 3], 1], [[1, , 3], 1], [[1, 2], 5], [["a", "b"], 0], [new Float64Array([1.5, 2]), 0],
+        [new Int32Array([7, 8]), 1], [{ 0: 4, 1: 5 }, 0], [[1.5, 2.5], 1]];
+    const [elementArray, elementIndex] = elementInputs[round % elementInputs.length];
+    stable("elements " + (round % elementInputs.length), elements(elementArray.slice ? elementArray.slice() : Object.assign({}, elementArray), elementIndex));
+    if (round % 100 === 50)
+        Object.defineProperty(globalThis, "globalValue", { get() { return 40; }, set(v) { }, configurable: true });
+    if (round % 100 === 60) {
+        delete globalThis.globalValue;
+        globalThis.globalValue = "x";
+    }
+    const before = globalValue;
+    const globalResult = globals(round);
+    const globalGetter = round % 100 >= 50 && round % 100 < 60;
+    same("globals", globalResult, globalGetter ? [80, 40, 41] : [before + before, round, round + 1]);
     const object = round % 5 ? { p: round } : { get p() { return 3; }, set p(v) { } };
     const array = round % 4 ? [round, 2, 3] : [1.5, round, "s"];
     const k = round % 3;

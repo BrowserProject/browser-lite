@@ -106,9 +106,10 @@ else
 fi
 
 # Bytes of WASM per statement (the dispatch with 5 copies of a statement against 1 in its 200
-# cases): at most half of what they were with everything inline (about 260 and 230); a read by
-# name at most 60 bytes more than the 77 it took without its inline check
-for kind in ifmov:130 xor:115 prop:137; do
+# cases): at most half of what they were with everything inline (about 260 and 230), `s = s ^ c`
+# and `s = s + j` below the 94 and 123 they took before the register cache; a read by name at
+# most 60 bytes more than the 77 it took without its inline check
+for kind in ifmov:130 xor:90 add:118 prop:137; do
     name="${kind%%:*}"
     limit="${kind#*:}"
     per="$(BL_JIT=2 node "$jsc" "$here/jit-size.js" 2>&1 | sed -n "s/^\[jit\] stmt_${name}_\([15]\)#.*: \([0-9]*\) bytes.*/\1 \2/p" | sort | awk '{ size[$1] = $2 } END { if (size[1] && size[5]) printf "%.0f", (size[5] - size[1]) / 800 }')"

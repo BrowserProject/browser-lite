@@ -1186,9 +1186,14 @@ browser (Safari keeps Cmd+L, T and W for itself).
    module's `getById` (35 % of Richards, 26 % of DeltaBlue, 12 % of a JetStream subset): Richards
    1.85 and DeltaBlue 1.33 times as fast, the JetStream subset 1.11 times, `getById` 1.2 and 0.9 %
    of 20min.ch's Back and blick.ch's tap instead of 3.0 and 3.3 %; Turnstile and Speedometer no
-   slower. Sites that see their shapes only after the compile still call it. Octane is still a
-   small part of Chromium's score: host calls without C++, values in WASM locals and inlining are
-   open (phase 4 of [jit.md](jit.md)).
+   slower. Sites that see their shapes only after the compile still call it. Registers in WASM
+   locals within a basic block (#664): a register the block reads again is loaded once, results
+   stay in locals through their slow branches, known tags skip checks: Crypto 1.09, Richards 1.12
+   times in the `jsc` shell, a VM-like dispatch 1.01 to 1.08, per statement 7 to 13 % fewer bytes;
+   NavierStokes and RayTrace (doubles) unchanged, Turnstile within its spread. Every instruction
+   still stores its result into the frame and most tags stay unknown. Octane is still a
+   small part of Chromium's score: host calls without C++, stores of registers written again before
+   the next safepoint, doubles in locals and inlining are open (phase 4 of [jit.md](jit.md)).
 2. WebGL contexts of page scripts (feature checks, fingerprinting): every synchronous query of the
    shared host context waits for the GPU process, which is slow while it is busy (a live video,
    compositing). A switch between contexts read the whole GL state back (about 100 queries, more

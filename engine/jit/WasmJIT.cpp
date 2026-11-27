@@ -1803,10 +1803,12 @@ private:
         address(operand);
         payload();
         // After `payload`, which may read the register itself
-        forgetRegister(operand);
+        forgetStored(operand);
+        keepStored(operand, false);
         m_body->i32Store(slot(operand) + PayloadOffset);
         address(operand);
         m_body->i32Const(tag);
+        keepStored(operand, true, tag);
         m_body->i32Store(slot(operand) + TagOffset);
     }
     void address(const Operand&);
@@ -1828,15 +1830,64 @@ private:
         int reg { 0 };
         bool isTag { false };
         bool valid { false };
+        // Held for the destination of the current instruction (beginResult)
+        bool reserved { false };
+        // The local, or the tag itself for a known tag (m_knownTags)
         uint32_t local { 0 };
+        int32_t tag { 0 };
         FunctionBody::Scope scope;
         uint64_t lastUse { 0 };
     };
     static constexpr unsigned registerCacheSize = 32;
+    static constexpr unsigned knownTagCount = 16;
     // The local holding the operand's tag or payload here, if any
     std::optional<uint32_t> cachedValue(const Operand&, bool isTag);
-    // A local of the pool for the operand's tag or payload, which the caller sets
-    std::optional<uint32_t> newCachedValue(const Operand&, bool isTag, FunctionBody::Scope, bool fromInstructionStart);
+    // The tag a register has here for sure: a constant's, or that of a store of this block (int32
+    // results, booleans, cells after a type check)
+    std::optional<int32_t> knownTag(VirtualRegister);
+    // After the value of a store to the operand is pushed: keeps it for later reads of the block,
+    // in a local of the pool or (a constant tag) as a known tag
+    void keepStored(const Operand&, bool isTag, std::optional<int32_t> constantTag = std::nullopt);
+    // The destination of the current instruction in two locals of the pool on every path to its
+    // end, when later instructions of the block read it: every store to it in the instruction's
+    // branches sets them (keepStored), and after a slow path that wrote it resultFromMemory loads
+    // it into them. `slowPathTag` is the tag the instruction's slow path always stores (booleans
+    // of comparisons). endResult makes them the register's values at the instruction's end.
+    void beginResult(VirtualRegister, std::optional<int32_t> slowPathTag = std::nullopt);
+    void resultFromMemory();
+    void endResult();
+    // beginResult until the emitter returns
+    struct ResultScope {
+        ResultScope(Compiler& compiler, VirtualRegister reg, std::optional<int32_t> slowPathTag = std::nullopt)
+            : compiler(compiler)
+        {
+            compiler.beginResult(reg, slowPathTag);
+        }
+        ~ResultScope() { compiler.endResult(); }
+        Compiler& compiler;
+    };
+    struct Result {
+        int reg { 0 };
+        CachedValue* tag { nullptr };
+        CachedValue* payload { nullptr };
+        std::optional<int32_t> slowPathTag;
+        // The constant tag every path stored, if they agree
+        std::optional<int32_t> sameTag;
+        bool tagsDiffer { false };
+        // A path stored another way (a double): nothing is kept
+        bool abandoned { false };
+    };
+    std::optional<Result> m_result;
+    template<typename Function> void forEachCachedValue(const Function& function)
+    {
+        for (auto& value : m_registerCache)
+            function(value);
+        for (auto& value : m_knownTags)
+            function(value);
+    }
+    // A slot of the pool for the operand's tag or payload, whose local the caller sets: none that
+    // the current instruction used, whose code may read its local again
+    CachedValue* newCachedValue(const Operand&, bool isTag, FunctionBody::Scope);
     // A read of a register that later instructions of the block read again: a load of it at the
     // start of the current instruction into a local of the pool, so this read and the next ones
     // take the local (a register read once in a block costs what it did before)
@@ -1861,6 +1912,9 @@ private:
     // Drops values that changed or may have changed: the register's, every one (block starts), or
     // after calls of the current instruction those of the registers it may write
     void forgetRegister(const Operand&);
+    // At a store to the register: its old values go, but those of the current instruction's result
+    // only at its end (endResult), so the instruction's other branches still read them
+    void forgetStored(const Operand&);
     void invalidateRegisterCache();
     void syncRegisterCache();
     // The registers that calls of the instruction may change: its definitions (JSC's own analysis
@@ -1869,6 +1923,8 @@ private:
     // arguments objects, traps and the generic slow paths
     void setRegisterClobbers(const JSInstructionStream::Ref&);
     CachedValue m_registerCache[registerCacheSize];
+    CachedValue m_knownTags[knownTagCount];
+    unsigned m_nextKnownTag { 0 };
     bool m_registerCacheOn { false };
     uint64_t m_registerCacheClock { 0 };
     uint32_t m_registerCacheCalls { 0 };
@@ -1957,7 +2013,8 @@ private:
     // Fast paths mark m_next when they did the instruction; the slow path does it otherwise
     void beginFastPaths();
     void fastPathDone();
-    void endFastPaths(SlowPath, const JSInstructionStream::Ref&);
+    // (and a result of the instruction from memory after the slow path, unless `reload` is false)
+    void endFastPaths(SlowPath, const JSInstructionStream::Ref&, bool reload = true);
     // To the block of the bytecode offset, from any depth within the block's code
     void jumpTo(unsigned targetOffset, unsigned fromBlock);
     // Jumps when the slow path (just called) returned the target
@@ -1972,11 +2029,14 @@ private:
     // Calls the opcode's out-of-line function with the operands (their tags already in the locals)
     // and handles an exception; a jump's status (whether it jumps) stays on the stack
     void callOutOfLine(const JSInstructionStream::Ref&, VirtualRegister lhs, uint32_t lhsTag, VirtualRegister rhs, uint32_t rhsTag, std::optional<VirtualRegister> dst);
-    // The tag of an operand into the local (nothing for a constant, whose tag is known), and back
-    void tagInto(VirtualRegister, uint32_t tagLocal);
+    // The tag of an operand into a local (nothing for a constant, whose tag is known), and back:
+    // returns the local, the given one or the register cache's
+    uint32_t tagInto(VirtualRegister, uint32_t tagLocal);
     void pushTag(VirtualRegister, uint32_t tagLocal);
-    // Pushes whether both operands are int32, their tags in the locals of tagInto
+    // Pushes whether both operands are int32, their tags in the locals of tagInto (a constant's or a
+    // known tag decides it while compiling)
     void bothInt32(VirtualRegister lhs, uint32_t lhsTag, VirtualRegister rhs, uint32_t rhsTag);
+    bool knownInt32(VirtualRegister reg) { return knownTag(reg) == int32Tag; }
     // Jumps to the target when the value on the stack is not 0
     void jumpIf(unsigned targetOffset, unsigned fromBlock);
     template<typename Bytecode> void emitArithmetic(const JSInstructionStream::Ref&, uint8_t i64Op);
@@ -2137,6 +2197,12 @@ void Compiler::loadTag(const Operand& operand)
         m_body->i32Const(static_cast<int32_t>(m_codeBlock->getConstant(operand.reg).tag()));
         return;
     }
+    if (isCacheable(operand)) {
+        if (auto tag = knownTag(operand.reg)) {
+            m_body->i32Const(*tag);
+            return;
+        }
+    }
     auto local = cachedValue(operand, true);
     if (!local)
         local = cacheOnRead(operand, true);
@@ -2194,27 +2260,28 @@ std::optional<uint32_t> Compiler::cachedValue(const Operand& operand, bool isTag
     return std::nullopt;
 }
 
-std::optional<uint32_t> Compiler::newCachedValue(const Operand& operand, bool isTag, FunctionBody::Scope scope, bool fromInstructionStart)
+Compiler::CachedValue* Compiler::newCachedValue(const Operand& operand, bool isTag, FunctionBody::Scope scope)
 {
-    // A free local, else the least recently used one; one that the current instruction used already
-    // is not set at its start
+    // A free local, else the least recently used one
     CachedValue* victim = nullptr;
     for (auto& value : m_registerCache) {
         if (value.valid && !m_body->isOpen(value.scope))
             value.valid = false;
-        if (fromInstructionStart && value.lastUse > m_instructionClock)
+        if (value.reserved || value.lastUse > m_instructionClock)
             continue;
         if (!victim || (victim->valid && (!value.valid || value.lastUse < victim->lastUse)))
             victim = &value;
     }
     if (!victim)
-        return std::nullopt;
+        return nullptr;
+    if (victim->local == noLocal)
+        victim->local = m_body->addLocal(ValueType::I32);
     victim->reg = operand.reg.offset();
     victim->isTag = isTag;
     victim->valid = true;
     victim->scope = scope;
     victim->lastUse = ++m_registerCacheClock;
-    return victim->local;
+    return victim;
 }
 
 std::optional<uint32_t> Compiler::cacheOnRead(const Operand& operand, bool isTag)
@@ -2226,15 +2293,15 @@ std::optional<uint32_t> Compiler::cacheOnRead(const Operand& operand, bool isTag
     syncRegisterCache();
     if (m_body->calls() != m_instructionCalls || m_body->loops() != m_instructionLoops || !m_body->isOpen(m_instructionScope))
         return std::nullopt;
-    auto local = newCachedValue(operand, isTag, m_instructionScope, true);
-    if (!local)
+    auto* value = newCachedValue(operand, isTag, m_instructionScope);
+    if (!value)
         return std::nullopt;
     size_t start = m_body->code().size();
     address(operand);
     m_body->i32Load(slot(operand) + (isTag ? TagOffset : PayloadOffset));
-    m_body->localSet(*local);
+    m_body->localSet(value->local);
     m_body->moveCodeBack(start, m_instructionStart);
-    return local;
+    return value->local;
 }
 
 void Compiler::computeRegisterReuse(unsigned start, unsigned end)
@@ -2280,16 +2347,143 @@ void Compiler::forgetRegister(const Operand& operand)
     if (!isCacheable(operand))
         return;
     syncRegisterCache();
-    for (auto& value : m_registerCache) {
+    forEachCachedValue([&](CachedValue& value) {
         if (value.reg == operand.reg.offset())
             value.valid = false;
+    });
+}
+
+std::optional<int32_t> Compiler::knownTag(VirtualRegister reg)
+{
+    if (reg.isConstant())
+        return static_cast<int32_t>(m_codeBlock->getConstant(reg).tag());
+    if (!isCacheable(reg))
+        return std::nullopt;
+    syncRegisterCache();
+    for (auto& value : m_knownTags) {
+        if (value.valid && value.reg == reg.offset()) {
+            if (!m_body->isOpen(value.scope)) {
+                value.valid = false;
+                return std::nullopt;
+            }
+            return value.tag;
+        }
     }
+    return std::nullopt;
+}
+
+void Compiler::keepStored(const Operand& operand, bool isTag, std::optional<int32_t> constantTag)
+{
+    if (!isCacheable(operand))
+        return;
+    if (m_result && m_result->reg == operand.reg.offset()) {
+        m_body->localTee((isTag ? m_result->tag : m_result->payload)->local);
+        if (isTag) {
+            if (!constantTag || (m_result->sameTag && *m_result->sameTag != *constantTag))
+                m_result->tagsDiffer = true;
+            m_result->sameTag = constantTag;
+        }
+        return;
+    }
+    // Kept only where the instruction's code is straight (a branch's local would not hold after it)
+    if (m_body->scope().depth != m_instructionScope.depth)
+        return;
+    if (isTag && constantTag) {
+        auto& value = m_knownTags[m_nextKnownTag++ % knownTagCount];
+        value = { operand.reg.offset(), true, true, false, 0, *constantTag, m_body->scope(), 0 };
+        return;
+    }
+    if (!m_registerReuse[m_instructionIndex].writtenAndRead.contains(operand.reg.offset()))
+        return;
+    if (auto* value = newCachedValue(operand, isTag, m_body->scope()))
+        m_body->localTee(value->local);
+}
+
+void Compiler::beginResult(VirtualRegister reg, std::optional<int32_t> slowPathTag)
+{
+    ASSERT(!m_result);
+    if (!isCacheable(reg) || !m_registerReuse[m_instructionIndex].writtenAndRead.contains(reg.offset()))
+        return;
+    syncRegisterCache();
+    Result result;
+    result.reg = reg.offset();
+    result.slowPathTag = slowPathTag;
+    for (bool isTag : { true, false }) {
+        auto* value = newCachedValue(reg, isTag, m_body->scope());
+        if (!value) {
+            if (result.tag)
+                result.tag->reserved = false;
+            return;
+        }
+        // Held until endResult
+        value->valid = false;
+        value->reserved = true;
+        (isTag ? result.tag : result.payload) = value;
+    }
+    m_result = result;
+}
+
+void Compiler::resultFromMemory()
+{
+    if (!m_result)
+        return;
+    VirtualRegister reg(m_result->reg);
+    if (m_result->slowPathTag) {
+        m_body->i32Const(*m_result->slowPathTag);
+        if (m_result->sameTag && *m_result->sameTag != *m_result->slowPathTag)
+            m_result->tagsDiffer = true;
+        m_result->sameTag = m_result->slowPathTag;
+    } else {
+        address(reg);
+        m_body->i32Load(slot(reg) + TagOffset);
+        m_result->tagsDiffer = true;
+    }
+    m_body->localSet(m_result->tag->local);
+    address(reg);
+    m_body->i32Load(slot(reg) + PayloadOffset);
+    m_body->localSet(m_result->payload->local);
+}
+
+void Compiler::endResult()
+{
+    if (!m_result) {
+        // Where beginResult kept nothing, the values of the stores do not hold beyond their branches
+        return;
+    }
+    auto result = *m_result;
+    m_result = std::nullopt;
+    ASSERT(m_body->scope().depth == m_instructionScope.depth);
+    // Calls of the instruction were before: their clobbers must not drop what follows
+    syncRegisterCache();
+    forgetRegister(VirtualRegister(result.reg));
+    for (auto* value : { result.tag, result.payload }) {
+        value->reserved = false;
+        if (result.abandoned)
+            continue;
+        value->reg = result.reg;
+        value->isTag = value == result.tag;
+        value->valid = true;
+        value->scope = m_body->scope();
+        value->lastUse = ++m_registerCacheClock;
+    }
+    if (!result.abandoned && !result.tagsDiffer && result.sameTag) {
+        auto& value = m_knownTags[m_nextKnownTag++ % knownTagCount];
+        value = { result.reg, true, true, false, 0, *result.sameTag, m_body->scope(), 0 };
+    }
+}
+
+void Compiler::forgetStored(const Operand& operand)
+{
+    if (m_result && isCacheable(operand) && m_result->reg == operand.reg.offset())
+        return;
+    forgetRegister(operand);
 }
 
 void Compiler::invalidateRegisterCache()
 {
-    for (auto& value : m_registerCache)
+    forEachCachedValue([](CachedValue& value) {
         value.valid = false;
+    });
 }
 
 void Compiler::syncRegisterCache()
@@ -2306,10 +2500,10 @@ void Compiler::syncRegisterCache()
         invalidateRegisterCache();
         return;
     }
-    for (auto& value : m_registerCache) {
+    forEachCachedValue([&](CachedValue& value) {
         if (value.valid && ((m_clobbersBelow && value.reg < *m_clobbersBelow) || m_clobbers.contains(value.reg)))
             value.valid = false;
-    }
+    });
 }
 
 void Compiler::setRegisterClobbers(const JSInstructionStream::Ref& instruction)
@@ -2357,30 +2551,36 @@ void Compiler::load(const Operand& operand, uint32_t tagLocal, uint32_t payloadL
 
 void Compiler::storeTagAndPayload(const Operand& operand, uint32_t tagLocal, uint32_t payloadLocal)
 {
-    forgetRegister(operand);
+    forgetStored(operand);
     address(operand);
     m_body->localGet(tagLocal);
+    keepStored(operand, true);
     m_body->i32Store(slot(operand) + TagOffset);
     address(operand);
     m_body->localGet(payloadLocal);
+    keepStored(operand, false);
     m_body->i32Store(slot(operand) + PayloadOffset);
 }
 
 void Compiler::storeTag(const Operand& operand, int32_t tag, uint32_t payloadLocal)
 {
-    forgetRegister(operand);
+    forgetStored(operand);
     address(operand);
     m_body->i32Const(tag);
+    keepStored(operand, true, tag);
     m_body->i32Store(slot(operand) + TagOffset);
     address(operand);
     m_body->localGet(payloadLocal);
+    keepStored(operand, false);
     m_body->i32Store(slot(operand) + PayloadOffset);
 }
 
 // A double in the register's 8 bytes, as the interpreter stores them (not made int32)
 void Compiler::storeDouble(const Operand& operand, uint32_t doubleLocal)
 {
-    forgetRegister(operand);
+    forgetStored(operand);
+    if (m_result && isCacheable(operand) && m_result->reg == operand.reg.offset())
+        m_result->abandoned = true;
     address(operand);
     m_body->localGet(doubleLocal);
     m_body->f64Store(slot(operand));
@@ -3682,12 +3882,14 @@ void Compiler::fastPathDone()
     m_body->localSet(m_next);
 }
 
-void Compiler::endFastPaths(SlowPath slowPath, const JSInstructionStream::Ref& instruction)
+void Compiler::endFastPaths(SlowPath slowPath, const JSInstructionStream::Ref& instruction, bool reload)
 {
     m_body->localGet(m_next);
     m_body->op(Op::I32Eqz);
     m_body->ifThen(Hint::Unlikely);
     callSlowPath(slowPath, instruction);
+    if (reload)
+        resultFromMemory();
     m_body->end();
 }
 
@@ -3802,6 +4004,7 @@ void Compiler::emitGetById(const JSInstructionStream::Ref& instruction)
     }
     site->dstOffset = bytecode.m_dst.offset() * static_cast<int>(sizeof(Register));
     GetByIdMode mode = modeMetadata.mode;
+    ResultScope result(*this, bytecode.m_dst);
     bool inlineProperty = (mode == GetByIdMode::Default && modeMetadata.defaultMode.structureID) || (mode == GetByIdMode::ProtoLoad && modeMetadata.protoLoadMode.structureID);
     bool inlineLength = mode == GetByIdMode::ArrayLength && uid == m_codeBlock->vm().propertyNames->length.impl();
     if (inlineProperty || inlineLength) {
@@ -3872,14 +4075,16 @@ void Compiler::emitGetById(const JSInstructionStream::Ref& instruction)
                     m_body->localSet(m_d);
                 }
                 uint32_t bias = propertyBase(m_d, offset);
-                forgetRegister(bytecode.m_dst);
+                forgetStored(bytecode.m_dst);
                 address(bytecode.m_dst);
                 m_body->localGet(m_d);
                 m_body->i32Load(bias + TagOffset);
+                keepStored(bytecode.m_dst, true);
                 m_body->i32Store(slot(bytecode.m_dst) + TagOffset);
                 address(bytecode.m_dst);
                 m_body->localGet(m_d);
                 m_body->i32Load(bias + PayloadOffset);
+                keepStored(bytecode.m_dst, false);
                 m_body->i32Store(slot(bytecode.m_dst) + PayloadOffset);
                 m_body->br(m_body->depth() - done);
                 m_body->end();
@@ -3897,6 +4102,7 @@ void Compiler::emitGetById(const JSInstructionStream::Ref& instruction)
     m_body->i32Const(reinterpret_cast<uintptr_t>(site));
     m_body->call(helper(Helper::GetById));
     checkException(instruction);
+    resultFromMemory();
     if (inlineProperty || inlineLength)
         m_body->end();
 }
@@ -4316,6 +4522,10 @@ void Compiler::emitGetByVal(const JSInstructionStream::Ref& instruction)
     auto& profile = bytecode.metadata(m_codeBlock).m_arrayProfile;
     bool inlineElement = profiledContiguousElements(profile, false);
     std::optional<JSType> typedArray = inlineElement ? std::nullopt : profiledTypedArray(profile);
+    // The element in locals after the inline paths and the module's function or the slow path
+    std::optional<ResultScope> result;
+    if (inlineElement || typedArray)
+        result.emplace(*this, bytecode.m_dst);
     if (typedArray) {
         beginFastPaths();
         loadTag(bytecode.m_base);
@@ -4407,9 +4617,11 @@ void Compiler::emitGetByVal(const JSInstructionStream::Ref& instruction)
     registerAddress(bytecode.m_dst);
     m_body->call(helper(Helper::GetByVal));
     m_body->localSet(m_next);
-    endFastPaths(getByValFromCompiledCode, instruction);
-    if (inlineElement || typedArray)
+    endFastPaths(getByValFromCompiledCode, instruction, false);
+    if (inlineElement || typedArray) {
+        resultFromMemory();
         m_body->end();
+    }
 }
 
 // (base tag, base payload, property tag, property payload, destination address) -> 1 when done
@@ -4990,12 +5202,22 @@ void Compiler::putByValFastPaths(const Operand& base, const Operand& property, c
     m_body->end();
 }
 
-void Compiler::tagInto(VirtualRegister reg, uint32_t tagLocal)
+uint32_t Compiler::tagInto(VirtualRegister reg, uint32_t tagLocal)
 {
     if (reg.isConstant())
-        return;
+        return tagLocal;
+    // The register cache's local, which the instruction's later code may read (newCachedValue gives
+    // no local it used to another value)
+    if (!knownTag(reg)) {
+        auto local = cachedValue(reg, true);
+        if (!local)
+            local = cacheOnRead(reg, true);
+        if (local)
+            return *local;
+    }
     loadTag(reg);
     m_body->localSet(tagLocal);
+    return tagLocal;
 }
 
 void Compiler::pushTag(VirtualRegister reg, uint32_t tagLocal)
@@ -5012,9 +5234,10 @@ void Compiler::bothInt32(VirtualRegister lhs, uint32_t lhsTag, VirtualRegister r
     static_assert(int32Tag == -1);
     unsigned unknown = 0;
     for (auto reg : { lhs, rhs }) {
-        if (!reg.isConstant())
+        auto tag = knownTag(reg);
+        if (!tag)
             ++unknown;
-        else if (!m_codeBlock->getConstant(reg).isInt32()) {
+        else if (*tag != int32Tag) {
             m_body->i32Const(0);
             return;
         }
@@ -5023,9 +5246,9 @@ void Compiler::bothInt32(VirtualRegister lhs, uint32_t lhsTag, VirtualRegister r
         m_body->i32Const(1);
         return;
     }
-    if (!lhs.isConstant())
+    if (!knownTag(lhs))
         m_body->localGet(lhsTag);
-    if (!rhs.isConstant())
+    if (!knownTag(rhs))
         m_body->localGet(rhsTag);
     if (unknown == 2)
         m_body->op(Op::I32And);
@@ -5073,6 +5296,8 @@ void Compiler::callOutOfLine(const JSInstructionStream::Ref& instruction, Virtua
     }
     if (isJump)
         m_body->localGet(m_next);
+    else
+        resultFromMemory();
 }
 
 // Equal lengths of two 8-bit strings up to this many characters compare in WASM, longer ones in C++
@@ -5464,10 +5689,11 @@ void Compiler::emitArithmetic(const JSInstructionStream::Ref& instruction, uint8
 {
     auto bytecode = instruction->as<Bytecode>();
     bool isMul = i64Op == Op::I64Mul;
-    tagInto(bytecode.m_lhs, m_t1);
-    tagInto(bytecode.m_rhs, m_t2);
+    ResultScope result(*this, bytecode.m_dst);
+    uint32_t lhsTag = tagInto(bytecode.m_lhs, m_t1);
+    uint32_t rhsTag = tagInto(bytecode.m_rhs, m_t2);
     m_body->block();
-    bothInt32(bytecode.m_lhs, m_t1, bytecode.m_rhs, m_t2);
+    bothInt32(bytecode.m_lhs, lhsTag, bytecode.m_rhs, rhsTag);
     m_body->ifThen(Hint::Likely);
     {
         loadPayload(bytecode.m_lhs);
@@ -5506,7 +5732,7 @@ void Compiler::emitArithmetic(const JSInstructionStream::Ref& instruction, uint8
         m_body->end();
     }
     m_body->end();
-    callOutOfLine(instruction, bytecode.m_lhs, m_t1, bytecode.m_rhs, m_t2, bytecode.m_dst);
+    callOutOfLine(instruction, bytecode.m_lhs, lhsTag, bytecode.m_rhs, rhsTag, bytecode.m_dst);
     m_body->end();
 }
 
@@ -5514,9 +5740,9 @@ void Compiler::emitArithmetic(const JSInstructionStream::Ref& instruction, uint8
 void Compiler::emitDivide(const JSInstructionStream::Ref& instruction)
 {
     auto bytecode = instruction->as<OpDiv>();
-    tagInto(bytecode.m_lhs, m_t1);
-    tagInto(bytecode.m_rhs, m_t2);
-    callOutOfLine(instruction, bytecode.m_lhs, m_t1, bytecode.m_rhs, m_t2, bytecode.m_dst);
+    uint32_t lhsTag = tagInto(bytecode.m_lhs, m_t1);
+    uint32_t rhsTag = tagInto(bytecode.m_rhs, m_t2);
+    callOutOfLine(instruction, bytecode.m_lhs, lhsTag, bytecode.m_rhs, rhsTag, bytecode.m_dst);
 }
 
 // ToInt32 of a number register (its tag in the local): pushes whether it converts inline (an int32,
@@ -5554,17 +5780,26 @@ template<typename Bytecode>
 void Compiler::emitBitOp(const JSInstructionStream::Ref& instruction, uint8_t i32Op)
 {
     auto bytecode = instruction->as<Bytecode>();
-    tagInto(bytecode.m_lhs, m_t1);
-    tagInto(bytecode.m_rhs, m_t2);
-    bothInt32(bytecode.m_lhs, m_t1, bytecode.m_rhs, m_t2);
+    auto store = [&] {
+        storeTagWithPayload(bytecode.m_dst, int32Tag, [&] {
+            loadPayload(bytecode.m_lhs);
+            loadPayload(bytecode.m_rhs);
+            m_body->op(i32Op);
+        });
+    };
+    // Two int32 need no other path
+    if (knownInt32(bytecode.m_lhs) && knownInt32(bytecode.m_rhs)) {
+        store();
+        return;
+    }
+    ResultScope result(*this, bytecode.m_dst);
+    uint32_t lhsTag = tagInto(bytecode.m_lhs, m_t1);
+    uint32_t rhsTag = tagInto(bytecode.m_rhs, m_t2);
+    bothInt32(bytecode.m_lhs, lhsTag, bytecode.m_rhs, rhsTag);
     m_body->ifThen();
-    storeTagWithPayload(bytecode.m_dst, int32Tag, [&] {
-        loadPayload(bytecode.m_lhs);
-        loadPayload(bytecode.m_rhs);
-        m_body->op(i32Op);
-    });
+    store();
     m_body->elseThen();
-    callOutOfLine(instruction, bytecode.m_lhs, m_t1, bytecode.m_rhs, m_t2, bytecode.m_dst);
+    callOutOfLine(instruction, bytecode.m_lhs, lhsTag, bytecode.m_rhs, rhsTag, bytecode.m_dst);
     m_body->end();
 }
 
@@ -5576,8 +5811,6 @@ void Compiler::emitCompare(const JSInstructionStream::Ref& instruction, unsigned
     auto bytecode = instruction->as<Bytecode>();
     constexpr bool isJump = requires { bytecode.m_targetLabel; };
     constexpr bool negate = std::is_same_v<Bytecode, OpJnless> || std::is_same_v<Bytecode, OpJnlesseq> || std::is_same_v<Bytecode, OpJngreater> || std::is_same_v<Bytecode, OpJngreatereq>;
-    tagInto(bytecode.m_lhs, m_t1);
-    tagInto(bytecode.m_rhs, m_t2);
     auto compare = [&] {
         loadPayload(bytecode.m_lhs);
         loadPayload(bytecode.m_rhs);
@@ -5585,19 +5818,33 @@ void Compiler::emitCompare(const JSInstructionStream::Ref& instruction, unsigned
         if (negate)
             m_body->op(Op::I32Eqz);
     };
-    bothInt32(bytecode.m_lhs, m_t1, bytecode.m_rhs, m_t2);
+    // Two int32 need no other path
+    if (knownInt32(bytecode.m_lhs) && knownInt32(bytecode.m_rhs)) {
+        if constexpr (isJump) {
+            compare();
+            jumpIf(targetOf(instruction, bytecode.m_targetLabel.target()), block);
+        } else
+            storeTagWithPayload(bytecode.m_dst, booleanTag, compare);
+        return;
+    }
+    std::optional<ResultScope> result;
+    if constexpr (!isJump)
+        result.emplace(*this, bytecode.m_dst, booleanTag);
+    uint32_t lhsTag = tagInto(bytecode.m_lhs, m_t1);
+    uint32_t rhsTag = tagInto(bytecode.m_rhs, m_t2);
+    bothInt32(bytecode.m_lhs, lhsTag, bytecode.m_rhs, rhsTag);
     if constexpr (isJump) {
         m_body->ifThen(ValueType::I32, Hint::Likely);
         compare();
         m_body->elseThen();
-        callOutOfLine(instruction, bytecode.m_lhs, m_t1, bytecode.m_rhs, m_t2, std::nullopt);
+        callOutOfLine(instruction, bytecode.m_lhs, lhsTag, bytecode.m_rhs, rhsTag, std::nullopt);
         m_body->end();
         jumpIf(targetOf(instruction, bytecode.m_targetLabel.target()), block);
     } else {
         m_body->ifThen(Hint::Likely);
         storeTagWithPayload(bytecode.m_dst, booleanTag, compare);
         m_body->elseThen();
-        callOutOfLine(instruction, bytecode.m_lhs, m_t1, bytecode.m_rhs, m_t2, bytecode.m_dst);
+        callOutOfLine(instruction, bytecode.m_lhs, lhsTag, bytecode.m_rhs, rhsTag, bytecode.m_dst);
         m_body->end();
     }
 }
@@ -5611,14 +5858,17 @@ void Compiler::emitEquality(const JSInstructionStream::Ref& instruction, unsigne
     constexpr bool isJump = requires { bytecode.m_targetLabel; };
     static_assert(JSValue::UndefinedTag < JSValue::NullTag && JSValue::NullTag < JSValue::BooleanTag && JSValue::BooleanTag < JSValue::Int32Tag && JSValue::CellTag < JSValue::UndefinedTag);
     constexpr int32_t lowestPayloadTag = static_cast<int32_t>(JSValue::UndefinedTag);
-    tagInto(bytecode.m_lhs, m_t1);
-    tagInto(bytecode.m_rhs, m_t2);
+    std::optional<ResultScope> result;
+    if constexpr (!isJump)
+        result.emplace(*this, bytecode.m_dst, booleanTag);
+    uint32_t lhsTag = tagInto(bytecode.m_lhs, m_t1);
+    uint32_t rhsTag = tagInto(bytecode.m_rhs, m_t2);
     auto callOutOfLineAndJump = [&] {
         if constexpr (isJump) {
-            callOutOfLine(instruction, bytecode.m_lhs, m_t1, bytecode.m_rhs, m_t2, std::nullopt);
+            callOutOfLine(instruction, bytecode.m_lhs, lhsTag, bytecode.m_rhs, rhsTag, std::nullopt);
             jumpIf(targetOf(instruction, bytecode.m_targetLabel.target()), block);
         } else
-            callOutOfLine(instruction, bytecode.m_lhs, m_t1, bytecode.m_rhs, m_t2, bytecode.m_dst);
+            callOutOfLine(instruction, bytecode.m_lhs, lhsTag, bytecode.m_rhs, rhsTag, bytecode.m_dst);
     };
     // Whether the inline path takes them: the same tag of a value that is its payload
     std::optional<int32_t> constantTag;
@@ -5635,14 +5885,14 @@ void Compiler::emitEquality(const JSInstructionStream::Ref& instruction, unsigne
             callOutOfLineAndJump();
             return;
         }
-        m_body->localGet(bytecode.m_lhs.isConstant() ? m_t2 : m_t1);
+        m_body->localGet(bytecode.m_lhs.isConstant() ? rhsTag : lhsTag);
         m_body->i32Const(*constantTag);
         m_body->op(Op::I32Eq);
     } else {
-        m_body->localGet(m_t1);
-        m_body->localGet(m_t2);
+        m_body->localGet(lhsTag);
+        m_body->localGet(rhsTag);
         m_body->op(Op::I32Eq);
-        m_body->localGet(m_t1);
+        m_body->localGet(lhsTag);
         m_body->i32Const(lowestPayloadTag);
         m_body->op(Op::I32GeU);
         m_body->op(Op::I32And);
@@ -5656,14 +5906,14 @@ void Compiler::emitEquality(const JSInstructionStream::Ref& instruction, unsigne
         m_body->ifThen(ValueType::I32);
         compare();
         m_body->elseThen();
-        callOutOfLine(instruction, bytecode.m_lhs, m_t1, bytecode.m_rhs, m_t2, std::nullopt);
+        callOutOfLine(instruction, bytecode.m_lhs, lhsTag, bytecode.m_rhs, rhsTag, std::nullopt);
         m_body->end();
         jumpIf(targetOf(instruction, bytecode.m_targetLabel.target()), block);
     } else {
         m_body->ifThen();
         storeTagWithPayload(bytecode.m_dst, booleanTag, compare);
         m_body->elseThen();
-        callOutOfLine(instruction, bytecode.m_lhs, m_t1, bytecode.m_rhs, m_t2, bytecode.m_dst);
+        callOutOfLine(instruction, bytecode.m_lhs, lhsTag, bytecode.m_rhs, rhsTag, bytecode.m_dst);
         m_body->end();
     }
 }
@@ -5771,6 +6021,10 @@ void Compiler::toBoolean(VirtualRegister reg)
     }
     // An int32 or a boolean: the payload
     static_assert(booleanTag == int32Tag - 1);
+    if (auto tag = knownTag(reg); tag == int32Tag || tag == booleanTag) {
+        loadPayload(reg);
+        return;
+    }
     loadTag(reg);
     m_body->localTee(m_t1);
     m_body->i32Const(booleanTag);
@@ -6115,6 +6369,7 @@ template<typename Bytecode>
 void Compiler::emitIncrement(const JSInstructionStream::Ref& instruction, int32_t delta, SlowPath slowPath)
 {
     auto bytecode = instruction->as<Bytecode>();
+    ResultScope result(*this, bytecode.m_srcDst);
     loadTag(bytecode.m_srcDst);
     m_body->i32Const(int32Tag);
     m_body->op(Op::I32Eq);
@@ -6131,6 +6386,7 @@ void Compiler::emitIncrement(const JSInstructionStream::Ref& instruction, int32_
     storeInt32(bytecode.m_srcDst, m_c);
     m_body->elseThen();
     callSlowPath(slowPath, instruction);
+    resultFromMemory();
     m_body->end();
 }
 
@@ -6223,6 +6479,7 @@ void Compiler::emitNegate(const JSInstructionStream::Ref& instruction)
 template<typename CellCondition>
 void Compiler::emitCopyIf(const JSInstructionStream::Ref& instruction, VirtualRegister dst, VirtualRegister src, bool numbers, bool immediates, const CellCondition& cellCondition, SlowPath slowPath)
 {
+    ResultScope result(*this, dst);
     load(src, m_t1, m_a);
     m_body->localGet(m_t1);
     m_body->i32Const(cellTag);
@@ -6244,6 +6501,7 @@ void Compiler::emitCopyIf(const JSInstructionStream::Ref& instruction, VirtualRe
     storeTagAndPayload(dst, m_t1, m_a);
     m_body->elseThen();
     callSlowPath(slowPath, instruction);
+    resultFromMemory();
     m_body->end();
 }
 
@@ -7594,6 +7852,12 @@ void Compiler::emitInstruction(const JSInstructionStream::Ref& instruction, unsi
     switch (instruction->opcodeID()) {
     case op_mov: {
         auto bytecode = instruction->as<OpMov>();
+        if (auto tag = knownTag(bytecode.m_src)) {
+            loadPayload(bytecode.m_src);
+            m_body->localSet(m_b);
+            storeTag(bytecode.m_dst, *tag, m_b);
+            return;
+        }
         load(bytecode.m_src, m_a, m_b);
         storeTagAndPayload(bytecode.m_dst, m_a, m_b);
         return;
@@ -8054,8 +8318,9 @@ std::optional<std::vector<uint8_t>> Compiler::compile()
 
     m_base = m_body->addLocal(ValueType::I32);
     m_baseBias = (m_codeBlock->numCalleeLocals() + 16) * sizeof(Register);
+    // The register cache's locals come when it needs them: every local costs at each call
     for (auto& value : m_registerCache)
-        value.local = m_body->addLocal(ValueType::I32);
+        value.local = noLocal;
     m_body->localGet(cfr);
     m_body->i32Const(m_baseBias);
     m_body->op(Op::I32Sub);

@@ -100,26 +100,33 @@ never baked into the code (the GC resets inline caches).
   or megamorphic at the compile takes 24 bytes instead of 75. A write that replaced a property leaves out the code of
   transitions: `o.p = s` 179 bytes instead of 369.
 - **Register cache** (#664): within a basic block, compiled code keeps the tag and the payload of a
-  register that later instructions of the block read again in WASM locals of a pool (32 locals
-  of the function), instead of loading it from the frame at every read. JSC's own
-  analysis of what each bytecode reads and writes (`BytecodeUseDef`) tells which registers the
-  rest of the block reads; the load of such a register moves to the start of the instruction that
-  first reads it (so it runs on every path of that instruction), and that read and the later ones
-  take the local. A register read once costs what it did before. Stores still write the frame,
-  always: the frame is the truth, at every safepoint every value is in its register (#60), and
-  frames look exactly like the interpreter's. A value in a local holds only within the WASM block,
-  loop or branch where its local was set (`FunctionBody::scope`), and it is dropped at every basic
-  block's start (jumps, loop heads, exception handlers, entries), at every store of the register,
-  when its address goes to a function of the module, when a WASM loop starts and after every call
-  of the instruction (slow paths, the module's functions, callees, the trap check) for the
-  registers that call may write: what the bytecode defines, for a call also the callee's frame
-  from its `argv` down (its header, `this` and arguments overlap the caller's registers, a callee
-  may write its parameters), and every register for varargs calls, eval, iterators, arguments
-  objects, traps, `catch` and the generic slow paths. JS code that a slow path runs (getters,
-  `valueOf`, proxies) cannot write the caller's registers otherwise: sloppy `arguments` objects
-  keep their own copy of the arguments (`get_from_arguments`), eval and `with` move variables into
-  scope objects, and generators save their registers through scope access and resume at a block
-  start. `BL_JIT=4` compiles without the cache (and logs like 2), for A/B runs and bisects.
+  register in WASM locals of a pool (up to 32, added as a function needs them) where later
+  instructions of the block read it again, instead of loading it from the frame at every read.
+  JSC's own analysis of what each bytecode reads and writes (`BytecodeUseDef`) tells which
+  registers the rest of the block reads: a register it reads again is loaded once, at the start of
+  the instruction that first reads it (the load is moved there, so it runs on every path of that
+  instruction); a register an instruction writes and a later one reads keeps the stored value, and
+  where the instruction has branches (an int32 path and its out-of-line function, an inline cache
+  hit and the module's function) every branch sets the same two locals, the slow ones by loading
+  the register again after their call. Stores still write the frame, always: the frame is the
+  truth, at every safepoint every value is in its register (#60), and frames look exactly like the
+  interpreter's. A value in a local holds only within the WASM block, loop or branch where its
+  local was set (`FunctionBody::scope`), and it is dropped at every basic block's start (jumps,
+  loop heads, exception handlers, entries), at every store of the register, when its address goes
+  to a function of the module, when a WASM loop starts and after every call of the instruction
+  (slow paths, the module's functions, callees, the trap check) for the registers that call may
+  write: what the bytecode defines, for a call also the callee's frame from its `argv` down (its
+  header, `this` and arguments overlap the caller's registers, a callee may write its
+  parameters), and every register for varargs calls, eval, iterators, arguments objects, traps,
+  `catch` and the generic slow paths. JS code that a slow path runs (getters, `valueOf`, proxies)
+  cannot write the caller's registers otherwise: sloppy `arguments` objects keep their own copy of
+  the arguments (`get_from_arguments`), eval and `with` move variables into scope objects, and
+  generators save their registers through scope access and resume at a block start. Known tags:
+  a store of an int32, a boolean or a cell (a scope, an object after a type check), a constant
+  moved and the result of a comparison (a boolean on every path) record the tag, so later reads
+  of it take the constant, arithmetic and `if` leave out the tag check, and bit operations and
+  comparisons of two known int32 need no out-of-line call at all. Doubles are not kept in
+  locals. `BL_JIT=4` compiles without the cache (and logs like 2), for A/B runs and bisects.
 - **Branch hints**: the module has a section of branch hints (the custom section
   `metadata.code.branch_hint` of the WebAssembly standard; a browser without them ignores it). The
   slow path after a fast path missed, the exits at an exception, the trap checks and the double
@@ -644,11 +651,31 @@ to 30.5 s after the widget's start (median 26.5) against 27.1 to 38.1 s (median 
 3.1 (NewsSite-Next and TodoMVC-React-Redux, 3 interleaved rounds) 0.90 to 1.31 (median 1.30) against
 0.87 to 1.28 (median 1.16).
 
-Values in WASM locals (#664, 2026-11-26, `jsc` shell, the machine shared at a load of 5 to 30).
-Reads only: per statement of the dispatch in `tests/jsc/jit-size.js` `s = s ^ c` takes 82 bytes
-instead of 94 and `s = o.p` 113 instead of 121 (`if (s) t = u` 76 as before), the VM-like
-function's module 567 instead of 569 KB; its dispatch ran 9.9 to 10.6 thousand steps per ms
-against 10.2 to 10.4 (3 interleaved runs each, within the spread).
+Values in WASM locals (#664, 2026-11-26 and 27, local). Per statement of the dispatch in
+`tests/jsc/jit-size.js` `s = s ^ c` takes 82 bytes instead of 94, `s = s + j` 112 instead of 123
+and `s = o.p` 113 instead of 121 (`if (s) t = u` 76 as before); reads alone gave the same. The
+VM-like function's module is 571.5 instead of 568.7 KB (0.5 % larger: a result kept through a slow
+branch costs a reload of about 16 bytes there; keeping the results of `get_from_scope` as well made
+it 2.2 % larger). In the `jsc` shell at a load of 2 to 12 (7 interleaved rounds against the build
+before, fastest chunk of iterations after warm-up, medians of the paired ratios): Crypto 1.09
+times (Decrypt 33.3 against 36.4 ms per iteration, Encrypt 2.1 against 2.2), Richards 1.12 (1.84
+against 1.94 ms), DeltaBlue 1.03, RayTrace 1.05, NavierStokes 0.99, about 1.05 over the five; the
+VM-like dispatch 13.2 against 12.3 thousand steps per ms (1.01 to 1.08 times per round). The same
+build with `BL_JIT=4` ran like the build before. Perf samples of the JIT's functions for a fixed
+workload: Crypto's `am3` 6 to 21 % fewer instructions in V8's optimized tier, the dispatch 19 %
+fewer with only the optimizing compiler and 7 % fewer in Liftoff. Earlier runs at a load of 5 to
+40 varied up to 2 times between single timings and showed nothing; so did Octane in the engine (8
+interleaved rounds, whole rounds 0.56 to 1.43 times, also CodeLoad, which hardly compiles).
+peet.ws's managed widget (5 interleaved runs each, load 3 to 20): from `fo` to the first of `pat`
+and `ci` 14.8 s against 9.5 s (medians), from there to the second 9.1 against 9.2 s, the checkbox
+45.9 against 38.2 s after `fo`; with every renderer thread at a fourth of a CPU (`slowd`) 21.5
+against 29.3 s, 16.2 against 13.2 s and 91.7 against 99.5 s, all within the spread of the
+challenges (4 to 10 times between runs). In the profiles of the phase from `pat` to `ci` (2 runs
+each) compiled function bodies took 27.9 and 31.3 % of the engine thread against 28.7 and 31.7 %.
+Loads of registers were not what limited compiled code most: an L1 hit right after its store costs
+little, every instruction still stores its result into the frame, the tags of most results stay
+unknown (a bit operation's out-of-line function can return a BigInt, arithmetic a double), so
+their checks stay, and NavierStokes and RayTrace compute with doubles, which stay in memory.
 
 ## Phases
 
@@ -676,10 +703,14 @@ against 10.2 to 10.4 (3 interleaved runs each, within the spread).
    each call site keeps its compiled callee: `compiledCall` a quarter to a third cheaper,
    Richards and DeltaBlue 1.08 and 1.13 times. Property access by name checks the shapes its site
    had when the function compiled inline (#663): Richards 1.85 and DeltaBlue 1.33 times, a
-   JetStream subset 1.11 times. Next: host functions called from compiled code
+   JetStream subset 1.11 times. Values of registers in WASM locals within a basic block (#664):
+   loaded once where the block reads them again, results kept through their slow branches, known
+   tags; Crypto 1.09 and Richards 1.12 times in the `jsc` shell, code of doubles unchanged, about
+   the same module size. Next: host functions called from compiled code
    without C++ (most of the C++ call path), compiled callees with too few arguments in WASM, a
    faster lookup at sites of many callees (Turnstile's VM, where calls stay 13 to 14 %),
-   `slow_path_enter` of interpreted callees, values in WASM locals between safepoints (a register
-   written and read again in a block is loaded from the frame each time), `===` of ropes, reads by
+   `slow_path_enter` of interpreted callees, stores of registers that are written again before the
+   next safepoint (the frame must hold every value only there) and doubles in f64 locals, `===` of
+   ropes, reads by
    name at sites that saw their shapes only after the compile (they call the module's function
    until the function compiles again), and the third phase of the challenge (from `ci` to the checkbox, 15 to 25 s of mostly compiled code).
