@@ -105,18 +105,6 @@ export interface Rect {
   height: number;
 }
 
-/** Emulated device screen. */
-export interface DeviceOptions {
-  /** Screen size in CSS pixels; the view keeps at most this size ({@link Browser.setDevice} changes it). */
-  width: number;
-  height: number;
-  pixelRatio: number;
-  /** Touch screen (navigator.maxTouchPoints, touch events). Default true. */
-  touch?: boolean;
-  /** Mobile device: coarse pointer without hover. Default true. */
-  mobile?: boolean;
-}
-
 /** Page settings that apply to all views. */
 export interface Preferences {
   javascript?: boolean;
@@ -217,17 +205,17 @@ export interface BrowserOptions {
    * runs without scripts and external resources (inline styles and `data:` images only).
    */
   errorPage?: string;
+  /**
+   * User agent of the pages; default WebKitGTK's on Linux, its mobile one when the host is a phone
+   * or tablet (coarse pointer without hover), which also sets `navigator.platform`.
+   */
   userAgent?: string;
-  /** navigator.platform */
-  platform?: string;
   /** navigator.languages and Accept-Language; default the host languages. */
   languages?: string[];
   /** IANA time zone; default the host time zone. */
   timeZone?: string;
   /** Default 'system' (follows the host). */
   colorScheme?: ColorScheme;
-  /** Emulated device; default the host screen. */
-  device?: DeviceOptions;
   /**
    * Highest pixel ratio the pages render at (at least 1), see {@link Browser.setMaxPixelRatio}.
    * Default: no limit.
@@ -295,21 +283,14 @@ export interface Browser {
   /** No link counts as visited any more, for example after the user cleared the history. */
   clearVisitedLinks(): void;
   /**
-   * Highest pixel ratio the pages render at on the host screen (at least 1), null for no limit;
-   * an emulated device keeps its own. On a screen with a higher pixel ratio the host scales the
+   * Highest pixel ratio the pages render at on the host screen (at least 1), null for no limit.
+   * On a screen with a higher pixel ratio the host scales the
    * views up: slightly softer, but the engine paints fewer pixels (a quarter at ratio 2 with
    * limit 1), and pages pick smaller images.
    */
   setMaxPixelRatio(limit: number | null): void;
-  /**
-   * Changes the emulated device at runtime (null: the host screen), for example its size after
-   * the phone was rotated: the views keep at most the new size and lay out again, `screen`,
-   * `screen.orientation` (with its `change` event) and the media queries of size, pointer and
-   * hover follow. The pixel ratio follows too; the user agent stays (see {@link setUserAgent}).
-   */
-  setDevice(device: DeviceOptions | null): void;
-  /** navigator.userAgent and navigator.platform; empty strings mean the engine default. */
-  setUserAgent(userAgent: string, platform?: string): void;
+  /** navigator.userAgent; an empty string means the engine default (see {@link BrowserOptions.userAgent}). */
+  setUserAgent(userAgent: string): void;
   /** Changes some preferences; the others keep their value. */
   setPreferences(preferences: Preferences): void;
   /**
@@ -847,7 +828,7 @@ export interface ContextMenuInfo {
   canGoBack: boolean;
   canGoForward: boolean;
   /**
-   * A long press of a finger (also of an emulated touch device) or the release of a selection
+   * A long press of a finger or the release of a selection
    * handle opened the menu, not a right click or a key: phones show a shorter menu for what was
    * pressed, without the page commands.
    */

@@ -9,7 +9,6 @@
 //   ?url=...                first page
 //   ?persistent=1           storage in OPFS (beforeStart records the directory name)
 //   ?namespace=name         storage namespace (with persistent=1)
-//   ?device=400x300x2       emulated device (width x height x pixel ratio, x1 at the end: touch)
 //   ?services=a,b           services by name (default, audio, media, capture, devices, webrtc,
 //                           none); default: defaultServices()
 //   ?log=1, ?gpu=0, ?compositing=0|1, ?safepointgc=0|1|debug, ?httpcache=0, ?scripttimeout=s
@@ -50,11 +49,6 @@ function merge(base, extra) {
     result[key] =
       isPlainObject(value) && isPlainObject(base[key]) ? merge(base[key], value) : value;
   return result;
-}
-
-function deviceOption(text) {
-  const [width, height, pixelRatio, touch] = text.split('x').map(Number);
-  return { width, height, pixelRatio, ...(touch ? { touch: true, mobile: true } : {}) };
 }
 
 const SERVICES = { audio, media, capture, devices, webrtc };
@@ -341,7 +335,6 @@ const host = {
       storage,
       engine: engineOptions(),
       ...(services ? { services } : {}),
-      ...(params.get('device') ? { device: deviceOption(params.get('device')) } : {}),
       handlers: {
         selectPopup(request) {
           host.selectRequests.push({

@@ -6,7 +6,7 @@
 // and new browsers in the same page (without services: no features for the pages, copy still
 // reaches the host clipboard; without a new-view listener a popup loads in its opener), dialogs
 // answered later by a promise, permissions dismissed and set by setPermission, cancelling a
-// download, storage namespaces and device emulation.
+// download, storage namespaces and the host's screen.
 //
 //   node tests/core/smoke-test.mjs [engine-dir]      (default build/webcore/bin)
 // Environment: E2E_TIMEOUT (ms per wait, default 60000), E2E_VERBOSE=1, CHROMIUM_PATH.
@@ -126,7 +126,7 @@ const pages = http.createServer((req, res) => {
     return res
       .writeHead(200, { 'Content-Type': 'text/html' })
       .end(
-        "<title>device</title><script>const show = (prefix) => { document.title = prefix + [screen.width, screen.height, devicePixelRatio, matchMedia('(pointer: coarse)').matches, innerWidth, innerHeight, navigator.maxTouchPoints > 0, screen.orientation.type].join(':'); }; show(''); screen.orientation.addEventListener('change', () => setTimeout(() => show('rotated:'), 100));</script>",
+        "<title>device</title><script>document.title = [screen.width, screen.height, devicePixelRatio, matchMedia('(pointer: coarse)').matches, navigator.maxTouchPoints > 0, navigator.platform, /^Mozilla\\/5.0 \\(X11; Linux x86_64\\) .* Version\\/60.5 Safari/.test(navigator.userAgent)].join(':');</script>",
       );
   if (url.pathname === '/more')
     return res.writeHead(200, { 'Content-Type': 'text/html' }).end(MORE);
@@ -1155,10 +1155,10 @@ try {
   await leave.evaluate(() => window.blHost.stop());
   await leave.close();
 
-  // Storage: OPFS namespace, Web Lock across tabs, beforeStart, clearStorage; device emulation
+  // Storage: OPFS namespace, Web Lock across tabs, beforeStart, clearStorage; the host's screen
   const storageQuery = (extra) => stack.app({ url: PAGE_URL, persistent: '1', ...extra });
   const first = await context.newPage();
-  await first.goto(storageQuery({ url: `${PAGE_URL}device`, device: '400x300x2' }));
+  await first.goto(storageQuery({ url: `${PAGE_URL}device` }));
   check(
     'persistent browser starts',
     (await first.evaluate(() => window.blHost.ready)) === true,
@@ -1176,11 +1176,12 @@ try {
       firstState.beforeStart === 'browserlite',
     JSON.stringify(firstState),
   );
+  // A desktop host: its screen, a fine pointer, WebKitGTK's desktop identity (#665, #668)
   check(
-    'device emulation reaches the page',
+    'the page sees the host screen and the desktop identity',
     await first
       .waitForFunction(
-        () => window.blTest.view()?.title?.startsWith('400:300:2:true:400:300'),
+        () => window.blTest.view()?.title === '1000:700:1:false:false:Linux x86_64:true',
         undefined,
         { timeout: WAIT },
       )
@@ -1190,35 +1191,6 @@ try {
       ),
     await first.evaluate(() => window.blTest.view()?.title),
   );
-  const canvasSize = await first.evaluate(() => {
-    const rect = window.blTest.view().canvas.getBoundingClientRect();
-    return `${rect.width}x${rect.height}`;
-  });
-  check('device emulation limits the canvas', canvasSize === '400x300', canvasSize);
-  // Rotated at runtime (Browser.setDevice): screen, orientation event, layout and canvas follow
-  await first.evaluate(() =>
-    window.blTest.browser.setDevice({ width: 300, height: 400, pixelRatio: 2 }),
-  );
-  check(
-    'setDevice rotates screen, orientation and layout',
-    await first
-      .waitForFunction(
-        () =>
-          window.blTest.view()?.title?.startsWith('rotated:300:400:2:true:300:400:true:portrait'),
-        undefined,
-        { timeout: WAIT },
-      )
-      .then(
-        () => true,
-        () => false,
-      ),
-    await first.evaluate(() => window.blTest.view()?.title),
-  );
-  const rotatedCanvas = await first.evaluate(() => {
-    const rect = window.blTest.view().canvas.getBoundingClientRect();
-    return `${rect.width}x${rect.height}`;
-  });
-  check('setDevice limits the canvas to the new size', rotatedCanvas === '300x400', rotatedCanvas);
   const secondTab = await context.newPage();
   await secondTab.goto(storageQuery({ url: PAGE_URL }));
   check('second tab starts', (await secondTab.evaluate(() => window.blHost.ready)) === true);

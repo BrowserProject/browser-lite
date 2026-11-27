@@ -11,15 +11,16 @@ export interface ScreenPoint {
 }
 
 /**
- * Screen, color scheme (prefers-color-scheme), touch screen and pixel ratio for the pages:
- * like the host, or like the emulated device (size, pixel ratio, touch, coarse pointer).
- * prefers-reduced-motion and prefers-contrast always follow the host.
+ * Screen, color scheme (prefers-color-scheme), touch screen, pointer and pixel ratio for the
+ * pages, all from the host: a phone or tablet (coarse pointer without hover) is a mobile screen,
+ * for which the engine also takes WebKitGTK's mobile user agent. The screen turns with the host
+ * (screen.orientation and its change event). prefers-reduced-motion and prefers-contrast follow
+ * the host too.
  *
  * Also where the pages lie on the screen: the host window is the window of every page
  * (window.screenX/Y, outerWidth/Height), so the browser UI around a view counts as its window's
  * chrome like in a browser; a view's screen position (screenX/Y of its input events) is the
- * host's viewport on the screen plus the view's place in the host page. An emulated device is
- * a phone whose browser window fills its screen, with the browser's bar above the view.
+ * host's viewport on the screen plus the view's place in the host page.
  */
 export class Screen {
   colorScheme: ColorScheme;
@@ -27,6 +28,9 @@ export class Screen {
   private readonly reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
   private readonly moreContrast = matchMedia('(prefers-contrast: more)');
   private readonly lessContrast = matchMedia('(prefers-contrast: less)');
+  private readonly coarse = matchMedia('(pointer: coarse)');
+  private readonly noHover = matchMedia('(hover: none)');
+  private readonly landscape = matchMedia('(orientation: landscape)');
   private window = '';
   // The host's viewport on the screen as its last pointer event showed it (null: none yet)
   private viewport: { x: number; y: number } | null = null;
@@ -39,11 +43,9 @@ export class Screen {
     this.colorScheme = config.colorScheme;
   }
 
-  /** The emulated device's pixel ratio, else the host's up to maxPixelRatio. */
+  /** The host's pixel ratio up to maxPixelRatio. */
   pixelRatio(): number {
-    return (
-      this.config.device?.pixelRatio || Math.min(devicePixelRatio || 1, this.config.maxPixelRatio)
-    );
+    return Math.min(devicePixelRatio || 1, this.config.maxPixelRatio);
   }
 
   /** A new limit of the pixel ratio: the views measure again. */
@@ -53,8 +55,17 @@ export class Screen {
   }
 
   start(signal: AbortSignal): void {
-    for (const query of [this.dark, this.reducedMotion, this.moreContrast, this.lessContrast])
-      query.addEventListener('change', () => this.send(), { signal });
+    const queries = [
+      this.dark,
+      this.reducedMotion,
+      this.moreContrast,
+      this.lessContrast,
+      this.coarse,
+      this.noHover,
+      this.landscape,
+    ];
+    for (const query of queries) query.addEventListener('change', () => this.send(), { signal });
+    screen.orientation?.addEventListener('change', () => this.send(), { signal });
     // A moved window fires nothing: it is checked again with every pointer event (viewOrigin)
     for (const type of ['resize', 'focus', 'pageshow'])
       addEventListener(type, () => this.sendWindow(), { signal });
@@ -63,30 +74,20 @@ export class Screen {
   }
 
   /**
-   * Where the top left corner of a view at rect (in the host's viewport, `height` the view's
-   * height for the engine) lies on the screen, taken from the host event that comes with it.
-   * Sends the window first when it moved.
+   * Where the top left corner of a view at rect (in the host's viewport) lies on the screen,
+   * taken from the host event that comes with it. Sends the window first when it moved.
    */
-  viewOrigin(
-    rect: { left: number; top: number },
-    height: number,
-    e?: ScreenPoint,
-  ): [number, number] {
+  viewOrigin(rect: { left: number; top: number }, e?: ScreenPoint): [number, number] {
     this.sendWindow();
-    const device = this.config.device;
-    if (device) return [0, Math.max(0, device.height - height)];
     if (e?.screenX !== undefined && e.screenY !== undefined)
       this.viewport = { x: e.screenX - e.clientX, y: e.screenY - e.clientY };
     const viewport = this.viewport ?? estimatedViewport();
     return [viewport.x + rect.left, viewport.y + rect.top];
   }
 
-  // The host window: its place and outer size, an emulated device's screen
+  // The host window: its place and outer size
   private sendWindow(): void {
-    const device = this.config.device;
-    const rect = device
-      ? [0, 0, device.width, device.height]
-      : [screenX, screenY, outerWidth || innerWidth, outerHeight || innerHeight];
+    const rect = [screenX, screenY, outerWidth || innerWidth, outerHeight || innerHeight];
     const key = rect.join();
     if (key === this.window) return;
     this.window = key;
@@ -109,49 +110,42 @@ export class Screen {
   }
 
   send(): void {
-    const device = this.config.device;
     const dark = this.colorScheme === 'system' ? this.dark.matches : this.colorScheme === 'dark';
-    const touch = device ? device.touch : navigator.maxTouchPoints > 0;
     const flags =
       (dark ? 1 : 0) |
-      (touch ? 2 : 0) |
-      (device?.mobile ? 4 : 0) |
+      (navigator.maxTouchPoints > 0 ? 2 : 0) |
+      (this.coarse.matches && this.noHover.matches ? 4 : 0) |
       (this.reducedMotion.matches ? 8 : 0) |
       (this.moreContrast.matches ? 16 : 0) |
       (this.lessContrast.matches ? 32 : 0);
     this.window = '';
     this.sendWindow();
-    if (device) {
-      this.module._bl_set_screen(
-        0,
-        0,
-        device.width,
-        device.height,
-        0,
-        0,
-        device.width,
-        device.height,
-        flags,
-      );
-      return;
-    }
     // left, top (Chromium, Firefox) and availLeft, availTop (also Safari) place the screen among
-    // the host's screens, like the window's screenX and screenY
+    // the host's screens, like the window's screenX and screenY. iOS keeps the sizes of portrait
+    // when the device turns, Android swaps them: they follow the orientation here
     const host: typeof screen & {
       left?: number;
       top?: number;
       availLeft?: number;
       availTop?: number;
     } = screen;
+    const landscape = host.orientation
+      ? host.orientation.type.startsWith('landscape')
+      : this.landscape.matches;
+    const turn = landscape !== host.width > host.height && host.width !== host.height;
+    const [width, height] = turn ? [host.height, host.width] : [host.width, host.height];
+    const [availWidth, availHeight] = turn
+      ? [host.availHeight, host.availWidth]
+      : [host.availWidth, host.availHeight];
     this.module._bl_set_screen(
       host.left ?? 0,
       host.top ?? 0,
-      host.width,
-      host.height,
+      width,
+      height,
       host.availLeft ?? 0,
       host.availTop ?? 0,
-      host.availWidth,
-      host.availHeight,
+      availWidth,
+      availHeight,
       flags,
     );
   }

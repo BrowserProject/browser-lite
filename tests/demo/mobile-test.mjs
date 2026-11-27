@@ -12,8 +12,8 @@
 // line at 390 and 360 px, the close button of the settings stays at the top while they scroll, the
 // bar slides away while the user scrolls a page down and comes back when they scroll up (the page
 // gets its room, also at once while the page's script blocks the engine thread) and comes back with the progress at once when the page navigates (also while it
-// still loads), and the desktop layout comes back above the breakpoint. An Android phone as host
-// gets the iPhone device by default.
+// still loads), and the desktop layout comes back above the breakpoint. A phone or tablet host
+// gets WebKitGTK's mobile identity with its own screen (#668).
 // Screenshots: build/e2e-mobile-*.png.
 //
 //   node tests/demo/mobile-test.mjs [engine-dir]
@@ -147,25 +147,20 @@ const TOOLBAR_BUTTONS = '#toolbar > button';
 
 await tab.goto(stack.app({ url: `${siteURL}one` }));
 check('first page', await loaded('Page one', TIMEOUT));
-const device = await tab.evaluate(() => window.blTest.settings().device);
 await tab.evaluate(() =>
   window.blTest.eval(
-    "console.log('RESULT identity=' + /iPhone.*Mobile/.test(navigator.userAgent) + ',' + !/Chrome/.test(navigator.userAgent) + ',' + screen.width + ',' + navigator.maxTouchPoints)",
+    "console.log('RESULT identity=' + /^Mozilla\\/5.0 \\(Linux; like Android 4.4\\) .* Version\\/60.5 Mobile Safari\\//.test(navigator.userAgent) + ',' + navigator.platform + ',' + screen.width + ',' + navigator.maxTouchPoints)",
   ),
 );
 check(
-  'Android host: the iPhone by default (#332), with the screen of the host',
-  device === 'iphone' &&
-    (await results.wait('identity', 10000)) ===
-      `true,true,${await tab.evaluate(() => screen.width)},5`,
-  `${device} ${results.get('identity')}`,
+  'phone host: WebKitGTK mobile identity with the screen of the host (#668)',
+  (await results.wait('identity', 10000)) ===
+    `true,Linux aarch64,${await tab.evaluate(() => screen.width)},5`,
+  results.get('identity'),
 );
 check(
-  'Android host: the page area keeps the whole window (no device frame)',
-  await tab.evaluate(() => {
-    const viewport = document.getElementById('viewport');
-    return !viewport.classList.contains('device') && viewport.offsetWidth === innerWidth;
-  }),
+  'phone host: the page area keeps the whole window',
+  await tab.evaluate(() => document.getElementById('viewport').offsetWidth === innerWidth),
 );
 
 // Portrait: back, address, tab count and menu; the rest moved into the menu
@@ -630,7 +625,7 @@ for (const width of [PORTRAIT.width, 360]) {
   check(`settings at ${width} px: section names on one line`, !wrapped.length, wrapped.join());
 }
 await tab.setViewportSize(PORTRAIT);
-await tab.tap('#settings nav button[data-section=device]');
+await tab.tap('#settings nav button[data-section=browser]');
 const scrolled = await tab.evaluate(() => {
   const sheet = document.getElementById('settings');
   sheet.scrollTop = sheet.scrollHeight;
@@ -866,10 +861,11 @@ check(
 );
 await context.close();
 
-// An iPad as host: the iPad device by default, the page area over the whole wide window
+// An iPad as host: the page area over the whole wide window
 const tablet = await browser.newContext({
   viewport: { width: 1024, height: 1366 },
   hasTouch: true,
+  ...(BROWSER === 'chromium' ? { isMobile: true } : {}),
   userAgent:
     'Mozilla/5.0 (iPad; CPU OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1',
 });
@@ -880,9 +876,9 @@ await ipad.goto(stack.app({ url: `${siteURL}tablet` }));
 await ipadResults.wait('loaded', TIMEOUT);
 const ipadArea = await ipad.evaluate(() => {
   const viewport = document.getElementById('viewport');
-  return `${window.blTest.settings().device},${viewport.classList.contains('device')},${viewport.offsetWidth}`;
+  return viewport.offsetWidth;
 });
-check('iPad host: the page area keeps the whole window', ipadArea === 'ipad,false,1024', ipadArea);
+check('iPad host: the page area keeps the whole window', ipadArea === 1024, String(ipadArea));
 await screenshot(ipad, 'mobile-ipad');
 
 await browser.close();

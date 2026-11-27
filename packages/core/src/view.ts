@@ -130,7 +130,6 @@ export class ViewImpl implements View {
   private visible: boolean;
   private engineVisible: boolean;
   private size = { width: 0, height: 0 };
-  private device: { width: number; height: number } | null = null;
   private canvasRatio = 0;
   private screenOrigin: [number, number] = [0, 0];
   private frameRequested = false;
@@ -145,14 +144,13 @@ export class ViewImpl implements View {
     options: ViewOptions,
     fromEngine: boolean,
   ) {
-    const device = host.config.device;
     this.canvas = document.createElement('canvas');
     this.canvas.setAttribute('data-bl-view', String(id));
     // position:relative: video overlays (#232) lie before the canvas, underneath it
     this.canvas.style.cssText =
       'display:block;position:relative;outline:none;touch-action:none;' +
       'object-fit:none;object-position:0 0;transform-origin:0 0;';
-    this.limitToDevice(device);
+    this.fitCanvas();
     // The canvas goes to the worker that paints (compositor or engine thread); only where
     // that is impossible the pixels are copied here (presentFrame)
     const worker =
@@ -215,7 +213,7 @@ export class ViewImpl implements View {
    */
   position(e: ScreenPoint): [number, number] {
     const rect = this.canvas.getBoundingClientRect();
-    const [x, y] = this.host.screen.viewOrigin(rect, this.size.height, e);
+    const [x, y] = this.host.screen.viewOrigin(rect, e);
     if (x !== this.screenOrigin[0] || y !== this.screenOrigin[1]) {
       this.screenOrigin = [x, y];
       this.host.module._bl_set_view_origin(this.id, x, y);
@@ -300,17 +298,10 @@ export class ViewImpl implements View {
     if (rect && (!rect.width || !rect.height) && this.container)
       rect = this.container.getBoundingClientRect();
     if (!rect?.width || !rect.height) return null;
-    const device = this.host.config.device;
-    const width = Math.max(1, Math.round(Math.min(rect.width, device?.width ?? Infinity)));
-    const height = Math.max(1, Math.round(Math.min(rect.height, device?.height ?? Infinity)));
-    return { width, height };
-  }
-
-  /** @internal The canvas keeps at most the emulated device's screen size, centered. */
-  limitToDevice(device: { width: number; height: number } | null): void {
-    this.device = device;
-    this.canvasRatio = 0;
-    this.fitCanvas();
+    return {
+      width: Math.max(1, Math.round(rect.width)),
+      height: Math.max(1, Math.round(rect.height)),
+    };
   }
 
   /**
@@ -324,14 +315,10 @@ export class ViewImpl implements View {
     const ratio = this.host.pixelRatio();
     if (ratio === this.canvasRatio) return;
     this.canvasRatio = ratio;
-    const device = this.device;
     const style = this.canvas.style;
     style.width = `${ratio * 100}%`;
     style.height = `${ratio * 100}%`;
     style.transform = `scale(${1 / ratio})`;
-    style.maxWidth = device ? `${device.width * ratio}px` : '';
-    style.maxHeight = device ? `${device.height * ratio}px` : '';
-    style.marginLeft = device ? `max(0px, (100% - ${device.width}px) / 2)` : '';
     this.tiles?.place();
   }
 

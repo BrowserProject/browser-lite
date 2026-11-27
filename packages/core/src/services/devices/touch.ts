@@ -41,23 +41,20 @@ interface Gesture {
  * Fingers go to the page as touch events. When the page does not take them (preventDefault),
  * a swipe scrolls with momentum along the axes CSS touch-action allows (without wheel events),
  * a short tap clicks (the engine, right after the touchend), a long press opens the context
- * menu and two fingers zoom the view, like Chrome. With an emulated touch device the left mouse
- * button is a finger and the mouse without a button moves nothing in the page.
+ * menu and two fingers zoom the view, like Chrome.
  */
 export function installTouch(ctx: ServiceContext): void {
   const results = new WeakMap<ViewImpl, (data: TouchResult) => void>();
   ctx.on<TouchResult>('touch-result', (data, view) => {
     if (view) results.get(view)?.(data);
   });
-  const mouseIsTouch = !!ctx.config.device?.touch;
-  ctx.onView((view, signal) => attachTouch(ctx, view, signal, mouseIsTouch, results));
+  ctx.onView((view, signal) => attachTouch(ctx, view, signal, results));
 }
 
 function attachTouch(
   ctx: ServiceContext,
   view: ViewImpl,
   signal: AbortSignal,
-  mouseIsTouch: boolean,
   results: WeakMap<ViewImpl, (data: TouchResult) => void>,
 ): void {
   const { module } = ctx;
@@ -105,14 +102,13 @@ function attachTouch(
   // gesture goes to where it began, so all of it scrolls the same box
   const touchScroll = (g: Gesture, phase: number, dx = 0, dy = 0) =>
     module._bl_touch_scroll(view.id, g.startX, g.startY, dx, dy, phase);
-  const isTouch = (e: PointerEvent) =>
-    e.pointerType === 'touch' || (mouseIsTouch && e.pointerType === 'mouse');
+  const isTouch = (e: PointerEvent) => e.pointerType === 'touch';
   const options = { capture: true, signal };
 
   canvas.addEventListener(
     'pointerdown',
     (e) => {
-      if (!isTouch(e) || (e.pointerType === 'mouse' && e.button !== 0) || !view.alive) return;
+      if (!isTouch(e) || !view.alive) return;
       e.preventDefault();
       e.stopImmediatePropagation();
       view.userInput();
@@ -167,10 +163,7 @@ function attachTouch(
     (e) => {
       if (!isTouch(e)) return;
       const touch = touches.get(e.pointerId);
-      if (!touch) {
-        if (e.pointerType === 'mouse') e.stopImmediatePropagation();
-        return;
-      }
+      if (!touch) return;
       e.stopImmediatePropagation();
       if (!view.alive) return;
       const [x, y] = view.position(e);
@@ -227,7 +220,7 @@ function attachTouch(
     const page = engineFlingVelocity({ x: g.panX ? -finger.x : 0, y: g.panY ? -finger.y : 0 });
     touchScroll(g, 3, page.x, page.y);
   };
-  // A finger (also an emulated one) leaves the screen, not the view: no mouse leave for the page
+  // A finger leaves the screen, not the view: no mouse leave for the page
   canvas.addEventListener(
     'pointerleave',
     (e) => {

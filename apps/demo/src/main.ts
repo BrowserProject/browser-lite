@@ -48,7 +48,6 @@ import {
   takeRestart,
   watchUnexpectedEnd,
 } from './reload.js';
-import { followRotation } from './rotation.js';
 import { profile, runtime } from './runtime.js';
 import { sessionToRestore } from './session.js';
 import { needsNewEngine, type StartSettings, updateStartSettings } from './settings.js';
@@ -107,19 +106,6 @@ function showNotice(text: string): void {
   const tab = activeTab();
   if (tab) tab.notice = text;
   setStatus(text);
-}
-
-/**
- * Emulated mobile device: the page area as large as its screen, at most as large as the space.
- * The device the host is keeps the whole window.
- */
-function emulateDevice(start: StartSettings): void {
-  const viewport = byId('viewport');
-  const frame = start.frame;
-  viewport.classList.toggle('device', !!frame);
-  if (!frame) return;
-  viewport.style.setProperty('--device-width', `${frame.width}px`);
-  viewport.style.setProperty('--device-height', `${frame.height}px`);
 }
 
 /** `openProfile`: download the profile into the storage directory before the engine starts. */
@@ -307,7 +293,7 @@ function applyChanges(browser: Browser, running: StartSettings, next: StartSetti
   const changed = (...keys: (keyof StartSettings['options'])[]) =>
     keys.some((key) => JSON.stringify(running.options[key]) !== JSON.stringify(next.options[key]));
   const { options } = next;
-  if (changed('userAgent', 'platform')) browser.setUserAgent(options.userAgent, options.platform);
+  if (changed('userAgent')) browser.setUserAgent(options.userAgent);
   if (changed('languages')) browser.setLanguages(options.languages);
   if (changed('colorScheme')) browser.setColorScheme(options.colorScheme);
   if (changed('preferences')) browser.setPreferences(options.preferences);
@@ -341,7 +327,6 @@ async function start(restarted: boolean): Promise<void> {
   } else {
     applyChanges(browser, cached, settings);
   }
-  emulateDevice(settings);
   runtime.browser = browser;
   runtime.stopped = false;
   // :visited of the pages from the history of this device
@@ -432,7 +417,6 @@ installShortcuts();
 installFocusOrder();
 fitVisualViewport();
 keepPageSizeWhileEditing(byId('pages'));
-followRotation();
 hideBarWhileScrolling();
 renderIcons();
 // Where the chrome ends (side panel and menu start there) and how high it is (the sheets of the

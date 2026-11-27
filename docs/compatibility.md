@@ -38,9 +38,11 @@ the WebKit version in `versions.env` (#665 in [decisions.md](decisions.md)).
 - Network: the TLS ClientHello, HTTP/2 settings and request headers of WebKitGTK
   ([architecture.md](architecture.md#network)).
 
-The demo's device setting can still claim a Mac, iPhone, iPad or Android device (user agent and
-`platform`, #194), and phones and tablets get the iPhone or iPad device by default (#332); the
-rest of the identity, the network included, stays the one above.
+On a phone or tablet host (coarse pointer without hover) the user agent is WebKitGTK's mobile one,
+`Mozilla/5.0 (Linux; like Android 4.4) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/60.5
+Mobile Safari/605.1.15`, and `platform` is `Linux aarch64`, like GNOME Web on a Linux phone;
+size, pixel ratio, touch and orientation are always the host's. There is no device emulation
+(#668). Google Maps refuses the mobile user agent ([status.md](status.md), Open: features).
 
 ## State 2026-10-30 (local)
 

@@ -49,7 +49,7 @@ const { url: siteURL } = await serve((req, res) =>
 const stack = await startStack({ token: 'scrollbar-token-0123456789abcdef' });
 const browser = await launch();
 
-// Phone: the emulated mobile device (coarse pointer, touch)
+// Phone: a phone host (coarse pointer, touch)
 const phone = await browser.newContext({
   viewport: { width: 393, height: 700 },
   hasTouch: true,
@@ -58,10 +58,7 @@ const phone = await browser.newContext({
 await emulateTouchPoints(phone);
 const page = await phone.newPage();
 const results = collect(page);
-check(
-  'phone: page opens',
-  await openHost(page, stack.app({ url: siteURL, device: '393x700x1x1' })),
-);
+check('phone: page opens', await openHost(page, stack.app({ url: siteURL })));
 const width = Number(await results.wait('ready'));
 check('phone: the page is as wide as the device', width === 393, String(width));
 const origin = await canvasOrigin(page);

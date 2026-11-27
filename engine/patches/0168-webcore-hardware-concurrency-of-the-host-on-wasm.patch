@@ -17,19 +17,11 @@ index 06577148bd..1c572bcfb9 100644
  
  WebCoreOpaqueRoot root(NavigatorBase* navigator)
 diff --git a/Source/WebCore/platform/wasm/WasmPlatform.cpp b/Source/WebCore/platform/wasm/WasmPlatform.cpp
-index 1fbc1d82bf..d6bcd03625 100644
+index 3d5ebe4..04320b9 100644
 --- a/Source/WebCore/platform/wasm/WasmPlatform.cpp
 +++ b/Source/WebCore/platform/wasm/WasmPlatform.cpp
-@@ -26,6 +26,7 @@
- #include "config.h"
- #include "WasmPlatform.h"
- 
-+#include <atomic>
- #include <wtf/Lock.h>
- #include <wtf/NeverDestroyed.h>
- 
-@@ -88,6 +89,18 @@ String platform()
-     return platformStorage().isolatedCopy();
+@@ -80,6 +80,18 @@ String platform()
+     return mobileScreen ? "Linux aarch64"_s : "Linux x86_64"_s;
  }
  
 +static std::atomic<unsigned> hardwareConcurrencyStorage;
@@ -48,11 +40,11 @@ index 1fbc1d82bf..d6bcd03625 100644
  {
      static NeverDestroyed<ClipboardItems> items;
 diff --git a/Source/WebCore/platform/wasm/WasmPlatform.h b/Source/WebCore/platform/wasm/WasmPlatform.h
-index 4c176f4a27..edb4cd0539 100644
+index 9fb9bdc..8d581ce 100644
 --- a/Source/WebCore/platform/wasm/WasmPlatform.h
 +++ b/Source/WebCore/platform/wasm/WasmPlatform.h
-@@ -86,6 +86,11 @@ WEBCORE_EXPORT String userAgent();
- WEBCORE_EXPORT void setPlatform(const String&);
+@@ -85,6 +85,11 @@ WEBCORE_EXPORT String userAgent();
+ // navigator.platform in windows and workers, of the screen like the user agent
  WEBCORE_EXPORT String platform();
  
 +// Logical processors of the host (its navigator.hardwareConcurrency), 0 = unknown. Set before

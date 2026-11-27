@@ -1,7 +1,6 @@
 // Settings of the demo (apps/demo/src/settings*.ts): the page as a modal dialog (focus, shortcuts,
 // Esc), what lives only on this device, a second tab without the profile, what the pages see of
-// the device (default like the host, then as an iPhone with its own language, time zone, dark and
-// GPC), JavaScript and images off, session and session cookies after "Restart now" and after a
+// the device (always the host, also with its own language, time zone, dark and GPC), JavaScript and images off, session and session cookies after "Restart now" and after a
 // normal start without "Restore tabs on start", clearing the site data (cookies, OPFS,
 // IndexedDB, localStorage).
 //
@@ -190,12 +189,12 @@ const tabCount = () => page.locator('#tab-list .tab').count();
 const tabsBefore = await tabCount();
 await page.keyboard.press('Control+t');
 check('Ctrl+T behind the settings does nothing', (await tabCount()) === tabsBefore);
-await page.click('#settings nav button[data-section=device]');
+await page.click('#settings nav button[data-section=browser]');
 check(
   'switch section: the focus stays on the button',
-  (await focused()) === 'device' &&
-    (await page.textContent('#settings h2')) === 'Device and browser' &&
-    (await page.getAttribute('#settings nav button[data-section=device]', 'aria-current')) ===
+  (await focused()) === 'browser' &&
+    (await page.textContent('#settings h2')) === 'Browser' &&
+    (await page.getAttribute('#settings nav button[data-section=browser]', 'aria-current')) ===
       'page',
 );
 await page.keyboard.press('Escape');
@@ -295,64 +294,47 @@ check(
   `${await page.title()}, image loaded ${imageRequests}x`,
 );
 
-// 6) As an iPhone with its own language and time zone, dark, with GPC
-await openSettings('device');
-await page.selectOption('#setting-device', 'iphone');
+// 6) Own language and time zone, dark, with GPC; the identity stays the desktop one (#668)
+await openSettings('browser');
+check('no device setting', !(await page.$('#setting-device')));
 await setText('#setting-languages', 'fr-CH,fr');
 await setText('#setting-timezone', 'America/New_York');
 await page.selectOption('#setting-color-scheme', 'dark');
 await page.check('#setting-gpc');
 await restart();
-const phone = await deviceInfo();
+const own = await deviceInfo();
 check(
-  'iPhone: user agent and platform',
-  /iPhone; CPU iPhone OS/.test(phone.ua) &&
-    /Mobile\/\w+ Safari/.test(phone.ua) &&
-    phone.platform === 'iPhone',
-  JSON.stringify(phone),
-);
-check(
-  'iPhone: screen 390x844, DPR 3, touch, coarse pointer without hover',
-  phone.width === 390 &&
-    phone.screen === '390x844' &&
-    phone.dpr === 3 &&
-    phone.touch > 0 &&
-    phone.pointer === 'coarse' &&
-    phone.hover === 'none',
-  JSON.stringify(phone),
+  'still the host: Linux desktop, its screen and pointer',
+  own.platform === 'Linux x86_64' &&
+    /X11; Linux x86_64/.test(own.ua) &&
+    own.width === 1100 &&
+    own.touch === 0 &&
+    own.pointer === 'fine',
+  JSON.stringify(own),
 );
 // navigator.languages has only the first language like in WebKit, Accept-Language all in
 // WebKitGTK's format (#665)
 check(
   'own language and time zone',
-  phone.languages === 'fr-CH' &&
-    phone.acceptLanguage === 'fr-CH,fr;q=0.90' &&
-    phone.timeZone === 'America/New_York',
-  JSON.stringify(phone),
+  own.languages === 'fr-CH' &&
+    own.acceptLanguage === 'fr-CH,fr;q=0.90' &&
+    own.timeZone === 'America/New_York',
+  JSON.stringify(own),
 );
 check(
   'dark and Global Privacy Control',
-  phone.dark === true && phone.gpc === 'true/1',
-  JSON.stringify(phone),
+  own.dark === true && own.gpc === 'true/1',
+  JSON.stringify(own),
 );
-const box = await page.evaluate(() => {
-  const rect = [...document.querySelectorAll('canvas[data-bl-view]')]
-    .find((c) => c.style.display !== 'none')
-    .getBoundingClientRect();
-  return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2, width: rect.width };
-});
-check('iPhone: page area as wide as the device', Math.round(box.width) === 390, String(box.width));
-await page.mouse.click(box.x, box.y);
-check('iPhone: the mouse taps (touchstart)', (await results.wait('touch', 10000)) === '1');
 
 // 7) JavaScript and images off, do not restore tabs: "Restart now" still keeps the session and
 // the session cookies
-await openSettings('device');
+await openSettings('browser');
 await page.uncheck('#setting-javascript');
 await page.uncheck('#setting-images');
 await page.click('#settings nav button[data-section=general]');
 await page.uncheck('#setting-restore');
-await page.click('#settings nav button[data-section=device]');
+await page.click('#settings nav button[data-section=browser]');
 await restart();
 const restored = await page
   .waitForFunction((url) => document.getElementById('address').value === url, siteA + 'device', {
@@ -400,7 +382,7 @@ async function stored(site) {
   await go(`${site}stored`);
   return results.wait('stored', 30000);
 }
-await openSettings('device');
+await openSettings('browser');
 await page.check('#setting-javascript');
 await restart();
 const keptA = await stored(siteA);

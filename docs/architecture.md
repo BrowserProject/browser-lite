@@ -214,8 +214,9 @@ of mouse, pointer, touch, wheel and drag events and to `ChromeClient::rootViewTo
 (`engine/src/ScreenGeometry.h`); a frame's events add the frame's place like in a browser. Pointer
 events from touches take the touch point's screen position (patch 0167; WebKit's GLib code used the
 view position). The screen (`bl_set_screen`) has the host's `availLeft`, `availTop` (and `left`,
-`top` where the host has them). With an emulated device the phone's browser window fills its screen
-at 0, 0 and the view sits at its bottom, below the browser's bar. A window moved without input is
+`top` where the host has them), turned with the host's orientation (iOS keeps the sizes of
+portrait), and a host with a coarse pointer and no hover makes it a mobile screen, for which the
+engine takes WebKitGTK's mobile user agent and platform (#668). A window moved without input is
 noticed at the next pointer event, resize or focus. Before #634 the engine reported the view as the
 window at 0, 0 and every `screenX` equal to `clientX`, which DataDome's captcha takes for a
 synthetic event.

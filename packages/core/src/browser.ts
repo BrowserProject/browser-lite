@@ -2,7 +2,6 @@ import { trackClipboardWrite, writeHostClipboard } from './clipboard.js';
 import {
   type Config,
   colorScheme,
-  device,
   engineEnv,
   languages,
   maxPixelRatio,
@@ -46,7 +45,6 @@ import type {
   ClipboardWriteRequest,
   ColorScheme,
   ConsoleMessage,
-  DeviceOptions,
   Download,
   PermissionDecision,
   PermissionKind,
@@ -387,7 +385,7 @@ class BrowserImpl implements Browser, ViewHost {
   private afterReady(): void {
     const { module, config } = this;
     const signal = this.lifetime.signal;
-    module._bl_set_user_agent(this.text(config.userAgent), this.text(config.platform));
+    module._bl_set_user_agent(this.text(config.userAgent));
     module._bl_set_languages(this.text(config.languages.join(',')));
     module._bl_set_preferences(preferenceFlags(config.preferences));
     for (const [origin, kind, value] of config.permissions.entries())
@@ -659,8 +657,7 @@ class BrowserImpl implements Browser, ViewHost {
 
   defaultSize(): { width: number; height: number } {
     for (const view of this.views.values()) if (view.viewSize.width) return view.viewSize;
-    const device = this.config.device;
-    return device ? { width: device.width, height: device.height } : { width: 1024, height: 768 };
+    return { width: 1024, height: 768 };
   }
 
   pageHidden(): boolean {
@@ -722,16 +719,6 @@ class BrowserImpl implements Browser, ViewHost {
     this.screen.setMaxPixelRatio(maxPixelRatio(limit));
   }
 
-  setDevice(options: DeviceOptions | null): void {
-    const checked = device(options === null ? undefined : options);
-    this.config.device = checked;
-    for (const view of this.views.values()) {
-      view.limitToDevice(checked);
-      view.measure(true);
-    }
-    if (this.ready) this.screen.send();
-  }
-
   preconnect(url: string): void {
     if (typeof url !== 'string' || !/^https?:\/\//i.test(url)) return;
     if (this.ready) this.module._bl_preconnect(this.text(url));
@@ -755,12 +742,11 @@ class BrowserImpl implements Browser, ViewHost {
     if (this.ready) this.module._bl_set_languages(this.text(checked.join(',')));
   }
 
-  setUserAgent(userAgent: string, platform = ''): void {
-    if (typeof userAgent !== 'string' || typeof platform !== 'string')
-      throw new BrowserLiteError('invalid-options', 'userAgent and platform must be strings');
+  setUserAgent(userAgent: string): void {
+    if (typeof userAgent !== 'string')
+      throw new BrowserLiteError('invalid-options', 'userAgent must be a string');
     this.config.userAgent = userAgent;
-    this.config.platform = platform;
-    if (this.ready) this.module._bl_set_user_agent(this.text(userAgent), this.text(platform));
+    if (this.ready) this.module._bl_set_user_agent(this.text(userAgent));
   }
 
   setPreferences(changes: Preferences): void {

@@ -752,18 +752,6 @@ svg.favicon {
 #pages:fullscreen {
   background: #000;
 }
-/* Emulated mobile device: as large as its screen, at most as large as the space */
-#viewport.device {
-  flex: 0 1 var(--device-height);
-  width: var(--device-width);
-  max-width: 100%;
-  min-height: 0;
-  align-self: center;
-  margin: var(--space-3) 0;
-  border-radius: var(--radius-md);
-  box-shadow: var(--elev-2);
-}
-
 /* Messages over the page area: start, download progress, errors, the access code */
 #boot {
   position: absolute;
@@ -2226,17 +2214,8 @@ svg.favicon {
     top: -1px;
     bottom: auto;
   }
-  #viewport,
-  #viewport.device {
+  #viewport {
     margin: env(safe-area-inset-top) env(safe-area-inset-right) 0 env(safe-area-inset-left);
-  }
-  #viewport.device {
-    flex: 1;
-    width: auto;
-    max-width: none;
-    align-self: stretch;
-    border-radius: 0;
-    box-shadow: none;
   }
   #suggestions {
     padding: var(--space-2) 0;

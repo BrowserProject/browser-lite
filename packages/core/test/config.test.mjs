@@ -30,7 +30,6 @@ test('defaults', () => {
   assert.equal(config.namespace, 'browserlite');
   assert.equal(config.persistent, true);
   assert.equal(config.colorScheme, 'system');
-  assert.equal(config.device, null);
   assert.deepEqual(config.preferences, {
     javascript: true,
     images: true,
@@ -69,7 +68,6 @@ test('invalid options', () => {
     { ...base, services: [{ name: 'audio' }] },
     { ...base, services: [audio(), audio()] },
     { ...base, handlers: { popup() {} } },
-    { ...base, device: { width: 0, height: 100, pixelRatio: 1 } },
     { ...base, languages: [] },
     { ...base, timeZone: 'Mars/Olympus' },
     { ...base, colorScheme: 'blue' },

@@ -58,74 +58,70 @@ index 93a8e71c57..06577148bd 100644
          struct utsname osname;
          return uname(&osname) >= 0 ? makeString(unsafeSpan(osname.sysname), " "_s, unsafeSpan(osname.machine)) : emptyString();
 diff --git a/Source/WebCore/platform/wasm/WasmPlatform.cpp b/Source/WebCore/platform/wasm/WasmPlatform.cpp
-index 7660c42e7f..b6ee29389e 100644
+index 767103e..dab724b 100644
 --- a/Source/WebCore/platform/wasm/WasmPlatform.cpp
 +++ b/Source/WebCore/platform/wasm/WasmPlatform.cpp
 @@ -26,6 +26,7 @@
  #include "config.h"
  #include "WasmPlatform.h"
  
-+#include <wtf/Lock.h>
++#include <atomic>
  #include <wtf/NeverDestroyed.h>
  
  namespace WebCore::WasmPlatform {
-@@ -46,16 +47,20 @@ const ScreenInfo& screenInfo()
+@@ -36,9 +37,13 @@ static ScreenInfo& screenStorage()
+     return info;
+ }
+ 
++// Workers read navigator.platform on their own thread
++static std::atomic<bool> mobileScreen;
++
+ void setScreenInfo(const ScreenInfo& info)
+ {
+     screenStorage() = info;
++    mobileScreen = info.mobile;
+ }
+ 
+ const ScreenInfo& screenInfo()
+@@ -46,10 +51,14 @@ const ScreenInfo& screenInfo()
      return screenStorage();
  }
  
-+// WebKitGTK's user agent of this WebKit version (UserAgentGLib.cpp): pages see a
-+// WebKit browser on Linux like GNOME Web.
-+static constexpr auto defaultUserAgent = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/60.5 Safari/605.1.15"_s;
-+static constexpr auto defaultPlatform = "Linux x86_64"_s;
++// WebKitGTK's user agent of this WebKit version (UserAgentGLib.cpp), on a phone or tablet the
++// one of its mobile chassis: pages see a WebKit browser on Linux like GNOME Web
++static constexpr auto desktopUserAgent = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/60.5 Safari/605.1.15"_s;
++static constexpr auto mobileUserAgent = "Mozilla/5.0 (Linux; like Android 4.4) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/60.5 Mobile Safari/605.1.15"_s;
 +
  static String& userAgentStorage()
  {
 -    // Sites tuned for WebKit most likely expect a Safari-like user agent.
 -    static NeverDestroyed<String> userAgent { "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15"_s };
-+    static NeverDestroyed<String> userAgent { defaultUserAgent };
++    static NeverDestroyed<String> userAgent;
      return userAgent;
  }
  
- void setUserAgent(const String& userAgent)
- {
--    userAgentStorage() = userAgent;
-+    userAgentStorage() = userAgent.isEmpty() ? String { defaultUserAgent } : userAgent;
- }
+@@ -60,7 +69,15 @@ void setUserAgent(const String& userAgent)
  
  String userAgent()
-@@ -63,6 +68,27 @@ String userAgent()
-     return userAgentStorage();
- }
- 
-+// Workers read navigator.platform on their own thread
-+static Lock platformLock;
-+
-+static String& platformStorage() WTF_REQUIRES_LOCK(platformLock)
-+{
-+    static NeverDestroyed<String> platform { defaultPlatform };
-+    return platform;
+ {
+-    return userAgentStorage();
++    if (auto& userAgent = userAgentStorage(); !userAgent.isEmpty())
++        return userAgent;
++    return mobileScreen ? mobileUserAgent : desktopUserAgent;
 +}
 +
-+void setPlatform(const String& platform)
-+{
-+    Locker locker { platformLock };
-+    platformStorage() = platform.isEmpty() ? String { defaultPlatform } : platform.isolatedCopy();
-+}
-+
++// The system and machine like WebKitGTK's (uname): Linux phones and tablets are ARM
 +String platform()
 +{
-+    Locker locker { platformLock };
-+    return platformStorage().isolatedCopy();
-+}
-+
++    return mobileScreen ? "Linux aarch64"_s : "Linux x86_64"_s;
+ }
+ 
  static ClipboardItems& clipboardStorage()
- {
-     static NeverDestroyed<ClipboardItems> items;
 diff --git a/Source/WebCore/platform/wasm/WasmPlatform.h b/Source/WebCore/platform/wasm/WasmPlatform.h
-index b951887044..0d803cbe8b 100644
+index b951887..74e38a9 100644
 --- a/Source/WebCore/platform/wasm/WasmPlatform.h
 +++ b/Source/WebCore/platform/wasm/WasmPlatform.h
-@@ -67,13 +67,19 @@ struct ScreenInfo {
+@@ -67,13 +67,18 @@ struct ScreenInfo {
      bool prefersDarkMode { false };
      // Does the device have a touchscreen (navigator.maxTouchPoints in the host)?
      bool hasTouch { false };
@@ -136,11 +132,10 @@ index b951887044..0d803cbe8b 100644
  WEBCORE_EXPORT void setScreenInfo(const ScreenInfo&);
  WEBCORE_EXPORT const ScreenInfo& screenInfo();
  
-+// Empty = default (WebKitGTK's on Linux)
++// Empty = WebKitGTK's on Linux, the mobile one on a mobile screen
  WEBCORE_EXPORT void setUserAgent(const String&);
  WEBCORE_EXPORT String userAgent();
-+// navigator.platform in windows and workers, empty = default matching the user agent
-+WEBCORE_EXPORT void setPlatform(const String&);
++// navigator.platform in windows and workers, of the screen like the user agent
 +WEBCORE_EXPORT String platform();
  
  // Online state of the pages (navigator.onLine, online/offline): network of the

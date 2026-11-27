@@ -5,7 +5,8 @@
 // reported the view as the window at 0, 0 and every screenX/Y equal to clientX/Y, which DataDome's
 // slider takes for a synthetic event (pageX == screenX && pageY == screenY). Mouse, pointer and
 // touch events in the page and in a cross-site frame; screen.availLeft/availTop like the host's;
-// with an emulated phone everything stays inside its screen.
+// a phone host gives its screen, touch, coarse pointer and WebKitGTK's mobile identity, and the
+// screen turns with the phone (#668).
 //
 //   node tests/core/screen-geometry-test.mjs [engine-dir]
 import {
@@ -42,10 +43,13 @@ for (const type of ['mousedown', 'pointerdown', 'touchstart']) {
 const MAIN = (frame) => `<!doctype html><title>geometry</title><body style="margin:0;height:2000px">
 <iframe src="${frame}" style="position:absolute;left:${FRAME.x}px;top:${FRAME.y}px;width:300px;height:200px;border:0"></iframe>
 <script>${listeners('main')}
-window.report = (key) => console.log('RESULT ' + key + '=' + JSON.stringify({
+window.report = (key) => console.log('RESULT ' + key + '=' + encodeURIComponent(JSON.stringify({
   screenX, screenY, screenLeft, screenTop, outerWidth, outerHeight, innerWidth, innerHeight,
   availLeft: screen.availLeft, availTop: screen.availTop, width: screen.width, height: screen.height,
-}));
+  orientation: screen.orientation.type, coarse: matchMedia('(pointer: coarse)').matches,
+  touch: navigator.maxTouchPoints, platform: navigator.platform, ua: navigator.userAgent, turned: window.turned || 0,
+})));
+screen.orientation.addEventListener('change', () => { window.turned = (window.turned || 0) + 1; });
 console.log('RESULT main=loaded');
 </script>`;
 const FRAME_PAGE = `<!doctype html><body style="margin:0;background:#ddd"><script>${listeners('frame')}
@@ -112,7 +116,7 @@ const canvas = await canvasOrigin(page);
 const report = async (key) => {
   results.delete(key);
   await evalPage(page, `report('${key}')`);
-  return JSON.parse(await results.wait(key, 10000));
+  return JSON.parse(decodeURIComponent(await results.wait(key, 10000)));
 };
 const offset = async (key) => {
   const value = await results.wait(key, 10000);
@@ -196,39 +200,52 @@ if (chromiumOnly('touch events (CDP touch)')) {
   }
 }
 
-// An emulated phone: its browser window fills its screen, the bar above the view
-await page.evaluate(() =>
-  window.blTest.browser.setDevice({
-    width: 390,
-    height: 844,
-    pixelRatio: 2,
-    touch: true,
-    mobile: true,
-  }),
-);
-await page.waitForTimeout(1500);
-const phone = await report('phone');
-check(
-  'phone: window at 0, 0 with the size of the screen',
-  phone.screenX === 0 &&
-    phone.screenY === 0 &&
-    phone.outerWidth === 390 &&
-    phone.outerHeight === 844 &&
-    phone.width === 390 &&
-    phone.height === 844 &&
-    phone.availLeft === 0 &&
-    phone.availTop === 0,
-  JSON.stringify(phone),
-);
-const phoneCanvas = await canvasOrigin(page);
-await page.touchscreen.tap(phoneCanvas.x + 50, phoneCanvas.y + 50);
-const bar = [0, 844 - phone.innerHeight];
-for (const type of ['touchstart', 'mousedown']) {
-  const seen = await offset(`main_${type}`);
+// A phone host (Chromium's mobile emulation): the pages get its screen, touch and coarse pointer
+// and WebKitGTK's mobile identity; the screen turns with the phone (#668)
+const phoneHost = chromiumOnly('phone host (isMobile)')
+  ? await browser.newContext({
+      viewport: { width: 390, height: 844 },
+      deviceScaleFactor: 2,
+      isMobile: true,
+      hasTouch: true,
+    })
+  : null;
+if (phoneHost) {
+  const phonePage = await phoneHost.newPage();
+  const phoneResults = collect(phonePage);
+  check('phone: host page starts', await openHost(phonePage, stack.app({ url: mainURL })));
+  await phoneResults.wait('main', 30000);
+  const phoneReport = async (key) => {
+    phoneResults.delete(key);
+    await evalPage(phonePage, `report('${key}')`);
+    return JSON.parse(decodeURIComponent(await phoneResults.wait(key, 10000)));
+  };
+  const phone = await phoneReport('phone');
   check(
-    `phone: ${type} below the browser bar, inside the screen`,
-    near(seen, bar),
-    `${seen} against ${bar}`,
+    'phone: its screen, touch, coarse pointer and WebKitGTK mobile identity',
+    phone.width === 390 &&
+      phone.height === 844 &&
+      phone.orientation === 'portrait-primary' &&
+      phone.coarse === true &&
+      phone.touch > 0 &&
+      phone.platform === 'Linux aarch64' &&
+      phone.ua ===
+        'Mozilla/5.0 (Linux; like Android 4.4) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/60.5 Mobile Safari/605.1.15',
+    JSON.stringify(phone),
+  );
+  await phonePage.setViewportSize({ width: 844, height: 390 });
+  let turned = phone;
+  for (let i = 0; i < 20 && turned.orientation !== 'landscape-primary'; i++) {
+    await phonePage.waitForTimeout(300);
+    turned = await phoneReport('turned');
+  }
+  check(
+    'phone: the screen turns with the host, with the change event',
+    turned.width === 844 &&
+      turned.height === 390 &&
+      turned.orientation === 'landscape-primary' &&
+      turned.turned > 0,
+    JSON.stringify(turned),
   );
 }
 

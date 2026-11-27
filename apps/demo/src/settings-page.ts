@@ -6,7 +6,6 @@ import { reloadUI, restartUI } from './reload.js';
 import { profile, runtime } from './runtime.js';
 import {
   DB_LIMITS,
-  DEVICES,
   hostLanguages,
   hostTimeZone,
   SEARCH_ENGINES,
@@ -18,12 +17,12 @@ import {
 import { focusPage } from './tabs.js';
 import { element, formatSize, formatTime } from './util.js';
 
-type Section = 'general' | 'profile' | 'device' | 'extensions';
+type Section = 'general' | 'profile' | 'browser' | 'extensions';
 
 const SECTIONS: Record<Section, [title: string, icon: IconName]> = {
   general: ['General', 'settings'],
   profile: ['Profile', 'profile'],
-  device: ['Device and browser', 'device'],
+  browser: ['Browser', 'globe'],
   extensions: ['Extensions', 'extension'],
 };
 /** Runs when the shown section goes away (sections of extensions). */
@@ -92,7 +91,7 @@ function showSection(name: Section): void {
   content.replaceChildren(section);
   if (name === 'general') renderGeneral(section);
   else if (name === 'profile') renderProfile(section);
-  else if (name === 'device') renderDevice(section);
+  else if (name === 'browser') renderBrowser(section);
   else leaveSection = renderExtensionSettings(section);
 }
 
@@ -389,9 +388,9 @@ async function resetData(all: boolean, message: HTMLElement): Promise<void> {
   reloadUI();
 }
 
-// --------------------------------------------------------- device and browser
+// --------------------------------------------------------- browser
 
-function renderDevice(section: HTMLElement): void {
+function renderBrowser(section: HTMLElement): void {
   const current = settings();
   const timeZone = text('setting-timezone', current.timeZone, hostTimeZone(), (value, input) => {
     try {
@@ -423,17 +422,8 @@ function renderDevice(section: HTMLElement): void {
   section.append(
     card(
       row(
-        'Device',
-        choice(
-          'setting-device',
-          Object.entries(DEVICES).map(([key, device]) => [key, device.name]),
-          current.device,
-          save('device', String),
-        ),
-      ),
-      row(
         'User agent',
-        text('setting-user-agent', current.userAgent, 'from the device', (value) =>
+        text('setting-user-agent', current.userAgent, 'WebKitGTK on Linux', (value) =>
           saveSettings({ userAgent: value }),
         ),
       ),
@@ -523,7 +513,7 @@ function renderDevice(section: HTMLElement): void {
     element('p', {
       className: 'settings-hint',
       textContent:
-        'Another device or user agent can sign you out of websites. Changes apply after a restart.',
+        'Another user agent can sign you out of websites. Changes apply after a restart.',
     }),
     element('div', { className: 'settings-actions' }, restart),
   );

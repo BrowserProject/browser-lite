@@ -7,7 +7,6 @@ import { Service } from './services/service.js';
 import type {
   BrowserOptions,
   ColorScheme,
-  DeviceOptions,
   PermissionDecision,
   PermissionKind,
   PermissionStore,
@@ -74,11 +73,9 @@ export interface Config {
   permissions: PermissionStore;
   errorPage: string | undefined;
   userAgent: string;
-  platform: string;
   languages: string[];
   timeZone: string;
   colorScheme: ColorScheme;
-  device: Required<DeviceOptions> | null;
   maxPixelRatio: number;
   preferences: Required<Preferences>;
   keepSessionCookies: boolean;
@@ -137,24 +134,6 @@ export function checkNamespace(namespace: unknown): string {
   if (typeof namespace !== 'string' || !NAMESPACE.test(namespace))
     invalid('storage.namespace must match ^[a-z0-9_]{1,32}$');
   return namespace;
-}
-
-/** Checks an emulated device (null: the host screen). */
-export function device(value: unknown): Required<DeviceOptions> | null {
-  if (value === undefined || value === null) return null;
-  if (!isObject(value)) return invalid('device must be an object');
-  for (const key of ['width', 'height', 'pixelRatio'] as const) {
-    const number = value[key];
-    if (typeof number !== 'number' || !Number.isFinite(number) || number <= 0)
-      invalid(`device.${key} must be a positive number`);
-  }
-  return {
-    width: Math.round(value.width as number),
-    height: Math.round(value.height as number),
-    pixelRatio: value.pixelRatio as number,
-    touch: optionalBoolean(value.touch, 'device.touch') ?? true,
-    mobile: optionalBoolean(value.mobile, 'device.mobile') ?? true,
-  };
 }
 
 /** Checks a limit of the pixel ratio; Infinity for none. */
@@ -350,11 +329,9 @@ export function resolveConfig(options: BrowserOptions, pageUrl: string): Config 
     permissions: permissionStore(options.permissions),
     errorPage: optionalString(options.errorPage, 'errorPage'),
     userAgent: optionalString(options.userAgent, 'userAgent') ?? '',
-    platform: optionalString(options.platform, 'platform') ?? '',
     languages: languages(options.languages),
     timeZone: timeZone(options.timeZone),
     colorScheme: colorScheme(options.colorScheme),
-    device: device(options.device),
     maxPixelRatio: maxPixelRatio(options.maxPixelRatio),
     preferences: preferences(options.preferences),
     keepSessionCookies: optionalBoolean(options.keepSessionCookies, 'keepSessionCookies') ?? false,

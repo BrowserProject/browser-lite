@@ -500,8 +500,8 @@ Where the project stands, what was measured, what is open. Numbers like #142 ref
   it, with its menu again on release, like Chrome and Safari on phones (#625; checked on an iPhone 16
   with Safari), the page keeps its size under the keyboard of the address bar and the demo's
   other fields instead of being laid out again, like Chrome (#444),
-  checked on emulated phones, the tab overview cards also on an iPhone with Safari 18 (#378); Android hosts get the iPhone or iPad identity by default (#332);
-  rotating the phone rotates the pages (#336); the host's back (Safari's button and edge swipe,
+  checked on emulated phones, the tab overview cards also on an iPhone with Safari 18 (#378); phones and tablets get WebKitGTK's mobile identity with their own screen (#668);
+  rotating the phone rotates the pages (#336, now in the core); the host's back (Safari's button and edge swipe,
   Android's back gesture) goes back in the tab and leaves the demo only at the tab's first entry
   (#414; like Chrome's the new tab page is that first entry, so Back after the first address
   typed into a new tab returns to it instead of leaving, #513; a tab a link opened in front
@@ -527,7 +527,7 @@ Where the project stands, what was measured, what is open. Numbers like #142 ref
   hidden under the bar (#523; checked on emulated phones; on the device report the remaining
   case was toureiffel.paris, whose fixed banner covers most of the screen and hides the match
   in Chrome too, as Chrome's find also ignores fixed and sticky boxes).
-- **Settings**: device emulation with Safari user agents, languages, time zone, color scheme,
+- **Settings**: user agent, languages, time zone, color scheme,
   JavaScript, images, Global Privacy Control (#193 to #196).
 - **Identity** (#665, [compatibility.md](compatibility.md#identity)): pages and servers see one
   browser, WebKitGTK 2.54 on Linux like GNOME Web: its user agent (`Version/60.5`), `Linux x86_64`,
@@ -544,9 +544,9 @@ Where the project stands, what was measured, what is open. Numbers like #142 ref
   Walmart and Zillow (HUMAN) ask for press and hold after repeated automated visits.
 - **Device identity** (#634): `window.screenX/Y` and `outerWidth/Height` are the host window's and
   input events (mouse, pointer, touch, wheel, drag, also in cross-site frames) carry real screen
-  coordinates, `screen.availLeft/availTop` are the host's, an emulated phone keeps everything
-  inside its screen (`tests/core/screen-geometry-test.mjs`: 14 of its checks failed before, also
-  headed with the window at 120,60). `navigator.hardwareConcurrency` is Safari's 4 or 8 for the
+  coordinates, `screen.availLeft/availTop` are the host's, a phone host gets its screen, turned with it
+  (`tests/core/screen-geometry-test.mjs`: 14 of its checks failed before, also headed with the
+  window at 120,60). `navigator.hardwareConcurrency` is Safari's 4 or 8 for the
   host's processors (it was always 4). The engine's polyfills and the WebAssembly API print as
   `[native code]` like JSC's builtins. Checked and left as they are: `navigator.plugins` is empty
   and `pdfViewerEnabled` false (WebKitGTK and Safari list 5 PDF plugins and true), which is
@@ -1571,15 +1571,20 @@ browser (Safari keeps Cmd+L, T and W for itself).
   `navigator.connection`, `deviceMemory`, `getBattery()`, `keyboard`, `gpu`, `plugins`,
   `mimeTypes`, `pdfViewerEnabled`, `platform`, the WebGL unmasked vendor and renderer,
   `performance.timing` and the navigation entry, and 50 font families. Then the slider passed in 8
-  of 8 runs with a macOS identity (the demo's Mac device), no Chrome-only APIs and "Apple GPU"
+  of 8 runs with a macOS identity (the demo's former Mac device), no Chrome-only APIs and "Apple GPU"
   together; #665 brings the last two for every identity, so most likely the platform remains:
   DataDome takes WebKit on Linux, as it took Safari on Linux, for a bot. Not changed: the owner chose the
-  honest Linux identity, and the Mac device of the demo settings is a device emulation.
-  The Moto G71 (iPhone identity through the public demo) was not retried. The engine step that runs the
+  honest Linux identity and no device emulation (#668).
+  The Moto G71 (then with the iPhone identity through the public demo) was not retried. The engine step that runs the
   captcha's script is 3.1 to 3.3 s at a load of 3 to 5 (7.3 to 10.5 s at a load of 13 to 30 in
   the survey); its profile is mostly the captcha's own code in the interpreter and the JIT
   (`CLoop::execute`, `llint_slow_path_get_by_val`), the getters it calls about a seventh
   (`offsetWidth` with font matching, computed style), see #645.
+- Google Maps on a phone or tablet host (#668): Google answers WebKitGTK's mobile user agent
+  (`Linux; like Android 4.4`) with "Update your browser to use Google Maps" (2026-11-27, local,
+  Chromium's phone emulation; with the former iPhone user agent the map loads). Google search and
+  the other 18 sites checked send their phone page; eBay an older one. Not changed: no special
+  case for a site (owner decision).
 - Google Maps on a host without a GPU (SwiftShader): with WebKit's "Apple GPU" (#665) Maps draws
   with WebGL again and the readback of its frames holds the engine thread, as before #496
   (2026-11-27, local, core host with SwiftShader, 3 interleaved runs each, after the consent page:
@@ -1661,8 +1666,7 @@ browser (Safari keeps Cmd+L, T and W for itself).
   and Safari's, a caret in a field gets no handle of its own (Chrome's insertion handle), and the
   ends do not swap when one handle passes the other (one character stays, like Safari). The focus
   of a long press opens no on-screen keyboard; a tap in the field does.
-- `timeZone` applies only at `createBrowser`; the demo restarts the engine for a changed device
-  too, although `Browser.setDevice()` could apply it (it uses that only for the rotation, #336).
+- `timeZone` applies only at `createBrowser`.
 - Pinch zoom: `visualViewport` events only at the end of the gesture; two fingers wait for the
   page's touchstart answers even without blocking listeners (the zoom catches up with the kept
   movement, #505), where Chrome zooms at once.

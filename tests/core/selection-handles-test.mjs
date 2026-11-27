@@ -2,13 +2,14 @@
 // appear at its start and end (engine event touch-selection); dragging one moves that end of the
 // selection, the menu of the selection opens when it is released, the handles follow a scroll
 // and end with a tap elsewhere. In a text field the selection stays inside the field. A selection
-// made by script gets no handles. The finger is the mouse of an emulated touch device, so the
-// test runs in Chromium and Firefox alike.
+// made by script gets no handles. The fingers are touches of a phone host (Chromium's mobile
+// emulation and CDP touch events), so the test runs in Chromium only.
 //
 //   node tests/core/selection-handles-test.mjs [engine-dir]
 import {
   canvasOrigin,
   check,
+  chromiumOnly,
   collect,
   evalPage,
   finish,
@@ -48,13 +49,22 @@ const { url } = await serve((req, res) =>
   res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }).end(PAGE),
 );
 const stack = await startStack({ token: 'selection-handles-token-0123456' });
+if (!chromiumOnly('selection handles (CDP touch events)')) finish();
 const browser = await launch();
-const page = await browser.newPage({ viewport: { width: 400, height: 500 } });
+const phone = await browser.newContext({
+  viewport: { width: 400, height: 500 },
+  hasTouch: true,
+  isMobile: true,
+});
+const page = await phone.newPage();
+const cdp = await phone.newCDPSession(page);
+const touch = (type, x, y) =>
+  cdp.send('Input.dispatchTouchEvent', {
+    type,
+    touchPoints: type === 'touchEnd' ? [] : [{ x, y }],
+  });
 const results = collect(page);
-check(
-  'page opens on an emulated touch device',
-  await openHost(page, stack.app({ url, device: '400x500x1x1' })),
-);
+check('page opens on a phone host', await openHost(page, stack.app({ url })));
 check('page loaded', (await results.wait('ready')) === '1');
 const origin = await canvasOrigin(page);
 const at = (x, y) => [origin.x + x, origin.y + y];
@@ -96,10 +106,9 @@ const near = (a, b, tolerance = 3) => Math.abs(a - b) <= tolerance;
 
 const longPress = async (x, y) => {
   const count = await menuCount();
-  await page.mouse.move(...at(x, y));
-  await page.mouse.down();
+  await touch('touchStart', ...at(x, y));
   await page.waitForTimeout(1000);
-  await page.mouse.up();
+  await touch('touchEnd');
   return menuAfter(count);
 };
 
@@ -114,11 +123,11 @@ const drag = async (name, dx, dy) => {
   }, name);
   if (!box) return null;
   const count = await menuCount();
-  await page.mouse.move(box.x, box.y);
-  await page.mouse.down();
-  await page.mouse.move(box.x + dx, box.y + dy, { steps: 10 });
+  await touch('touchStart', box.x, box.y);
+  for (let i = 1; i <= 10; i++)
+    await touch('touchMove', box.x + (dx * i) / 10, box.y + (dy * i) / 10);
   await page.waitForTimeout(300);
-  await page.mouse.up();
+  await touch('touchEnd');
   return menuAfter(count);
 };
 
@@ -225,7 +234,7 @@ check(
 );
 
 // A tap elsewhere ends the selection and the handles
-await page.mouse.click(...at(300, 400));
+await page.touchscreen.tap(...at(300, 400));
 const tapped = await waitHandles(([start, end]) => !start && !end);
 check('a tap elsewhere hides the handles', !tapped[0] && !tapped[1], JSON.stringify(tapped));
 

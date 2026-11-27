@@ -868,13 +868,10 @@ EMSCRIPTEN_KEEPALIVE void bl_speech_recognition_event(double id, int type, char*
     runOnEngineThread([id, type, json = takeString(json)] { speechRecognitionEvent(static_cast<uint64_t>(id), type, json); });
 }
 
-// User agent and navigator.platform, empty = default. Before the first view
-EMSCRIPTEN_KEEPALIVE void bl_set_user_agent(char* userAgent, char* platform)
+// User agent, empty = WebKitGTK's of the screen. Before the first view
+EMSCRIPTEN_KEEPALIVE void bl_set_user_agent(char* userAgent)
 {
-    runOnEngineThread([userAgent = takeString(userAgent), platform = takeString(platform)] {
-        WebCore::WasmPlatform::setUserAgent(userAgent);
-        WebCore::WasmPlatform::setPlatform(platform);
-    });
+    runOnEngineThread([userAgent = takeString(userAgent)] { WebCore::WasmPlatform::setUserAgent(userAgent); });
 }
 
 // Languages of the pages (navigator.languages, Accept-Language, Intl) as a

@@ -3,8 +3,8 @@
 The full demo browser on browser-lite: tabs (with popups, restored tabs that load on the first
 click, discarding under memory pressure and, when memory is critical and none is left, a
 message: close tabs while a loaded background tab stays, else that the page uses the memory), a new tab page,
-address bar with suggestions, history, bookmarks, downloads panel, dialogs of the pages in the page, settings page with profile, extensions and device
-emulation, find bar, zoom, print preview, keyboard shortcuts, security indicator, pop-up blocker
+address bar with suggestions, history, bookmarks, downloads panel, dialogs of the pages in the page, settings page with profile and
+extensions, find bar, zoom, print preview, keyboard shortcuts, security indicator, pop-up blocker
 icon (open a blocked popup, always allow the site), bookmark bubble, crash and hang
 handling (after a crash Reload, a new tab and an address typed into the address bar start the
 engine again with the session and then act, like Chrome on a crashed tab; also of the whole page: when the host browser ended it, as iOS does with a page that
@@ -333,13 +333,12 @@ on Android the keyboard makes the page smaller anyway). Like Chrome only a field
 (a page's field, the find bar) makes the page smaller: while a field of the demo has the focus
 (address bar, panels, dialogs) the page area keeps the height it had and the keyboard covers its
 bottom, so the page is not laid out again when the keyboard opens and closes (`page-size.ts`; a
-rotation gives the size free). An emulated device of the
-settings fills the page area there. The page is `100dvh` high, so it fills the screen also while
-the toolbar of the mobile browser is hidden. On an iPhone, iPad or Android device the setting
-"Device" defaults to that device (an Android phone or tablet to the iPhone or iPad: sites refuse
-a WebKit user agent with "Android" as the old Android browser, #332) with the real screen of the
-host; the Android presets stay in the settings; then the page area keeps the whole
-window (only a device the host is not gets a frame of its size). Rotating the phone or tablet rotates the engine's screen too when the device is the host itself (`rotation.ts`, `Browser.setDevice`, #336): pages lay out again for landscape and get `screen.orientation`'s `change` event. Everything is CSS plus the tab overview and the host in the address bar; the media query of
+rotation gives the size free). The page is `100dvh` high, so it fills the screen also while
+the toolbar of the mobile browser is hidden. There is no device emulation (#668): size, pixel
+ratio, touch, pointer and orientation of the pages are those of the host, and a phone or tablet
+host gets WebKitGTK's mobile user agent; the core turns the engine's screen with the host, so
+pages lay out again for landscape and get `screen.orientation`'s `change` event. Everything is
+CSS plus the tab overview and the host in the address bar; the media query of
 `style.css` is the only breakpoint (`layout.ts` reads it through `--layout`).
 `tests/demo/mobile-test.mjs` checks it on an emulated phone.
 
@@ -353,8 +352,8 @@ tokens stay in localStorage of this device. Pages store in the OPFS namespace `b
 
 The prefs of the server only arrive in `storage.beforeStart`, after the engine options are fixed:
 the engine starts with the settings of the last start on this device, takes changed user agent,
-languages, color scheme and page settings right away and starts once more when the time zone,
-the emulated device or "Restore tabs at start" changed on another device.
+languages, color scheme and page settings right away and starts once more when the time zone
+or "Restore tabs at start" changed on another device.
 
 ## Modules (src/)
 

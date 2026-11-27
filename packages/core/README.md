@@ -104,12 +104,11 @@ can resolve and copy them; how to serve them or load the parts into the site's o
 | `extensions` | none | Host of `createExtensionHost()`, see [Extensions](#extensions) |
 | `permissions` | in memory | `PermissionStore` with remembered decisions |
 | `errorPage` | engine default | HTML template of the error page (placeholders in the engine README) |
-| `userAgent`, `platform` | engine default | `navigator.userAgent`, `navigator.platform`; the default is WebKitGTK's on Linux ([Identity](../../docs/compatibility.md#identity)) |
+| `userAgent` | engine default | `navigator.userAgent` (`browser.setUserAgent()` changes it); the default is WebKitGTK's on Linux, its mobile one on a phone or tablet host, which also gives `navigator.platform` ([Identity](../../docs/compatibility.md#identity)) |
 | `languages` | host languages | `navigator.languages` and Accept-Language |
 | `timeZone` | host time zone | IANA name |
 | `colorScheme` | `system` | `light`, `dark` or `system` (follows the host); `prefers-reduced-motion` and `prefers-contrast` always follow the host |
-| `device` | host screen | `{ width, height, pixelRatio, touch?, mobile? }` emulated device; `browser.setDevice()` changes it at runtime (a rotated phone: the views keep at most the new size, `screen`, `screen.orientation` and its `change` event follow) |
-| `maxPixelRatio` | no limit | Highest pixel ratio the pages render at on the host screen (at least 1, `browser.setMaxPixelRatio()` changes it; an emulated `device` keeps its own); above it the host scales the views up, the engine paints fewer pixels |
+| `maxPixelRatio` | no limit | Highest pixel ratio the pages render at on the host screen (at least 1, `browser.setMaxPixelRatio()` changes it); above it the host scales the views up, the engine paints fewer pixels |
 | `preferences` | all on, GPC and data saver off | `{ javascript, images, globalPrivacyControl, saveData, spellcheck }` (`saveData`: `Save-Data: on` on every request; `spellcheck`: misspelled words in text fields underlined like Chrome, with the dictionary of the first of `languages`, English for now) |
 | `keepSessionCookies` | `false` | Session cookies survive a restart |
 | `engine` | | `gpu`, `compositing`, `safepointGC`, `httpCache`, `scriptTimeoutSeconds`, `extraCA` (PEM), `log`, `env` (experimental `BL_*`, `JSC_*`, `FC_*` switches; keys the core sets are rejected, but `BL_MEMORY_PRESSURE_MB` and `BL_MEMORY_RELEASE_MB` override the values the core picks for the host: a budget of 512 MB on iPhone and iPad, caches released from 512 instead of 192 MB on hosts with 8 GB of memory or more) |
@@ -117,6 +116,11 @@ can resolve and copy them; how to serve them or load the parts into the site's o
 | `debug` | `false` | Enables `browser.debug` (with `memoryLimit(megabytes)`, a limit of the engine memory like in a 32 bit browser, and `framesShown()`, the frames the engine put on screen) and the engine test hooks; never with foreign scripts on the page |
 
 ## Handlers and events
+
+The pages see the host's screen: its size (turned with the host, `screen.orientation` and its
+`change` event follow), pixel ratio (up to `maxPixelRatio`), touch, pointer and hover. A host
+with a coarse pointer and no hover is a phone or tablet: the engine then takes WebKitGTK's
+mobile user agent.
 
 Requests the engine waits for have one handler (`options.handlers`), behind those extensions
 put in front of it; everything else is an event (`browser.on`, `view.on`, `download.on`), with
