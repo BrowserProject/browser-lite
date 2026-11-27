@@ -20,10 +20,31 @@ never baked into the code (the GC resets inline caches).
   forward is a branch out to the end of its target's block and only a jump back goes through
   the `br_table`. A dense `switch` on an int32 or a double of an int32's value (an obfuscated VM's
   dispatch) takes a `br_table` of its own, other values and sparse tables ask C++ for the target.
-- **Install**: the compiler writes a module that imports the engine's memory and function table,
-  compiles it synchronously in its thread (`new WebAssembly.Module`, about 0.1 ms for a small
-  one) and adds its export to that thread's table (tables are per thread); a map of the thread
-  keeps the index by `CodeBlock`.
+- **Install**: the compiler writes a module that imports the engine's memory and function table
+  and an immutable global `ctx`, and the module holds no address of its `CodeBlock` (#667): what
+  belongs to it is in a context the JIT allocates per compiled `CodeBlock` (the `CodeBlock`, the
+  bases of its metadata and its constant registers, its first instruction, the global object with
+  its lexical environment, the watchpoint sets and array structures the fast paths read, then its
+  call sites and the sites of its reads by name). The function reads `ctx` into a local at its
+  entry, with the base of the metadata, the module's functions read the global. A cell constant
+  is loaded from the constant registers (numbers, booleans, undefined and null stay immediates),
+  an instruction's address is its bytecode offset from the context's first instruction, and only
+  addresses of the VM, of the thread and static ones stay in the code (the callee table's storage
+  keeps one address per thread). So `CodeBlock`s of the same code whose compiles write the same
+  bytes share one `WebAssembly.Module`: the same script in another frame or document, the builtins
+  of another realm, the `CodeBlock` that replaces one thrown away. The compiler still runs for
+  every `CodeBlock` (it fills the context and decides by that `CodeBlock`'s profiles); a map of the
+  thread finds the module by a hash of the bytes, confirmed by comparing them, so Firefox and
+  Safari, which cache no modules, share too. Only a module not there is compiled, synchronously in
+  the thread (`new WebAssembly.Module`, about 0.1 ms for a small one); every `CodeBlock` gets its
+  own `WebAssembly.Instance` with its context and its own slot of the thread's table (tables are
+  per thread), and a map of the thread keeps the slot and the context by `CodeBlock`. A module
+  found serves its optimized code at once, without Liftoff first. It lives while one of its
+  `CodeBlock`s does, and after that among the last released modules up to 4 MB of their bytes
+  (V8 keeps about twice that in machine code), for the next document of a site or code compiled
+  again. The code still follows the profiles and caches its compile saw (array modes, scope
+  types, the shapes of reads by name): other profiles write other bytes, which miss the map, never
+  wrong ones.
 - **Entry**: the compiled function is `(cfr, block) -> status` and starts at a basic block.
   `slow_path_enter` runs it from the first block and hands the C loop an `op_ret` of the `this`
   slot, where compiled code leaves the return value. A hot loop (`llint_loop_osr`) compiles the
@@ -49,7 +70,11 @@ never baked into the code (the GC resets inline caches).
   `CodeBlock` thrown away), so it keeps firing after a compile instead of stopping for good, which
   had kept all of them interpreted. The JIT counts the firings by `UnlinkedCodeBlock` too: a full
   GC throws away a `CodeBlock` that is not compiled and older than 5 s, and counted by
-  `CodeBlock` a large function started its warm-up again at every GC (#630). The entries age in
+  `CodeBlock` a large function started its warm-up again at every GC (#630). Code that compiled
+  before (by the hash of its script's text, its range in it and its kind) compiles at the first
+  fire of another `UnlinkedCodeBlock` of it, which a script compiled again for the next document
+  or page brings (JSC's code cache had dropped it): its module is likely in the map already
+  (Install), so that compile costs little (#667). The entries age in
   fires of the thread instead of a clock read at every fire (the host's `performance.now()`, about
   0.7 us in a worker of Chromium), and once the map has 4096 entries those not fired among the
   last 65536 fires go; the next pruning waits until the map doubled. Before, while more than 4096
@@ -332,8 +357,10 @@ never baked into the code (the GC resets inline caches).
   Before, the GC waited inside them until the task ended: Cloudflare's Turnstile piled up 0.5 to
   1.5 GB of garbage that way, which the WASM memory kept for good. JSC's bound functions count
   their call of a JS target with the same `GenericEntry` (patch 0115, #516).
-- **Code lifetime**: the compiled code belongs to its `CodeBlock` (JSC's baseline code goes on to
-  the next `CodeBlock` of the same code, this cannot: constants and caches are baked in). A full
+- **Code lifetime**: the instance and the context belong to their `CodeBlock` and go with it (the
+  slot of the table is released and the context freed together); the module, which holds nothing
+  of a `CodeBlock`, stays for the next `CodeBlock` of the same code (Install), like JSC's baseline
+  code goes on to the next `CodeBlock`. A full
   GC throws away every `CodeBlock` that is not running and older than 5 s; one with compiled
   code stays (patch 0095), until its function goes away or memory is short (`deleteAllCode`,
   #441). Before, every full GC sent the hot code of a page back to warm-up, and the counter
@@ -677,6 +704,27 @@ little, every instruction still stores its result into the frame, the tags of mo
 unknown (a bit operation's out-of-line function can return a BigInt, arithmetic a double), so
 their checks stay, and NavierStokes and RayTrace compute with doubles, which stay in memory.
 
+Shared modules (#667, 2026-11-27, local, Chromium host, against the build of #664). Speedometer
+3.1 loads each suite into a new frame per iteration: of NewsSite-Next and TodoMVC-React-Redux (5
+iterations) 72 % of the compiles were of functions compiled in an iteration before, and 82 % of
+those now reuse a module (71 % while the callee table still had an address per table); of the
+whole default list (2 iterations) 90 %, 585 of 647. The subset (6 interleaved rounds, load 8 to
+25): 0.48 to 1.08 against 0.44 to 0.89 for the build before (1.06 to 1.82 times per round, median
+1.15) and 0.80 to 1.66 times `BL_JIT=0` (median 0.98, 3 rounds of 6 at least 1.0; the build before
+0.56 to 0.97, median 0.87). The whole list (2 iterations) at a load of 3 to 13: 1.54 and 1.48
+against 1.35 and 1.17 without the JIT (1.14 and 1.26 times) and 0.92 and 0.74 for the build
+before (0.68 and 0.63 times); at a load of 15 to 40 the JIT stayed below `BL_JIT=0` (0.59 to 0.96
+times in 5 rounds, the build before 0.70 to 1.21), as the compiles of the first iteration and V8's
+optimizing tier wait for CPU. nytimes.com's section pages one after the other: 54 of the second
+page's 95 compiles and 89 of the third page's 110 reuse a module (Wikipedia articles compile one
+or two functions). The cost is in the code: a function reads `ctx` and the metadata base at its
+entry, a call entry its `CodeBlock`, a cell constant comes from memory. In the `jsc` shell (fixed
+Octane workloads, instructions counted by perf, 2 rounds) 1.9 to 3.5 % more instructions for
+whole runs (Richards 3.4, DeltaBlue 2.9, Crypto 2.0, RayTrace 2.5, NavierStokes 1.9 %); Octane in
+the engine at a load of 17 to 30 varied up to 2.7 times between runs of the same build, and the
+medians of 4 rounds were 0.72 to 0.98 times the build before (this build first in every round);
+a measurement at a low load is open.
+
 ## Phases
 
 1. Infrastructure: emitter, install, entry and tier-up hooks, functions without calls (loops,
@@ -706,7 +754,9 @@ their checks stay, and NavierStokes and RayTrace compute with doubles, which sta
    JetStream subset 1.11 times. Values of registers in WASM locals within a basic block (#664):
    loaded once where the block reads them again, results kept through their slow branches, known
    tags; Crypto 1.09 and Richards 1.12 times in the `jsc` shell, code of doubles unchanged, about
-   the same module size. Next: host functions called from compiled code
+   the same module size. Modules hold no address of their `CodeBlock` and are shared between the
+   `CodeBlock`s of the same code (#667): 82 to 90 % of Speedometer's compiles of functions compiled
+   before reuse a module, the whole list 1.14 and 1.26 times `BL_JIT=0` at a low load. Next: host functions called from compiled code
    without C++ (most of the C++ call path), compiled callees with too few arguments in WASM, a
    faster lookup at sites of many callees (Turnstile's VM, where calls stay 13 to 14 %),
    `slow_path_enter` of interpreted callees, stores of registers that are written again before the

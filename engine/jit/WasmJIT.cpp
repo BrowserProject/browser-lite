@@ -68,6 +68,7 @@
 #include "Watchpoint.h"
 #include "WasmModule.h"
 #include <emscripten.h>
+#include <bit>
 #include <optional>
 #include <tuple>
 #include <wtf/HashMap.h>
@@ -135,18 +136,43 @@ struct CallTarget {
     TaggedNativeFunction hostFunction { };
 };
 
+constexpr unsigned callTargetCount = 2048;
+
+// The epoch and the entries of the callee table (CallTargets) of this thread. Compiled code reads
+// them at their addresses, which therefore stay the same for every table of the thread: a module
+// made for the table of before serves the next one too (wasmJITInstall).
+struct CallTargetStorage {
+    WTF_DEPRECATED_MAKE_STRUCT_FAST_ALLOCATED(CallTargetStorage);
+    // Starts above 0, the epoch of empty entries
+    uint32_t epoch { 1 };
+    CallTarget targets[callTargetCount];
+};
+
+CallTargetStorage& threadCallTargetStorage()
+{
+    static thread_local std::unique_ptr<CallTargetStorage> storage;
+    if (!storage)
+        storage = makeUnique<CallTargetStorage>();
+    return *storage;
+}
+
 // The callees of a VM's compiled code, direct mapped by key. One table for all call sites: an
 // obfuscated VM's dispatch (handlers[op](state)) calls dozens of functions from one site, which a
 // cache per site missed on every call (2.5 times the time of a call that hit). The epoch moves at
 // the start and the end of every collection, which empties the table at once. Compiled code
-// reads it at fixed addresses (emitCompiledCall), so it lives as long as the VM has compiled code.
+// reads it at fixed addresses (emitCompiledCall): it lives as long as the VM has compiled code,
+// in the storage of its thread.
 struct CallTargets final : HeapObserver {
     WTF_DEPRECATED_MAKE_STRUCT_FAST_ALLOCATED(CallTargets);
-    static constexpr unsigned count = 2048;
+    static constexpr unsigned count = callTargetCount;
 
     explicit CallTargets(VM& vm)
         : vm(vm)
+        , epoch(threadCallTargetStorage().epoch)
+        , targets(threadCallTargetStorage().targets)
     {
+        // The entries of a table before are of no epoch of this one
+        ++epoch;
         vm.heap.addObserver(this);
     }
     ~CallTargets() { vm.heap.removeObserver(this); }
@@ -161,12 +187,11 @@ struct CallTargets final : HeapObserver {
     CallTarget& slot(uintptr_t key) { return targets[index(key)]; }
 
     VM& vm;
-    // Starts above 0, the epoch of empty entries
-    uint32_t epoch { 1 };
+    uint32_t& epoch;
+    CallTarget* const targets;
     // CodeBlocks with compiled code: the table goes with the last one (at the latest when the VM
     // ends, which finalizes every CodeBlock)
     unsigned compiledCodeBlocks { 0 };
-    CallTarget targets[count];
 };
 
 // Compiled code runs on the thread of its VM (WASM tables are per thread), one VM per thread
@@ -256,14 +281,78 @@ struct CallSiteCache {
     uint32_t isConstruct { 0 };
 };
 
+// What compiled code reads of its own CodeBlock, addressed from the module's imported global
+// `ctx`: the module holds no address of the CodeBlock, so CodeBlocks of the same code (the same
+// script in another frame or realm, the CodeBlock that replaces one thrown away) whose compiles
+// write the same bytes share one WebAssembly.Module, each with its own instance and context
+// (wasmJITInstall). Fields, then the call sites and the sites of reads by name, which the code
+// reads and writes at their offsets. Holds no strong references: the CodeBlock owns its metadata
+// and constants and keeps its global object, and the context goes with it (wasmJITForget).
+struct Context {
+    CodeBlock* codeBlock { nullptr };
+    // The start of the CodeBlock's MetadataTable and of its constant registers
+    uint8_t* metadata { nullptr };
+    const WriteBarrier<Unknown>* constants { nullptr };
+    // The first instruction of its bytecode: an instruction's address is its offset from there
+    // (the UnlinkedCodeBlock's, which a script compiled again has anew)
+    const JSInstruction* instructions { nullptr };
+    JSGlobalObject* globalObject { nullptr };
+    JSGlobalLexicalEnvironment* globalLexicalEnvironment { nullptr };
+    WatchpointSet* havingABadTime { nullptr };
+    WatchpointSet* varReadOnly { nullptr };
+    // The global object's structures of new arrays at the compile, by arrayIndexFromIndexingType
+    // (array literals check havingABadTime first)
+    Structure* arrayStructures[NumberOfArrayIndexingModes] { };
+    uint32_t callSiteCount { 0 };
+    uint32_t getByIdSiteCount { 0 };
+
+    static constexpr size_t callSitesOffset() { return roundUpToMultipleOf<alignof(GetByIdSite)>(sizeof(Context)); }
+    size_t getByIdSitesOffset() const { return roundUpToMultipleOf<alignof(GetByIdSite)>(callSitesOffset() + callSiteCount * sizeof(CallSiteCache)); }
+    CallSiteCache* callSites() { return reinterpret_cast<CallSiteCache*>(reinterpret_cast<uint8_t*>(this) + callSitesOffset()); }
+    GetByIdSite* getByIdSites() { return reinterpret_cast<GetByIdSite*>(reinterpret_cast<uint8_t*>(this) + getByIdSitesOffset()); }
+
+    struct Deleter {
+        void operator()(Context* context) const { fastFree(context); }
+    };
+    using Pointer = std::unique_ptr<Context, Deleter>;
+    static Pointer create(CodeBlock*, unsigned callSiteCount, unsigned getByIdSiteCount);
+};
+static_assert(std::is_trivially_destructible_v<CallSiteCache> && std::is_trivially_destructible_v<GetByIdSite>);
+
+Context::Pointer Context::create(CodeBlock* codeBlock, unsigned callSiteCount, unsigned getByIdSiteCount)
+{
+    Context header;
+    header.callSiteCount = callSiteCount;
+    header.getByIdSiteCount = getByIdSiteCount;
+    size_t size = header.getByIdSitesOffset() + getByIdSiteCount * sizeof(GetByIdSite);
+    Pointer context { new (NotNull, fastMalloc(size)) Context(header) };
+    for (unsigned i = 0; i < callSiteCount; ++i)
+        new (NotNull, context->callSites() + i) CallSiteCache();
+    for (unsigned i = 0; i < getByIdSiteCount; ++i)
+        new (NotNull, context->getByIdSites() + i) GetByIdSite();
+    auto* globalObject = codeBlock->globalObject();
+    context->codeBlock = codeBlock;
+    context->metadata = reinterpret_cast<uint8_t*>(codeBlock->metadataTable());
+    context->constants = codeBlock->constantRegisters().span().data();
+    context->instructions = codeBlock->instructions().at(0).ptr();
+    context->globalObject = globalObject;
+    context->globalLexicalEnvironment = globalObject->globalLexicalEnvironment();
+    context->havingABadTime = &globalObject->havingABadTimeWatchpointSet();
+    context->varReadOnly = &globalObject->varReadOnlyWatchpointSet();
+    for (IndexingType type : { ArrayWithUndecided, ArrayWithInt32, ArrayWithDouble, ArrayWithContiguous, CopyOnWriteArrayWithInt32, CopyOnWriteArrayWithDouble, CopyOnWriteArrayWithContiguous })
+        context->arrayStructures[arrayIndexFromIndexingType(type)] = globalObject->arrayStructureForIndexingTypeDuringAllocation(type);
+    return context;
+}
+
 // A CodeBlock the compiler saw: the table index of its function (0 when it cannot be compiled),
-// by bytecode offset the blocks that start after its loop hints, the sites of its reads by name
-// and its call sites, which its compiled code reads and writes at their addresses
+// by bytecode offset the blocks that start after its loop hints, its compiled code's context and
+// module
+struct SharedModule;
 struct Compiled {
     uint32_t function { 0 };
     OffsetMap loops;
-    Vector<std::unique_ptr<GetByIdSite>> getByIdSites;
-    UniqueArray<CallSiteCache> callSites;
+    Context::Pointer context;
+    SharedModule* module { nullptr };
 };
 
 // CodeBlocks of this thread's VM. Tables are per thread, so are the indexes.
@@ -351,7 +440,24 @@ struct WarmUps {
     MonotonicTime sampleRequested;
     bool samplePending { false };
     unsigned sampleChecks { 0 };
+    // The code that compiled (compiledCodeKey): another UnlinkedCodeBlock of it (the script
+    // compiled again for another document, its code thrown away) compiles at its first fire, as
+    // its module is likely there already (wasmJITInstall)
+    HashSet<uint64_t> compiled;
 };
+
+// The code of a CodeBlock: the hash of its script's text (computed once per script), its range in
+// it and its kind (call or construct)
+uint64_t compiledCodeKey(CodeBlock* codeBlock)
+{
+    const auto& source = codeBlock->ownerExecutable()->source();
+    unsigned range = WTF::pairIntHash(source.startOffset(), source.endOffset()) ^ static_cast<unsigned>(codeBlock->specializationKind());
+    uint64_t key = static_cast<uint64_t>(source.provider()->hash()) << 32 | range;
+    // Neither the empty nor the deleted value of the set
+    return key && key != std::numeric_limits<uint64_t>::max() ? key : 1;
+}
+
+constexpr size_t maximumCompiledCodeKeys = 16384;
 WarmUps& warmUps()
 {
     static thread_local WarmUps state;
@@ -377,7 +483,10 @@ WarmUp& warmUpOf(CodeBlock* codeBlock)
         });
         state.pruneAt = state.map.size() * 2;
     }
-    auto& entry = state.map.add(codeBlock->unlinkedCodeBlock(), WarmUp { }).iterator->value;
+    auto result = state.map.add(codeBlock->unlinkedCodeBlock(), WarmUp { });
+    auto& entry = result.iterator->value;
+    if (result.isNewEntry && state.compiled.contains(compiledCodeKey(codeBlock)))
+        entry.fires = warmUpFires(codeBlock);
     entry.lastFire = now;
     return entry;
 }
@@ -427,15 +536,23 @@ CallTarget* fillCallTarget(VM& vm, FunctionExecutable* executable, CodeBlock* co
     return &target;
 }
 
-EM_JS(uint32_t, wasmJITInstall, (const uint8_t* bytes, uint32_t size, int dump), {
+// Installs compiled code: an instance of the module with the id (compiled from the bytes first when
+// `isNew`, then kept in a map of the thread until wasmJITReleaseModule) for the context, in a slot
+// of the thread's table. 0 when the browser refused the module.
+EM_JS(uint32_t, wasmJITInstall, (const uint8_t* bytes, uint32_t size, uint32_t moduleId, int isNew, uint32_t context, int dump), {
     bytes >>>= 0;
     try {
-        const code = HEAPU8.slice(bytes, bytes + size);
-        // BL_JIT=3 in node: every module into the working directory, for wasm-dis
-        if (dump && typeof require === 'function')
-            require('fs').writeFileSync('jit-' + wasmTable.length + '.wasm', code);
-        const module = new WebAssembly.Module(code);
-        const instance = new WebAssembly.Instance(module, { env: { memory: wasmMemory, table: wasmTable } });
+        const modules = (globalThis.blJitModules ||= new Map());
+        let module = modules.get(moduleId);
+        if (isNew) {
+            const code = HEAPU8.slice(bytes, bytes + size);
+            // BL_JIT=3 in node: every new module into the working directory, for wasm-dis
+            if (dump && typeof require === 'function')
+                require('fs').writeFileSync('jit-' + wasmTable.length + '.wasm', code);
+            module = new WebAssembly.Module(code);
+            modules.set(moduleId, module);
+        }
+        const instance = new WebAssembly.Instance(module, { env: { memory: wasmMemory, table: wasmTable, ctx: context } });
         // Slots of functions that went away first (tables are per thread, so is this list)
         const free = globalThis.blJitFreeSlots;
         const index = free && free.length ? free.pop() : wasmTable.grow(1);
@@ -447,12 +564,139 @@ EM_JS(uint32_t, wasmJITInstall, (const uint8_t* bytes, uint32_t size, int dump),
     }
 });
 
-// The function's CodeBlock went away: its table slot no longer holds the module, which V8 then
+// The last CodeBlock of a module went away: V8 collects the module with its last instance
+EM_JS(void, wasmJITReleaseModule, (uint32_t moduleId), {
+    globalThis.blJitModules.delete(moduleId);
+});
+
+// The function's CodeBlock went away: its table slot no longer holds the instance, which V8 then
 // collects, and serves the next function
 EM_JS(void, wasmJITRelease, (uint32_t index), {
     wasmTable.set(index, null);
     (globalThis.blJitFreeSlots ||= []).push(index);
 });
+
+// A module of compiled code and the CodeBlocks of this thread whose compiles wrote its bytes: they
+// share it, each with its own instance (Context). The browser's compile of a module is the
+// expensive part (V8: Liftoff at the first call, its optimizing compiler in the background, and a
+// copy of the module for every instance it would not share), so CodeBlocks of the same code (the
+// same script in another frame or document, the builtins of another realm, the CodeBlock that
+// replaces one thrown away) compile again only in our compiler, whose bytes find the module here:
+// by a hash of the bytes, confirmed by comparing them. A module lives while one of its CodeBlocks
+// does (wasmJITForget), and after that among the modules released last, up to a budget of their
+// bytes: the next document of a site or code thrown away and compiled again finds it too. V8
+// caches modules of the same bytes for as long as it keeps them, Firefox and Safari do not.
+struct SharedModule {
+    WTF_DEPRECATED_MAKE_STRUCT_FAST_ALLOCATED(SharedModule);
+    std::vector<uint8_t> bytes;
+    unsigned hash { 0 };
+    uint32_t id { 0 };
+    unsigned codeBlocks { 0 };
+};
+
+// The bytes of the modules without CodeBlocks that stay for the next ones: a few hundred functions
+// of a site's bundles; V8 keeps about twice that in machine code
+constexpr size_t releasedModuleBytes = 4 << 20;
+
+// Shared modules without CodeBlocks, the oldest first, and their bytes
+struct ReleasedModules {
+    Vector<SharedModule*> modules;
+    size_t bytes { 0 };
+};
+ReleasedModules& releasedModules()
+{
+    static thread_local ReleasedModules released;
+    return released;
+}
+
+// By the hash of the bytes; another module of the same hash is not shared
+HashMap<unsigned, std::unique_ptr<SharedModule>, WTF::IntHash<unsigned>, WTF::UnsignedWithZeroKeyHashTraits<unsigned>>& sharedModules()
+{
+    static thread_local HashMap<unsigned, std::unique_ptr<SharedModule>, WTF::IntHash<unsigned>, WTF::UnsignedWithZeroKeyHashTraits<unsigned>> map;
+    return map;
+}
+
+unsigned moduleHash(std::span<const uint8_t> bytes)
+{
+    uint32_t hash = static_cast<uint32_t>(bytes.size());
+    size_t words = bytes.size() / 4;
+    for (size_t i = 0; i < words; ++i) {
+        uint32_t word;
+        memcpy(&word, bytes.data() + i * 4, 4);
+        hash = std::rotl(hash ^ (word * 0x9e3779b1u), 13) * 5 + 0xe6546b64u;
+    }
+    for (size_t i = words * 4; i < bytes.size(); ++i)
+        hash = (hash ^ bytes[i]) * 0x01000193u;
+    // Neither the empty nor the deleted value of the map
+    hash ^= hash >> 16;
+    return hash == std::numeric_limits<unsigned>::max() || hash == std::numeric_limits<unsigned>::max() - 1 ? 0 : hash;
+}
+
+// Installs the bytes for the context (wasmJITInstall) with the module of the same bytes when there
+// is one; the table index (0 when the browser refused the module), the module in *module (null
+// when it is not shared) and whether it was there
+std::tuple<uint32_t, SharedModule*, bool> installCompiledCode(std::vector<uint8_t>&& bytes, Context* context)
+{
+    static thread_local uint32_t nextModuleId;
+    unsigned hash = moduleHash(bytes);
+    auto& modules = sharedModules();
+    auto it = modules.find(hash);
+    SharedModule* module = it != modules.end() ? it->value.get() : nullptr;
+    bool reused = module && module->bytes == bytes;
+    bool shared = reused || !module;
+    if (!module || !reused) {
+        module = new SharedModule;
+        module->bytes = WTF::move(bytes);
+        module->hash = hash;
+        module->id = ++nextModuleId;
+    }
+    uint32_t function = wasmJITInstall(module->bytes.data(), module->bytes.size(), module->id, !reused, reinterpret_cast<uintptr_t>(context), level() == 3);
+    if (!function) {
+        if (!reused) {
+            wasmJITReleaseModule(module->id);
+            delete module;
+        }
+        return { 0, nullptr, false };
+    }
+    if (!shared) {
+        // Another module of the same hash: this one serves its CodeBlock alone
+        module->codeBlocks = 1;
+        return { function, module, false };
+    }
+    if (!reused)
+        modules.add(hash, std::unique_ptr<SharedModule>(module));
+    else if (!module->codeBlocks) {
+        auto& released = releasedModules();
+        released.modules.removeFirst(module);
+        released.bytes -= module->bytes.size();
+    }
+    ++module->codeBlocks;
+    return { function, module, reused };
+}
+
+// A CodeBlock of the module went away: a shared module stays among the released ones
+void releaseModule(SharedModule* module)
+{
+    if (--module->codeBlocks)
+        return;
+    auto& modules = sharedModules();
+    auto it = modules.find(module->hash);
+    if (it == modules.end() || it->value.get() != module) {
+        wasmJITReleaseModule(module->id);
+        delete module;
+        return;
+    }
+    auto& released = releasedModules();
+    released.modules.append(module);
+    released.bytes += module->bytes.size();
+    while (released.bytes > releasedModuleBytes) {
+        auto* oldest = released.modules.first();
+        released.modules.removeAt(0);
+        released.bytes -= oldest->bytes.size();
+        wasmJITReleaseModule(oldest->id);
+        modules.remove(oldest->hash);
+    }
+}
 
 using CompiledFunction = int32_t (*)(CallFrame*, uint32_t block);
 using SlowPath = UGPRPair (*)(CallFrame*, const JSInstruction*);
@@ -1733,8 +1977,8 @@ public:
     size_t branchHints() const { return m_module.hintCount(); }
     // Blocks after loop hints, by bytecode offset
     OffsetMap takeLoops() { return WTF::move(m_loops); }
-    Vector<std::unique_ptr<GetByIdSite>> takeGetByIdSites() { return WTF::move(m_getByIdSites); }
-    UniqueArray<CallSiteCache> takeCallSites() { return WTF::move(m_callSites); }
+    // The context of the compiled code, filled by the compile
+    Context::Pointer takeContext() { return WTF::move(m_context); }
 
 private:
     bool scan();
@@ -1750,7 +1994,6 @@ private:
     {
         return instruction.offset() + (label ? label : m_codeBlock->outOfLineJumpOffset(instruction));
     }
-    const JSInstruction* instructionPointer(unsigned offset) { return m_codeBlock->instructions().at(offset).ptr(); }
     // Bytecode offsets a switch can go to, its default first
     Vector<unsigned> switchTargets(const JSInstructionStream::Ref&);
 
@@ -1944,7 +2187,8 @@ private:
     // The interpreter's barrier on a store of `value` into `base`: when both are cells
     void writeBarrierOnOperands(const Operand& base, const Operand& value);
     // The same into a cell known now (the global object)
-    void writeBarrierOnConstant(JSCell*, const Operand& value);
+    // The barrier on the cell in a field of the context (the global object or its lexical environment)
+    void writeBarrierOnContextCell(ptrdiff_t field, const Operand& value);
 
     // Calls a slow path of the interpreter for the instruction; leaves the returned instruction
     // pointer in m_next, and on an exception goes to the instruction's handler (a try around it)
@@ -2127,9 +2371,30 @@ private:
     // when compiling, checked against the cache at run time): the object itself for inline storage,
     // else below its butterfly; returns the offset from that base to load and store at
     uint32_t propertyBase(uint32_t objectLocal, PropertyOffset);
-    // Pushes an address that belongs to the CodeBlock: its metadata, a site's cache, a field or cell
-    // of its global object. Every such address of the fast paths goes through here.
-    void codeBlockAddress(const void* address) { m_body->i32Const(reinterpret_cast<uintptr_t>(address)); }
+    // The module holds no address of the CodeBlock (Context): what belongs to it is read through
+    // the context, in the compiled function from a local set at its entry, in a function of the
+    // module from the global `ctx` itself. Addresses of the VM, of the thread, static ones and
+    // those of the UnlinkedCodeBlock (its instructions) are the same for every CodeBlock of the code.
+    bool inCompiledFunction() { return m_body == &m_module.functionAt(0); }
+    void pushContext();
+    // Pushes a field of the context
+    void contextField(ptrdiff_t offset)
+    {
+        pushContext();
+        m_body->i32Load(offset);
+    }
+    // Pushes the address of a site in the context
+    void contextAddress(const void* site);
+    // Pushes the address of the instruction at the bytecode offset, or at the offset in the local
+    void instructionAddress(unsigned offset);
+    void instructionAddressAt(uint32_t offsetLocal);
+    // Pushes the base of the CodeBlock's metadata, returns the offset of the address in it (for
+    // the immediate of a load or store)
+    uint32_t metadataBase(const void* address);
+    void metadataAddress(const void* address);
+    // Pushes the base of the CodeBlock's constant registers, returns the offset of the register's
+    // payload (or tag, with `offset`)
+    uint32_t constantBase(VirtualRegister, int32_t offset);
 
     CodeBlock* m_codeBlock;
     Module m_module;
@@ -2139,11 +2404,15 @@ private:
     uint32_t m_checkType { 0 };
     uint32_t m_callType { 0 };
     uint32_t m_toBooleanType { 0 };
-    Vector<std::unique_ptr<GetByIdSite>> m_getByIdSites;
-    // One per site of emitCompiledCall, counted by scan
-    UniqueArray<CallSiteCache> m_callSites;
+    // With one site per emitCompiledCall and emitGetById, counted by scan
+    Context::Pointer m_context;
     unsigned m_callSiteCount { 0 };
     unsigned m_nextCallSite { 0 };
+    unsigned m_getByIdSiteCount { 0 };
+    unsigned m_nextGetByIdSite { 0 };
+    // In the compiled function: the context and the base of the metadata
+    uint32_t m_contextLocal { 0 };
+    uint32_t m_metadataLocal { 0 };
     // Parameters: the frame and the block to start with
     static constexpr uint32_t cfr = 0;
     static constexpr uint32_t entry = 1;
@@ -2162,6 +2431,66 @@ private:
     unsigned m_currentBlock { 0 };
     uint32_t m_blockDepth { 0 };
 };
+
+void Compiler::pushContext()
+{
+    if (inCompiledFunction())
+        m_body->localGet(m_contextLocal);
+    else
+        m_body->globalGet(0);
+}
+
+void Compiler::contextAddress(const void* site)
+{
+    auto offset = reinterpret_cast<const uint8_t*>(site) - reinterpret_cast<const uint8_t*>(m_context.get());
+    RELEASE_ASSERT(offset > 0 && static_cast<size_t>(offset) < m_context->getByIdSitesOffset() + m_getByIdSiteCount * sizeof(GetByIdSite));
+    pushContext();
+    m_body->i32Const(offset);
+    m_body->op(Op::I32Add);
+}
+
+void Compiler::instructionAddress(unsigned offset)
+{
+    contextField(OBJECT_OFFSETOF(Context, instructions));
+    if (offset) {
+        m_body->i32Const(offset);
+        m_body->op(Op::I32Add);
+    }
+}
+
+void Compiler::instructionAddressAt(uint32_t offsetLocal)
+{
+    contextField(OBJECT_OFFSETOF(Context, instructions));
+    m_body->localGet(offsetLocal);
+    m_body->op(Op::I32Add);
+}
+
+uint32_t Compiler::metadataBase(const void* address)
+{
+    auto offset = reinterpret_cast<const uint8_t*>(address) - m_context->metadata;
+    // The metadata of all instructions of one CodeBlock, far below this
+    RELEASE_ASSERT(offset >= 0 && offset < (1 << 26));
+    if (inCompiledFunction())
+        m_body->localGet(m_metadataLocal);
+    else
+        contextField(OBJECT_OFFSETOF(Context, metadata));
+    return offset;
+}
+
+void Compiler::metadataAddress(const void* address)
+{
+    if (uint32_t offset = metadataBase(address)) {
+        m_body->i32Const(offset);
+        m_body->op(Op::I32Add);
+    }
+}
+
+uint32_t Compiler::constantBase(VirtualRegister reg, int32_t offset)
+{
+    RELEASE_ASSERT(reg.isConstant());
+    contextField(OBJECT_OFFSETOF(Context, constants));
+    return reg.toConstantIndex() * sizeof(WriteBarrier<Unknown>) + offset;
+}
 
 // Registers are at negative offsets from the frame down to its locals: addressed from a base below
 // them, so every access is one load or store with the register's offset as its immediate
@@ -2221,7 +2550,12 @@ void Compiler::loadPayload(const Operand& operand)
         return;
     }
     if (operand.isConstant()) {
-        m_body->i32Const(m_codeBlock->getConstant(operand.reg).payload());
+        // A cell from the CodeBlock's constant registers, other payloads (numbers, booleans,
+        // undefined, null) as they are
+        if (m_codeBlock->getConstant(operand.reg).isCell())
+            m_body->i32Load(constantBase(operand.reg, PayloadOffset));
+        else
+            m_body->i32Const(m_codeBlock->getConstant(operand.reg).payload());
         return;
     }
     auto local = cachedValue(operand, false);
@@ -2662,13 +2996,13 @@ void Compiler::writeBarrierOnOperands(const Operand& base, const Operand& value)
     m_body->end();
 }
 
-void Compiler::writeBarrierOnConstant(JSCell* cell, const Operand& value)
+void Compiler::writeBarrierOnContextCell(ptrdiff_t field, const Operand& value)
 {
     loadTag(value);
     m_body->i32Const(cellTag);
     m_body->op(Op::I32Eq);
     m_body->ifThen();
-    m_body->i32Const(reinterpret_cast<uintptr_t>(cell));
+    contextField(field);
     m_body->localSet(m_e);
     writeBarrier(m_e);
     m_body->end();
@@ -2677,7 +3011,7 @@ void Compiler::writeBarrierOnConstant(JSCell* cell, const Operand& value)
 void Compiler::callSlowPath(SlowPath slowPath, const JSInstructionStream::Ref& instruction)
 {
     m_body->localGet(cfr);
-    m_body->i32Const(reinterpret_cast<uintptr_t>(instruction.ptr()));
+    m_body->i32Const(instruction.offset());
     m_body->i32Const(reinterpret_cast<uintptr_t>(slowPath));
     m_body->call(helper(Helper::SlowPathCall));
     checkException(instruction);
@@ -2762,7 +3096,7 @@ void Compiler::emitTailCallExit(const JSInstructionStream::Ref& instruction)
 void Compiler::emitCompiledCall(const JSInstructionStream::Ref& instruction, VirtualRegister callee, unsigned argc, unsigned argv, VirtualRegister dst, bool isConstruct)
 {
     RELEASE_ASSERT(m_nextCallSite < m_callSiteCount);
-    CallSiteCache* site = &m_callSites[m_nextCallSite++];
+    CallSiteCache* site = &m_context->callSites()[m_nextCallSite++];
     beginFastPaths();
     if (callee.isConstant())
         return;
@@ -2772,7 +3106,7 @@ void Compiler::emitCompiledCall(const JSInstructionStream::Ref& instruction, Vir
     site->callSiteBits = CallSiteIndex(BytecodeIndex(instruction.offset())).bits();
     site->isConstruct = isConstruct;
     m_body->localGet(cfr);
-    codeBlockAddress(site);
+    contextAddress(site);
     m_body->call(helper(Helper::CompiledCall));
     m_body->localTee(m_g);
     m_body->i32Const(compiledCallNotDone);
@@ -3296,8 +3630,9 @@ void Compiler::emitSlowPathCallFunction()
     const ValueType result[] = { ValueType::I64 };
     auto* main = m_body;
     m_body = &m_module.addFunction(m_module.addType(parameters, result), std::size(parameters));
+    // (frame, the instruction's bytecode offset, slow path)
     m_body->localGet(0);
-    m_body->localGet(1);
+    instructionAddressAt(1);
     m_body->localGet(2);
     m_body->callIndirect(m_slowPathType);
     m_body = main;
@@ -3911,7 +4246,7 @@ void Compiler::jumpTo(unsigned targetOffset, unsigned fromBlock)
 void Compiler::jumpIfSlowPathReturned(unsigned targetOffset, unsigned fromBlock)
 {
     m_body->localGet(m_next);
-    m_body->i32Const(reinterpret_cast<uintptr_t>(instructionPointer(targetOffset)));
+    instructionAddress(targetOffset);
     m_body->op(Op::I32Eq);
     m_body->ifThen();
     jumpTo(targetOffset, fromBlock);
@@ -3986,8 +4321,8 @@ void Compiler::emitGetById(const JSInstructionStream::Ref& instruction)
 {
     auto bytecode = instruction->as<Bytecode>();
     auto& modeMetadata = bytecode.metadata(m_codeBlock).m_modeMetadata;
-    m_getByIdSites.append(makeUnique<GetByIdSite>());
-    GetByIdSite* site = m_getByIdSites.last().get();
+    RELEASE_ASSERT(m_nextGetByIdSite < m_getByIdSiteCount);
+    GetByIdSite* site = &m_context->getByIdSites()[m_nextGetByIdSite++];
     UniquedStringImpl* uid = m_codeBlock->vm().propertyNames->length.impl();
     if constexpr (std::is_same_v<Bytecode, OpGetById>)
         uid = m_codeBlock->identifier(bytecode.m_property).impl();
@@ -4089,7 +4424,7 @@ void Compiler::emitGetById(const JSInstructionStream::Ref& instruction)
                 m_body->br(m_body->depth() - done);
                 m_body->end();
             };
-            codeBlockAddress(&modeMetadata);
+            metadataAddress(&modeMetadata);
             m_body->localSet(m_t1);
             shape(OBJECT_OFFSETOF(GetByIdModeMetadata, defaultMode.structureID), false, protoLoad ? modeMetadata.protoLoadMode.cachedOffset : modeMetadata.defaultMode.cachedOffset);
             // A site of two shapes (patch 0179) checks its second one too
@@ -4099,7 +4434,7 @@ void Compiler::emitGetById(const JSInstructionStream::Ref& instruction)
         m_body->end();
     }
     m_body->localGet(cfr);
-    m_body->i32Const(reinterpret_cast<uintptr_t>(site));
+    contextAddress(site);
     m_body->call(helper(Helper::GetById));
     checkException(instruction);
     resultFromMemory();
@@ -4351,12 +4686,10 @@ void Compiler::emitGetByIdDirect(const JSInstructionStream::Ref& instruction)
         loadPayload(bytecode.m_base);
         m_body->localTee(m_d);
         m_body->i32Load(JSCell::structureIDOffset());
-        m_body->i32Const(reinterpret_cast<uintptr_t>(&cache.m_structureID));
-        m_body->i32Load(0);
+        m_body->i32Load(metadataBase(&cache.m_structureID));
         m_body->op(Op::I32Eq);
         m_body->ifThen();
-        m_body->i32Const(reinterpret_cast<uintptr_t>(&cache.m_offset));
-        m_body->i32Load(0);
+        m_body->i32Load(metadataBase(&cache.m_offset));
         m_body->localSet(m_t2);
         loadProperty(m_d, m_t2);
         storeTagAndPayload(bytecode.m_dst, m_a, m_b);
@@ -4386,7 +4719,7 @@ void Compiler::emitPutById(const JSInstructionStream::Ref& instruction)
         loadPayload(bytecode.m_base);
         m_body->localTee(m_d);
         m_body->i32Load(JSCell::structureIDOffset());
-        codeBlockAddress(&cache);
+        metadataAddress(&cache);
         m_body->localTee(m_t1);
         m_body->i32Load(OBJECT_OFFSETOF(OpPutById::Metadata, m_oldStructureID));
         m_body->op(Op::I32Eq);
@@ -4414,8 +4747,7 @@ void Compiler::emitPutById(const JSInstructionStream::Ref& instruction)
         return;
     }
     auto storeValue = [&] {
-        m_body->i32Const(reinterpret_cast<uintptr_t>(&cache.m_offset));
-        m_body->i32Load(0);
+        m_body->i32Load(metadataBase(&cache.m_offset));
         m_body->localSet(m_t2);
         propertyAddress(m_d, m_t2);
         m_body->localSet(m_t2);
@@ -4437,13 +4769,11 @@ void Compiler::emitPutById(const JSInstructionStream::Ref& instruction)
         loadPayload(bytecode.m_base);
         m_body->localTee(m_d);
         m_body->i32Load(JSCell::structureIDOffset());
-        m_body->i32Const(reinterpret_cast<uintptr_t>(&cache.m_oldStructureID));
-        m_body->i32Load(0);
+        m_body->i32Load(metadataBase(&cache.m_oldStructureID));
         m_body->op(Op::I32Eq);
         m_body->ifThen();
         {
-            m_body->i32Const(reinterpret_cast<uintptr_t>(&cache.m_newStructureID));
-            m_body->i32Load(0);
+            m_body->i32Load(metadataBase(&cache.m_newStructureID));
             m_body->localTee(m_t1);
             m_body->op(Op::I32Eqz);
             m_body->ifThen();
@@ -4453,12 +4783,10 @@ void Compiler::emitPutById(const JSInstructionStream::Ref& instruction)
                 // Transition: the chain, if any, still matches
                 m_body->i32Const(1);
                 m_body->localSet(m_e);
-                m_body->i32Const(reinterpret_cast<uintptr_t>(&cache.m_structureChain));
-                m_body->i32Load(0);
+                m_body->i32Load(metadataBase(&cache.m_structureChain));
                 m_body->localTee(m_t2);
                 m_body->ifThen();
-                m_body->i32Const(reinterpret_cast<uintptr_t>(&cache.m_oldStructureID));
-                m_body->i32Load(0);
+                m_body->i32Load(metadataBase(&cache.m_oldStructureID));
                 m_body->localGet(m_t2);
                 m_body->i32Const(reinterpret_cast<uintptr_t>(&structureChainMatches));
                 m_body->callIndirect(m_checkType);
@@ -5272,7 +5600,7 @@ void Compiler::callOutOfLine(const JSInstructionStream::Ref& instruction, Virtua
 {
     bool isJump = !dst;
     m_body->localGet(cfr);
-    m_body->i32Const(reinterpret_cast<uintptr_t>(instruction.ptr()));
+    m_body->i32Const(instruction.offset());
     pushTag(lhs, lhsTag);
     loadPayload(lhs);
     pushTag(rhs, rhsTag);
@@ -5674,7 +6002,7 @@ void Compiler::emitOutOfLineFunction(OpcodeID opcode)
         }
         }
         m_body->localGet(frame);
-        m_body->localGet(instructionLocal);
+        instructionAddressAt(instructionLocal);
         m_body->i32Const(reinterpret_cast<uintptr_t>(outOfLineSlowPathOf(opcode)));
         m_body->callIndirect(m_slowPathType);
         m_body->op(Op::I32WrapI64);
@@ -6000,7 +6328,7 @@ void Compiler::emitToBooleanFunction()
         m_body->ifThen(ValueType::I32);
         m_body->localGet(m_c);
         m_body->elseThen();
-        m_body->i32Const(reinterpret_cast<uintptr_t>(m_codeBlock->globalObject()));
+        contextField(OBJECT_OFFSETOF(Context, globalObject));
         m_body->localGet(0);
         m_body->localGet(1);
         m_body->i32Const(reinterpret_cast<uintptr_t>(&toBooleanFromCompiledCode));
@@ -6064,7 +6392,7 @@ void Compiler::emitInstanceOf(const JSInstructionStream::Ref& instruction)
     loadPayload(bytecode.m_value);
     loadTag(bytecode.m_constructor);
     loadPayload(bytecode.m_constructor);
-    codeBlockAddress(&bytecode.metadata(m_codeBlock));
+    metadataAddress(&bytecode.metadata(m_codeBlock));
     registerAddress(bytecode.m_dst);
     m_body->call(helper(Helper::InstanceOf));
     m_body->localSet(m_next);
@@ -6187,8 +6515,8 @@ void Compiler::emitInstanceOfFunction()
         m_body->i32Const(cellTag);
         m_body->op(Op::I32Ne);
         m_body->localGet(m_b);
-        codeBlockAddress(reinterpret_cast<uint8_t*>(m_codeBlock->globalObject()) + JSGlobalObject::offsetOfFunctionProtoHasInstanceSymbolFunction());
-        m_body->i32Load(0);
+        contextField(OBJECT_OFFSETOF(Context, globalObject));
+        m_body->i32Load(JSGlobalObject::offsetOfFunctionProtoHasInstanceSymbolFunction());
         m_body->op(Op::I32Ne);
         m_body->op(Op::I32Or);
         flagSet(constructorPayload, ImplementsDefaultHasInstance);
@@ -6530,8 +6858,7 @@ void Compiler::emitToThis(const JSInstructionStream::Ref& instruction)
     m_body->op(Op::I32Eq);
     m_body->localGet(m_a);
     m_body->i32Load(JSCell::structureIDOffset());
-    m_body->i32Const(reinterpret_cast<uintptr_t>(&cache.m_cachedStructureID));
-    m_body->i32Load(0);
+    m_body->i32Load(metadataBase(&cache.m_cachedStructureID));
     m_body->op(Op::I32Eq);
     m_body->op(Op::I32And);
     m_body->localSet(m_next);
@@ -6614,10 +6941,9 @@ void Compiler::profiledIndexingType(uint32_t profileLocal)
 
 void Compiler::arrayStructure(uint32_t typeLocal, std::span<const IndexingType> types)
 {
-    auto* globalObject = m_codeBlock->globalObject();
     // Having a bad time: other structures (array storage), from the slow path
-    m_body->i32Const(reinterpret_cast<uintptr_t>(&globalObject->havingABadTimeWatchpointSet()) + WatchpointSet::offsetOfState());
-    m_body->i32Load8U(0);
+    contextField(OBJECT_OFFSETOF(Context, havingABadTime));
+    m_body->i32Load8U(WatchpointSet::offsetOfState());
     m_body->i32Const(IsInvalidated);
     m_body->op(Op::I32Eq);
     m_body->ifThen(Hint::Unlikely);
@@ -6627,7 +6953,7 @@ void Compiler::arrayStructure(uint32_t typeLocal, std::span<const IndexingType> 
     m_body->i32Const(0);
     for (auto type : types) {
         m_body->localSet(m_t1);
-        m_body->i32Const(reinterpret_cast<uintptr_t>(globalObject->arrayStructureForIndexingTypeDuringAllocation(type)));
+        contextField(OBJECT_OFFSETOF(Context, arrayStructures) + arrayIndexFromIndexingType(type) * sizeof(Structure*));
         m_body->localGet(m_t1);
         m_body->localGet(typeLocal);
         m_body->i32Const(type);
@@ -6697,7 +7023,7 @@ void Compiler::emitNewArray(const JSInstructionStream::Ref& instruction)
     }
     registerAddress(bytecode.m_argv);
     m_body->i32Const(count);
-    m_body->i32Const(reinterpret_cast<uintptr_t>(&bytecode.metadata(m_codeBlock).m_arrayAllocationProfile));
+    metadataAddress(&bytecode.metadata(m_codeBlock).m_arrayAllocationProfile);
     m_body->i32Const(reinterpret_cast<uintptr_t>(butterflyAllocator));
     m_body->i32Const(vectorLength);
     registerAddress(bytecode.m_dst);
@@ -6928,8 +7254,11 @@ void Compiler::emitNewArrayBuffer(const JSInstructionStream::Ref& instruction)
         callSlowPath(slow_path_new_array_buffer, instruction);
         return;
     }
-    m_body->i32Const(reinterpret_cast<uintptr_t>(&m_codeBlock->constantRegister(bytecode.m_immutableButterfly)));
-    m_body->i32Const(reinterpret_cast<uintptr_t>(&bytecode.metadata(m_codeBlock).m_arrayAllocationProfile));
+    if (uint32_t offset = constantBase(bytecode.m_immutableButterfly, 0)) {
+        m_body->i32Const(offset);
+        m_body->op(Op::I32Add);
+    }
+    metadataAddress(&bytecode.metadata(m_codeBlock).m_arrayAllocationProfile);
     registerAddress(bytecode.m_dst);
     m_body->call(helper(Helper::NewArrayBuffer));
     m_body->localSet(m_next);
@@ -7027,7 +7356,7 @@ void Compiler::emitResolveScope(const JSInstructionStream::Ref& instruction)
     }
     if (inlinesGlobalAccess(type)) {
         beginFastPaths();
-        m_body->i32Const(reinterpret_cast<uintptr_t>(&metadata));
+        metadataAddress(&metadata);
         m_body->localTee(m_e);
         m_body->i32Load(OBJECT_OFFSETOF(OpResolveScope::Metadata, m_resolveType));
         m_body->i32Const(type);
@@ -7039,7 +7368,7 @@ void Compiler::emitResolveScope(const JSInstructionStream::Ref& instruction)
         return;
     }
     loadPayload(bytecode.m_scope);
-    m_body->i32Const(reinterpret_cast<uintptr_t>(&metadata));
+    metadataAddress(&metadata);
     registerAddress(bytecode.m_dst);
     m_body->call(helper(Helper::ResolveScope));
     m_body->localSet(m_next);
@@ -7143,7 +7472,7 @@ void Compiler::emitGetFromScope(const JSInstructionStream::Ref& instruction)
     }
     if (inlinesGlobalAccess(type)) {
         beginFastPaths();
-        m_body->i32Const(reinterpret_cast<uintptr_t>(&cache));
+        metadataAddress(&cache);
         m_body->localTee(m_e);
         m_body->i32Load(OBJECT_OFFSETOF(OpGetFromScope::Metadata, m_getPutInfo));
         m_body->i32Const(GetPutInfo::typeBits);
@@ -7161,7 +7490,7 @@ void Compiler::emitGetFromScope(const JSInstructionStream::Ref& instruction)
         return;
     }
     loadPayload(bytecode.m_scope);
-    m_body->i32Const(reinterpret_cast<uintptr_t>(&cache));
+    metadataAddress(&cache);
     registerAddress(bytecode.m_dst);
     m_body->call(helper(Helper::GetFromScope));
     m_body->localSet(m_next);
@@ -7175,8 +7504,7 @@ void Compiler::closureVariableAddress(const Operand& scope, const void* operand)
     loadPayload(scope);
     m_body->i32Const(JSLexicalEnvironment::offsetOfVariables());
     m_body->op(Op::I32Add);
-    m_body->i32Const(reinterpret_cast<uintptr_t>(operand));
-    m_body->i32Load(0);
+    m_body->i32Load(metadataBase(operand));
     m_body->i32Const(3);
     m_body->op(Op::I32Shl);
     m_body->op(Op::I32Add);
@@ -7321,7 +7649,7 @@ void Compiler::emitPutToScope(const JSInstructionStream::Ref& instruction)
     loadPayload(bytecode.m_scope);
     loadTag(bytecode.m_value);
     loadPayload(bytecode.m_value);
-    m_body->i32Const(reinterpret_cast<uintptr_t>(&bytecode.metadata(m_codeBlock)));
+    metadataAddress(&bytecode.metadata(m_codeBlock));
     m_body->call(helper(Helper::PutToScope));
     m_body->localSet(m_next);
     endFastPaths(llint_slow_path_put_to_scope, instruction);
@@ -7335,7 +7663,6 @@ void Compiler::emitPutToScopeFunction()
     const Operand scope = Operand::value(1, 2);
     const Operand value = Operand::value(3, 4);
     constexpr uint32_t metadata = 5;
-    JSGlobalObject* globalObject = m_codeBlock->globalObject();
     auto field = [&](ptrdiff_t offset) {
         m_body->localGet(metadata);
         m_body->i32Load(offset);
@@ -7417,7 +7744,7 @@ void Compiler::emitPutToScopeFunction()
         // A global var while no var is read only
         resolveType(GlobalVar);
         m_body->ifThen();
-        m_body->i32Const(reinterpret_cast<uintptr_t>(&globalObject->varReadOnlyWatchpointSet()));
+        contextField(OBJECT_OFFSETOF(Context, varReadOnly));
         m_body->i32Load8U(WatchpointSet::offsetOfState());
         m_body->i32Const(IsInvalidated);
         m_body->op(Op::I32Ne);
@@ -7426,7 +7753,7 @@ void Compiler::emitPutToScopeFunction()
         m_body->ifThen();
         operand();
         store();
-        writeBarrierOnConstant(globalObject, value);
+        writeBarrierOnContextCell(OBJECT_OFFSETOF(Context, globalObject), value);
         m_body->end();
         m_body->end();
 
@@ -7449,7 +7776,7 @@ void Compiler::emitPutToScopeFunction()
             m_body->ifThen();
             operand();
             store();
-            writeBarrierOnConstant(globalObject->globalLexicalEnvironment(), value);
+            writeBarrierOnContextCell(OBJECT_OFFSETOF(Context, globalLexicalEnvironment), value);
             m_body->end();
         }
         m_body->end();
@@ -7478,7 +7805,7 @@ void Compiler::emitJumpIfNull(const JSInstructionStream::Ref& instruction, unsig
         m_body->ifThen();
         callSlowPath(jumpIfNullFromCompiledCode<Bytecode>, instruction);
         m_body->localGet(m_next);
-        m_body->i32Const(reinterpret_cast<uintptr_t>(instructionPointer(target)));
+        instructionAddress(target);
         m_body->op(Op::I32Eq);
         m_body->localSet(m_c);
         m_body->elseThen();
@@ -7639,6 +7966,8 @@ bool Compiler::scan()
         auto opcode = instruction->opcodeID();
         if (opcode == op_call || opcode == op_call_ignore_result || opcode == op_construct || opcode == op_super_construct)
             ++m_callSiteCount;
+        if (opcode == op_get_by_id || opcode == op_get_length)
+            ++m_getByIdSiteCount;
         switch (opcode) {
         case op_mov: case op_add: case op_sub: case op_mul: case op_div: case op_mod: case op_inc: case op_dec:
         case op_negate: case op_less: case op_lesseq: case op_greater: case op_greatereq: case op_eq: case op_neq:
@@ -7714,7 +8043,7 @@ bool Compiler::scan()
     for (unsigned i = 0; i < m_starts.size(); ++i)
         m_blockAt.add(m_starts[i], i);
     m_blockCount = m_starts.size();
-    m_callSites = makeUniqueArray<CallSiteCache>(m_callSiteCount);
+    m_context = Context::create(m_codeBlock, m_callSiteCount, m_getByIdSiteCount);
     for (auto start : loopStarts) {
         if (start < end)
             m_loops.add(start, m_blockAt.get(start));
@@ -7735,7 +8064,7 @@ void Compiler::emitTrapCheck(const JSInstructionStream::Ref& instruction)
     m_body->i32Const(instruction.offset());
     m_body->i32Store(CallFrameSlot::argumentCountIncludingThis * sizeof(Register) + TagOffset);
     m_body->localGet(cfr);
-    m_body->i32Const(reinterpret_cast<uintptr_t>(instruction.ptr()));
+    instructionAddress(instruction.offset());
     m_body->i32Const(reinterpret_cast<uintptr_t>(static_cast<SlowPath>(llint_slow_path_handle_traps)));
     m_body->callIndirect(m_slowPathType);
     m_body->op(Op::I32WrapI64);
@@ -7752,11 +8081,11 @@ void Compiler::emitTrapCheck(const JSInstructionStream::Ref& instruction)
 // callee. No safepoint: the trap check of the function's entry follows, with the frame complete.
 void Compiler::emitCallEntry()
 {
-    m_body->localGet(cfr);
-    codeBlockAddress(m_codeBlock);
-    m_body->i32Store(static_cast<uint32_t>(static_cast<int>(CallFrameSlot::codeBlock) * sizeof(Register)));
-    codeBlockAddress(m_codeBlock);
+    contextField(OBJECT_OFFSETOF(Context, codeBlock));
     m_body->localSet(m_e);
+    m_body->localGet(cfr);
+    m_body->localGet(m_e);
+    m_body->i32Store(static_cast<uint32_t>(static_cast<int>(CallFrameSlot::codeBlock) * sizeof(Register)));
     writeBarrier(m_e);
 
     int first = static_cast<int>(CodeBlock::llintBaselineCalleeSaveSpaceAsVirtualRegisters());
@@ -8206,9 +8535,9 @@ void Compiler::emitInstruction(const JSInstructionStream::Ref& instruction, unsi
         m_body->op(Op::I32Ne);
         m_body->op(Op::I32Or);
         m_body->ifThen();
-        m_body->i32Const(reinterpret_cast<uintptr_t>(&bytecode.metadata(m_codeBlock).m_hasJumped));
+        uint32_t offset = metadataBase(&bytecode.metadata(m_codeBlock).m_hasJumped);
         m_body->i32Const(1);
-        m_body->i32Store8(0);
+        m_body->i32Store8(offset);
         jumpTo(targetOf(instruction, bytecode.m_targetLabel.target()), block);
         m_body->end();
         return;
@@ -8318,6 +8647,8 @@ std::optional<std::vector<uint8_t>> Compiler::compile()
 
     m_base = m_body->addLocal(ValueType::I32);
     m_baseBias = (m_codeBlock->numCalleeLocals() + 16) * sizeof(Register);
+    m_contextLocal = m_body->addLocal(ValueType::I32);
+    m_metadataLocal = m_body->addLocal(ValueType::I32);
     // The register cache's locals come when it needs them: every local costs at each call
     for (auto& value : m_registerCache)
         value.local = noLocal;
@@ -8325,6 +8656,10 @@ std::optional<std::vector<uint8_t>> Compiler::compile()
     m_body->i32Const(m_baseBias);
     m_body->op(Op::I32Sub);
     m_body->localSet(m_base);
+    m_body->globalGet(0);
+    m_body->localTee(m_contextLocal);
+    m_body->i32Load(OBJECT_OFFSETOF(Context, metadata));
+    m_body->localSet(m_metadataLocal);
     // A call: op_enter's work, then block 0
     m_body->localGet(entry);
     m_body->i32Const(static_cast<int32_t>(callEntry));
@@ -8451,20 +8786,26 @@ void wasmJITTierUp(CodeBlock* codeBlock)
         Compiled compiled;
         Compiler compiler(codeBlock);
         auto bytes = compiler.compile();
+        size_t size = bytes ? bytes->size() : 0;
+        bool reused = false;
         if (bytes) {
-            compiled.function = wasmJITInstall(bytes->data(), bytes->size(), level() == 3);
+            compiled.context = compiler.takeContext();
+            std::tie(compiled.function, compiled.module, reused) = installCompiledCode(WTF::move(*bytes), compiled.context.get());
             if (compiled.function) {
+                auto& compiledKeys = warmUps().compiled;
+                if (compiledKeys.size() >= maximumCompiledCodeKeys)
+                    compiledKeys.clear();
+                compiledKeys.add(compiledCodeKey(codeBlock));
                 ++table->compiledCodeBlocks;
                 Locker locker { compiledCodeBlocksLock };
                 compiledCodeBlocks().add(codeBlock);
-            }
+            } else
+                compiled.context = nullptr;
             compiled.loops = compiler.takeLoops();
-            compiled.getByIdSites = compiler.takeGetByIdSites();
-            compiled.callSites = compiler.takeCallSites();
         }
         if (logsCompiles()) {
             if (bytes)
-                dataLogLn("[jit] ", *codeBlock, ": ", bytes->size(), " bytes, ", compiler.branchHints(), " branch hints, function ", compiled.function, ", warm after ", fired, " fires and ", static_cast<int>(interpreted.milliseconds()), " ms interpreted");
+                dataLogLn("[jit] ", *codeBlock, ": ", size, " bytes, ", compiler.branchHints(), " branch hints, function ", compiled.function, reused ? ", module reused" : "", ", warm after ", fired, " fires and ", static_cast<int>(interpreted.milliseconds()), " ms interpreted");
             else
                 dataLogLn("[jit] ", *codeBlock, ": not compiled (", compiler.tooLarge() ? "too large" : opcodeNames[compiler.unsupported()], ")");
         }
@@ -8526,6 +8867,7 @@ void wasmJITForget(CodeBlock* codeBlock)
         if (!--table.compiledCodeBlocks)
             threadCallTargets() = nullptr;
         wasmJITRelease(it->value.function);
+        releaseModule(it->value.module);
         Locker locker { compiledCodeBlocksLock };
         compiledCodeBlocks().remove(codeBlock);
     }

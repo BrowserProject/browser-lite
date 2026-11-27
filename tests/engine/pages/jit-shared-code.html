@@ -1,0 +1,43 @@
+<!doctype html><title>jit-shared-code</title><body><script>
+// The same script in two same-origin frames (docs/jit.md, Install): the CodeBlocks of its
+// functions in the second frame write the bytes of the first frame's modules and share them, each
+// with the context of its own frame (globals, constants, structures of new arrays, constructors).
+// jit-shared-code-test.mjs runs this with BL_JIT=2 and counts the reuses in the JIT's log. Frame
+// "a" stays while "b" runs. At the end "JIT-SHARED done <a's result>;<b's result>".
+const shared = `
+var frameTag = window.name === 'b' ? 2 : 1;
+var calls = 0;
+function SharedPoint(x, y) { this.x = x; this.y = y; }
+function sharedStep(p, i) { calls = calls + 1; return (p.x * 3 + p.y + i + frameTag) | 0; }
+function sharedLoop(n) { let s = 0; for (let i = 0; i < n; i++) s = (s + sharedStep(new SharedPoint(i, frameTag), i)) | 0; return s; }
+function sharedArray(i) { return [i, frameTag]; }
+function sharedIsArray(a) { return a instanceof Array && Object.getPrototypeOf(a) === Array.prototype; }
+function sharedRun() {
+  let r = 0;
+  for (let k = 0; k < 60; k++) {
+    r = (r + sharedLoop(2000)) | 0;
+    if (!sharedIsArray(sharedArray(k)) || sharedArray(k)[1] !== frameTag)
+      return 'array of another frame';
+    if (sharedIsArray(parent.Array()))
+      return 'the parent frame\\'s array taken for its own';
+  }
+  return r + ':' + calls;
+}
+parent.postMessage({ name: window.name, result: sharedRun() }, '*');
+`;
+const results = {};
+function frame(name) {
+  const iframe = document.createElement('iframe');
+  iframe.name = name;
+  iframe.srcdoc = '<script>' + shared + '<' + '/script>';
+  document.body.appendChild(iframe);
+}
+addEventListener('message', (event) => {
+  results[event.data.name] = event.data.result;
+  if (event.data.name === 'a')
+    frame('b');
+  else
+    console.log('JIT-SHARED done ' + results.a + ';' + results.b);
+});
+frame('a');
+</script>

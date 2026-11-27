@@ -1192,7 +1192,15 @@ browser (Safari keeps Cmd+L, T and W for itself).
    stay in locals through their slow branches, known tags skip checks: Crypto 1.09, Richards 1.12
    times in the `jsc` shell, a VM-like dispatch 1.01 to 1.08, per statement 7 to 13 % fewer bytes;
    NavierStokes and RayTrace (doubles) unchanged, Turnstile within its spread. Every instruction
-   still stores its result into the frame and most tags stay unknown. Octane is still a
+   still stores its result into the frame and most tags stay unknown. Modules hold no address of
+   their `CodeBlock` (#667): the `CodeBlock`s of the same code (the next frame or document of a
+   script, a `CodeBlock` compiled again) share one module, each with its own instance and context,
+   so V8 compiles it once: 82 to 90 % of Speedometer's compiles of functions compiled before reuse
+   a module, 54 to 81 % on nytimes.com's next section pages; the whole Speedometer list is 1.14
+   and 1.26 times `BL_JIT=0` at a low load (the build before 0.63 to 0.68), but under a heavy load
+   still below it, and its subset about even (median 0.98); the reads of the context cost 2 to
+   3.5 % more instructions in Octane in the `jsc` shell, Octane in the engine at a low load is
+   still to measure. Octane is still a
    small part of Chromium's score: host calls without C++, stores of registers written again before
    the next safepoint, doubles in locals and inlining are open (phase 4 of [jit.md](jit.md)).
 2. WebGL contexts of page scripts (feature checks, fingerprinting): every synchronous query of the

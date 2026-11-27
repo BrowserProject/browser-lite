@@ -69,6 +69,12 @@ run jit-property-inline-gc --collectContinuously=1 "$here/jit-property-inline.js
 # kind of clobber point, also with the GC every few allocations
 run jit-locals "$here/jit-locals.js"
 run jit-locals-gc --slowPathAllocsBetweenGCs=10 "$here/jit-locals.js"
+# One script in several realms, whose CodeBlocks share modules: each realm's own constants, globals,
+# structures and caches, also with the GC every few allocations and after compiled code was thrown
+# away and compiled again
+run jit-shared-code "$here/jit-shared-code.js"
+run jit-shared-code-gc --slowPathAllocsBetweenGCs=10 "$here/jit-shared-code.js"
+run jit-shared-code-jettison --forceCodeBlockToJettisonDueToOldAge=true "$here/jit-shared-code.js" -- jettison
 # Array literals and getters from compiled code, also while the GC collects continuously
 run jit-literals "$here/jit-literals.js"
 run jit-literals-gc --collectContinuously=1 "$here/jit-literals.js"
@@ -131,6 +137,16 @@ else
     fail=1
 fi
 rm -rf "$dump"
+
+# The realms of jit-shared-code.js share modules: the second realm's compiles of the script's
+# functions reuse the first one's (the JIT logs each reuse)
+reused="$(BL_JIT=2 node "$jsc" "$here/jit-shared-code.js" 2>&1 | grep -c '^\[jit\] .*module reused' || true)"
+if [ "$reused" -ge 20 ]; then
+    echo "ok    jit-shared-code reuse (jit): $reused modules reused"
+else
+    echo "FAIL  jit-shared-code reuse (jit): $reused modules reused (at least 20)"
+    fail=1
+fi
 
 # Compiled code stays through a full GC of old code, code thrown away compiles again
 kept="$(compiles)"

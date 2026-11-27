@@ -49,6 +49,7 @@ uint32_t FunctionBody::addLocal(ValueType type)
 void FunctionBody::localGet(uint32_t index) { m_code.push_back(0x20); unsignedLEB(m_code, index); }
 void FunctionBody::localSet(uint32_t index) { m_code.push_back(0x21); unsignedLEB(m_code, index); }
 void FunctionBody::localTee(uint32_t index) { m_code.push_back(0x22); unsignedLEB(m_code, index); }
+void FunctionBody::globalGet(uint32_t index) { m_code.push_back(0x23); unsignedLEB(m_code, index); }
 void FunctionBody::i32Const(int32_t value) { m_code.push_back(0x41); signedLEB(m_code, value); }
 void FunctionBody::i64Const(int64_t value) { m_code.push_back(0x42); signedLEB(m_code, value); }
 
@@ -240,15 +241,19 @@ std::vector<uint8_t> Module::bytes() const
         types.insert(types.end(), type.begin(), type.end());
     section(out, 1, types);
 
-    // env.memory: shared, 32 bit, at least 1 page, at most 4 GB; env.table: funcref, at least 1
+    // env.memory: shared, 32 bit, at least 1 page, at most 4 GB; env.table: funcref, at least 1;
+    // env.ctx: an immutable i32, global 0
     std::vector<uint8_t> imports;
-    unsignedLEB(imports, 2);
+    unsignedLEB(imports, 3);
     name(imports, "env");
     name(imports, "memory");
     imports.insert(imports.end(), { 0x02, 0x03, 0x01, 0x80, 0x80, 0x04 });
     name(imports, "env");
     name(imports, "table");
     imports.insert(imports.end(), { 0x01, 0x70, 0x00, 0x01 });
+    name(imports, "env");
+    name(imports, "ctx");
+    imports.insert(imports.end(), { 0x03, static_cast<uint8_t>(ValueType::I32), 0x00 });
     section(out, 2, imports);
 
     std::vector<uint8_t> functions;

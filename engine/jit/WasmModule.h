@@ -1,7 +1,7 @@
 // A WebAssembly module of one exported function and its helpers, written as bytes for the JIT
 // (docs/jit.md). It imports the engine's memory (shared, 32 bit) and function table, so the
 // functions read and write the engine's memory and call its C++ functions through their table
-// index.
+// index, and an immutable i32 global (`ctx`, global 0) that each instance gets its own value of.
 #pragma once
 
 #include <cstdint>
@@ -30,6 +30,7 @@ public:
     void localGet(uint32_t);
     void localSet(uint32_t);
     void localTee(uint32_t);
+    void globalGet(uint32_t);
     void i32Const(int32_t);
     void i64Const(int64_t);
     void f64Const(double);
