@@ -1,4 +1,4 @@
-// User agent quirks like WebKitGTK (patch 0188, #669): while site specific quirks are on, a site
+// User agent quirks like WebKitGTK (patch 0188, #671): while site specific quirks are on, a site
 // of WebKit's list (UserAgentQuirks.cpp) gets the user agent WebKitGTK gives it (Mac platform,
 // Chrome or Firefox token), every other site the standard one; a phone host gets the mobile forms
 // and loses the quirks WebKitGTK keeps for desktops (yahoo.com). navigator.platform stays. The

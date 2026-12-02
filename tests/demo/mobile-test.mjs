@@ -13,7 +13,7 @@
 // bar slides away while the user scrolls a page down and comes back when they scroll up (the page
 // gets its room, also at once while the page's script blocks the engine thread) and comes back with the progress at once when the page navigates (also while it
 // still loads), and the desktop layout comes back above the breakpoint. A phone or tablet host
-// gets WebKitGTK's mobile identity with its own screen (#668).
+// gets WebKitGTK's mobile identity with its own screen (#670).
 // Screenshots: build/e2e-mobile-*.png.
 //
 //   node tests/demo/mobile-test.mjs [engine-dir]
@@ -153,7 +153,7 @@ await tab.evaluate(() =>
   ),
 );
 check(
-  'phone host: WebKitGTK mobile identity with the screen of the host (#668)',
+  'phone host: WebKitGTK mobile identity with the screen of the host (#670)',
   (await results.wait('identity', 10000)) ===
     `true,Linux aarch64,${await tab.evaluate(() => screen.width)},5`,
   results.get('identity'),

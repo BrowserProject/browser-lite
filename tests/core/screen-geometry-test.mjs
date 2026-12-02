@@ -6,7 +6,7 @@
 // slider takes for a synthetic event (pageX == screenX && pageY == screenY). Mouse, pointer and
 // touch events in the page and in a cross-site frame; screen.availLeft/availTop like the host's;
 // a phone host gives its screen, touch, coarse pointer and WebKitGTK's mobile identity, and the
-// screen turns with the phone (#668).
+// screen turns with the phone (#670).
 //
 //   node tests/core/screen-geometry-test.mjs [engine-dir]
 import {
@@ -201,7 +201,7 @@ if (chromiumOnly('touch events (CDP touch)')) {
 }
 
 // A phone host (Chromium's mobile emulation): the pages get its screen, touch and coarse pointer
-// and WebKitGTK's mobile identity; the screen turns with the phone (#668)
+// and WebKitGTK's mobile identity; the screen turns with the phone (#670)
 const phoneHost = chromiumOnly('phone host (isMobile)')
   ? await browser.newContext({
       viewport: { width: 390, height: 844 },

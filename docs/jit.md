@@ -21,7 +21,7 @@ never baked into the code (the GC resets inline caches).
   the `br_table`. A dense `switch` on an int32 or a double of an int32's value (an obfuscated VM's
   dispatch) takes a `br_table` of its own, other values and sparse tables ask C++ for the target.
 - **Install**: the compiler writes a module that imports the engine's memory and function table
-  and an immutable global `ctx`, and the module holds no address of its `CodeBlock` (#667): what
+  and an immutable global `ctx`, and the module holds no address of its `CodeBlock` (#669): what
   belongs to it is in a context the JIT allocates per compiled `CodeBlock` (the `CodeBlock`, the
   bases of its metadata and its constant registers, its first instruction, the global object with
   its lexical environment, the watchpoint sets and array structures the fast paths read, then its
@@ -74,7 +74,7 @@ never baked into the code (the GC resets inline caches).
   before (by the hash of its script's text, its range in it and its kind) compiles at the first
   fire of another `UnlinkedCodeBlock` of it, which a script compiled again for the next document
   or page brings (JSC's code cache had dropped it): its module is likely in the map already
-  (Install), so that compile costs little (#667). The entries age in
+  (Install), so that compile costs little (#669). The entries age in
   fires of the thread instead of a clock read at every fire (the host's `performance.now()`, about
   0.7 us in a worker of Chromium), and once the map has 4096 entries those not fired among the
   last 65536 fires go; the next pruning waits until the map doubled. Before, while more than 4096
@@ -124,7 +124,7 @@ never baked into the code (the GC resets inline caches).
   operands (base and destination register, metadata, name, instruction), so a read that was cold
   or megamorphic at the compile takes 24 bytes instead of 75. A write that replaced a property leaves out the code of
   transitions: `o.p = s` 179 bytes instead of 369.
-- **Register cache** (#664): within a basic block, compiled code keeps the tag and the payload of a
+- **Register cache** (#666): within a basic block, compiled code keeps the tag and the payload of a
   register in WASM locals of a pool (up to 32, added as a function needs them) where later
   instructions of the block read it again, instead of loading it from the frame at every read.
   JSC's own analysis of what each bytecode reads and writes (`BytecodeUseDef`) tells which
@@ -196,7 +196,7 @@ never baked into the code (the GC resets inline caches).
 - **Property access inline** (`get_by_id`, `get_length`, `put_by_id`): a site whose interpreter
   cache was filled when its function compiled checks that case at the site, like JSC's baseline
   JIT, instead of calling the module's `getById` for every read (a third of Richards' time and a
-  fifth of DeltaBlue's was that function, #663). The base is a cell and the cache, read at run
+  fifth of DeltaBlue's was that function, #665). The base is a cell and the cache, read at run
   time (never baked, so a GC's reset, a watchpoint's and the interpreter's repatching stay
   visible), still has the mode, structure and offset it had then; the value is loaded from the
   address that offset gives, a constant from the object or below its butterfly (a prototype's
@@ -215,12 +215,12 @@ never baked into the code (the GC resets inline caches).
   are the same text or two atoms without C++ (#656). Two other cells are strictly equal only as
   two strings or two BigInts, so two objects, symbols or cells of different types (a symbol and
   a string) compare there too; `==` of two symbols is their identity. An object against a
-  primitive (its conversion may run code) and two BigInts stay with C++ (#661).
+  primitive (its conversion may run code) and two BigInts stay with C++ (#663).
 - **Unsigned compares** (`below`, `beloweq`, `jbelow`, `jbeloweq`): the bytecode generator emits
   them for `(a >>> b) < (c >>> d)` and the like (asm.js and emscripten output, Octane's zlib),
   whose operands are the raw int32 bits of `>>>`; compiled code compares the payloads with
   `i32.lt_u` and `i32.le_u` like the interpreter, without a tag check or a slow path. Before, a
-  function with one of them was not compiled at all (#661).
+  function with one of them was not compiled at all (#663).
 - **`instanceof`** on the interpreter's cached path in a function of the module: the constructor
   an object whose cached `Symbol.hasInstance` (the instruction's first cache, its modes like
   `get_by_id`'s; a hit is always a data property) is the global object's
@@ -233,12 +233,12 @@ never baked into the code (the GC resets inline caches).
   safepoint. EarleyBoyer spent a third of its time in that slow path. JSC never ran the
   constructor of an `instanceof`'s metadata (it is not linked like a `get_by_id`'s), so its caches
   started with a hit count of 0 and never cached a prototype's property: `Symbol.hasInstance` of
-  every function missed, in the interpreter too; patch 0187 links it (#661).
+  every function missed, in the interpreter too; patch 0187 links it (#663).
 - **`typeof`** as a value in a function of the module: the VM's type strings of undefined, null,
   booleans, numbers, strings, symbols and BigInts, `function` for a `JSFunction` and `object` for
   a plain object or an array (their classes cannot be callable), neither masquerading as
   undefined; every other cell (host functions, proxies, objects of WebCore) calls
-  `slow_path_typeof` (#661).
+  `slow_path_typeof` (#663).
 - **Array literals** (`new_array`, `new_array_buffer`) without a call into C++, like JSC's JITs
   make them: the array's cell and its butterfly bumped from the free lists of their allocators
   (within the current interval, else the slow path, never a call between the two), the structure
@@ -381,7 +381,7 @@ DeltaBlue 713 against 2072, Crypto 660 against 4658); page loads take as long as
 code of a load runs once; as long as functions compiled after 50 calls, weather.com loaded 18 %
 slower, #327). The
 modules of the TypeScript compiler (1772 functions) are 11.9 MB of WASM; functions with more than
-256 KB of bytecode stay interpreted (100 KB until #661, when modules were 25 to 40 times their
+256 KB of bytecode stay interpreted (100 KB until #663, when modules were 25 to 40 times their
 bytecode and YouTube's bundles gave modules of 19 and 102 MB; now 5 to 8 times: Octane zlib's hot
 function of 130 KB 0.79 MB, the largest of Mandreel and TypeScript 0.25 MB, of YouTube's home and
 watch pages 32 KB, none of them beyond 100 KB hot). With
@@ -436,7 +436,7 @@ to 916 against 961 to 977, DeltaBlue 864 to 883 against 945 to 952, the score 14
 against 1510 to 1517. A VM function of 45 KB of bytecode with 800 call sites: 988 against 1058 KB
 of WASM, 40 runs 1033 against 863 ms (with the call's work at every site 1.4 MB and slower).
 
-Cheaper calls (#662, 2026-11-26, local, the machine shared at a load of 5 to 16: medians of
+Cheaper calls (#664, 2026-11-26, local, the machine shared at a load of 5 to 16: medians of
 interleaved runs against the build before). `perf` of the `jsc` shell's loop of calls of one callee
 split `compiledCall` (about half of the 25 ns of a call and its loop): the lookup in the callee
 table 28 %, nesting and room 15 %, the frame's header and `op_enter`'s work 25 % (a loop over the
@@ -642,7 +642,7 @@ an addition before, 2x now; a host call about 20 % cheaper. In the engine, the l
 `bench.js` of the LinkedIn report (#424) ran 2 to 4 times faster (murmur 4.4 to 6.0 s against 1.7
 to 2.7 s, Chromium 24 to 44 ms).
 
-Coverage and missing fast paths (#661, 2026-11-26, local, Chromium host, load 4 to 12, medians of
+Coverage and missing fast paths (#663, 2026-11-26, local, Chromium host, load 4 to 12, medians of
 3 interleaved rounds against the engine before): Octane 2891 against 2224 (1.30 times, 1.16 times
 without zlib), zlib 4652 against 612 (6.4 times `BL_JIT=0`'s 726: it ran 89 % interpreted, its six
 hot functions not compiled for `jbelow` and `jbeloweq`, its largest too large), EarleyBoyer 3411
@@ -659,8 +659,8 @@ runs each, load 3 to 10): the checkbox 21.3 to 24.1 s after `fo` (median 22.3) a
 27.0 to 45.0 s (median 34.3) for those with two; the challenge compiles the same 300 functions into
 2.6 MB, none of them beyond 100 KB of bytecode or with an unsigned compare.
 
-Property access inline (#663, 2026-11-26, local, Chromium host, load 3 to 9, medians of
-interleaved runs against the build of #662). The module's `getById` took 35 % of Richards and 26 %
+Property access inline (#665, 2026-11-26, local, Chromium host, load 3 to 9, medians of
+interleaved runs against the build of #664). The module's `getById` took 35 % of Richards and 26 %
 of DeltaBlue and 12.3 % of a JetStream subset (Air, Basic, Babylon, cdjs, UniPoker, async-fs,
 hash-map, ai-astar, stanford-crypto-aes, json-parse-inspector, base64-SP, tagcloud-SP, acorn-wtb),
 1.4 %, 7.5 % and 2.7 % now (with `megamorphicGetById` 1.8 % of DeltaBlue, 1.3 % of the subset: sites
@@ -678,7 +678,7 @@ to 30.5 s after the widget's start (median 26.5) against 27.1 to 38.1 s (median 
 3.1 (NewsSite-Next and TodoMVC-React-Redux, 3 interleaved rounds) 0.90 to 1.31 (median 1.30) against
 0.87 to 1.28 (median 1.16).
 
-Values in WASM locals (#664, 2026-11-26 and 27, local). Per statement of the dispatch in
+Values in WASM locals (#666, 2026-11-26 and 27, local). Per statement of the dispatch in
 `tests/jsc/jit-size.js` `s = s ^ c` takes 82 bytes instead of 94, `s = s + j` 112 instead of 123
 and `s = o.p` 113 instead of 121 (`if (s) t = u` 76 as before); reads alone gave the same. The
 VM-like function's module is 571.5 instead of 568.7 KB (0.5 % larger: a result kept through a slow
@@ -704,7 +704,7 @@ little, every instruction still stores its result into the frame, the tags of mo
 unknown (a bit operation's out-of-line function can return a BigInt, arithmetic a double), so
 their checks stay, and NavierStokes and RayTrace compute with doubles, which stay in memory.
 
-Shared modules (#667, 2026-11-27, local, Chromium host, against the build of #664). Speedometer
+Shared modules (#669, 2026-11-27, local, Chromium host, against the build of #666). Speedometer
 3.1 loads each suite into a new frame per iteration: of NewsSite-Next and TodoMVC-React-Redux (5
 iterations) 72 % of the compiles were of functions compiled in an iteration before, and 82 % of
 those now reuse a module (71 % while the callee table still had an address per table); of the
@@ -745,17 +745,17 @@ a measurement at a low load is open.
    into C++ or a VM entry, `===` of strings made at run time in WASM (#646): a VM's dispatch 1.8 to
    2 times as fast, Turnstile's managed widget about a quarter sooner. A large function also
    compiles by its sampled time in the interpreter, not only by its fires (#654): the VM's large
-   functions had warmed up for up to 45 s. Coverage (#661): unsigned compares, `instanceof`,
+   functions had warmed up for up to 45 s. Coverage (#663): unsigned compares, `instanceof`,
    `typeof` and strict equality of other cells without C++, functions up to 256 KB of bytecode:
-   Octane 1.3 times. Calls (#662): a compiled callee sets up its own frame at its call entry,
+   Octane 1.3 times. Calls (#664): a compiled callee sets up its own frame at its call entry,
    each call site keeps its compiled callee: `compiledCall` a quarter to a third cheaper,
    Richards and DeltaBlue 1.08 and 1.13 times. Property access by name checks the shapes its site
-   had when the function compiled inline (#663): Richards 1.85 and DeltaBlue 1.33 times, a
-   JetStream subset 1.11 times. Values of registers in WASM locals within a basic block (#664):
+   had when the function compiled inline (#665): Richards 1.85 and DeltaBlue 1.33 times, a
+   JetStream subset 1.11 times. Values of registers in WASM locals within a basic block (#666):
    loaded once where the block reads them again, results kept through their slow branches, known
    tags; Crypto 1.09 and Richards 1.12 times in the `jsc` shell, code of doubles unchanged, about
    the same module size. Modules hold no address of their `CodeBlock` and are shared between the
-   `CodeBlock`s of the same code (#667): 82 to 90 % of Speedometer's compiles of functions compiled
+   `CodeBlock`s of the same code (#669): 82 to 90 % of Speedometer's compiles of functions compiled
    before reuse a module, the whole list 1.14 and 1.26 times `BL_JIT=0` at a low load. Next: host functions called from compiled code
    without C++ (most of the C++ call path), compiled callees with too few arguments in WASM, a
    faster lookup at sites of many callees (Turnstile's VM, where calls stay 13 to 14 %),

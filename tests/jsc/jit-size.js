@@ -29,7 +29,7 @@ var vmDispatch = new Function(source)();
 // Bytes per statement: the same dispatch with 1 and with 5 copies of a statement in each of its 200
 // cases (run.sh reads both modules' sizes). Arithmetic, comparisons and conditions beyond int32 run
 // out of line: inline, `if (s) t = u` was about 260 bytes and `s = s ^ c` about 230. With the
-// register cache `s` and `c` stay in WASM locals from one statement to the next (#664).
+// register cache `s` and `c` stay in WASM locals from one statement to the next (#666).
 var statements = { ifmov: "if (s) t = u;", xor: "s = s ^ c;", add: "s = s + j;" };
 var statementRuns = [];
 for (var kind in statements) {

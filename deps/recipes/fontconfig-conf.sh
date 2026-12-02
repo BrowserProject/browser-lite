@@ -49,7 +49,7 @@ build() {
   <alias binding="same"><family>Courier New</family><accept><family>Noto Sans Mono</family></accept></alias>
   <!-- browser-lite: the generic families of CSS Fonts 4. Names of fonts a Linux system does not
        have (Apple and Windows fonts) stay unknown, so stacks go on to their next family and
-       pages see the fonts of a Linux system (#665) -->
+       pages see the fonts of a Linux system (#667) -->
   <alias binding="same"><family>ui-monospace</family><accept><family>Noto Sans Mono</family></accept></alias>
   <alias binding="same"><family>ui-sans-serif</family><accept><family>Noto Sans</family></accept></alias>
   <alias binding="same"><family>ui-rounded</family><accept><family>Noto Sans</family></accept></alias>

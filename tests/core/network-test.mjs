@@ -7,7 +7,7 @@
 // certificates (self-signed, wrong name, expired), refused connection, unknown name, failing
 // navigations (error page with reason, reload, back, the view keeps the address, a redirect to a
 // restricted port, HTTP 500 and 404 without a body), WebKitGTK's HTTP/2 settings and request
-// headers (#665), a request again on a new connection when a pooled one dies under it, many
+// headers (#667), a request again on a new connection when a pooled one dies under it, many
 // hanging connections (limit of curl) and a relay that restarts during the session
 // (also navigator.onLine and the error page "No connection" that reloads itself, a form only after
 // "Resend"). Last, reasons only a stand-in relay delivers reliably (no answer, blocked, address
@@ -399,7 +399,7 @@ check(
 );
 await screenshot(page, 'network');
 
-// WebKitGTK on the network (#665): its HTTP/2 SETTINGS (libsoup), pseudo-header and header order,
+// WebKitGTK on the network (#667): its HTTP/2 SETTINGS (libsoup), pseudo-header and header order,
 // Accept-Encoding without zstd, Accept-Language with WebKitGTK's qualities, no Priority
 await go(`${h2URL}/fingerprint`);
 await waitTitle('H2', 60000);

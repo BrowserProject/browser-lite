@@ -294,7 +294,7 @@ check(
   `${await page.title()}, image loaded ${imageRequests}x`,
 );
 
-// 6) Own language and time zone, dark, with GPC; the identity stays the desktop one (#668)
+// 6) Own language and time zone, dark, with GPC; the identity stays the desktop one (#670)
 await openSettings('browser');
 check('no device setting', !(await page.$('#setting-device')));
 await setText('#setting-languages', 'fr-CH,fr');
@@ -313,7 +313,7 @@ check(
   JSON.stringify(own),
 );
 // navigator.languages has only the first language like in WebKit, Accept-Language all in
-// WebKitGTK's format (#665)
+// WebKitGTK's format (#667)
 check(
   'own language and time zone',
   own.languages === 'fr-CH' &&

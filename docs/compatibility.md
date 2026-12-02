@@ -12,12 +12,12 @@ example `ERR_NETWORK_CHANGED`), `host page did not start` (its scripts did not r
 ## Identity
 
 Pages see one browser: a WebKit browser on Linux like GNOME Web (Epiphany), that is WebKitGTK of
-the WebKit version in `versions.env` (#665 in [decisions.md](decisions.md)).
+the WebKit version in `versions.env` (#667 in [decisions.md](decisions.md)).
 
 - User agent, the header and `navigator.userAgent`: WebKitGTK's `Mozilla/5.0 (X11; Linux x86_64)
   AppleWebKit/605.1.15 (KHTML, like Gecko) Version/60.5 Safari/605.1.15` (its
   `UserAgentGLib.cpp`; on a WebKit update the engine's default follows that file). Like
-  WebKitGTK the sites of WebKit's user agent quirks (`UserAgentQuirks.cpp`, #669) get the form it
+  WebKitGTK the sites of WebKit's user agent quirks (`UserAgentQuirks.cpp`, #671) get the form it
   gives them while site specific quirks are on: a Mac platform (PayPal, WhatsApp, Chase, Outlook,
   Atlassian, DuckDuckGo, Yahoo and Taobao on desktops, ...), a `Chrome/300.0.0.0` token (Google
   Docs, Bank of America, Typekit, SoundCloud, www.apple.com, ...) or Firefox's (Red Hat Bugzilla,
@@ -47,7 +47,7 @@ On a phone or tablet host (coarse pointer without hover) the user agent is WebKi
 `Mozilla/5.0 (Linux; like Android 4.4) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/60.5
 Mobile Safari/605.1.15`, and `platform` is `Linux aarch64`, like GNOME Web on a Linux phone;
 size, pixel ratio, touch and orientation are always the host's. There is no device emulation
-(#668). Google Maps refuses the mobile user agent and WebKit's quirks have no entry for it, the
+(#670). Google Maps refuses the mobile user agent and WebKit's quirks have no entry for it, the
 same as GNOME Web on a Linux phone (accepted, [status.md](status.md), Open: features).
 
 ## State 2026-10-30 (local)
@@ -164,7 +164,7 @@ and in browser-lite. State 2026-11-27: **251 of 284 like Chromium (88.4 %)**. Mi
 - WebAuthn without an authenticator (#298): `PublicKeyCredential` and `navigator.credentials`
   exist, no passkeys, `create()`/`get()` refuse.
 - Open without a decision ([status.md](status.md)): password credentials, Payment Request, Web MIDI/USB/HID/Serial, WebXR, EME, WebGPU, Push.
-- Left out on purpose: what only Chromium has (#665): `userAgentData`, `scheduler`,
+- Left out on purpose: what only Chromium has (#667): `userAgentData`, `scheduler`,
   `navigator.vibrate`, Battery, Keyboard, Network Information and `deviceMemory`, EyeDropper,
   `WebSocketStream`, `ImageDecoder` and the File System Access pickers.
 

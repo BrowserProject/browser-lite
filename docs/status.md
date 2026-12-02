@@ -212,7 +212,7 @@ Where the project stands, what was measured, what is open. Numbers like #142 ref
   no frame without a visible change (damage tracking, #220), a small change such as a spinner shown only in the damage tiles it touches (#454; on iPhone Safari 18 emptied tiles kept showing stale pieces of earlier frames and pages until #463), animations of only opacity and transform (pulsing placeholders and dots) run by the host browser itself without engine frames (#478, #518), the page left kept in view from the commit of the next page until that one paints (paint holding like Chrome and Safari, at most 4 s, #568; before, every navigation showed a white view until the new page's first paint, seconds on GitHub or behind a slow stylesheet), the first paint right after the first visible layout, before
   waiting scripts (#246), frames between the tasks of a busy page (#359: 40 tasks of 100 ms got
   33 to 36 frames instead of 7 or 8), GPU blur and shadow, CSS Paint
-  Worklet, WebGL 1 and 2 with WebKit's fixed GPU names "Apple Inc." and "Apple GPU" (#665), recovery after GPU loss. WebGL also in dedicated, nested
+  Worklet, WebGL 1 and 2 with WebKit's fixed GPU names "Apple Inc." and "Apple GPU" (#667), recovery after GPU loss. WebGL also in dedicated, nested
   and shared workers on the worker's own thread, a canvas handed over with
   `transferControlToOffscreen` shows its frames with layers, and a drawing buffer with depth keeps
   the stencil a page asks for (#528: pixi.js took WebGL as missing and play2048.co said "Something
@@ -500,7 +500,7 @@ Where the project stands, what was measured, what is open. Numbers like #142 ref
   it, with its menu again on release, like Chrome and Safari on phones (#625; checked on an iPhone 16
   with Safari), the page keeps its size under the keyboard of the address bar and the demo's
   other fields instead of being laid out again, like Chrome (#444),
-  checked on emulated phones, the tab overview cards also on an iPhone with Safari 18 (#378); phones and tablets get WebKitGTK's mobile identity with their own screen (#668);
+  checked on emulated phones, the tab overview cards also on an iPhone with Safari 18 (#378); phones and tablets get WebKitGTK's mobile identity with their own screen (#670);
   rotating the phone rotates the pages (#336, now in the core); the host's back (Safari's button and edge swipe,
   Android's back gesture) goes back in the tab and leaves the demo only at the tab's first entry
   (#414; like Chrome's the new tab page is that first entry, so Back after the first address
@@ -529,9 +529,9 @@ Where the project stands, what was measured, what is open. Numbers like #142 ref
   in Chrome too, as Chrome's find also ignores fixed and sticky boxes).
 - **Settings**: user agent, languages, time zone, color scheme,
   JavaScript, images, Global Privacy Control (#193 to #196).
-- **Identity** (#665, [compatibility.md](compatibility.md#identity)): pages and servers see one
+- **Identity** (#667, [compatibility.md](compatibility.md#identity)): pages and servers see one
   browser, WebKitGTK 2.54 on Linux like GNOME Web: its user agent (`Version/60.5`, its mobile one
-  on phones and tablets, #668, and its per site quirks, #669), `Linux x86_64`,
+  on phones and tablets, #670, and its per site quirks, #671), `Linux x86_64`,
   no API that only Chromium or Firefox has, WebKit's WebGL names, no Apple or Windows font names.
   On the network the TLS ClientHello has WebKitGTK's JA4 (`t13d2913h2_723694b0fccc_5671b5df5029`),
   HTTP/2 its Akamai fingerprint (`4:6291456;1:65536;2:0|15663105|0|m,s,a,p`), and the request
@@ -588,10 +588,11 @@ Where the project stands, what was measured, what is open. Numbers like #142 ref
   #282): request handler chain, scripts (isolated worlds) and CSS in pages by match patterns,
   messages, storage, UI slots rendered by the demo; no extensions yet, and without one nothing of
   it runs.
-- **Yardstick**: 251 of 284 checks like Chromium; APIs only Chromium has are left out (#665).
-- **CI and deploy**: every push to `main` builds, tests and deploys the public demo;
-  all jobs on GitHub-hosted runners, the server sits behind a Cloudflare Tunnel and the deploy
-  logs in over SSH through it with a key of its own and an Access service token (#335, #482).
+- **Yardstick**: 251 of 284 checks like Chromium; APIs only Chromium has are left out (#667).
+- **CI and deploy**: every push to `main` builds, tests and deploys the demo on its server,
+  reachable only inside the owner's tailnet (`tailscale serve`); all jobs on GitHub-hosted
+  runners, the deploy logs in over SSH on the public address with a key of its own (#335, #661,
+  #662). There is no public demo any more.
 
 ## Measurements (local, first visit)
 
@@ -1173,28 +1174,28 @@ browser (Safari keeps Cmd+L, T and W for itself).
    chart's Svelte code: `getComputedStyle` reads with forced style and layout about a third,
    `for...in` over Proxies a tenth, the rest JS in the interpreter (compiled code 3 %, parse and
    bytecode 10 % of the load). Back no longer waits for it (#583); the step itself is open.
-   Benchmarks of compiled code (2026-11-26, #661, [jit.md](jit.md#measured)): Octane's zlib
+   Benchmarks of compiled code (2026-11-26, #663, [jit.md](jit.md#measured)): Octane's zlib
    (asm.js style code) ran 89 % interpreted, EarleyBoyer a third in the slow path of `instanceof`
    (whose caches JSC never initialized, patch 0187), JetStream's Air 7 % in that of `===`; unsigned
    compares, `instanceof`, `typeof` and `===` of other cells now run in WASM: Octane 1.3 times
    (zlib 6.4 times `BL_JIT=0`, EarleyBoyer 1.6 times), Speedometer 3.1 (NewsSite-Next and
    TodoMVC-React-Redux) and Turnstile's managed widget unchanged within the spread. Calls between
-   compiled functions (#662): the callee sets up its own frame at its call entry and each call
+   compiled functions (#664): the callee sets up its own frame at its call entry and each call
    site keeps its compiled callee, so `compiledCall` is a quarter to a third cheaper (13 % of
    Richards and DeltaBlue instead of 17 to 20 %, the two 1.08 and 1.13 times as fast); Turnstile's
    VM, which calls its handlers from one site, gains nothing, and the C++ call path (mostly host
-   functions, 10 of 12 million calls on 20min.ch's Back) is unchanged. Reads by name (#663) check
+   functions, 10 of 12 million calls on 20min.ch's Back) is unchanged. Reads by name (#665) check
    the shapes their site had when the function compiled inline, where every read called the
    module's `getById` (35 % of Richards, 26 % of DeltaBlue, 12 % of a JetStream subset): Richards
    1.85 and DeltaBlue 1.33 times as fast, the JetStream subset 1.11 times, `getById` 1.2 and 0.9 %
    of 20min.ch's Back and blick.ch's tap instead of 3.0 and 3.3 %; Turnstile and Speedometer no
    slower. Sites that see their shapes only after the compile still call it. Registers in WASM
-   locals within a basic block (#664): a register the block reads again is loaded once, results
+   locals within a basic block (#666): a register the block reads again is loaded once, results
    stay in locals through their slow branches, known tags skip checks: Crypto 1.09, Richards 1.12
    times in the `jsc` shell, a VM-like dispatch 1.01 to 1.08, per statement 7 to 13 % fewer bytes;
    NavierStokes and RayTrace (doubles) unchanged, Turnstile within its spread. Every instruction
    still stores its result into the frame and most tags stay unknown. Modules hold no address of
-   their `CodeBlock` (#667): the `CodeBlock`s of the same code (the next frame or document of a
+   their `CodeBlock` (#669): the `CodeBlock`s of the same code (the next frame or document of a
    script, a `CodeBlock` compiled again) share one module, each with its own instance and context,
    so V8 compiles it once: 82 to 90 % of Speedometer's compiles of functions compiled before reuse
    a module, 54 to 81 % on nytimes.com's next section pages; the whole Speedometer list is 1.14
@@ -1561,8 +1562,8 @@ browser (Safari keeps Cmd+L, T and W for itself).
 ## Open: features
 
 - DataDome's slider on www.nytimes.com is passed but the next request is blocked, also with the
-  WebKitGTK identity of #665 (2026-11-27, local, headed Chromium host 1280x800 under Xvfb, fresh
-  profiles, the slider dragged once like a person: 3 of 3 runs blocked before and after #665;
+  WebKitGTK identity of #667 (2026-11-27, local, headed Chromium host 1280x800 under Xvfb, fresh
+  profiles, the slider dragged once like a person: 3 of 3 runs blocked before and after #667;
   plain Chromium on the same IP in the same hour passed). The challenge itself succeeds: the check
   answers `passed` with a cookie, the page sets it and reloads, and the reload with that cookie
   gets the hard block ("You have been blocked"). Plain Chromium through a TLS terminating proxy
@@ -1573,23 +1574,23 @@ browser (Safari keeps Cmd+L, T and W for itself).
   `mimeTypes`, `pdfViewerEnabled`, `platform`, the WebGL unmasked vendor and renderer,
   `performance.timing` and the navigation entry, and 50 font families. Then the slider passed in 8
   of 8 runs with a macOS identity (the demo's former Mac device), no Chrome-only APIs and "Apple GPU"
-  together; #665 brings the last two for every identity, so most likely the platform remains:
+  together; #667 brings the last two for every identity, so most likely the platform remains:
   DataDome takes WebKit on Linux, as it took Safari on Linux, for a bot. Not changed: the owner chose the
-  honest Linux identity and no device emulation (#668).
+  honest Linux identity and no device emulation (#670).
   The Moto G71 (then with the iPhone identity through the public demo) was not retried. The engine step that runs the
   captcha's script is 3.1 to 3.3 s at a load of 3 to 5 (7.3 to 10.5 s at a load of 13 to 30 in
   the survey); its profile is mostly the captcha's own code in the interpreter and the JIT
   (`CLoop::execute`, `llint_slow_path_get_by_val`), the getters it calls about a seventh
   (`offsetWidth` with font matching, computed style), see #645.
-- Google Maps on a phone or tablet host (#668): Google answers WebKitGTK's mobile user agent
+- Google Maps on a phone or tablet host (#670): Google answers WebKitGTK's mobile user agent
   (`Linux; like Android 4.4`) with "Update your browser to use Google Maps" (2026-11-27, local,
   Chromium's phone emulation; with the former iPhone user agent the map loads). Google search and
   the other 18 sites checked send their phone page; eBay an older one. WebKit's user agent quirks
-  (#669) have no entry for Maps; Maps loads with a `Chrome` token, the Mac platform or the desktop
+  (#671) have no entry for Maps; Maps loads with a `Chrome` token, the Mac platform or the desktop
   form, and refuses every phone user agent that names Android without Chrome (also WebKitGTK's
   `Android 12.0.0` quirk form). Accepted (owner decision): no rule of our own, the same as GNOME
   Web on a Linux phone.
-- Google Maps on a host without a GPU (SwiftShader): with WebKit's "Apple GPU" (#665) Maps draws
+- Google Maps on a host without a GPU (SwiftShader): with WebKit's "Apple GPU" (#667) Maps draws
   with WebGL again and the readback of its frames holds the engine thread, as before #496
   (2026-11-27, local, core host with SwiftShader, 3 interleaved runs each, after the consent page:
   the map's controls after 11.0, 15.4 and 22.2 s instead of 11.6, 12.5 and 17.6 s; in the next
@@ -1770,7 +1771,7 @@ browser (Safari keeps Cmd+L, T and W for itself).
   a message event it extends with `waitUntil()`: a worker that reports after
   `WindowClient.navigate()` took the window to another origin loses that request
   (`serviceworker-test.mjs` logs the outcome instead).
-- Network: WebTransport, streams as request body, Storage Buckets. Fingerprint (#665): OpenSSL's
+- Network: WebTransport, streams as request body, Storage Buckets. Fingerprint (#667): OpenSSL's
   extension order and point formats (JA3 and peetprint differ from WebKitGTK's), no TLS 1.0 and
   1.1 offered, no RFC 7540 priority in HEADERS frames, `Host` first and `Connection` last on
   HTTP/1.1; the TCP/IP fingerprint is the relay's.

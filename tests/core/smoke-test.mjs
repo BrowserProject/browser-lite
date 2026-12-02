@@ -1176,7 +1176,7 @@ try {
       firstState.beforeStart === 'browserlite',
     JSON.stringify(firstState),
   );
-  // A desktop host: its screen, a fine pointer, WebKitGTK's desktop identity (#665, #668)
+  // A desktop host: its screen, a fine pointer, WebKitGTK's desktop identity (#667, #670)
   check(
     'the page sees the host screen and the desktop identity',
     await first

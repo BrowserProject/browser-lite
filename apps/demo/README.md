@@ -334,7 +334,7 @@ on Android the keyboard makes the page smaller anyway). Like Chrome only a field
 (address bar, panels, dialogs) the page area keeps the height it had and the keyboard covers its
 bottom, so the page is not laid out again when the keyboard opens and closes (`page-size.ts`; a
 rotation gives the size free). The page is `100dvh` high, so it fills the screen also while
-the toolbar of the mobile browser is hidden. There is no device emulation (#668): size, pixel
+the toolbar of the mobile browser is hidden. There is no device emulation (#670): size, pixel
 ratio, touch, pointer and orientation of the pages are those of the host, and a phone or tablet
 host gets WebKitGTK's mobile user agent; the core turns the engine's screen with the host, so
 pages lay out again for landscape and get `screen.orientation`'s `change` event. Everything is

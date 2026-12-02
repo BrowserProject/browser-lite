@@ -150,7 +150,7 @@ void screenOrientationMayHaveChanged()
 
 // Runs in every window before any script of the page (main world), called by
 // installPageExtensions. Only APIs that WebKit browsers have and that can be
-// rebuilt cleanly with existing means: pages see a WebKit browser (#665).
+// rebuilt cleanly with existing means: pages see a WebKit browser (#667).
 static constexpr auto polyfillSource = R"JS(() => {
   const defineValue = (target, name, value) => Object.defineProperty(target, name, { value, writable: true, configurable: true, enumerable: false });
   // Built on the first access only (getter on globalThis): the classes cost

@@ -640,7 +640,7 @@ check(
 const extensions = Number(await result('extensions'));
 check('WebGL 1: extensions', extensions > 5, String(extensions));
 
-// The page is told WebKit's fixed GPU names, like WebKitGTK and Safari, not the host's GPU (#665)
+// The page is told WebKit's fixed GPU names, like WebKitGTK and Safari, not the host's GPU (#667)
 for (const version of [1, 2]) {
   const value = await result('gpu' + version);
   const gpu = value && value !== 'none' ? decodeURIComponent(value) : value;

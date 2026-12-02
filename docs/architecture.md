@@ -216,7 +216,7 @@ events from touches take the touch point's screen position (patch 0167; WebKit's
 view position). The screen (`bl_set_screen`) has the host's `availLeft`, `availTop` (and `left`,
 `top` where the host has them), turned with the host's orientation (iOS keeps the sizes of
 portrait), and a host with a coarse pointer and no hover makes it a mobile screen, for which the
-engine takes WebKitGTK's mobile user agent and platform (#668). A window moved without input is
+engine takes WebKitGTK's mobile user agent and platform (#670). A window moved without input is
 noticed at the next pointer event, resize or focus. Before #634 the engine reported the view as the
 window at 0, 0 and every `screenX` equal to `clientX`, which DataDome's captcha takes for a
 synthetic event.
@@ -440,7 +440,7 @@ pixels with `readPixels` into the page or, with compositing, into a layer. A los
 `webglcontextlost` at its next `clear` or draw, never synchronously from `makeContextCurrent`
 (WebGL often holds `objectGraphLock` there, #157).
 `WEBGL_debug_renderer_info` gives WebKit's fixed "Apple Inc." and "Apple GPU" like WebKitGTK and
-Safari, not the host's GPU (#665).
+Safari, not the host's GPU (#667).
 Like ANGLE, packed depth stencil (and in WebGL 2 24 bit depth) is on from the start, so a
 drawing buffer with depth keeps its stencil (patch 0122).
 Workers have WebGL like in Chrome and Firefox (#528): every engine thread is a Web Worker of the
@@ -736,7 +736,7 @@ worker does not see it, a closed view ends it, and like Chrome it is refused dur
 pagehide and beforeunload.
 
 TLS happens inside the engine, so the relay only sees encrypted bytes. On the network the engine
-looks like the browser its user agent names, WebKitGTK on Linux (#665; patch 0060 with
+looks like the browser its user agent names, WebKitGTK on Linux (#667; patch 0060 with
 `platform/wasm/NetworkFingerprintWasm.cpp`, curl patch `deps/patches/curl/0002`), because bot
 managers compare that with the user agent: GnuTLS's cipher suites, groups (key shares for P-256
 and X25519), signature algorithms and extensions (`status_request`, session ticket,

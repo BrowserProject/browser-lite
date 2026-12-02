@@ -174,7 +174,7 @@ const PAGE = `<!doctype html><html><head><title>Devices test</title>
     result('estimate', typeof (await navigator.storage.estimate()).quota);
     result('orientation', screen.orientation.type);
     // The bridge of the polyfills is invisible, and no API that WebKit browsers lack is there
-    // (pages see a WebKit browser, #665)
+    // (pages see a WebKit browser, #667)
     result('hostbridge', typeof __blHost);
     const absent = ['scheduler', 'TaskController', 'EyeDropper', 'WebSocketStream', 'ImageDecoder', 'showOpenFilePicker', 'webkitRTCPeerConnection', 'chrome']
       .filter((name) => name in globalThis);
