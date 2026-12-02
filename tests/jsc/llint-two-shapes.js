@@ -87,7 +87,9 @@ check("rope", readLength("ab" + String(Math.random()).slice(0, 4)), 6);
 lengthier.length = 11;
 check("length in place", readLength(lengthier), 11);
 
-// Speed: the same reads with one shape and with two (fastest of 5)
+// Speed: the same reads with one shape and with two. The rounds alternate between both (load of
+// the machine hits both alike), each round long enough that the clock and pauses do not decide
+// (compiled code runs 600000 iterations in about 10 ms); the fastest round of each counts.
 function make(k) {
     const o = {};
     for (let i = 0; i < k; i++)
@@ -108,21 +110,30 @@ function makeLoop(shapes) {
         }
         return sum;`);
 }
-function time(shapes) {
+function measurement(shapes) {
     const loop = makeLoop(shapes);
     const objects = [];
     for (let s = 0; s < shapes; s++)
         objects.push(make(s));
-    let best = Infinity;
-    for (let round = 0; round < 5; round++) {
+    return (n) => {
         const start = Date.now();
-        check("sum", loop(objects, 600000), 2400000);
-        best = Math.min(best, Date.now() - start);
-    }
-    return best;
+        check("sum", loop(objects, n), 4 * n);
+        return Date.now() - start;
+    };
 }
-const one = time(1);
-const two = time(2);
+const runOne = measurement(1);
+const runTwo = measurement(2);
+let n = 600000;
+runOne(n);
+runTwo(n);
+while (runOne(n) < 60 && n < 600000 * 64)
+    n *= 2;
+let one = Infinity;
+let two = Infinity;
+for (let round = 0; round < 7; round++) {
+    one = Math.min(one, runOne(n));
+    two = Math.min(two, runTwo(n));
+}
 const ratio = two / Math.max(one, 1);
 if (ratio > 1.4)
     throw new Error("two shapes took " + ratio.toFixed(2) + " times one shape (" + two + " against " + one + " ms)");
