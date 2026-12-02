@@ -89,6 +89,10 @@ never baked into the code (the GC resets inline caches).
   and credits the time to the interpreted function on top there, or to its caller when the
   safepoint is the entry of a function, which ran nothing yet; the next sample follows while the
   interpreter runs. The `jsc` shell has no embedder and counts only fires.
+  A compile first checks that the heap has room for it (1 MB and 40 bytes per byte of bytecode,
+  allocated and freed again): a failed allocation of the compiler ends the process, so with the
+  heap about full the function stays interpreted, where the script gets its RangeError for
+  memory, and compiles at a later fire (#672).
 - **Code size**: the fast paths of property access by id, element and keyed access, scope
   access (`resolve_scope`, `get_from_scope`, `put_to_scope`) and `Math.imul` are functions of the
   module that every site of the instruction calls with its operands' values, the metadata and
@@ -305,7 +309,8 @@ never baked into the code (the GC resets inline caches).
   cache, which a site of many callees (an obfuscated VM's dispatch) would do at every call.
   Everything else goes through C++: host functions
   like the interpreter calls them, in the callee's realm (`Math.max`, `indexOf`, `push`; those of
-  the host functions at their call site above when the fast path does not take the call), and the
+  the host functions at their call site above when the fast path does not take the call; the
+  builtin constructors of another realm, whose results take that realm's prototypes, #672), and the
   general path, which fills the table, moves the frame down for missing arguments
   (like the interpreter's arity fixup) and leaves the rest to JSC's generic call or construct.
   Varargs (`apply`, spread) get a frame like the interpreter's and then the same call.

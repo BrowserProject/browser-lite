@@ -1055,13 +1055,12 @@ JSValue callInFrame(VM& vm, JSGlobalObject* globalObject, ThrowScope& scope, Cal
     } else {
         auto callData = JSC::getCallData(callee);
         if (callData.type == CallData::Type::Native && vm.isSafeToRecurseSoft()) {
-            // A host function runs in its realm, like the interpreter calls it
-            JSGlobalObject* calleeGlobalObject = globalObject;
-            if (callee.asCell()->type() == JSFunctionType) {
-                auto* function = uncheckedDowncast<JSFunction>(callee.asCell());
-                cacheHostFunction(vm, function);
-                calleeGlobalObject = function->realm();
-            }
+            // A host function runs in its realm, like the interpreter calls it: also the
+            // constructors of another realm's builtins (InternalFunction), whose result objects
+            // take their prototypes from it
+            JSGlobalObject* calleeGlobalObject = asObject(callee)->realm();
+            if (callee.asCell()->type() == JSFunctionType)
+                cacheHostFunction(vm, uncheckedDowncast<JSFunction>(callee.asCell()));
             setUpFrame();
             calleeFrame->setCodeBlock(nullptr);
             // The whole frame is in use, its caller and return pc too: a host function that enters
@@ -8757,6 +8756,19 @@ const JSInstruction* wasmJITEnter(CallFrame* callFrame, CodeBlock* codeBlock)
     return status ? exceptionInstructions() : returnInstruction();
 }
 
+// Room in the heap for a compile, whose module is 8 to 20 times the bytecode (the buffers that
+// grow to it up to twice that): an allocation of the compiler that fails ends the process, so with
+// the heap about full the code stays interpreted, where JS gets its RangeError for memory, and
+// compiles at a later fire when there is room again
+static bool heapHasRoomToCompile(CodeBlock* codeBlock)
+{
+    void* memory = nullptr;
+    if (!tryFastMalloc(1 * MB + 40 * codeBlock->instructions().size()).getValue(memory))
+        return false;
+    fastFree(memory);
+    return true;
+}
+
 void wasmJITTierUp(CodeBlock* codeBlock)
 {
     // The callee table of the VM, which compiled calls read at its address: a thread compiles for
@@ -8780,6 +8792,10 @@ void wasmJITTierUp(CodeBlock* codeBlock)
             }
             // Warm by its time: the next CodeBlock of this code compiles at its first fire too
             entry.fires = fires;
+        }
+        if (!heapHasRoomToCompile(codeBlock)) {
+            codeBlock->unlinkedCodeBlock()->llintExecuteCounter().setNewThreshold(Options::thresholdForJITAfterWarmUp(), codeBlock);
+            return;
         }
         if (!table)
             table = makeUnique<CallTargets>(codeBlock->vm());

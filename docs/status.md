@@ -18,7 +18,10 @@ Where the project stands, what was measured, what is open. Numbers like #142 ref
   replace the caller's frame like in the interpreter (#626: before, the frames of
   `Function.prototype.call`, `apply` and `Reflect.apply` stayed, so `postMessage` through them
   from another frame's realm came with that frame as `source`, and Cloudflare's Turnstile dropped
-  its `complete` message). A script stopped in a promise reaction or a `FinalizationRegistry`
+  its `complete` message). Compiled code calls another realm's builtin constructors in that
+  realm and keeps a heap that is about full for the interpreter (#672: before, `Object("s")` of
+  another frame called from compiled code made a `String` of the caller's realm, and a compile
+  in a full heap ended the engine). A script stopped in a promise reaction or a `FinalizationRegistry`
   callback (the user left the page, the watchdog) ends alone (#627: before, leaving hCaptcha's
   demo while its `hsw.js` ran stopped every promise reaction of every view until a restart).
   A timer that came due during a long task runs after the messages of the window, of ports and

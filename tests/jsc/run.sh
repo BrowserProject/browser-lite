@@ -75,6 +75,12 @@ run jit-locals-gc --slowPathAllocsBetweenGCs=10 "$here/jit-locals.js"
 run jit-shared-code "$here/jit-shared-code.js"
 run jit-shared-code-gc --slowPathAllocsBetweenGCs=10 "$here/jit-shared-code.js"
 run jit-shared-code-jettison --forceCodeBlockToJettisonDueToOldAge=true "$here/jit-shared-code.js" -- jettison
+# Host functions of another realm, builtin constructors among them, run in their realm when compiled
+# code calls them
+run jit-host-realm "$here/jit-host-realm.js"
+# With the heap about full, functions that warm up stay interpreted instead of a failed allocation
+# of the compiler ending the process; every function compiles at its first fire (about 20 s, 1 GB)
+run jit-out-of-memory --thresholdForJITAfterWarmUp=1 --thresholdForJITSoon=1 "$here/jit-out-of-memory.js"
 # Array literals and getters from compiled code, also while the GC collects continuously
 run jit-literals "$here/jit-literals.js"
 run jit-literals-gc --collectContinuously=1 "$here/jit-literals.js"
