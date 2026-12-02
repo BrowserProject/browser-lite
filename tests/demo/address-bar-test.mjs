@@ -173,11 +173,22 @@ const state = () =>
       open: !document.getElementById('suggestions').hidden,
     };
   });
+// A tab switch from the keyboard can pass through the engine first (the page has the focus)
+const switchTo = async (key, title) => {
+  await page.keyboard.press(key);
+  await page
+    .waitForFunction(
+      (t) => document.querySelector('#tab-list .tab.active .title')?.textContent === t,
+      title,
+      { timeout: TIMEOUT },
+    )
+    .catch(() => {});
+};
 await typeIn('half typed');
-await page.keyboard.press('Control+1');
+await switchTo('Control+1', 'start');
 const other = await state();
 check('the other tab shows its own address', other.value === siteURL, JSON.stringify(other));
-await page.keyboard.press('Control+2');
+await switchTo('Control+2', 'five');
 const back = await state();
 check(
   'back on the tab its edit is still in the focused field',
