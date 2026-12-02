@@ -1176,13 +1176,15 @@ try {
       firstState.beforeStart === 'browserlite',
     JSON.stringify(firstState),
   );
-  // A desktop host: its screen, a fine pointer, WebKitGTK's desktop identity (#667, #670)
+  // A desktop host: its screen, a fine pointer, WebKitGTK's desktop identity (#667, #670). The
+  // host's screen is the viewport in Chromium, the X screen in Firefox
+  const hostScreen = await first.evaluate(() => `${screen.width}:${screen.height}`);
   check(
     'the page sees the host screen and the desktop identity',
     await first
       .waitForFunction(
-        () => window.blTest.view()?.title === '1000:700:1:false:false:Linux x86_64:true',
-        undefined,
+        (size) => window.blTest.view()?.title === `${size}:1:false:false:Linux x86_64:true`,
+        hostScreen,
         { timeout: WAIT },
       )
       .then(
