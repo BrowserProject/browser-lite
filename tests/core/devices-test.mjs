@@ -195,8 +195,9 @@ const PAGE = `<!doctype html><html><head><title>Devices test</title>
 const HOST_PAGES = {
   '/hostcall': `<!doctype html><title>Host call</title><script>const pc = new RTCPeerConnection(); pc.createDataChannel('x');
   pc.createOffer().then((offer) => console.log('RESULT hostsupported=' + offer.type), (e) => console.log('RESULT hostsupported=' + e.name))</script>`,
+  // The connection exists on the host first (getStats), so the slow offer reaches the host
   '/away': `<!doctype html><title>Away</title><script>const pc = new RTCPeerConnection(); pc.createDataChannel('slow');
-  pc.createOffer().then(() => console.log('RESULT stale=called'), () => console.log('RESULT stale=rejected')); location.href = '/after'</script>`,
+  pc.getStats().then(() => { pc.createOffer().then(() => console.log('RESULT stale=called'), () => console.log('RESULT stale=rejected')); location.href = '/after' })</script>`,
   '/after': `<!doctype html><title>After</title><script>console.log('RESULT after=1')</script>`,
   '/gamepad': `<!doctype html><title>Gamepad</title><script>addEventListener('gamepadconnected', () => {});
   console.log('RESULT gamepads=' + navigator.getGamepads().length)</script>`,
