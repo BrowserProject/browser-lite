@@ -5,6 +5,7 @@ set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 jsc="${1:-$here/../../build/jsc/bin/jsc.js}"
 [ -f "$jsc" ] || { echo "jsc.js not found: $jsc" >&2; exit 1; }
+jsc="$(realpath "$jsc")"
 
 fail=0
 # Second pass with the JIT to WebAssembly (docs/jit.md)
@@ -75,6 +76,12 @@ run jit-locals-gc --slowPathAllocsBetweenGCs=10 "$here/jit-locals.js"
 run jit-shared-code "$here/jit-shared-code.js"
 run jit-shared-code-gc --slowPathAllocsBetweenGCs=10 "$here/jit-shared-code.js"
 run jit-shared-code-jettison --forceCodeBlockToJettisonDueToOldAge=true "$here/jit-shared-code.js" -- jettison
+# The helpers of compiled code in one runtime module per thread: modules of several functions and
+# realms call the same helpers, each with its own context, through GCs and after all compiled code
+# went away
+run jit-runtime "$here/jit-runtime.js"
+run jit-runtime-gc --slowPathAllocsBetweenGCs=10 "$here/jit-runtime.js"
+run jit-runtime-jettison --forceCodeBlockToJettisonDueToOldAge=true "$here/jit-runtime.js" -- jettison
 # Host functions of another realm, builtin constructors among them, run in their realm when compiled
 # code calls them
 run jit-host-realm "$here/jit-host-realm.js"
@@ -109,7 +116,8 @@ done
 
 # The module of a large VM-like function: wasm bytes per byte of bytecode (fast paths of scope
 # and element access in functions of the module, not inline at every site)
-size="$(BL_JIT=2 node "$jsc" "$here/jit-size.js" 2>&1 | sed -n 's/^\[jit\] vmDispatch#.*LLIntFunctionCall, \([0-9]*\)\]: \([0-9]*\) bytes.*/\2 \1/p' | head -1)"
+sizes="$(BL_JIT=2 node "$jsc" "$here/jit-size.js" 2>&1)"
+size="$(sed -n 's/^\[jit\] vmDispatch#.*LLIntFunctionCall, \([0-9]*\)\]: \([0-9]*\) bytes.*/\2 \1/p' <<< "$sizes" | head -1)"
 if [ -n "$size" ] && [ "$(awk -v s="$size" 'BEGIN { split(s, a, " "); print (a[1] <= 12 * a[2]) }')" = 1 ]; then
     echo "ok    jit-size (jit): $size"
 else
@@ -124,7 +132,7 @@ fi
 for kind in ifmov:130 xor:90 add:118 prop:137; do
     name="${kind%%:*}"
     limit="${kind#*:}"
-    per="$(BL_JIT=2 node "$jsc" "$here/jit-size.js" 2>&1 | sed -n "s/^\[jit\] stmt_${name}_\([15]\)#.*: \([0-9]*\) bytes.*/\1 \2/p" | sort | awk '{ size[$1] = $2 } END { if (size[1] && size[5]) printf "%.0f", (size[5] - size[1]) / 800 }')"
+    per="$(sed -n "s/^\[jit\] stmt_${name}_\([15]\)#.*: \([0-9]*\) bytes.*/\1 \2/p" <<< "$sizes" | sort | awk '{ size[$1] = $2 } END { if (size[1] && size[5]) printf "%.0f", (size[5] - size[1]) / 800 }')"
     if [ -n "$per" ] && [ "$per" -le "$limit" ]; then
         echo "ok    jit-size $name (jit): $per bytes per statement"
     else
@@ -132,6 +140,15 @@ for kind in ifmov:130 xor:90 add:118 prop:137; do
         fail=1
     fi
 done
+
+# A tiny function's module: its own code, the helpers it calls imported from the runtime module
+tiny="$(sed -n 's/^\[jit\] tiny#.*: \([0-9]*\) bytes.*/\1/p' <<< "$sizes" | head -1)"
+if [ -n "$tiny" ] && [ "$tiny" -le 800 ]; then
+    echo "ok    jit-size tiny (jit): $tiny bytes"
+else
+    echo "FAIL  jit-size tiny (jit): '$tiny' bytes (at most 800)"
+    fail=1
+fi
 
 # The branch hints of the large VM-like function's module (BL_JIT=3 writes the modules into the
 # working directory): valid, so V8 keeps the code that rarely runs out of the instruction cache

@@ -1,7 +1,9 @@
-// A WebAssembly module of one exported function and its helpers, written as bytes for the JIT
-// (docs/jit.md). It imports the engine's memory (shared, 32 bit) and function table, so the
-// functions read and write the engine's memory and call its C++ functions through their table
-// index, and an immutable i32 global (`ctx`, global 0) that each instance gets its own value of.
+// A WebAssembly module written as bytes for the JIT (docs/jit.md): the module of a compiled
+// function or the runtime module of the helper functions it calls. It imports the engine's memory
+// (shared, 32 bit) and function table, so the functions read and write the engine's memory and
+// call its C++ functions through their table index; a compiled function's module also imports an
+// immutable i32 global (`ctx`, global 0) that each instance gets its own value of, and the helpers
+// it calls from the runtime module (namespace "rt").
 #pragma once
 
 #include <cstdint>
@@ -70,8 +72,12 @@ public:
     void returnValue();
     void unreachable();
     void drop();
-    // call of a function of the module (0 the exported one, then those of addFunction)
+    // call of a function by its index: the imported ones first, then those of addFunction
     void call(uint32_t functionIndex);
+    // call of a function of the module by its position in the order of addFunction: its index
+    // follows those of the imported functions, which are known once the module is complete, so
+    // Module::bytes() writes it (one byte, fewer than 128 functions)
+    void callFunctionAt(uint32_t position);
     // call_indirect through table 0 with the type `typeIndex` of the module
     void callIndirect(uint32_t typeIndex);
 
@@ -79,6 +85,7 @@ public:
     const std::vector<ValueType>& locals() const { return m_locals; }
     // The hinted branches: offset of the if or br_if in code(), and the hint
     const std::vector<std::pair<uint32_t, Hint>>& hints() const { return m_hints; }
+    const std::vector<std::pair<uint32_t, uint32_t>>& callsAt() const { return m_callsAt; }
     // Blocks, loops and ifs open at this point, for branch depths
     uint32_t depth() const { return m_depth; }
     // The innermost block, loop or if open at this point (an else starts another one): a local
@@ -90,7 +97,7 @@ public:
     Scope scope() const { return { m_depth, m_depth ? m_scopes.back() : 0 }; }
     bool isOpen(Scope scope) const { return scope.depth <= m_depth && (!scope.depth || m_scopes[scope.depth - 1] == scope.serial); }
     // Moves the code from `start` to the end back to `to` (code emitted later that runs earlier),
-    // with the branch hints between
+    // with the branch hints and calls by position between
     void moveCodeBack(size_t start, size_t to);
     // Calls (call, call_indirect) and loops emitted so far
     uint32_t calls() const { return m_calls; }
@@ -105,6 +112,8 @@ private:
     std::vector<uint8_t> m_code;
     std::vector<ValueType> m_locals;
     std::vector<std::pair<uint32_t, Hint>> m_hints;
+    // callFunctionAt: offset of the index in code() and the function's position
+    std::vector<std::pair<uint32_t, uint32_t>> m_callsAt;
     uint32_t m_parameterCount { 0 };
     uint32_t m_depth { 0 };
     std::vector<uint32_t> m_scopes;
@@ -117,23 +126,41 @@ private:
 
 class Module {
 public:
-    // Function types, the first one is that of the function itself
+    struct Type {
+        std::vector<ValueType> parameters;
+        std::vector<ValueType> results;
+    };
+    // A function type, the same index for equal ones
     uint32_t addType(std::span<const ValueType> parameters, std::span<const ValueType> results);
-    // The function, exported as "f", of type 0
-    FunctionBody& function(uint32_t parameterCount);
-    // A function of the module for the exported one to call (index 1, 2, ...)
-    FunctionBody& addFunction(uint32_t typeIndex, uint32_t parameterCount);
-    // The functions added so far
-    size_t functionCount() const { return 1 + m_helpers.size(); }
-    FunctionBody& functionAt(size_t index) { return index ? *m_helpers[index - 1].second : m_function; }
+    const Type& type(uint32_t index) const { return m_typeList[index]; }
+    // Imports the immutable i32 global `ctx` as global 0
+    void importContext() { m_importsContext = true; }
+    // A function of the runtime module ("rt", `name`) of the type: the imported functions take the
+    // first indexes, in the order of these calls
+    uint32_t importFunction(std::string name, uint32_t typeIndex);
+    // A function of the module, exported under `exportName` unless it is empty; its index follows
+    // those of the imported functions
+    FunctionBody& addFunction(uint32_t typeIndex, uint32_t parameterCount, std::string exportName = { });
+    // The functions added so far, by the order of addFunction
+    size_t functionCount() const { return m_functions.size(); }
+    FunctionBody& functionAt(size_t position) { return *m_functions[position].body; }
+    uint32_t functionTypeAt(size_t position) const { return m_functions[position].type; }
+    void setExportName(size_t position, std::string name) { m_functions[position].exportName = std::move(name); }
     std::vector<uint8_t> bytes() const;
     // Branch hints of all functions
     size_t hintCount() const;
 
 private:
     std::vector<std::vector<uint8_t>> m_types;
-    FunctionBody m_function;
-    std::vector<std::pair<uint32_t, std::unique_ptr<FunctionBody>>> m_helpers;
+    std::vector<Type> m_typeList;
+    bool m_importsContext { false };
+    std::vector<std::pair<std::string, uint32_t>> m_imports;
+    struct Function {
+        uint32_t type { 0 };
+        std::unique_ptr<FunctionBody> body;
+        std::string exportName;
+    };
+    std::vector<Function> m_functions;
 };
 
 // Instruction codes without immediates that the JIT uses

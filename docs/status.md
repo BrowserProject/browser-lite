@@ -1205,7 +1205,11 @@ browser (Safari keeps Cmd+L, T and W for itself).
    and 1.26 times `BL_JIT=0` at a low load (the build before 0.63 to 0.68), but under a heavy load
    still below it, and its subset about even (median 0.98); the reads of the context cost 2 to
    3.5 % more instructions in Octane in the `jsc` shell, Octane in the engine at a low load is
-   still to measure. Octane is still a
+   still to measure. The larger helpers of compiled code are one runtime module per thread that
+   every module imports (#673): a small function's module about 55 % smaller, 40 to 46 % less new
+   WASM per route, Turnstile's managed widget no slower; the JIT's compile category in the route
+   profiles hardly fell, as V8's cost of a module is not proportional to its bytes (open: what of
+   it remains per module). Octane is still a
    small part of Chromium's score: host calls without C++, stores of registers written again before
    the next safepoint, doubles in locals and inlining are open (phase 4 of [jit.md](jit.md)).
 2. WebGL contexts of page scripts (feature checks, fingerprinting): every synchronous query of the

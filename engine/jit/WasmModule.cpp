@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <cstring>
+#include <wtf/Assertions.h>
 
 namespace JSC::LLInt::WasmJIT {
 
@@ -116,10 +117,14 @@ void FunctionBody::moveCodeBack(size_t start, size_t to)
 {
     size_t length = m_code.size() - start;
     std::rotate(m_code.begin() + to, m_code.begin() + start, m_code.end());
-    for (auto& hint : m_hints) {
-        if (hint.first >= to)
-            hint.first += hint.first >= start ? -static_cast<uint32_t>(start - to) : static_cast<uint32_t>(length);
-    }
+    auto move = [&](uint32_t& offset) {
+        if (offset >= to)
+            offset += offset >= start ? -static_cast<uint32_t>(start - to) : static_cast<uint32_t>(length);
+    };
+    for (auto& hint : m_hints)
+        move(hint.first);
+    for (auto& call : m_callsAt)
+        move(call.first);
 }
 
 void FunctionBody::returnValue() { m_code.push_back(0x0f); }
@@ -130,6 +135,14 @@ void FunctionBody::call(uint32_t functionIndex)
 {
     m_code.push_back(0x10);
     unsignedLEB(m_code, functionIndex);
+    ++m_calls;
+}
+
+void FunctionBody::callFunctionAt(uint32_t position)
+{
+    m_code.push_back(0x10);
+    m_callsAt.push_back({ static_cast<uint32_t>(m_code.size()), position });
+    m_code.push_back(0);
     ++m_calls;
 }
 
@@ -150,21 +163,26 @@ uint32_t Module::addType(std::span<const ValueType> parameters, std::span<const 
     unsignedLEB(type, results.size());
     for (auto result : results)
         type.push_back(static_cast<uint8_t>(result));
+    for (size_t index = 0; index < m_types.size(); ++index) {
+        if (m_types[index] == type)
+            return index;
+    }
     m_types.push_back(WTF::move(type));
+    m_typeList.push_back({ { parameters.begin(), parameters.end() }, { results.begin(), results.end() } });
     return m_types.size() - 1;
 }
 
-FunctionBody& Module::function(uint32_t parameterCount)
+uint32_t Module::importFunction(std::string name, uint32_t typeIndex)
 {
-    m_function.m_parameterCount = parameterCount;
-    return m_function;
+    m_imports.push_back({ WTF::move(name), typeIndex });
+    return m_imports.size() - 1;
 }
 
-FunctionBody& Module::addFunction(uint32_t typeIndex, uint32_t parameterCount)
+FunctionBody& Module::addFunction(uint32_t typeIndex, uint32_t parameterCount, std::string exportName)
 {
-    m_helpers.push_back({ typeIndex, std::make_unique<FunctionBody>() });
-    m_helpers.back().second->m_parameterCount = parameterCount;
-    return *m_helpers.back().second;
+    m_functions.push_back({ typeIndex, std::make_unique<FunctionBody>(), WTF::move(exportName) });
+    m_functions.back().body->m_parameterCount = parameterCount;
+    return *m_functions.back().body;
 }
 
 // A function's locals in runs of the same type, the start of its body in the code section
@@ -185,19 +203,26 @@ static std::vector<uint8_t> localDeclarations(const FunctionBody& function)
     return body;
 }
 
-// A function's entry of the code section: its locals, then its code
-static void functionCode(std::vector<uint8_t>& out, const FunctionBody& function)
+// A function's entry of the code section: its locals, then its code with the indexes of its calls
+// by position (the module's first function has the index `firstIndex`)
+static void functionCode(std::vector<uint8_t>& out, const FunctionBody& function, uint32_t firstIndex)
 {
     auto body = localDeclarations(function);
+    size_t start = body.size();
     body.insert(body.end(), function.code().begin(), function.code().end());
+    for (auto [offset, position] : function.callsAt()) {
+        RELEASE_ASSERT(firstIndex + position < 0x80);
+        body[start + offset] = firstIndex + position;
+    }
     body.push_back(0x0b);
     unsignedLEB(out, body.size());
     out.insert(out.end(), body.begin(), body.end());
 }
 
 // The functions' hints with each branch's offset from the start of its body (the local
-// declarations), in the order of functions and offsets; empty without hints
-static std::vector<uint8_t> branchHints(const std::vector<const FunctionBody*>& functions)
+// declarations), in the order of functions and offsets; empty without hints. The first function's
+// index follows the imported ones.
+static std::vector<uint8_t> branchHints(const std::vector<const FunctionBody*>& functions, uint32_t firstIndex)
 {
     std::vector<uint8_t> out;
     uint32_t hinted = 0;
@@ -211,7 +236,7 @@ static std::vector<uint8_t> branchHints(const std::vector<const FunctionBody*>& 
         auto& hints = functions[index]->hints();
         if (hints.empty())
             continue;
-        unsignedLEB(out, index);
+        unsignedLEB(out, firstIndex + index);
         unsignedLEB(out, hints.size());
         uint32_t start = localDeclarations(*functions[index]).size();
         for (auto [offset, hint] : hints) {
@@ -225,9 +250,9 @@ static std::vector<uint8_t> branchHints(const std::vector<const FunctionBody*>& 
 
 size_t Module::hintCount() const
 {
-    size_t count = m_function.hints().size();
-    for (auto& [type, helper] : m_helpers)
-        count += helper->hints().size();
+    size_t count = 0;
+    for (auto& function : m_functions)
+        count += function.body->hints().size();
     return count;
 }
 
@@ -242,45 +267,60 @@ std::vector<uint8_t> Module::bytes() const
     section(out, 1, types);
 
     // env.memory: shared, 32 bit, at least 1 page, at most 4 GB; env.table: funcref, at least 1;
-    // env.ctx: an immutable i32, global 0
+    // env.ctx: an immutable i32, global 0; then the functions of the runtime module
     std::vector<uint8_t> imports;
-    unsignedLEB(imports, 3);
+    unsignedLEB(imports, 2 + m_importsContext + m_imports.size());
     name(imports, "env");
     name(imports, "memory");
     imports.insert(imports.end(), { 0x02, 0x03, 0x01, 0x80, 0x80, 0x04 });
     name(imports, "env");
     name(imports, "table");
     imports.insert(imports.end(), { 0x01, 0x70, 0x00, 0x01 });
-    name(imports, "env");
-    name(imports, "ctx");
-    imports.insert(imports.end(), { 0x03, static_cast<uint8_t>(ValueType::I32), 0x00 });
+    if (m_importsContext) {
+        name(imports, "env");
+        name(imports, "ctx");
+        imports.insert(imports.end(), { 0x03, static_cast<uint8_t>(ValueType::I32), 0x00 });
+    }
+    for (auto& [functionName, type] : m_imports) {
+        name(imports, "rt");
+        name(imports, functionName.c_str());
+        imports.push_back(0x00);
+        unsignedLEB(imports, type);
+    }
     section(out, 2, imports);
 
     std::vector<uint8_t> functions;
-    unsignedLEB(functions, 1 + m_helpers.size());
-    unsignedLEB(functions, 0);
-    for (auto& [type, helper] : m_helpers)
-        unsignedLEB(functions, type);
+    unsignedLEB(functions, m_functions.size());
+    for (auto& function : m_functions)
+        unsignedLEB(functions, function.type);
     section(out, 3, functions);
 
+    uint32_t firstIndex = m_imports.size();
     std::vector<uint8_t> exports;
-    unsignedLEB(exports, 1);
-    name(exports, "f");
-    exports.insert(exports.end(), { 0x00, 0x00 });
+    size_t exported = 0;
+    for (auto& function : m_functions)
+        exported += !function.exportName.empty();
+    unsignedLEB(exports, exported);
+    for (size_t position = 0; position < m_functions.size(); ++position) {
+        if (m_functions[position].exportName.empty())
+            continue;
+        name(exports, m_functions[position].exportName.c_str());
+        exports.push_back(0x00);
+        unsignedLEB(exports, firstIndex + position);
+    }
     section(out, 7, exports);
 
     // Before the code section, which it describes
-    std::vector<const FunctionBody*> functionBodies { &m_function };
-    for (auto& [type, helper] : m_helpers)
-        functionBodies.push_back(helper.get());
-    if (auto hints = branchHints(functionBodies); !hints.empty())
+    std::vector<const FunctionBody*> functionBodies;
+    for (auto& function : m_functions)
+        functionBodies.push_back(function.body.get());
+    if (auto hints = branchHints(functionBodies, firstIndex); !hints.empty())
         section(out, 0, hints);
 
     std::vector<uint8_t> code;
-    unsignedLEB(code, 1 + m_helpers.size());
-    functionCode(code, m_function);
-    for (auto& [type, helper] : m_helpers)
-        functionCode(code, *helper);
+    unsignedLEB(code, functionBodies.size());
+    for (auto* body : functionBodies)
+        functionCode(code, *body, firstIndex);
     section(out, 10, code);
 
     // The name section (its function names), after the code section
@@ -291,11 +331,11 @@ std::vector<uint8_t> Module::bytes() const
     if (named) {
         std::vector<uint8_t> functionNames;
         unsignedLEB(functionNames, named);
-        for (size_t index = 0; index < functionBodies.size(); ++index) {
-            if (functionBodies[index]->name().empty())
+        for (size_t position = 0; position < functionBodies.size(); ++position) {
+            if (functionBodies[position]->name().empty())
                 continue;
-            unsignedLEB(functionNames, index);
-            name(functionNames, functionBodies[index]->name().c_str());
+            unsignedLEB(functionNames, firstIndex + position);
+            name(functionNames, functionBodies[position]->name().c_str());
         }
         name(names, "name");
         names.push_back(1);

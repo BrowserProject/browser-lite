@@ -231,7 +231,7 @@ CallTarget* cachedCallTarget(VM& vm, ExecutableBase* executable, bool isConstruc
 // A get_by_id or get_length site of compiled code. More own properties than the interpreter's
 // cache holds (two structures, patch 0179): the structures and offsets it had before, valid until
 // the next GC. How often its misses looked for a getter and found none (getByIdFromCompiledCode).
-// And its operands, which the compiler writes and the module's getById function reads, so a site
+// And its operands, which the compiler writes and the runtime's getById function reads, so a site
 // passes only the frame and this.
 struct GetByIdSite {
     WTF_DEPRECATED_MAKE_STRUCT_FAST_ALLOCATED(GetByIdSite);
@@ -536,9 +536,27 @@ CallTarget* fillCallTarget(VM& vm, FunctionExecutable* executable, CodeBlock* co
     return &target;
 }
 
+// Installs the thread's runtime module (Compiler::compileRuntime): its one instance, whose helpers
+// every compiled module imports. 0 when the browser refused it.
+EM_JS(int, wasmJITInstallRuntime, (const uint8_t* bytes, uint32_t size, int dump), {
+    bytes >>>= 0;
+    try {
+        const code = HEAPU8.slice(bytes, bytes + size);
+        if (dump && typeof require === 'function')
+            require('fs').writeFileSync('jit-runtime.wasm', code);
+        const instance = new WebAssembly.Instance(new WebAssembly.Module(code), { env: { memory: wasmMemory, table: wasmTable } });
+        globalThis.blJitRuntime = instance.exports;
+        return 1;
+    } catch (e) {
+        err('[jit] runtime: ' + e);
+        return 0;
+    }
+});
+
 // Installs compiled code: an instance of the module with the id (compiled from the bytes first when
-// `isNew`, then kept in a map of the thread until wasmJITReleaseModule) for the context, in a slot
-// of the thread's table. 0 when the browser refused the module.
+// `isNew`, then kept in a map of the thread until wasmJITReleaseModule) for the context, with the
+// helpers of the thread's runtime, in a slot of the thread's table. 0 when the browser refused the
+// module.
 EM_JS(uint32_t, wasmJITInstall, (const uint8_t* bytes, uint32_t size, uint32_t moduleId, int isNew, uint32_t context, int dump), {
     bytes >>>= 0;
     try {
@@ -552,7 +570,7 @@ EM_JS(uint32_t, wasmJITInstall, (const uint8_t* bytes, uint32_t size, uint32_t m
             module = new WebAssembly.Module(code);
             modules.set(moduleId, module);
         }
-        const instance = new WebAssembly.Instance(module, { env: { memory: wasmMemory, table: wasmTable, ctx: context } });
+        const instance = new WebAssembly.Instance(module, { env: { memory: wasmMemory, table: wasmTable, ctx: context }, rt: globalThis.blJitRuntime });
         // Slots of functions that went away first (tables are per thread, so is this list)
         const free = globalThis.blJitFreeSlots;
         const index = free && free.length ? free.pop() : wasmTable.grow(1);
@@ -1899,6 +1917,11 @@ UGPRPair outOfLineSlowPath(CallFrame* callFrame, const JSInstruction* pc)
     return makeUGPRPair(status, 0);
 }
 
+// The opcodes with an out-of-line function (Compiler::emitOutOfLineFunction)
+constexpr OpcodeID outOfLineOpcodes[] = { op_add, op_sub, op_mul, op_div, op_bitand, op_bitor, op_bitxor, op_lshift, op_rshift, op_urshift,
+    op_less, op_lesseq, op_greater, op_greatereq, op_eq, op_neq, op_stricteq, op_nstricteq, op_jless, op_jlesseq, op_jgreater, op_jgreatereq,
+    op_jnless, op_jnlesseq, op_jngreater, op_jngreatereq, op_jeq, op_jneq, op_jstricteq, op_jnstricteq };
+
 // The out-of-line slow path of an opcode that has an out-of-line function
 SlowPath outOfLineSlowPathOf(OpcodeID opcode)
 {
@@ -1963,14 +1986,43 @@ constexpr int32_t cellTag = static_cast<int32_t>(JSValue::CellTag);
 constexpr int32_t emptyTag = static_cast<int32_t>(JSValue::EmptyValueTag);
 constexpr int32_t lowestTag = static_cast<int32_t>(JSValue::LowestTag);
 
+// The helper functions of compiled code on this thread: one runtime module (Compiler::compileRuntime)
+// that every compiled module imports the helpers it calls from, instead of a copy of each in every
+// module. Compiled at the thread's first compile, instantiated once (wasmJITInstallRuntime) and
+// kept for the thread. Its code holds addresses of the VM and of the thread (the callee table, the
+// megamorphic cache, the C loop's stack), so it serves one VM: another VM of the thread (a pooled
+// thread, once the last one ended) gets a runtime of its own.
+struct Runtime {
+    WTF_DEPRECATED_MAKE_STRUCT_FAST_ALLOCATED(Runtime);
+    // The VM by its identifier, which another VM at the same address does not have
+    std::optional<VMIdentifier> vm;
+    // The type of each helper, by its index in the module
+    std::vector<Module::Type> types;
+};
+
+std::unique_ptr<Runtime>& threadRuntime()
+{
+    static thread_local std::unique_ptr<Runtime> runtime;
+    return runtime;
+}
+
 class Compiler {
 public:
     explicit Compiler(CodeBlock* codeBlock)
         : m_codeBlock(codeBlock)
+        , m_vm(codeBlock->vm())
+    {
+    }
+    // The compiler of the thread's runtime module (compileRuntime)
+    explicit Compiler(VM& vm)
+        : m_vm(vm)
     {
     }
 
     std::optional<std::vector<uint8_t>> compile();
+    // The runtime module: every helper function of compiled code, exported by its index in
+    // runtimeHelpers(), and each one's type into `types`
+    std::vector<uint8_t> compileRuntime(std::vector<Module::Type>& types);
     OpcodeID unsupported() const { return m_unsupported; }
     bool tooLarge() const { return m_tooLarge; }
     size_t branchHints() const { return m_module.hintCount(); }
@@ -1991,14 +2043,14 @@ private:
 
     unsigned targetOf(const JSInstructionStream::Ref& instruction, int label)
     {
-        return instruction.offset() + (label ? label : m_codeBlock->outOfLineJumpOffset(instruction));
+        return instruction.offset() + (label ? label : codeBlock()->outOfLineJumpOffset(instruction));
     }
     // Bytecode offsets a switch can go to, its default first
     Vector<unsigned> switchTargets(const JSInstructionStream::Ref&);
 
     static constexpr uint32_t noLocal = UINT32_MAX;
     // An operand of an instruction as its fast paths see it: a register of the frame or a
-    // constant, or in a function of the module that does the fast paths of all instructions of a
+    // constant, or in a helper function that does the fast paths of all instructions of a
     // kind (emitFastPathFunction) locals with its tag and payload (an input) or with the address
     // of its register (the destination)
     struct Operand {
@@ -2211,14 +2263,33 @@ private:
     // Lookups of the VM's megamorphic cache for string keys (keyed reads and writes)
     void emitKeyedLoadFunction();
     void emitKeyedStoreFunction();
-    // Functions of the module beside the compiled one: index of each, numbered in the order the
-    // sites first need them (the module emits them in that order)
+    // The helper functions of compiled code: in the thread's runtime module (compileRuntime), which
+    // every compiled module imports the ones it calls from, except the small ones that a module
+    // calling them holds a copy of (inModule). OutOfLine is one function per opcode.
     enum class Helper : uint8_t { CompiledCall, KeyedLoad, KeyedStore, SlowPathCall, GetById, GetByVal, PutByVal, ResolveScope, GetFromScope, PutToScope, OutOfLine, ToBoolean, NewArray, NewArrayBuffer, MegamorphicGetById, InstanceOf, TypeOf };
-    // OutOfLine is one function per opcode
-    uint32_t helper(Helper, OpcodeID = op_nop);
-    void emitHelpers();
-    Vector<std::pair<Helper, OpcodeID>> m_helpers;
-    // A function of the module that does the fast paths of all instructions of a kind, emitted by
+    // The helpers that stay in each module that calls them: the out-of-line functions of
+    // arithmetic, bitwise operators and relational comparisons, ToBoolean and the slow path call,
+    // 17 to 200 bytes each. V8 inlines a function of the same module of at most 500 bytes into a
+    // hot caller, never one of another instance: imported from the runtime module, the double
+    // arithmetic of Octane's NavierStokes took twice the cycles. None of the runtime's helpers calls
+    // them.
+    static bool inModule(Helper, OpcodeID);
+    // The helpers of the runtime module, in the order of its functions
+    static const Vector<std::pair<Helper, OpcodeID>>& runtimeHelpers();
+    static size_t runtimeHelperIndex(Helper, OpcodeID);
+    static std::string helperName(Helper, OpcodeID);
+    // Calls the helper: in compiled code its import (numbered in the order the sites first need
+    // them, so equal code writes equal bytes) or the module's copy (after the compiled function, in
+    // the same order), in the runtime module its function there
+    void callHelper(Helper, OpcodeID = op_nop);
+    void emitHelper(Helper, OpcodeID);
+    // The compiled module's imports by their index in runtimeHelpers(), and its own helpers
+    Vector<uint32_t> m_imports;
+    Vector<std::pair<Helper, OpcodeID>> m_moduleHelpers;
+    void emitModuleHelpers();
+    // In a helper function that takes the context: its parameter (pushContext)
+    uint32_t m_helperContext { noLocal };
+    // A helper function that does the fast paths of all instructions of a kind, emitted by
     // `emit` with the scratch locals of its own: returns m_next (1 when a fast path did it). One
     // copy for all sites instead of one per site keeps the compiled code small, which large
     // functions need: their code no longer fit the processor's instruction caches (#630).
@@ -2264,7 +2335,7 @@ private:
     void jumpIfSlowPathReturned(unsigned targetOffset, unsigned fromBlock);
 
     // Out-of-line functions: what arithmetic, comparisons and equality do beyond two int32 (doubles,
-    // ToInt32, cells) and their slow path, one function of the module per opcode for all its sites,
+    // ToInt32, cells) and their slow path, one helper function per opcode for all its sites,
     // (frame, instruction, tag and payload of both operands[, destination address]) -> status
     // (outOfLineDone, outOfLineJumped, outOfLineException). The sites keep the int32 path inline:
     // with everything inline such an instruction was 200 to 270 bytes of WASM.
@@ -2292,11 +2363,11 @@ private:
     template<typename Bytecode> void emitConditionJump(const JSInstructionStream::Ref&, unsigned block, bool jumpIfTrue);
     // below, beloweq, jbelow, jbeloweq: two uint32 values as their int32 payloads, compared unsigned
     template<typename Bytecode> void emitUnsignedCompare(const JSInstructionStream::Ref&, unsigned block, uint8_t i32Op);
-    // instanceof on the interpreter's cached path in the module's function (emitInstanceOfFunction),
+    // instanceof on the interpreter's cached path in the runtime's helper (emitInstanceOfFunction),
     // else its slow path
     void emitInstanceOf(const JSInstructionStream::Ref&);
     void emitInstanceOfFunction();
-    // typeof of primitives, functions and plain objects and arrays in the module's function
+    // typeof of primitives, functions and plain objects and arrays in the runtime's helper
     // (emitTypeOfFunction), else the slow path
     void emitTypeOf(const JSInstructionStream::Ref&);
     void emitTypeOfFunction();
@@ -2306,10 +2377,10 @@ private:
     // ToBoolean into m_c, and m_e whether it is known: booleans, int32, doubles, undefined, null,
     // strings and objects (not those that masquerade as undefined)
     void emitToBoolean(const Operand&);
-    // (tag, payload) -> ToBoolean, what emitToBoolean does not know through C++
+    // (tag, payload, context) -> ToBoolean, what emitToBoolean does not know through C++
     void emitToBooleanFunction();
     // Pushes ToBoolean of the register (0 or not): booleans and int32 inline, the rest through the
-    // module's function
+    // runtime's helper
     void toBoolean(VirtualRegister);
     // The characters of the string in the local, which is no rope or the substring of another
     // string, into the locals: address, length and the 8-bit flag (StringImpl::flagIs8Bit() or 0);
@@ -2374,7 +2445,7 @@ private:
     // the context, in the compiled function from a local set at its entry, in a function of the
     // module from the global `ctx` itself. Addresses of the VM, of the thread, static ones and
     // those of the UnlinkedCodeBlock (its instructions) are the same for every CodeBlock of the code.
-    bool inCompiledFunction() { return m_body == &m_module.functionAt(0); }
+    bool inCompiledFunction() { return m_body == m_mainBody; }
     void pushContext();
     // Pushes a field of the context
     void contextField(ptrdiff_t offset)
@@ -2395,14 +2466,40 @@ private:
     // payload (or tag, with `offset`)
     uint32_t constantBase(VirtualRegister, int32_t offset);
 
-    CodeBlock* m_codeBlock;
+    // The CodeBlock being compiled: none in the runtime module, whose helpers serve every CodeBlock
+    // and so hold nothing of one
+    CodeBlock* codeBlock() const
+    {
+        RELEASE_ASSERT(m_codeBlock);
+        return m_codeBlock;
+    }
+    CodeBlock* m_codeBlock { nullptr };
+    VM& m_vm;
     Module m_module;
     FunctionBody* m_body { nullptr };
-    uint32_t m_slowPathType { 0 };
-    uint32_t m_barrierType { 0 };
-    uint32_t m_checkType { 0 };
-    uint32_t m_callType { 0 };
-    uint32_t m_toBooleanType { 0 };
+    // The compiled function (none in the runtime module)
+    FunctionBody* m_mainBody { nullptr };
+    // Types of the module, added at their first use: the compiled function's (type 0) and the
+    // functions of the table that compiled code calls
+    static constexpr uint32_t functionType = 0;
+    uint32_t type(std::initializer_list<ValueType> parameters, std::initializer_list<ValueType> results)
+    {
+        return m_module.addType(std::span(parameters.begin(), parameters.size()), std::span(results.begin(), results.size()));
+    }
+    // The types of the C++ functions that compiled code calls through the table, each added at its
+    // first use: (frame, instruction) -> instruction pointer in 64 bit, ...
+    uint32_t slowPathType() { return cachedType(m_slowPathType, { ValueType::I32, ValueType::I32 }, { ValueType::I64 }); }
+    uint32_t barrierType() { return cachedType(m_barrierType, { ValueType::I32, ValueType::I32 }, { }); }
+    uint32_t checkType() { return cachedType(m_checkType, { ValueType::I32, ValueType::I32 }, { ValueType::I32 }); }
+    uint32_t callType() { return cachedType(m_callType, { ValueType::I32, ValueType::I32, ValueType::I32 }, { ValueType::I64 }); }
+    uint32_t toBooleanType() { return cachedType(m_toBooleanType, { ValueType::I32, ValueType::I32, ValueType::I32 }, { ValueType::I32 }); }
+    uint32_t cachedType(std::optional<uint32_t>& index, std::initializer_list<ValueType> parameters, std::initializer_list<ValueType> results)
+    {
+        if (!index)
+            index = type(parameters, results);
+        return *index;
+    }
+    std::optional<uint32_t> m_slowPathType, m_barrierType, m_checkType, m_callType, m_toBooleanType;
     // With one site per emitCompiledCall and emitGetById, counted by scan
     Context::Pointer m_context;
     unsigned m_callSiteCount { 0 };
@@ -2433,14 +2530,19 @@ private:
 
 void Compiler::pushContext()
 {
-    if (inCompiledFunction())
+    if (inCompiledFunction()) {
         m_body->localGet(m_contextLocal);
-    else
-        m_body->globalGet(0);
+        return;
+    }
+    // A helper function of the runtime module, which serves every compiled CodeBlock: their
+    // context is a parameter of those that read it
+    RELEASE_ASSERT(m_helperContext != noLocal);
+    m_body->localGet(m_helperContext);
 }
 
 void Compiler::contextAddress(const void* site)
 {
+    RELEASE_ASSERT(m_context);
     auto offset = reinterpret_cast<const uint8_t*>(site) - reinterpret_cast<const uint8_t*>(m_context.get());
     RELEASE_ASSERT(offset > 0 && static_cast<size_t>(offset) < m_context->getByIdSitesOffset() + m_getByIdSiteCount * sizeof(GetByIdSite));
     pushContext();
@@ -2466,6 +2568,7 @@ void Compiler::instructionAddressAt(uint32_t offsetLocal)
 
 uint32_t Compiler::metadataBase(const void* address)
 {
+    RELEASE_ASSERT(m_context);
     auto offset = reinterpret_cast<const uint8_t*>(address) - m_context->metadata;
     // The metadata of all instructions of one CodeBlock, far below this
     RELEASE_ASSERT(offset >= 0 && offset < (1 << 26));
@@ -2522,7 +2625,7 @@ void Compiler::loadTag(const Operand& operand)
         return;
     }
     if (operand.isConstant()) {
-        m_body->i32Const(static_cast<int32_t>(m_codeBlock->getConstant(operand.reg).tag()));
+        m_body->i32Const(static_cast<int32_t>(codeBlock()->getConstant(operand.reg).tag()));
         return;
     }
     if (isCacheable(operand)) {
@@ -2551,10 +2654,10 @@ void Compiler::loadPayload(const Operand& operand)
     if (operand.isConstant()) {
         // A cell from the CodeBlock's constant registers, other payloads (numbers, booleans,
         // undefined, null) as they are
-        if (m_codeBlock->getConstant(operand.reg).isCell())
+        if (codeBlock()->getConstant(operand.reg).isCell())
             m_body->i32Load(constantBase(operand.reg, PayloadOffset));
         else
-            m_body->i32Const(m_codeBlock->getConstant(operand.reg).payload());
+            m_body->i32Const(codeBlock()->getConstant(operand.reg).payload());
         return;
     }
     auto local = cachedValue(operand, false);
@@ -2639,7 +2742,7 @@ std::optional<uint32_t> Compiler::cacheOnRead(const Operand& operand, bool isTag
 
 void Compiler::computeRegisterReuse(unsigned start, unsigned end)
 {
-    auto& instructions = m_codeBlock->instructions();
+    auto& instructions = codeBlock()->instructions();
     Vector<unsigned, 32> offsets;
     for (unsigned offset = start; offset < end; offset += instructions.at(offset)->size())
         offsets.append(offset);
@@ -2652,11 +2755,11 @@ void Compiler::computeRegisterReuse(unsigned start, unsigned end)
         Vector<int, 8> uses;
         Vector<int, 4> defs;
         for (unsigned checkpoint = 0; checkpoint < instruction->numberOfCheckpoints(); ++checkpoint) {
-            computeUsesForBytecodeIndex(m_codeBlock, instruction.ptr(), checkpoint, [&](VirtualRegister reg) {
+            computeUsesForBytecodeIndex(codeBlock(), instruction.ptr(), checkpoint, [&](VirtualRegister reg) {
                 if (!reg.isConstant())
                     uses.append(reg.offset());
             });
-            computeDefsForBytecodeIndex(m_codeBlock, instruction.ptr(), checkpoint, [&](VirtualRegister reg) {
+            computeDefsForBytecodeIndex(codeBlock(), instruction.ptr(), checkpoint, [&](VirtualRegister reg) {
                 defs.append(reg.offset());
             });
         }
@@ -2689,7 +2792,7 @@ void Compiler::forgetRegister(const Operand& operand)
 std::optional<int32_t> Compiler::knownTag(VirtualRegister reg)
 {
     if (reg.isConstant())
-        return static_cast<int32_t>(m_codeBlock->getConstant(reg).tag());
+        return static_cast<int32_t>(codeBlock()->getConstant(reg).tag());
     if (!isCacheable(reg))
         return std::nullopt;
     syncRegisterCache();
@@ -2868,7 +2971,7 @@ void Compiler::setRegisterClobbers(const JSInstructionStream::Ref& instruction)
         break;
     }
     for (unsigned checkpoint = 0; checkpoint < instruction->numberOfCheckpoints(); ++checkpoint) {
-        computeDefsForBytecodeIndex(m_codeBlock, instruction.ptr(), checkpoint, [&](VirtualRegister reg) {
+        computeDefsForBytecodeIndex(codeBlock(), instruction.ptr(), checkpoint, [&](VirtualRegister reg) {
             m_clobbers.append(reg.offset());
         });
     }
@@ -2933,7 +3036,7 @@ void Compiler::isNumberTag(uint32_t tagLocal)
 void Compiler::loadNumber(const Operand& operand, uint32_t tagLocal)
 {
     if (operand.isConstant()) {
-        JSValue value = m_codeBlock->getConstant(operand.reg);
+        JSValue value = codeBlock()->getConstant(operand.reg);
         m_body->f64Const(value.isNumber() ? value.asNumber() : 0);
         return;
     }
@@ -2975,7 +3078,7 @@ void Compiler::writeBarrier(uint32_t cellLocal)
     m_body->localGet(cfr);
     m_body->localGet(cellLocal);
     m_body->i32Const(reinterpret_cast<uintptr_t>(&llint_write_barrier_slow));
-    m_body->callIndirect(m_barrierType);
+    m_body->callIndirect(barrierType());
     m_body->end();
 }
 
@@ -3012,7 +3115,8 @@ void Compiler::callSlowPath(SlowPath slowPath, const JSInstructionStream::Ref& i
     m_body->localGet(cfr);
     m_body->i32Const(instruction.offset());
     m_body->i32Const(reinterpret_cast<uintptr_t>(slowPath));
-    m_body->call(helper(Helper::SlowPathCall));
+    pushContext();
+    callHelper(Helper::SlowPathCall);
     checkException(instruction);
 }
 
@@ -3088,7 +3192,7 @@ void Compiler::emitTailCallExit(const JSInstructionStream::Ref& instruction)
 
 // A call of a compiled callee in the callee table, in WASM: what callFromCompiledCode does for it
 // without the call into C++, which took about a third of the time of a call. The work is in a
-// function of the module (emitCompiledCallFunction), so a site costs a few instructions: with the
+// helper function (emitCompiledCallFunction), so a site costs a few instructions: with the
 // work at every site, compiled code grew by 20 to 40 % and a large VM function ran slower, also
 // once V8 had optimized it. Sets m_next when it did the call; everything else (host functions,
 // other callees, too few arguments, deep nesting, a full stack) is left to callFromCompiledCode.
@@ -3106,7 +3210,7 @@ void Compiler::emitCompiledCall(const JSInstructionStream::Ref& instruction, Vir
     site->isConstruct = isConstruct;
     m_body->localGet(cfr);
     contextAddress(site);
-    m_body->call(helper(Helper::CompiledCall));
+    callHelper(Helper::CompiledCall);
     m_body->localTee(m_g);
     m_body->i32Const(compiledCallNotDone);
     m_body->op(Op::I32Ne);
@@ -3132,7 +3236,7 @@ void Compiler::emitCompiledCall(const JSInstructionStream::Ref& instruction, Vir
 // operands are in its cache, so a site passes two values.
 void Compiler::emitCompiledCallFunction()
 {
-    VM& vm = m_codeBlock->vm();
+    VM& vm = m_vm;
     auto& table = callTargets(vm);
     const ValueType parameters[] = { ValueType::I32, ValueType::I32 };
     const ValueType status[] = { ValueType::I32 };
@@ -3292,7 +3396,7 @@ void Compiler::emitCompiledCallFunction()
         m_body->localGet(frame);
         m_body->i32Const(static_cast<int32_t>(callEntry));
         m_body->localGet(function);
-        m_body->callIndirect(0);
+        m_body->callIndirect(functionType);
         m_body->localSet(result);
         // Its loops return to be called again (the loop out of the common path: V8 checks for
         // interrupts at every loop header it passes)
@@ -3306,7 +3410,7 @@ void Compiler::emitCompiledCallFunction()
         m_body->i32Const(reenterStatus);
         m_body->op(Op::I32Sub);
         m_body->localGet(function);
-        m_body->callIndirect(0);
+        m_body->callIndirect(functionType);
         m_body->localTee(result);
         m_body->i32Const(reenterStatus);
         m_body->op(Op::I32GeS);
@@ -3510,7 +3614,7 @@ void Compiler::emitCompiledCallFunction()
     m_body->localGet(frame);
     m_body->i32Const(0);
     m_body->i32Const(reinterpret_cast<uintptr_t>(hostTailCallFromCompiledCode));
-    m_body->callIndirect(m_slowPathType);
+    m_body->callIndirect(slowPathType());
     m_body->op(Op::I32WrapI64);
     m_body->i32Const(reinterpret_cast<uintptr_t>(exceptionInstructions()));
     m_body->op(Op::I32Eq);
@@ -3521,7 +3625,7 @@ void Compiler::emitCompiledCallFunction()
     m_body->localGet(frame);
     m_body->i32Const(0);
     m_body->i32Const(reinterpret_cast<uintptr_t>(tailCallFromCompiledCode));
-    m_body->callIndirect(m_slowPathType);
+    m_body->callIndirect(slowPathType());
     m_body->op(Op::I32WrapI64);
     m_body->i32Const(reinterpret_cast<uintptr_t>(exceptionInstructions()));
     m_body->op(Op::I32Eq);
@@ -3549,47 +3653,127 @@ void Compiler::emitCompiledCallFunction()
     m_body = main;
 }
 
-uint32_t Compiler::helper(Helper kind, OpcodeID opcode)
+bool Compiler::inModule(Helper kind, OpcodeID opcode)
 {
-    auto index = m_helpers.find(std::pair { kind, opcode });
-    if (index == notFound) {
-        m_helpers.append(std::pair { kind, opcode });
-        index = m_helpers.size() - 1;
+    switch (kind) {
+    case Helper::SlowPathCall:
+    case Helper::ToBoolean:
+        return true;
+    case Helper::OutOfLine:
+        // Not equality, whose functions (cells, strings, other types) are 550 to 700 bytes
+        switch (opcode) {
+        case op_eq: case op_neq: case op_stricteq: case op_nstricteq: case op_jeq: case op_jneq: case op_jstricteq: case op_jnstricteq:
+            return false;
+        default:
+            return true;
+        }
+    default:
+        return false;
     }
-    return index + 1;
 }
 
-void Compiler::emitHelpers()
+const Vector<std::pair<Compiler::Helper, OpcodeID>>& Compiler::runtimeHelpers()
 {
-    // A function may need others, which come after it
-    for (size_t i = 0; i < m_helpers.size(); ++i) {
-        switch (m_helpers[i].first) {
-        case Helper::CompiledCall: emitCompiledCallFunction(); break;
-        case Helper::KeyedLoad: emitKeyedLoadFunction(); break;
-        case Helper::KeyedStore: emitKeyedStoreFunction(); break;
-        case Helper::SlowPathCall: emitSlowPathCallFunction(); break;
-        case Helper::GetById: emitGetByIdFunction(); break;
-        case Helper::GetByVal: emitGetByValFunction(); break;
-        case Helper::PutByVal: emitPutByValFunction(); break;
-        case Helper::ResolveScope: emitResolveScopeFunction(); break;
-        case Helper::GetFromScope: emitGetFromScopeFunction(); break;
-        case Helper::PutToScope: emitPutToScopeFunction(); break;
-        case Helper::OutOfLine: emitOutOfLineFunction(m_helpers[i].second); break;
-        case Helper::ToBoolean: emitToBooleanFunction(); break;
-        case Helper::NewArray: emitNewArrayFunction(); break;
-        case Helper::NewArrayBuffer: emitNewArrayBufferFunction(); break;
-        case Helper::MegamorphicGetById: emitMegamorphicGetByIdFunction(); break;
-        case Helper::InstanceOf: emitInstanceOfFunction(); break;
-        case Helper::TypeOf: emitTypeOfFunction(); break;
+    static NeverDestroyed<Vector<std::pair<Helper, OpcodeID>>> helpers = [] {
+        Vector<std::pair<Helper, OpcodeID>> list;
+        for (uint8_t value = 0; value <= static_cast<uint8_t>(Helper::TypeOf); ++value) {
+            auto kind = static_cast<Helper>(value);
+            if (kind != Helper::OutOfLine) {
+                if (!inModule(kind, op_nop))
+                    list.append({ kind, op_nop });
+                continue;
+            }
+            for (auto opcode : outOfLineOpcodes) {
+                if (!inModule(kind, opcode))
+                    list.append({ kind, opcode });
+            }
         }
-        // Profiles show the helpers by name (wasm-function[n] otherwise)
-        static constexpr const char* names[] = { "compiledCall", "keyedLoad", "keyedStore", "slowPathCall", "getById", "getByVal", "putByVal", "resolveScope", "getFromScope", "putToScope", "outOfLine ", "toBoolean", "newArray", "newArrayBuffer", "megamorphicGetById", "instanceOf", "typeOf" };
-        static_assert(std::size(names) == static_cast<size_t>(Helper::TypeOf) + 1);
-        std::string name = names[static_cast<size_t>(m_helpers[i].first)];
-        if (m_helpers[i].first == Helper::OutOfLine)
-            name += opcodeNames[m_helpers[i].second];
-        m_module.functionAt(i + 1).setName(WTF::move(name));
+        return list;
+    }();
+    return helpers.get();
+}
+
+size_t Compiler::runtimeHelperIndex(Helper kind, OpcodeID opcode)
+{
+    auto index = runtimeHelpers().find(std::pair { kind, kind == Helper::OutOfLine ? opcode : op_nop });
+    RELEASE_ASSERT(index != notFound);
+    return index;
+}
+
+std::string Compiler::helperName(Helper kind, OpcodeID opcode)
+{
+    // Profiles show the helpers by name (wasm-function[n] otherwise)
+    static constexpr const char* names[] = { "compiledCall", "keyedLoad", "keyedStore", "slowPathCall", "getById", "getByVal", "putByVal", "resolveScope", "getFromScope", "putToScope", "outOfLine ", "toBoolean", "newArray", "newArrayBuffer", "megamorphicGetById", "instanceOf", "typeOf" };
+    static_assert(std::size(names) == static_cast<size_t>(Helper::TypeOf) + 1);
+    std::string name = names[static_cast<size_t>(kind)];
+    if (kind == Helper::OutOfLine)
+        name += opcodeNames[opcode];
+    return name;
+}
+
+void Compiler::callHelper(Helper kind, OpcodeID opcode)
+{
+    if (kind != Helper::OutOfLine)
+        opcode = op_nop;
+    if (!m_mainBody) {
+        m_body->call(runtimeHelperIndex(kind, opcode));
+        return;
     }
+    if (inModule(kind, opcode)) {
+        auto position = m_moduleHelpers.find(std::pair { kind, opcode });
+        if (position == notFound) {
+            m_moduleHelpers.append({ kind, opcode });
+            position = m_moduleHelpers.size() - 1;
+        }
+        // After the compiled function
+        m_body->callFunctionAt(position + 1);
+        return;
+    }
+    uint32_t index = runtimeHelperIndex(kind, opcode);
+    auto import = m_imports.find(index);
+    if (import == notFound) {
+        auto& helperType = threadRuntime()->types[index];
+        m_module.importFunction(std::to_string(index), m_module.addType(helperType.parameters, helperType.results));
+        m_imports.append(index);
+        import = m_imports.size() - 1;
+    }
+    m_body->call(import);
+}
+
+void Compiler::emitHelper(Helper kind, OpcodeID opcode)
+{
+    size_t position = m_module.functionCount();
+    m_helperContext = noLocal;
+    switch (kind) {
+    case Helper::CompiledCall: emitCompiledCallFunction(); break;
+    case Helper::KeyedLoad: emitKeyedLoadFunction(); break;
+    case Helper::KeyedStore: emitKeyedStoreFunction(); break;
+    case Helper::SlowPathCall: emitSlowPathCallFunction(); break;
+    case Helper::GetById: emitGetByIdFunction(); break;
+    case Helper::GetByVal: emitGetByValFunction(); break;
+    case Helper::PutByVal: emitPutByValFunction(); break;
+    case Helper::ResolveScope: emitResolveScopeFunction(); break;
+    case Helper::GetFromScope: emitGetFromScopeFunction(); break;
+    case Helper::PutToScope: emitPutToScopeFunction(); break;
+    case Helper::OutOfLine: emitOutOfLineFunction(opcode); break;
+    case Helper::ToBoolean: emitToBooleanFunction(); break;
+    case Helper::NewArray: emitNewArrayFunction(); break;
+    case Helper::NewArrayBuffer: emitNewArrayBufferFunction(); break;
+    case Helper::MegamorphicGetById: emitMegamorphicGetByIdFunction(); break;
+    case Helper::InstanceOf: emitInstanceOfFunction(); break;
+    case Helper::TypeOf: emitTypeOfFunction(); break;
+    }
+    m_helperContext = noLocal;
+    // One function per helper
+    RELEASE_ASSERT(m_module.functionCount() == position + 1);
+    m_module.functionAt(position).setName((m_mainBody ? "" : "rt:") + helperName(kind, opcode));
+}
+
+void Compiler::emitModuleHelpers()
+{
+    // A helper may need others, which come after it
+    for (size_t i = 0; i < m_moduleHelpers.size(); ++i)
+        emitHelper(m_moduleHelpers[i].first, m_moduleHelpers[i].second);
 }
 
 void Compiler::addScratchLocals()
@@ -3625,15 +3809,16 @@ void Compiler::emitFastPathFunction(std::span<const ValueType> parameters, const
 
 void Compiler::emitSlowPathCallFunction()
 {
-    const ValueType parameters[] = { ValueType::I32, ValueType::I32, ValueType::I32 };
+    const ValueType parameters[] = { ValueType::I32, ValueType::I32, ValueType::I32, ValueType::I32 };
     const ValueType result[] = { ValueType::I64 };
     auto* main = m_body;
     m_body = &m_module.addFunction(m_module.addType(parameters, result), std::size(parameters));
-    // (frame, the instruction's bytecode offset, slow path)
+    // (frame, the instruction's bytecode offset, slow path, context)
+    m_helperContext = 3;
     m_body->localGet(0);
     instructionAddressAt(1);
     m_body->localGet(2);
-    m_body->callIndirect(m_slowPathType);
+    m_body->callIndirect(slowPathType());
     m_body = main;
 }
 
@@ -3659,7 +3844,7 @@ void Compiler::stringKeyUid(uint32_t keyLocal, uint32_t uidLocal)
 
 void Compiler::findMegamorphicEntry(uint32_t structureLocal, uint32_t uidLocal, uint32_t hashShift, uint32_t primaryMask, ptrdiff_t primaryOffset, uint32_t secondaryShift, uint32_t secondaryMask, ptrdiff_t secondaryOffset, size_t entrySize, ptrdiff_t structureOffset, ptrdiff_t uidOffset, ptrdiff_t epochOffset)
 {
-    auto* cache = reinterpret_cast<uint8_t*>(&m_codeBlock->vm().ensureMegamorphicCache());
+    auto* cache = reinterpret_cast<uint8_t*>(&m_vm.ensureMegamorphicCache());
     uint32_t epoch = m_body->addLocal(ValueType::I32);
     uint32_t entry = m_body->addLocal(ValueType::I32);
     uint32_t key = m_body->addLocal(ValueType::I32);
@@ -3749,7 +3934,7 @@ void Compiler::emitKeyedLoadFunction()
     using Entry = MegamorphicCache::LoadEntry;
     static const EncodedJSValue undefinedValue = JSValue::encode(jsUndefined());
     auto* main = m_body;
-    m_body = &m_module.addFunction(m_checkType, 2);
+    m_body = &m_module.addFunction(checkType(), 2);
     constexpr uint32_t base = 0, key = 1;
     uint32_t uid = m_body->addLocal(ValueType::I32);
     uint32_t structure = m_body->addLocal(ValueType::I32);
@@ -3870,7 +4055,7 @@ std::optional<HostIntrinsic> Compiler::calleeIntrinsic(VirtualRegister callee, u
         if (offset != callee.offset())
             continue;
         auto intrinsic = hostIntrinsicNamed(name, argc);
-        if (intrinsic && hostIntrinsicFunction(m_codeBlock->globalObject(), *intrinsic))
+        if (intrinsic && hostIntrinsicFunction(codeBlock()->globalObject(), *intrinsic))
             return intrinsic;
         break;
     }
@@ -3919,7 +4104,7 @@ void Compiler::emitHostIntrinsic(HostIntrinsic intrinsic, VirtualRegister callee
     m_body->brIf(0);
     m_body->localGet(m_e);
     m_body->i32Load(NativeExecutable::offsetOfNativeFunctionFor(CodeSpecializationKind::CodeForCall));
-    m_body->i32Const(hostIntrinsicFunction(m_codeBlock->globalObject(), intrinsic));
+    m_body->i32Const(hostIntrinsicFunction(codeBlock()->globalObject(), intrinsic));
     m_body->op(Op::I32Ne);
     m_body->brIf(0);
     switch (intrinsic) {
@@ -4175,7 +4360,7 @@ void Compiler::checkException(const JSInstructionStream::Ref& instruction)
     m_body->localTee(m_next);
     m_body->i32Const(reinterpret_cast<uintptr_t>(exceptionInstructions()));
     m_body->op(Op::I32Eq);
-    if (!m_codeBlock->handlerForBytecodeIndex(BytecodeIndex(instruction.offset()))) {
+    if (!codeBlock()->handlerForBytecodeIndex(BytecodeIndex(instruction.offset()))) {
         // Out through the block around everything, which returns 1
         m_body->brIf(m_body->depth() - 1, Hint::Unlikely);
         return;
@@ -4187,11 +4372,11 @@ void Compiler::checkException(const JSInstructionStream::Ref& instruction)
 
 void Compiler::exceptionExit(const JSInstructionStream::Ref& instruction)
 {
-    if (auto* handler = m_codeBlock->handlerForBytecodeIndex(BytecodeIndex(instruction.offset()))) {
+    if (auto* handler = codeBlock()->handlerForBytecodeIndex(BytecodeIndex(instruction.offset()))) {
         m_body->localGet(cfr);
         m_body->i32Const(0);
         m_body->i32Const(reinterpret_cast<uintptr_t>(&exceptionIsCatchable));
-        m_body->callIndirect(m_checkType);
+        m_body->callIndirect(checkType());
         m_body->op(Op::I32Eqz);
         m_body->ifThen();
         m_body->i32Const(1);
@@ -4314,23 +4499,23 @@ uint32_t Compiler::propertyBase(uint32_t objectLocal, PropertyOffset offset)
 // ProtoLoad) or array lengths when its function compiled checks that case inline first, against
 // the metadata read at run time: its mode, its first structure and the offset it had then (so the
 // address is a constant; another offset is a miss). Array lengths need no metadata. A miss and
-// every other site call the module's getById with the site's operands.
+// every other site call the runtime's getById with the site's operands.
 template<typename Bytecode>
 void Compiler::emitGetById(const JSInstructionStream::Ref& instruction)
 {
     auto bytecode = instruction->as<Bytecode>();
-    auto& modeMetadata = bytecode.metadata(m_codeBlock).m_modeMetadata;
+    auto& modeMetadata = bytecode.metadata(codeBlock()).m_modeMetadata;
     RELEASE_ASSERT(m_nextGetByIdSite < m_getByIdSiteCount);
     GetByIdSite* site = &m_context->getByIdSites()[m_nextGetByIdSite++];
-    UniquedStringImpl* uid = m_codeBlock->vm().propertyNames->length.impl();
+    UniquedStringImpl* uid = m_vm.propertyNames->length.impl();
     if constexpr (std::is_same_v<Bytecode, OpGetById>)
-        uid = m_codeBlock->identifier(bytecode.m_property).impl();
+        uid = codeBlock()->identifier(bytecode.m_property).impl();
     site->metadata = reinterpret_cast<uintptr_t>(&modeMetadata);
     site->uid = reinterpret_cast<uintptr_t>(uid);
     site->pc = reinterpret_cast<uintptr_t>(instruction.ptr());
     site->slowPath = reinterpret_cast<uintptr_t>(&getByIdFromCompiledCode<Bytecode>);
     if (bytecode.m_base.isConstant()) {
-        site->constantBase = JSValue::encode(m_codeBlock->getConstant(bytecode.m_base));
+        site->constantBase = JSValue::encode(codeBlock()->getConstant(bytecode.m_base));
         site->baseOffset = reinterpret_cast<uintptr_t>(&site->constantBase);
     } else {
         site->baseFrameMask = -1;
@@ -4340,7 +4525,7 @@ void Compiler::emitGetById(const JSInstructionStream::Ref& instruction)
     GetByIdMode mode = modeMetadata.mode;
     ResultScope result(*this, bytecode.m_dst);
     bool inlineProperty = (mode == GetByIdMode::Default && modeMetadata.defaultMode.structureID) || (mode == GetByIdMode::ProtoLoad && modeMetadata.protoLoadMode.structureID);
-    bool inlineLength = mode == GetByIdMode::ArrayLength && uid == m_codeBlock->vm().propertyNames->length.impl();
+    bool inlineLength = mode == GetByIdMode::ArrayLength && uid == m_vm.propertyNames->length.impl();
     if (inlineProperty || inlineLength) {
         m_body->block();
         uint32_t done = m_body->depth();
@@ -4434,7 +4619,7 @@ void Compiler::emitGetById(const JSInstructionStream::Ref& instruction)
     }
     m_body->localGet(cfr);
     contextAddress(site);
-    m_body->call(helper(Helper::GetById));
+    callHelper(Helper::GetById);
     checkException(instruction);
     resultFromMemory();
     if (inlineProperty || inlineLength)
@@ -4594,7 +4779,7 @@ void Compiler::emitGetByIdFunction()
             m_body->localGet(basePayload);
             m_body->localGet(uid);
             m_body->localGet(dstAddress);
-            m_body->call(helper(Helper::MegamorphicGetById));
+            callHelper(Helper::MegamorphicGetById);
             m_body->localSet(m_next);
             m_body->end();
         }
@@ -4609,7 +4794,7 @@ void Compiler::emitGetByIdFunction()
     siteField(OBJECT_OFFSETOF(GetByIdSite, pc));
     m_body->localGet(site);
     siteField(OBJECT_OFFSETOF(GetByIdSite, slowPath));
-    m_body->callIndirect(m_callType);
+    m_body->callIndirect(callType());
     m_body = main;
     std::tie(m_a, m_b, m_c, m_d, m_e, m_g, m_t1, m_t2, m_next, m_wide, m_x, m_y) = locals;
 }
@@ -4675,7 +4860,7 @@ void Compiler::emitMegamorphicGetByIdFunction()
 void Compiler::emitGetByIdDirect(const JSInstructionStream::Ref& instruction)
 {
     auto bytecode = instruction->as<OpGetByIdDirect>();
-    auto& cache = bytecode.metadata(m_codeBlock);
+    auto& cache = bytecode.metadata(codeBlock());
     beginFastPaths();
     loadTag(bytecode.m_base);
     m_body->i32Const(cellTag);
@@ -4706,7 +4891,7 @@ void Compiler::emitGetByIdDirect(const JSInstructionStream::Ref& instruction)
 void Compiler::emitPutById(const JSInstructionStream::Ref& instruction)
 {
     auto bytecode = instruction->as<OpPutById>();
-    auto& cache = bytecode.metadata(m_codeBlock);
+    auto& cache = bytecode.metadata(codeBlock());
     if (cache.m_oldStructureID && !cache.m_newStructureID) {
         PropertyOffset offset = cache.m_offset;
         writeBarrierOnOperands(bytecode.m_base, bytecode.m_value);
@@ -4788,7 +4973,7 @@ void Compiler::emitPutById(const JSInstructionStream::Ref& instruction)
                 m_body->i32Load(metadataBase(&cache.m_oldStructureID));
                 m_body->localGet(m_t2);
                 m_body->i32Const(reinterpret_cast<uintptr_t>(&structureChainMatches));
-                m_body->callIndirect(m_checkType);
+                m_body->callIndirect(checkType());
                 m_body->localSet(m_e);
                 m_body->end();
                 m_body->localGet(m_e);
@@ -4810,13 +4995,13 @@ void Compiler::emitPutById(const JSInstructionStream::Ref& instruction)
 
 // Like the interpreter: an int32 index into an int32, double, contiguous or array storage
 // butterfly, within its length and not a hole
-// The fast paths of get_by_val, in a function of the module that all its sites call (they made
+// The fast paths of get_by_val, in a helper function that all its sites call (they made
 // compiled code 20 to 40 times its bytecode, too much code for the processor's caches: an
 // obfuscated VM's function of 50 KB ran little faster than the interpreter, #630)
 bool Compiler::profiledContiguousElements(ArrayProfile& profile, bool writes)
 {
-    ConcurrentJSLocker locker(m_codeBlock->m_lock);
-    profile.computeUpdatedPrediction(m_codeBlock);
+    ConcurrentJSLocker locker(codeBlock()->m_lock);
+    profile.computeUpdatedPrediction(codeBlock());
     constexpr ArrayModes contiguous = asArrayModesIgnoringTypedArrays(NonArrayWithInt32) | asArrayModesIgnoringTypedArrays(NonArrayWithContiguous)
         | asArrayModesIgnoringTypedArrays(ArrayWithInt32) | asArrayModesIgnoringTypedArrays(ArrayWithContiguous);
     constexpr ArrayModes copyOnWrite = asArrayModesIgnoringTypedArrays(CopyOnWriteArrayWithInt32) | asArrayModesIgnoringTypedArrays(CopyOnWriteArrayWithContiguous);
@@ -4828,8 +5013,8 @@ bool Compiler::profiledContiguousElements(ArrayProfile& profile, bool writes)
 // (Uint8Array): such a site reads and writes the element inline like an int32 or contiguous one
 std::optional<JSType> Compiler::profiledTypedArray(ArrayProfile& profile)
 {
-    ConcurrentJSLocker locker(m_codeBlock->m_lock);
-    profile.computeUpdatedPrediction(m_codeBlock);
+    ConcurrentJSLocker locker(codeBlock()->m_lock);
+    profile.computeUpdatedPrediction(codeBlock());
     ArrayModes modes = profile.observedArrayModes(locker);
     if (profile.outOfBounds(locker))
         return std::nullopt;
@@ -4842,14 +5027,14 @@ std::optional<JSType> Compiler::profiledTypedArray(ArrayProfile& profile)
 
 // A site whose profile saw only int32 and contiguous butterflies within bounds (an obfuscated VM's
 // stack, registers and operands) reads the element inline, like JSC's baseline JIT for its array
-// mode; anything else, and that site after a miss, calls the module's function
+// mode; anything else, and that site after a miss, calls the runtime's helper
 void Compiler::emitGetByVal(const JSInstructionStream::Ref& instruction)
 {
     auto bytecode = instruction->as<OpGetByVal>();
-    auto& profile = bytecode.metadata(m_codeBlock).m_arrayProfile;
+    auto& profile = bytecode.metadata(codeBlock()).m_arrayProfile;
     bool inlineElement = profiledContiguousElements(profile, false);
     std::optional<JSType> typedArray = inlineElement ? std::nullopt : profiledTypedArray(profile);
-    // The element in locals after the inline paths and the module's function or the slow path
+    // The element in locals after the inline paths and the runtime's helper or the slow path
     std::optional<ResultScope> result;
     if (inlineElement || typedArray)
         result.emplace(*this, bytecode.m_dst);
@@ -4942,7 +5127,7 @@ void Compiler::emitGetByVal(const JSInstructionStream::Ref& instruction)
     loadTag(bytecode.m_property);
     loadPayload(bytecode.m_property);
     registerAddress(bytecode.m_dst);
-    m_body->call(helper(Helper::GetByVal));
+    callHelper(Helper::GetByVal);
     m_body->localSet(m_next);
     endFastPaths(getByValFromCompiledCode, instruction, false);
     if (inlineElement || typedArray) {
@@ -5081,7 +5266,7 @@ void Compiler::getByValFastPaths(const Operand& dst, const Operand& base, const 
     m_body->ifThen();
     loadPayload(base);
     loadPayload(property);
-    m_body->call(helper(Helper::KeyedLoad));
+    callHelper(Helper::KeyedLoad);
     m_body->localTee(m_c);
     m_body->ifThen();
     m_body->localGet(m_c);
@@ -5252,11 +5437,11 @@ void Compiler::typedArrayElement(uint32_t viewLocal, uint32_t indexLocal, const 
 // length) ; the write barrier first
 // Like reads: a site whose profile saw only int32 and contiguous butterflies within bounds writes
 // an element within the public length inline (into an int32 one an int32 value), with the write
-// barrier; anything else, and that site after a miss, calls the module's function
+// barrier; anything else, and that site after a miss, calls the runtime's helper
 void Compiler::emitPutByVal(const JSInstructionStream::Ref& instruction)
 {
     auto bytecode = instruction->as<OpPutByVal>();
-    auto& profile = bytecode.metadata(m_codeBlock).m_arrayProfile;
+    auto& profile = bytecode.metadata(codeBlock()).m_arrayProfile;
     bool inlineElement = profiledContiguousElements(profile, true);
     std::optional<JSType> typedArray = inlineElement ? std::nullopt : profiledTypedArray(profile);
     if (typedArray) {
@@ -5357,7 +5542,7 @@ void Compiler::emitPutByVal(const JSInstructionStream::Ref& instruction)
     loadPayload(bytecode.m_property);
     loadTag(bytecode.m_value);
     loadPayload(bytecode.m_value);
-    m_body->call(helper(Helper::PutByVal));
+    callHelper(Helper::PutByVal);
     m_body->localSet(m_next);
     endFastPaths(putByValFromCompiledCode, instruction);
     if (inlineElement || typedArray)
@@ -5515,7 +5700,7 @@ void Compiler::putByValFastPaths(const Operand& base, const Operand& property, c
     loadPayload(property);
     loadTag(value);
     loadPayload(value);
-    m_body->call(helper(Helper::KeyedStore));
+    callHelper(Helper::KeyedStore);
     m_body->localTee(m_e);
     m_body->ifThen();
     m_body->localGet(m_e);
@@ -5606,14 +5791,15 @@ void Compiler::callOutOfLine(const JSInstructionStream::Ref& instruction, Virtua
     loadPayload(rhs);
     if (dst)
         registerAddress(*dst);
-    m_body->call(helper(Helper::OutOfLine, instruction->opcodeID()));
+    pushContext();
+    callHelper(Helper::OutOfLine, instruction->opcodeID());
     // A value's status is not 0 only after an exception
     if (isJump) {
         m_body->localTee(m_next);
         m_body->i32Const(outOfLineException);
         m_body->op(Op::I32Eq);
     }
-    if (m_codeBlock->handlerForBytecodeIndex(BytecodeIndex(instruction.offset()))) {
+    if (codeBlock()->handlerForBytecodeIndex(BytecodeIndex(instruction.offset()))) {
         m_body->ifThen(Hint::Unlikely);
         exceptionExit(instruction);
         m_body->end();
@@ -5721,10 +5907,12 @@ void Compiler::emitOutOfLineFunction(OpcodeID opcode)
     case op_nstricteq: kind = Kind::Equality; strict = negate = true; break;
     default: RELEASE_ASSERT_NOT_REACHED();
     }
+    // A value's function has the destination's address after the operands; the context last
     constexpr uint32_t frame = 0, instructionLocal = 1, lhsTag = 2, lhsPayload = 3, rhsTag = 4, rhsPayload = 5;
     const Operand lhs = Operand::value(lhsTag, lhsPayload), rhs = Operand::value(rhsTag, rhsPayload), dst = Operand::at(6);
-    const ValueType parameters[] = { ValueType::I32, ValueType::I32, ValueType::I32, ValueType::I32, ValueType::I32, ValueType::I32, ValueType::I32 };
-    emitFastPathFunction(std::span(parameters).first(isJump ? 6 : 7), [&] {
+    const ValueType parameters[] = { ValueType::I32, ValueType::I32, ValueType::I32, ValueType::I32, ValueType::I32, ValueType::I32, ValueType::I32, ValueType::I32 };
+    m_helperContext = isJump ? 6 : 7;
+    emitFastPathFunction(std::span(parameters).first(m_helperContext + 1), [&] {
         auto done = [&] {
             m_body->i32Const(outOfLineDone);
             m_body->returnValue();
@@ -6003,7 +6191,7 @@ void Compiler::emitOutOfLineFunction(OpcodeID opcode)
         m_body->localGet(frame);
         instructionAddressAt(instructionLocal);
         m_body->i32Const(reinterpret_cast<uintptr_t>(outOfLineSlowPathOf(opcode)));
-        m_body->callIndirect(m_slowPathType);
+        m_body->callIndirect(slowPathType());
         m_body->op(Op::I32WrapI64);
         m_body->localSet(m_next);
     });
@@ -6077,8 +6265,8 @@ void Compiler::emitDivide(const JSInstructionStream::Ref& instruction)
 // `resultLocal`, the register as f64 through `doubleLocal`
 void Compiler::toInt32(const Operand& operand, uint32_t tagLocal, uint32_t resultLocal, uint32_t doubleLocal)
 {
-    if (operand.isConstant() && m_codeBlock->getConstant(operand.reg).isNumber()) {
-        double value = m_codeBlock->getConstant(operand.reg).asNumber();
+    if (operand.isConstant() && codeBlock()->getConstant(operand.reg).isNumber()) {
+        double value = codeBlock()->getConstant(operand.reg).asNumber();
         m_body->f64Const(value);
         m_body->localSet(doubleLocal);
         m_body->i32Const(JSC::toInt32(value));
@@ -6201,7 +6389,7 @@ void Compiler::emitEquality(const JSInstructionStream::Ref& instruction, unsigne
     std::optional<int32_t> constantTag;
     for (auto reg : { bytecode.m_lhs, bytecode.m_rhs }) {
         if (reg.isConstant())
-            constantTag = static_cast<int32_t>(m_codeBlock->getConstant(reg).tag());
+            constantTag = static_cast<int32_t>(codeBlock()->getConstant(reg).tag());
     }
     if (bytecode.m_lhs.isConstant() && bytecode.m_rhs.isConstant()) {
         callOutOfLineAndJump();
@@ -6292,7 +6480,7 @@ void Compiler::emitToBoolean(const Operand& operand)
     m_body->op(Op::I32Eq);
     m_body->ifThen();
     m_body->localGet(m_a);
-    m_body->i32Const(static_cast<int32_t>(reinterpret_cast<uintptr_t>(jsEmptyString(m_codeBlock->vm()))));
+    m_body->i32Const(static_cast<int32_t>(reinterpret_cast<uintptr_t>(jsEmptyString(m_vm))));
     m_body->op(Op::I32Ne);
     m_body->localSet(m_c);
     m_body->i32Const(1);
@@ -6320,7 +6508,9 @@ void Compiler::emitToBoolean(const Operand& operand)
 
 void Compiler::emitToBooleanFunction()
 {
-    const ValueType parameters[] = { ValueType::I32, ValueType::I32 };
+    // (tag, payload, context)
+    const ValueType parameters[] = { ValueType::I32, ValueType::I32, ValueType::I32 };
+    m_helperContext = 2;
     emitFastPathFunction(parameters, [&] {
         emitToBoolean(Operand::value(0, 1));
         m_body->localGet(m_e);
@@ -6331,7 +6521,7 @@ void Compiler::emitToBooleanFunction()
         m_body->localGet(0);
         m_body->localGet(1);
         m_body->i32Const(reinterpret_cast<uintptr_t>(&toBooleanFromCompiledCode));
-        m_body->callIndirect(m_toBooleanType);
+        m_body->callIndirect(toBooleanType());
         m_body->end();
         m_body->localSet(m_next);
     });
@@ -6340,7 +6530,7 @@ void Compiler::emitToBooleanFunction()
 void Compiler::toBoolean(VirtualRegister reg)
 {
     if (reg.isConstant()) {
-        TriState known = m_codeBlock->getConstant(reg).pureToBoolean();
+        TriState known = codeBlock()->getConstant(reg).pureToBoolean();
         if (known != TriState::Indeterminate) {
             m_body->i32Const(known == TriState::True);
             return;
@@ -6361,7 +6551,8 @@ void Compiler::toBoolean(VirtualRegister reg)
     m_body->elseThen();
     m_body->localGet(m_t1);
     loadPayload(reg);
-    m_body->call(helper(Helper::ToBoolean));
+    pushContext();
+    callHelper(Helper::ToBoolean);
     m_body->end();
 }
 
@@ -6391,17 +6582,18 @@ void Compiler::emitInstanceOf(const JSInstructionStream::Ref& instruction)
     loadPayload(bytecode.m_value);
     loadTag(bytecode.m_constructor);
     loadPayload(bytecode.m_constructor);
-    metadataAddress(&bytecode.metadata(m_codeBlock));
+    metadataAddress(&bytecode.metadata(codeBlock()));
     registerAddress(bytecode.m_dst);
-    m_body->call(helper(Helper::InstanceOf));
+    pushContext();
+    callHelper(Helper::InstanceOf);
     m_body->localSet(m_next);
     endFastPaths(llint_slow_path_instanceof, instruction);
 }
 
-// Links of a prototype chain the module's instanceOf function walks before it leaves the rest to C++
+// Links of a prototype chain the runtime's instanceOf walks before it leaves the rest to C++
 constexpr int32_t maximumInstanceOfWalk = 64;
 
-// (value tag and payload, constructor tag and payload, the metadata, destination address) -> 1
+// (value tag and payload, constructor tag and payload, the metadata, destination address, context) -> 1
 // when done: slow_path_instanceof on its cached path, else 0 and the site calls it. Symbol.hasInstance
 // and prototype come from the instruction's two caches, which hold only data properties, so no
 // getter is skipped; a constructor that is no object (a TypeError), a custom Symbol.hasInstance, a
@@ -6410,8 +6602,9 @@ constexpr int32_t maximumInstanceOfWalk = 64;
 // call, so no safepoint.
 void Compiler::emitInstanceOfFunction()
 {
-    const ValueType parameters[] = { ValueType::I32, ValueType::I32, ValueType::I32, ValueType::I32, ValueType::I32, ValueType::I32 };
+    const ValueType parameters[] = { ValueType::I32, ValueType::I32, ValueType::I32, ValueType::I32, ValueType::I32, ValueType::I32, ValueType::I32 };
     constexpr uint32_t valueTag = 0, valuePayload = 1, constructorTag = 2, constructorPayload = 3, metadata = 4, dstAddress = 5;
+    m_helperContext = 6;
     const Operand dst = Operand::at(dstAddress);
     auto fail = [&] {
         m_body->i32Const(0);
@@ -6596,7 +6789,7 @@ void Compiler::emitTypeOf(const JSInstructionStream::Ref& instruction)
     loadTag(bytecode.m_value);
     loadPayload(bytecode.m_value);
     registerAddress(bytecode.m_dst);
-    m_body->call(helper(Helper::TypeOf));
+    callHelper(Helper::TypeOf);
     m_body->localSet(m_next);
     endFastPaths(slow_path_typeof, instruction);
 }
@@ -6610,7 +6803,7 @@ void Compiler::emitTypeOfFunction()
     const ValueType parameters[] = { ValueType::I32, ValueType::I32, ValueType::I32 };
     constexpr uint32_t tag = 0, payload = 1, dstAddress = 2;
     const Operand dst = Operand::at(dstAddress);
-    auto& strings = m_codeBlock->vm().smallStrings;
+    auto& strings = m_vm.smallStrings;
     auto store = [&](JSString* string) {
         m_body->i32Const(reinterpret_cast<uintptr_t>(string));
         m_body->localSet(m_c);
@@ -6845,7 +7038,7 @@ void Compiler::emitIs(VirtualRegister dst, VirtualRegister operand, const Condit
 void Compiler::emitToThis(const JSInstructionStream::Ref& instruction)
 {
     auto bytecode = instruction->as<OpToThis>();
-    auto& cache = bytecode.metadata(m_codeBlock);
+    auto& cache = bytecode.metadata(codeBlock());
     beginFastPaths();
     load(bytecode.m_srcDst, m_t1, m_a);
     m_body->localGet(m_t1);
@@ -6869,7 +7062,7 @@ void Compiler::emitToThis(const JSInstructionStream::Ref& instruction)
 // levels up; dynamic cases and the ones with var injection checks in the slow path. The scope
 // operations of an obfuscated VM (its strings and state in global variables) were half its
 // instructions: their fast paths, which dispatch on the type in the metadata at run time, are
-// functions of the module that the sites call with the metadata (#630).
+// helper functions that the sites call with the metadata (#630).
 // Array literals. An obfuscated VM makes one for nearly every instruction it runs (its operands,
 // a call's arguments), each a call into the interpreter's slow path, which went through JSC's
 // generic allocation and initialization of every element: 4 to 6 % of the engine thread in
@@ -7009,7 +7202,7 @@ void Compiler::emitNewArray(const JSInstructionStream::Ref& instruction)
 {
     auto bytecode = instruction->as<OpNewArray>();
     unsigned count = bytecode.m_argc;
-    VM& vm = m_codeBlock->vm();
+    VM& vm = m_vm;
     LocalAllocator* butterflyAllocator = nullptr;
     unsigned vectorLength = Butterfly::optimalContiguousVectorLength(static_cast<size_t>(0), count);
     if (count <= maximumInlineArrayLiteral && arrayProfileLayoutMatches()) {
@@ -7022,24 +7215,26 @@ void Compiler::emitNewArray(const JSInstructionStream::Ref& instruction)
     }
     registerAddress(bytecode.m_argv);
     m_body->i32Const(count);
-    metadataAddress(&bytecode.metadata(m_codeBlock).m_arrayAllocationProfile);
+    metadataAddress(&bytecode.metadata(codeBlock()).m_arrayAllocationProfile);
     m_body->i32Const(reinterpret_cast<uintptr_t>(butterflyAllocator));
     m_body->i32Const(vectorLength);
     registerAddress(bytecode.m_dst);
-    m_body->call(helper(Helper::NewArray));
+    pushContext();
+    callHelper(Helper::NewArray);
     m_body->localSet(m_next);
     endFastPaths(llint_slow_path_new_array, instruction);
 }
 
 // (address of the first element's register, count, profile, the butterfly's allocator, vector
-// length, destination address) -> 1 when it made the array
+// length, destination address, context) -> 1 when it made the array
 void Compiler::emitNewArrayFunction()
 {
-    const ValueType parameters[] = { ValueType::I32, ValueType::I32, ValueType::I32, ValueType::I32, ValueType::I32, ValueType::I32 };
+    const ValueType parameters[] = { ValueType::I32, ValueType::I32, ValueType::I32, ValueType::I32, ValueType::I32, ValueType::I32, ValueType::I32 };
     const ValueType status[] = { ValueType::I32 };
     auto* main = m_body;
     m_body = &m_module.addFunction(m_module.addType(parameters, status), std::size(parameters));
     constexpr uint32_t values = 0, count = 1, profile = 2, butterflyAllocator = 3, vectorLength = 4, dst = 5;
+    m_helperContext = 6;
     auto temporaries = std::tuple { m_t1, m_t2 };
     m_t1 = m_body->addLocal(ValueType::I32);
     m_t2 = m_body->addLocal(ValueType::I32);
@@ -7052,7 +7247,7 @@ void Compiler::emitNewArrayFunction()
     uint32_t butterfly = m_body->addLocal(ValueType::I32);
     uint32_t array = m_body->addLocal(ValueType::I32);
     uint32_t arrayAllocator = m_body->addLocal(ValueType::I32);
-    auto* cellAllocator = arrayCellAllocator(m_codeBlock->vm());
+    auto* cellAllocator = arrayCellAllocator(m_vm);
     auto fail = [&] {
         m_body->i32Const(0);
         m_body->returnValue();
@@ -7249,7 +7444,7 @@ void Compiler::emitNewArrayFunction()
 void Compiler::emitNewArrayBuffer(const JSInstructionStream::Ref& instruction)
 {
     auto bytecode = instruction->as<OpNewArrayBuffer>();
-    if (!arrayProfileLayoutMatches() || !arrayCellAllocator(m_codeBlock->vm()) || !bytecode.m_immutableButterfly.isConstant()) {
+    if (!arrayProfileLayoutMatches() || !arrayCellAllocator(m_vm) || !bytecode.m_immutableButterfly.isConstant()) {
         callSlowPath(slow_path_new_array_buffer, instruction);
         return;
     }
@@ -7257,22 +7452,24 @@ void Compiler::emitNewArrayBuffer(const JSInstructionStream::Ref& instruction)
         m_body->i32Const(offset);
         m_body->op(Op::I32Add);
     }
-    metadataAddress(&bytecode.metadata(m_codeBlock).m_arrayAllocationProfile);
+    metadataAddress(&bytecode.metadata(codeBlock()).m_arrayAllocationProfile);
     registerAddress(bytecode.m_dst);
-    m_body->call(helper(Helper::NewArrayBuffer));
+    pushContext();
+    callHelper(Helper::NewArrayBuffer);
     m_body->localSet(m_next);
     endFastPaths(slow_path_new_array_buffer, instruction);
 }
 
-// (address of the constant register of the butterfly, profile, destination address) -> 1 when it
+// (address of the constant register of the butterfly, profile, destination address, context) -> 1 when it
 // made the array
 void Compiler::emitNewArrayBufferFunction()
 {
-    const ValueType parameters[] = { ValueType::I32, ValueType::I32, ValueType::I32 };
+    const ValueType parameters[] = { ValueType::I32, ValueType::I32, ValueType::I32, ValueType::I32 };
     const ValueType status[] = { ValueType::I32 };
     auto* main = m_body;
     m_body = &m_module.addFunction(m_module.addType(parameters, status), std::size(parameters));
     constexpr uint32_t constant = 0, profile = 1, dst = 2;
+    m_helperContext = 3;
     auto temporaries = std::tuple { m_t1, m_t2 };
     m_t1 = m_body->addLocal(ValueType::I32);
     m_t2 = m_body->addLocal(ValueType::I32);
@@ -7282,7 +7479,7 @@ void Compiler::emitNewArrayBufferFunction()
     uint32_t butterfly = m_body->addLocal(ValueType::I32);
     uint32_t array = m_body->addLocal(ValueType::I32);
     uint32_t arrayAllocator = m_body->addLocal(ValueType::I32);
-    auto* cellAllocator = arrayCellAllocator(m_codeBlock->vm());
+    auto* cellAllocator = arrayCellAllocator(m_vm);
     profiledIndexingType(profile);
     m_body->localSet(type);
     static constexpr IndexingType types[] = { CopyOnWriteArrayWithInt32, CopyOnWriteArrayWithDouble, CopyOnWriteArrayWithContiguous };
@@ -7332,7 +7529,7 @@ void Compiler::emitNewArrayBufferFunction()
 // linking resolved (ClosureVar, for good like ResolvedClosureVar) at its depth and offset, a global
 // variable or property behind a check that the metadata still has the type it had when the
 // function compiled (only an unresolved one changes after its first runs: those keep calling the
-// module's function, which dispatches on the type), the slow path otherwise. Calls of that
+// runtime's helper, which dispatches on the type), the slow path otherwise. Calls of that
 // function at every access to a global or a free variable of a closure were 13 to 15 % of the
 // engine thread in Turnstile's challenge.
 bool Compiler::inlinesGlobalAccess(ResolveType type)
@@ -7343,7 +7540,7 @@ bool Compiler::inlinesGlobalAccess(ResolveType type)
 void Compiler::emitResolveScope(const JSInstructionStream::Ref& instruction)
 {
     auto bytecode = instruction->as<OpResolveScope>();
-    auto& metadata = bytecode.metadata(m_codeBlock);
+    auto& metadata = bytecode.metadata(codeBlock());
     ResolveType type = metadata.m_resolveType;
     if (type == ClosureVar) {
         loadPayload(bytecode.m_scope);
@@ -7369,7 +7566,7 @@ void Compiler::emitResolveScope(const JSInstructionStream::Ref& instruction)
     loadPayload(bytecode.m_scope);
     metadataAddress(&metadata);
     registerAddress(bytecode.m_dst);
-    m_body->call(helper(Helper::ResolveScope));
+    callHelper(Helper::ResolveScope);
     m_body->localSet(m_next);
     endFastPaths(slow_path_resolve_scope, instruction);
 }
@@ -7453,7 +7650,7 @@ void Compiler::emitResolveScopeFunction()
 void Compiler::emitGetFromScope(const JSInstructionStream::Ref& instruction)
 {
     auto bytecode = instruction->as<OpGetFromScope>();
-    auto& cache = bytecode.metadata(m_codeBlock);
+    auto& cache = bytecode.metadata(codeBlock());
     ResolveType type = cache.m_getPutInfo.resolveType();
     // A variable the bytecode generator or linking resolved in a closure: a ClosureVar for good
     // (CodeBlock::finishCreation), at its offset in the environment, which the interpreter reads
@@ -7491,7 +7688,7 @@ void Compiler::emitGetFromScope(const JSInstructionStream::Ref& instruction)
     loadPayload(bytecode.m_scope);
     metadataAddress(&cache);
     registerAddress(bytecode.m_dst);
-    m_body->call(helper(Helper::GetFromScope));
+    callHelper(Helper::GetFromScope);
     m_body->localSet(m_next);
     endFastPaths(llint_slow_path_get_from_scope, instruction);
 }
@@ -7627,7 +7824,7 @@ void Compiler::emitGetFromScopeFunction()
 void Compiler::emitPutToScope(const JSInstructionStream::Ref& instruction)
 {
     auto bytecode = instruction->as<OpPutToScope>();
-    auto& cache = bytecode.metadata(m_codeBlock);
+    auto& cache = bytecode.metadata(codeBlock());
     ResolveType type = cache.m_getPutInfo.resolveType();
     // A closure variable for good (linking resolved it, like get_from_scope's) whose write fires no
     // watchpoint: none, or one already invalidated, which stays so. An obfuscated VM's handlers
@@ -7648,17 +7845,19 @@ void Compiler::emitPutToScope(const JSInstructionStream::Ref& instruction)
     loadPayload(bytecode.m_scope);
     loadTag(bytecode.m_value);
     loadPayload(bytecode.m_value);
-    metadataAddress(&bytecode.metadata(m_codeBlock));
-    m_body->call(helper(Helper::PutToScope));
+    metadataAddress(&bytecode.metadata(codeBlock()));
+    pushContext();
+    callHelper(Helper::PutToScope);
     m_body->localSet(m_next);
     endFastPaths(llint_slow_path_put_to_scope, instruction);
 }
 
-// (frame, scope tag and payload, value tag and payload, metadata) -> 1 when done
+// (frame, scope tag and payload, value tag and payload, metadata, context) -> 1 when done
 void Compiler::emitPutToScopeFunction()
 {
     using Metadata = OpPutToScope::Metadata;
-    const ValueType parameters[] = { ValueType::I32, ValueType::I32, ValueType::I32, ValueType::I32, ValueType::I32, ValueType::I32 };
+    const ValueType parameters[] = { ValueType::I32, ValueType::I32, ValueType::I32, ValueType::I32, ValueType::I32, ValueType::I32, ValueType::I32 };
+    m_helperContext = 6;
     const Operand scope = Operand::value(1, 2);
     const Operand value = Operand::value(3, 4);
     constexpr uint32_t metadata = 5;
@@ -7841,13 +8040,13 @@ Vector<unsigned> Compiler::switchTargets(const JSInstructionStream::Ref& instruc
     };
     switch (instruction->opcodeID()) {
     case op_switch_imm:
-        simple(m_codeBlock->unlinkedSwitchJumpTable(instruction->as<OpSwitchImm>().m_tableIndex));
+        simple(codeBlock()->unlinkedSwitchJumpTable(instruction->as<OpSwitchImm>().m_tableIndex));
         break;
     case op_switch_char:
-        simple(m_codeBlock->unlinkedSwitchJumpTable(instruction->as<OpSwitchChar>().m_tableIndex));
+        simple(codeBlock()->unlinkedSwitchJumpTable(instruction->as<OpSwitchChar>().m_tableIndex));
         break;
     default: {
-        auto& table = m_codeBlock->unlinkedStringSwitchJumpTable(instruction->as<OpSwitchString>().m_tableIndex);
+        auto& table = codeBlock()->unlinkedStringSwitchJumpTable(instruction->as<OpSwitchString>().m_tableIndex);
         targets.append(instruction.offset() + table.defaultOffset());
         for (auto& entry : table.m_offsetTable)
             targets.append(instruction.offset() + entry.value.m_branchOffset);
@@ -7864,7 +8063,7 @@ void Compiler::emitSwitch(const JSInstructionStream::Ref& instruction, unsigned 
         // An int32 through a br_table to one jump per target (an obfuscated VM's dispatch), with
         // a dense table of a sane size; other numbers and tables take the path below
         auto bytecode = instruction->as<OpSwitchImm>();
-        auto& table = m_codeBlock->unlinkedSwitchJumpTable(bytecode.m_tableIndex);
+        auto& table = codeBlock()->unlinkedSwitchJumpTable(bytecode.m_tableIndex);
         if (!table.isList() && table.m_branchOffsets.size() <= maximumInlineSwitchSize) {
             Vector<unsigned> targets;
             HashMap<unsigned, uint32_t, WTF::IntHash<unsigned>, WTF::UnsignedWithZeroKeyHashTraits<unsigned>> caseOf;
@@ -7947,7 +8146,7 @@ void Compiler::emitGenericJump(const JSInstructionStream::Ref& instruction, unsi
 // Which instructions this compiler takes, and where its basic blocks start
 bool Compiler::scan()
 {
-    auto& instructions = m_codeBlock->instructions();
+    auto& instructions = codeBlock()->instructions();
     auto it = instructions.begin();
     if (it == instructions.end() || (*it)->opcodeID() != op_enter)
         return false;
@@ -8031,8 +8230,8 @@ bool Compiler::scan()
         }
     }
     // Handlers start at their op_catch
-    for (size_t i = 0; i < m_codeBlock->numberOfExceptionHandlers(); ++i)
-        starts.add(m_codeBlock->exceptionHandler(i).target);
+    for (size_t i = 0; i < codeBlock()->numberOfExceptionHandlers(); ++i)
+        starts.add(codeBlock()->exceptionHandler(i).target);
     unsigned end = instructions.size();
     for (auto start : starts) {
         if (start < end)
@@ -8042,7 +8241,7 @@ bool Compiler::scan()
     for (unsigned i = 0; i < m_starts.size(); ++i)
         m_blockAt.add(m_starts[i], i);
     m_blockCount = m_starts.size();
-    m_context = Context::create(m_codeBlock, m_callSiteCount, m_getByIdSiteCount);
+    m_context = Context::create(codeBlock(), m_callSiteCount, m_getByIdSiteCount);
     for (auto start : loopStarts) {
         if (start < end)
             m_loops.add(start, m_blockAt.get(start));
@@ -8054,7 +8253,7 @@ bool Compiler::scan()
 // trap handler (a GC at this safepoint, a watchdog's exception, the embedder's work, patch 0149)
 void Compiler::emitTrapCheck(const JSInstructionStream::Ref& instruction)
 {
-    m_body->i32Const(reinterpret_cast<uintptr_t>(m_codeBlock->vm().traps().trapBitsAddress()));
+    m_body->i32Const(reinterpret_cast<uintptr_t>(m_vm.traps().trapBitsAddress()));
     m_body->i32Load(0);
     m_body->i32Const(VMTraps::AsyncEvents);
     m_body->op(Op::I32And);
@@ -8065,7 +8264,7 @@ void Compiler::emitTrapCheck(const JSInstructionStream::Ref& instruction)
     m_body->localGet(cfr);
     instructionAddress(instruction.offset());
     m_body->i32Const(reinterpret_cast<uintptr_t>(static_cast<SlowPath>(llint_slow_path_handle_traps)));
-    m_body->callIndirect(m_slowPathType);
+    m_body->callIndirect(slowPathType());
     m_body->op(Op::I32WrapI64);
     m_body->ifThen(Hint::Unlikely);
     m_body->i32Const(1);
@@ -8088,7 +8287,7 @@ void Compiler::emitCallEntry()
     writeBarrier(m_e);
 
     int first = static_cast<int>(CodeBlock::llintBaselineCalleeSaveSpaceAsVirtualRegisters());
-    int last = static_cast<int>(m_codeBlock->numVars()) - 1;
+    int last = static_cast<int>(codeBlock()->numVars()) - 1;
     if (last >= first) {
         constexpr unsigned unrolled = 16;
         uint32_t undefined = m_body->addLocal(ValueType::I64);
@@ -8126,7 +8325,7 @@ void Compiler::emitCallEntry()
         }
     }
 
-    VirtualRegister scope = m_codeBlock->scopeRegister();
+    VirtualRegister scope = codeBlock()->scopeRegister();
     RELEASE_ASSERT(scope.isValid());
     m_body->localGet(m_base);
     m_body->i32Const(cellTag);
@@ -8462,7 +8661,7 @@ void Compiler::emitInstruction(const JSInstructionStream::Ref& instruction, unsi
     case op_get_by_id: {
         auto bytecode = instruction->as<OpGetById>();
         m_calleeNames.removeFirstMatching([&](auto& entry) { return entry.first == bytecode.m_dst.offset(); });
-        m_calleeNames.append({ bytecode.m_dst.offset(), m_codeBlock->identifier(bytecode.m_property) });
+        m_calleeNames.append({ bytecode.m_dst.offset(), codeBlock()->identifier(bytecode.m_property) });
         emitGetById<OpGetById>(instruction);
         return;
     }
@@ -8534,7 +8733,7 @@ void Compiler::emitInstruction(const JSInstructionStream::Ref& instruction, unsi
         m_body->op(Op::I32Ne);
         m_body->op(Op::I32Or);
         m_body->ifThen();
-        uint32_t offset = metadataBase(&bytecode.metadata(m_codeBlock).m_hasJumped);
+        uint32_t offset = metadataBase(&bytecode.metadata(codeBlock()).m_hasJumped);
         m_body->i32Const(1);
         m_body->i32Store8(offset);
         jumpTo(targetOf(instruction, bytecode.m_targetLabel.target()), block);
@@ -8621,31 +8820,23 @@ void Compiler::emitInstruction(const JSInstructionStream::Ref& instruction, unsi
 
 std::optional<std::vector<uint8_t>> Compiler::compile()
 {
-    if (m_codeBlock->instructions().size() > maximumBytecodeSize) {
+    if (codeBlock()->instructions().size() > maximumBytecodeSize) {
         m_tooLarge = true;
         return std::nullopt;
     }
     if (!scan())
         return std::nullopt;
 
-    const ValueType parameters[] = { ValueType::I32, ValueType::I32 };
-    const ValueType status[] = { ValueType::I32 };
-    m_module.addType(parameters, status);
-    const ValueType slowPathResult[] = { ValueType::I64 };
-    m_slowPathType = m_module.addType(parameters, slowPathResult);
-    m_barrierType = m_module.addType(parameters, std::span<const ValueType>());
-    m_checkType = m_module.addType(parameters, status);
-    const ValueType callParameters[] = { ValueType::I32, ValueType::I32, ValueType::I32 };
-    m_callType = m_module.addType(callParameters, slowPathResult);
-    m_toBooleanType = m_module.addType(callParameters, status);
-    m_body = &m_module.function(2);
-    m_body->setName(std::string("js:") + m_codeBlock->inferredName().data() + "#" + toCString(m_codeBlock->hash()).data());
+    RELEASE_ASSERT(type({ ValueType::I32, ValueType::I32 }, { ValueType::I32 }) == functionType);
+    m_module.importContext();
+    m_body = m_mainBody = &m_module.addFunction(functionType, 2, "f");
+    m_body->setName(std::string("js:") + codeBlock()->inferredName().data() + "#" + toCString(codeBlock()->hash()).data());
     m_block = m_body->addLocal(ValueType::I32);
     addScratchLocals();
     m_iterations = m_body->addLocal(ValueType::I32);
 
     m_base = m_body->addLocal(ValueType::I32);
-    m_baseBias = (m_codeBlock->numCalleeLocals() + 16) * sizeof(Register);
+    m_baseBias = (codeBlock()->numCalleeLocals() + 16) * sizeof(Register);
     m_contextLocal = m_body->addLocal(ValueType::I32);
     m_metadataLocal = m_body->addLocal(ValueType::I32);
     // The register cache's locals come when it needs them: every local costs at each call
@@ -8674,7 +8865,7 @@ std::optional<std::vector<uint8_t>> Compiler::compile()
     m_body->localSet(m_iterations);
     // block { loop { block * n { br_table } code 0 } code 1 ... } code n - 1 } } return 1: the outer
     // block is the exit after an exception
-    auto& instructions = m_codeBlock->instructions();
+    auto& instructions = codeBlock()->instructions();
     // The function's entry is a safepoint like the interpreter's, whose stack check traps there:
     // calls without a loop stop for the watchdog too, and a hidden view's script pauses there
     // for the user (patch 0149). Calls between compiled functions check no stack limit of traps.
@@ -8723,8 +8914,45 @@ std::optional<std::vector<uint8_t>> Compiler::compile()
     m_body->unreachable();
     m_body->end();
     m_body->i32Const(1);
-    emitHelpers();
+    emitModuleHelpers();
     return m_module.bytes();
+}
+
+std::vector<uint8_t> Compiler::compileRuntime(std::vector<Module::Type>& types)
+{
+    // Type 0 like compiled modules': compiledCall calls compiled functions through the table
+    RELEASE_ASSERT(type({ ValueType::I32, ValueType::I32 }, { ValueType::I32 }) == functionType);
+    auto& helpers = runtimeHelpers();
+    for (size_t i = 0; i < helpers.size(); ++i) {
+        emitHelper(helpers[i].first, helpers[i].second);
+        m_module.setExportName(i, std::to_string(i));
+        types.push_back(m_module.type(m_module.functionTypeAt(i)));
+    }
+    return m_module.bytes();
+}
+
+// The thread's runtime module for the VM, compiled and installed at the first compile (after the
+// callee table, whose addresses it holds). False when the browser refused it: the thread's JIT then
+// stays off, like for a module the browser refuses.
+bool ensureRuntime(VM& vm)
+{
+    auto& runtime = threadRuntime();
+    if (runtime && runtime->vm == vm.identifier())
+        return true;
+    static thread_local bool refused;
+    if (refused)
+        return false;
+    auto created = makeUnique<Runtime>();
+    created->vm = vm.identifier();
+    auto bytes = Compiler(vm).compileRuntime(created->types);
+    if (!wasmJITInstallRuntime(bytes.data(), bytes.size(), level() == 3)) {
+        refused = true;
+        return false;
+    }
+    if (logsCompiles())
+        dataLogLn("[jit] runtime: ", bytes.size(), " bytes, ", created->types.size(), " helpers");
+    runtime = WTF::move(created);
+    return true;
 }
 
 } // namespace
@@ -8799,6 +9027,12 @@ void wasmJITTierUp(CodeBlock* codeBlock)
         }
         if (!table)
             table = makeUnique<CallTargets>(codeBlock->vm());
+        if (!ensureRuntime(codeBlock->vm())) {
+            if (!table->compiledCodeBlocks)
+                table = nullptr;
+            codeBlock->unlinkedCodeBlock()->llintExecuteCounter().setNewThreshold(Options::thresholdForJITAfterWarmUp(), codeBlock);
+            return;
+        }
         Compiled compiled;
         Compiler compiler(codeBlock);
         auto bytes = compiler.compile();

@@ -20,13 +20,14 @@ never baked into the code (the GC resets inline caches).
   forward is a branch out to the end of its target's block and only a jump back goes through
   the `br_table`. A dense `switch` on an int32 or a double of an int32's value (an obfuscated VM's
   dispatch) takes a `br_table` of its own, other values and sparse tables ask C++ for the target.
-- **Install**: the compiler writes a module that imports the engine's memory and function table
-  and an immutable global `ctx`, and the module holds no address of its `CodeBlock` (#669): what
+- **Install**: the compiler writes a module that imports the engine's memory and function table,
+  an immutable global `ctx` and the helper functions it calls from the thread's runtime module
+  (below), and the module holds no address of its `CodeBlock` (#669): what
   belongs to it is in a context the JIT allocates per compiled `CodeBlock` (the `CodeBlock`, the
   bases of its metadata and its constant registers, its first instruction, the global object with
   its lexical environment, the watchpoint sets and array structures the fast paths read, then its
   call sites and the sites of its reads by name). The function reads `ctx` into a local at its
-  entry, with the base of the metadata, the module's functions read the global. A cell constant
+  entry, with the base of the metadata, and passes it to the helpers that read it. A cell constant
   is loaded from the constant registers (numbers, booleans, undefined and null stay immediates),
   an instruction's address is its bytecode offset from the context's first instruction, and only
   addresses of the VM, of the thread and static ones stay in the code (the callee table's storage
@@ -94,12 +95,12 @@ never baked into the code (the GC resets inline caches).
   heap about full the function stays interpreted, where the script gets its RangeError for
   memory, and compiles at a later fire (#672).
 - **Code size**: the fast paths of property access by id, element and keyed access, scope
-  access (`resolve_scope`, `get_from_scope`, `put_to_scope`) and `Math.imul` are functions of the
-  module that every site of the instruction calls with its operands' values, the metadata and
-  the destination's address, and a slow path is called through one function of the module
-  (#630). Inline at every site they made a module 25 to 40 times the bytecode, now 8 to 20 times:
-  an obfuscated VM of 50 KB of bytecode was 1.6 MB of WASM, about 3 MB of machine code, and ran
-  little faster than the interpreter, its code too large for the processor's instruction caches
+  access (`resolve_scope`, `get_from_scope`, `put_to_scope`) and `Math.imul` are helper functions
+  (in the runtime module below since #673) that every site of the instruction calls with its
+  operands' values, the metadata and the destination's address, and a slow path is called
+  through one helper (#630). Inline at every site they made a module 25 to 40 times the
+  bytecode, now 8 to 20 times: an obfuscated VM of 50 KB of bytecode was 1.6 MB of WASM, about
+  3 MB of machine code, and ran little faster than the interpreter, its code too large for the processor's instruction caches
   (`perf stat` on the engine thread: 0.58 instructions per cycle against the interpreter's 1.22,
   24 % of instruction fetches missed the L1 cache, 23 % of the cycles waited for them). Scope
   access is inline for the type its metadata had when the function compiled, like JSC's baseline
@@ -117,14 +118,14 @@ never baked into the code (the GC resets inline caches).
   an obfuscated VM's handlers move its program counter in their interpreter's closure for nearly
   every instruction (#655). Arithmetic, bit operations,
   comparisons, equality and conditional jumps keep only their int32 path inline (and `if`, `!` and
-  `&&` that of booleans and int32); doubles, ToInt32, cells and the slow path are one function of
-  the module per opcode, called with the frame, the instruction and the operands' values, which
+  `&&` that of booleans and int32); doubles, ToInt32, cells and the slow path are one helper per
+  opcode, called with the frame, the instruction and the operands' values, which
   returns whether the instruction threw or jumped. A constant operand's tag check is left out.
   Inline, `if (s) t = u` was about 260 bytes of WASM, `s = s ^ c` about 230, now about 75 and 90
   (`tests/jsc/jit-size.js` checks both). Reads by name whose site was warm when its function
-  compiled check that case inline before they call the module's function (below), about 40 bytes
+  compiled check that case inline before they call the helper (below), about 40 bytes
   more per read: `s = o.p` about 120 bytes instead of 77 (`jit-size.js` checks at most 137). The call of
-  the module's function passes only the frame and the site's `GetByIdSite`, which holds the
+  the helper passes only the frame and the site's `GetByIdSite`, which holds the
   operands (base and destination register, metadata, name, instruction), so a read that was cold
   or megamorphic at the compile takes 24 bytes instead of 75. A write that replaced a property leaves out the code of
   transitions: `o.p = s` 179 bytes instead of 369.
@@ -136,14 +137,14 @@ never baked into the code (the GC resets inline caches).
   the instruction that first reads it (the load is moved there, so it runs on every path of that
   instruction); a register an instruction writes and a later one reads keeps the stored value, and
   where the instruction has branches (an int32 path and its out-of-line function, an inline cache
-  hit and the module's function) every branch sets the same two locals, the slow ones by loading
+  hit and the helper) every branch sets the same two locals, the slow ones by loading
   the register again after their call. Stores still write the frame, always: the frame is the
   truth, at every safepoint every value is in its register (#60), and frames look exactly like the
   interpreter's. A value in a local holds only within the WASM block, loop or branch where its
   local was set (`FunctionBody::scope`), and it is dropped at every basic block's start (jumps,
   loop heads, exception handlers, entries), at every store of the register, when its address goes
-  to a function of the module, when a WASM loop starts and after every call of the instruction
-  (slow paths, the module's functions, callees, the trap check) for the registers that call may
+  to a helper, when a WASM loop starts and after every call of the instruction
+  (slow paths, the helpers, callees, the trap check) for the registers that call may
   write: what the bytecode defines, for a call also the callee's frame from its `argv` down (its
   header, `this` and arguments overlap the caller's registers, a callee may write its
   parameters), and every register for varargs calls, eval, iterators, arguments objects, traps,
@@ -173,13 +174,13 @@ never baked into the code (the GC resets inline caches).
   An element read or write whose site's array profile saw only int32 and contiguous butterflies
   within bounds (an obfuscated VM's stack, registers and operands) is inline, like JSC's baseline
   JIT for its array mode: within the public length, into an int32 butterfly only an int32, with
-  the write barrier; after a miss the site calls the module's function (#646).
+  the write barrier; after a miss the site calls the helper (#646).
   Reads and writes with a string key (`o[key]`, which an obfuscated VM's handlers do for every
   property access of its program, so one site sees every key and shape) go through JSC's own
   megamorphic cache of the VM, which this build had but did not use: entries by structure and key
   for an own or prototype data property, its absence, a replacement and a transition without a new
   butterfly, emptied by every GC and every change of a prototype chain (its epoch). A helper
-  function of the module looks the key up there in WASM (a string that is no rope: its atom), and
+  looks the key up there in WASM (a string that is no rope: its atom), and
   the slow path fills it like JSC's JITs (`getByValMegamorphic`, `putByValMegamorphic`), atomizing
   the key first so the next access finds it; `length` (but a typed array's), `name`, `prototype`,
   `__proto__`, index keys and objects with their own lookup stay with the interpreter's slow path
@@ -192,14 +193,14 @@ never baked into the code (the GC resets inline caches).
   looks it up there first; a site whose misses found no getter 4 times stops looking (#646).
   A `get_by_id` whose interpreter cache is full (two own properties, patch 0179, or a prototype's
   property or an absence) and still misses reads through that cache as well: after the
-  interpreter's cache the module's `getById` function calls `megamorphicGetById`, which looks
+  interpreter's cache the `getById` helper calls `megamorphicGetById`, which looks
   the name up there in WASM (in `getById` itself it made every read by name 5 to 8 % slower),
   and the miss in C++ fills it (`getMegamorphic`) instead of replacing the interpreter's cache at every new
   shape. React's reads of `props`, elements and fibers of many shapes took the interpreter's slow
   path for every read before (#656).
 - **Property access inline** (`get_by_id`, `get_length`, `put_by_id`): a site whose interpreter
   cache was filled when its function compiled checks that case at the site, like JSC's baseline
-  JIT, instead of calling the module's `getById` for every read (a third of Richards' time and a
+  JIT, instead of calling the `getById` helper for every read (a third of Richards' time and a
   fifth of DeltaBlue's was that function, #665). The base is a cell and the cache, read at run
   time (never baked, so a GC's reset, a watchpoint's and the interpreter's repatching stay
   visible), still has the mode, structure and offset it had then; the value is loaded from the
@@ -208,7 +209,7 @@ never baked into the code (the GC resets inline caches).
   too. An array's length needs no cache: a `JSArray` with a butterfly and a public length up to
   INT32_MAX. A write that replaced a property checks the structure, that no transition was cached
   since and the offset, and stores after the write barrier; sites of transitions keep their code.
-  A miss calls the module's function as before (second structure, megamorphic cache, getters,
+  A miss calls the helper as before (second structure, megamorphic cache, getters,
   C++), and a site that was cold, unset or megamorphic at the compile only calls it. No call in
   the inline path, so no safepoint. A site whose check misses more than it hits stays so until its
   function compiles again.
@@ -225,7 +226,7 @@ never baked into the code (the GC resets inline caches).
   whose operands are the raw int32 bits of `>>>`; compiled code compares the payloads with
   `i32.lt_u` and `i32.le_u` like the interpreter, without a tag check or a slow path. Before, a
   function with one of them was not compiled at all (#663).
-- **`instanceof`** on the interpreter's cached path in a function of the module: the constructor
+- **`instanceof`** on the interpreter's cached path in a helper: the constructor
   an object whose cached `Symbol.hasInstance` (the instruction's first cache, its modes like
   `get_by_id`'s; a hit is always a data property) is the global object's
   `Function.prototype[Symbol.hasInstance]` and whose structure implements the default, the value
@@ -238,7 +239,7 @@ never baked into the code (the GC resets inline caches).
   constructor of an `instanceof`'s metadata (it is not linked like a `get_by_id`'s), so its caches
   started with a hit count of 0 and never cached a prototype's property: `Symbol.hasInstance` of
   every function missed, in the interpreter too; patch 0187 links it (#663).
-- **`typeof`** as a value in a function of the module: the VM's type strings of undefined, null,
+- **`typeof`** as a value in a helper: the VM's type strings of undefined, null,
   booleans, numbers, strings, symbols and BigInts, `function` for a `JSFunction` and `object` for
   a plain object or an array (their classes cannot be callable), neither masquerading as
   undefined; every other cell (host functions, proxies, objects of WebCore) calls
@@ -258,7 +259,7 @@ never baked into the code (the GC resets inline caches).
   arrays (all but Float16, BigInt and resizable ones; a Uint32 above 2^31 and Float32 too, NaN
   made pure) read and written with the conversions of the spec, inline where the site's array
   profile saw only one typed array type within bounds (an obfuscated script's bytecode in a
-  `Uint8Array`), else in the module's function (#655).
+  `Uint8Array`), else in the helper (#655).
   ToBoolean (`if`, `while`, `&&`, `!`) also of strings and doubles, where the interpreter takes
   only booleans (`!`) or booleans, int32, undefined, null and objects: a string is false only
   as the VM's empty string, which every empty string is (JSC's own JITs rely on that too), a
@@ -278,9 +279,34 @@ never baked into the code (the GC resets inline caches).
   buffer, arguments of other types) makes the call, so the host function throws or converts.
   Other sites emit nothing; before, every call with two arguments called a function of the module
   that looked for `Math.imul` (#655).
-- **Names**: the module has a name section, so CPU profiles show the compiled function as
-  `js:<name>#<hash>` of its `CodeBlock` and its helpers by kind (`getByVal`, `newArray`,
-  `outOfLine op_jstricteq`) instead of `wasm-function[n]`.
+- **Runtime module** (#673): the larger helper functions of compiled code (`compiledCall`,
+  `getById` and `megamorphicGetById`, `getByVal` and `putByVal`, `keyedLoad` and `keyedStore`,
+  the scope functions, `newArray` and `newArrayBuffer`, `instanceOf`, `typeOf` and the
+  out-of-line functions of equality) are one module per thread, compiled and instantiated once at
+  the thread's first compile (22 functions, 13 KB), whose instance every compiled module imports
+  the helpers it calls from (namespace `rt`, in the order its sites first need them, so equal code
+  still writes equal bytes for the map above). Before, every module carried its own copy of each
+  helper it called: about 60 % of the bytes of a small function's module, which V8 compiled again
+  for every module. The small helpers stay in the module that calls them: `slowPathCall`,
+  `toBoolean` and the out-of-line functions of arithmetic, bit operations and relational
+  comparisons (17 to 200 bytes each, together about 7 % of the helpers' bytes). V8 inlines a
+  function of the same module of at most 500 bytes into a hot caller, never one of another
+  instance: with all helpers imported, Octane's NavierStokes took 1.9 times the cycles in compiled
+  code (its double arithmetic in `outOfLine op_add` and `op_mul` had been inlined), a call of a
+  helper that is not inlined costs about the same either way. A helper that reads its caller's `CodeBlock`
+  takes the context as its last parameter, which the site pushes from its local: the slow path
+  call and the out-of-line functions (the instruction's address), `toBoolean` and `instanceOf`
+  (the global object), the array literals (the array structures and the bad time) and
+  `putToScope` (the global object, its lexical environment, the watchpoint of read only vars);
+  the others read only the site's `GetByIdSite` or `CallSiteCache`, the metadata and their
+  operands. The runtime's code holds only addresses of the VM, of the thread (the callee table,
+  the C loop's stack, the depth of compiled calls) and static ones, so another VM of the thread
+  gets a runtime of its own; its compiler has no `CodeBlock`, and every use of one there stops
+  the process. A browser that refuses the runtime module leaves the thread's JIT off.
+- **Names**: the modules have a name section, so CPU profiles show the compiled function as
+  `js:<name>#<hash>` of its `CodeBlock` and the helpers by kind, those of the runtime module with
+  `rt:` (`rt:getByVal`, `rt:outOfLine op_jstricteq`, `outOfLine op_add`) instead of
+  `wasm-function[n]`.
 - **Calls**: to a compiled function directly in the frame the bytecode prepared. The VM's callee
   table (direct mapped by the callee's executable, 2048 entries) holds what a call needs of a
   compiled or host callee: its `CodeBlock`, table index and frame sizes, or its host function. One
@@ -288,7 +314,7 @@ never baked into the code (the GC resets inline caches).
   its handlers from one site) hits it like a site with one. Its epoch moves at the start and the
   end of every GC (a `HeapObserver`), which empties it; it lives while the VM has compiled code. A
   call of a compiled callee in the table with enough arguments and shallow nesting runs in WASM,
-  without a call into C++: the module's `compiledCall` writes the header of the callee's frame
+  without a call into C++: the helper `compiledCall` writes the header of the callee's frame
   (caller, return pc, callee, argument count), puts the C loop's stack pointer below its registers
   (patch 0096 gives its offset and that of the stack's limit) and calls the callee with
   `call_indirect` at its call entry, and again after a loop's return (see below). The call entry is
@@ -298,7 +324,7 @@ never baked into the code (the GC resets inline caches).
   from the callee; C++ calls of compiled functions (`callFromCompiledCode`, `callInFrame`) take it
   too, the interpreter's entries (`slow_path_enter`, a loop's OSR) start after it, where `op_enter`
   already ran. Before, the caller did that work from what the table holds of the callee, a loop
-  over its variables at every call. `compiledCall` is a second function of the module, which the
+  over its variables at every call. `compiledCall` is a helper, which the
   sites call (done at every site instead, it made compiled code 20 to 40 % larger and a large VM
   function slower). Each site keeps its first compiled callee of the current epoch
   (`CallSiteCache`: the cell, the epoch, the callee's table index, its number of parameters and the
@@ -730,6 +756,36 @@ the engine at a load of 17 to 30 varied up to 2.7 times between runs of the same
 medians of 4 rounds were 0.72 to 0.98 times the build before (this build first in every round);
 a measurement at a low load is open.
 
+Runtime module (#673, 2026-12-03, local, Chromium host, against the build of #672). Median size of
+a new module on 20min.ch's Back and blick.ch's tap with the renderer at a fourth of the CPU (logs
+of `BL_JIT=2`, 2 runs each): up to 50 bytes of bytecode 689 to 694 and 833 bytes against 1643 and
+1820 to 1833, 50 to 100 bytes 1432 to 1480 against 3508 to 3563, 100 to 200 bytes 2407 to 2520
+against 4984 to 5915; all new WASM of the route 1.91 and 1.97 MB against 3.42 and 3.54 MB on
+20min.ch, 1.57 and 1.74 against 2.76 and 2.82 MB on blick.ch (15 instead of 27 bytes per byte of
+bytecode, 40 to 46 % less). `return o.a + i` is 790 bytes (`jit-size.js`). The JIT's compile
+category in the profiles of those runs moved little: 1.2 and 1.7 % of 20min.ch's Back against 1.8
+and 1.4 %, 2.7 and 2.9 % of blick.ch's tap against 2.9 and 2.4 %, and 1534 and 549 ms against
+907 and 940 ms of a Speedometer subset (2 profiles each, the first with 264 against 39 ms in
+`new WebAssembly.Instance`, which no other measurement showed). V8 compiles a module's functions lazily, at their first call,
+so `new WebAssembly.Module` decodes and validates, at a cost that falls less than the bytes: the
+same 43 modules of Octane in Chromium took 95 to 107 against 111 to 122 us each (13 % less for 39 %
+fewer bytes, 3 rounds), their instances 6 to 7 us with or without the imports. What the shared
+helpers save as well, Liftoff's and TurboFan's compile of every module's copy at its first call,
+falls into other categories of the profile. Speed, with the noise of a loaded host: Octane in the
+`jsc` shell with both builds running at once on fixed workloads (4 rounds), 15 to 25 % fewer user
+cycles for each of Richards, DeltaBlue, Crypto, RayTrace, NavierStokes and EarleyBoyer, whose
+wall times at a load of 12 to 19 varied by up to 1.8 times between rounds; `jit-calls.js` 7.8 and
+8.4 billion cycles in WASM against 8.6 and 9.9 (perf, the same calls). Octane in the engine (3
+interleaved rounds, load 5 to 10) geomean 2915 against 2621; the JetStream subset with both
+builds running at once (3 rounds, load 10 to 16) 0.989 to 0.994 times the build before, run one
+after the other 0.85 to 1.30 times (6 rounds); the Speedometer subset 0.79 to 1.15
+(median 0.93) against 0.80 to 1.08 (median 0.89). peet.ws's managed widget at a load of about 10
+(5 interleaved runs, profiled): from `fo` to the checkbox 39.5 to 79.3 s (median 55.4) against
+34.2 to 73.1 s (median 64.2), the helpers 15.4 against 15.6 % of the engine thread there. With
+every helper imported (an earlier build), NavierStokes took 1.9 times the cycles in compiled code:
+V8 had inlined the out-of-line functions of its double arithmetic, so the small helpers stay in
+each module.
+
 ## Phases
 
 1. Infrastructure: emitter, install, entry and tier-up hooks, functions without calls (loops,
@@ -761,11 +817,14 @@ a measurement at a low load is open.
    tags; Crypto 1.09 and Richards 1.12 times in the `jsc` shell, code of doubles unchanged, about
    the same module size. Modules hold no address of their `CodeBlock` and are shared between the
    `CodeBlock`s of the same code (#669): 82 to 90 % of Speedometer's compiles of functions compiled
-   before reuse a module, the whole list 1.14 and 1.26 times `BL_JIT=0` at a low load. Next: host functions called from compiled code
+   before reuse a module, the whole list 1.14 and 1.26 times `BL_JIT=0` at a low load. The larger
+   helpers are one runtime module per thread that every module imports (#673): a small function's
+   module 55 % smaller, a route's new WASM 40 to 46 % less, V8's module compile about 13 % cheaper
+   (it is not proportional to the bytes). Next: host functions called from compiled code
    without C++ (most of the C++ call path), compiled callees with too few arguments in WASM, a
    faster lookup at sites of many callees (Turnstile's VM, where calls stay 13 to 14 %),
    `slow_path_enter` of interpreted callees, stores of registers that are written again before the
    next safepoint (the frame must hold every value only there) and doubles in f64 locals, `===` of
    ropes, reads by
-   name at sites that saw their shapes only after the compile (they call the module's function
+   name at sites that saw their shapes only after the compile (they call the helper
    until the function compiles again), and the third phase of the challenge (from `ci` to the checkbox, 15 to 25 s of mostly compiled code).
