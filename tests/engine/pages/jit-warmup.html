@@ -16,6 +16,11 @@ const bigHot = eval('(function bigHot(n) { let s = 0; for (let i = 0; i < n; i++
 const vmLoop = eval('(function vmLoop(n) { let t = 0; for (let i = 0; i < n; i++) { let s = i; ' + 's = (s * 3 + 1) | 0; s = (s ^ 7) | 0; '.repeat(200) + 't = (t + s) | 0; } return t; })');
 function hot(a) { return (a * 3 + 1) | 0; }
 function driveHot(n) { let s = 0; for (let i = 0; i < n; i++) s = hot(s + i); return s; }
+// Small functions like the helpers of a UI library: the same code as hot called 1500 times,
+// which compiles only with a low base of the warm-up (jit-warmup-test.mjs works out which), and
+// one called a few times, which stays interpreted with any base
+function smallOften(a) { return (a * 3 + 1) | 0; }
+function smallRare(a) { return (a * 3 + 1) | 0; }
 
 const results = [];
 for (let round = 0; round < 3; round++)
@@ -23,6 +28,12 @@ for (let round = 0; round < 3; round++)
 let mid = 0;
 for (let i = 0; i < 3000; i++)
   mid = (mid + warmMid(i)) | 0;
-results.push(mid, bigHot(3000000), driveHot(500000), vmLoop(10000));
+let often = 0;
+for (let i = 0; i < 1500; i++)
+  often = smallOften(often + i);
+let rare = 0;
+for (let i = 0; i < 20; i++)
+  rare = smallRare(rare + i);
+results.push(mid, bigHot(3000000), driveHot(500000), vmLoop(10000), often, rare);
 console.log('JIT-WARMUP done ' + results.join(','));
 </script>

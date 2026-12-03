@@ -112,7 +112,24 @@ run jit-intrinsics "$here/jit-intrinsics.js"
 [ "$jit" = 0 ] || run jit-intrinsic-speed "$here/jit-intrinsic-speed.js"
 # The warm-up's bookkeeping with thousands of warm functions costs no more than with a few hundred
 [ "$jit" = 0 ] || run jit-warmup-map "$here/jit-warmup-map.js"
+run jit-warmup-base "$here/jit-warmup-base.js"
 done
+
+# The base of the warm-up: a small function called 1500 times stays interpreted with the default
+# (64 fires), compiles with BL_JIT_WARMUP_BASE=16; one called 20 times never compiles. Every
+# compile logs its cost (our compiler, the shared module lookup, V8's module and instance).
+warm() {
+    env -u BL_JIT_WARMUP_BASE "$@" BL_JIT=2 node "$jsc" "$here/jit-warmup-base.js" 2>&1
+}
+default="$(warm)"
+low="$(warm BL_JIT_WARMUP_BASE=16)"
+if ! grep -q '^\[jit\] \(often\|rare\)#' <<< "$default" && grep -q '^\[jit\] often#.*warm after 1[0-9] fires.*cost in us: compiler [0-9]*, share [0-9]*, module [0-9]*, instance [0-9]*$' <<< "$low" \
+    && ! grep -q '^\[jit\] rare#' <<< "$low"; then
+    echo "ok    jit-warmup-base (jit)"
+else
+    echo "FAIL  jit-warmup-base (jit): compiles with the default base: $(grep -c '^\[jit\] \(often\|rare\)#' <<< "$default" || true) (expected 0); with base 16: $(grep '^\[jit\] \(often\|rare\)#' <<< "$low" | head -2)"
+    fail=1
+fi
 
 # The module of a large VM-like function: wasm bytes per byte of bytecode (fast paths of scope
 # and element access in functions of the module, not inline at every site)

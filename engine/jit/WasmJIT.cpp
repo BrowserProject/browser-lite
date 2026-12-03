@@ -84,22 +84,27 @@ using namespace WasmJIT;
 
 namespace {
 
+EM_JS(int, nodeEnvironmentNumber, (const char* name, int fallback), {
+    name >>>= 0;
+    const value = typeof process === 'object' && process.env ? process.env[UTF8ToString(name)] : undefined;
+    return value === undefined || value === '' ? fallback : Number(value) || 0;
+});
+
+// A number of the engine's environment (engine.env); of node's for the jsc shell, whose getenv
+// does not see it
+int environmentNumber(const char* name, int fallback)
+{
+    if (const char* value = getenv(name))
+        return atoi(value);
+    return nodeEnvironmentNumber(name, fallback);
+}
+
 // On by default: BL_JIT=0 turns it off, 2 also logs what it compiles, 3 also writes the modules
 // to files (node), 4 logs like 2 without the register cache (Compiler::loadTag), for A/B runs
 // and bisects
-EM_JS(int, wasmJITSwitch, (), {
-    const value = typeof process === 'object' && process.env ? process.env.BL_JIT : undefined;
-    return value === undefined || value === '' ? 1 : Number(value) || 0;
-});
-
 int level()
 {
-    static const int value = [] {
-        // The engine's environment (engine.env); node's for the jsc shell, whose getenv does not see it
-        if (const char* value = getenv("BL_JIT"))
-            return atoi(value);
-        return wasmJITSwitch();
-    }();
+    static const int value = environmentNumber("BL_JIT", 1);
     return value;
 }
 
@@ -383,25 +388,39 @@ HashSet<const CodeBlock*>& compiledCodeBlocks() WTF_REQUIRES_LOCK(compiledCodeBl
 // of a minute at a fire every 30 to 50 ms (#630).
 constexpr unsigned maximumWarmUpFires = 512;
 
+// The fires of the smallest functions. Their compile costs about 0.35 ms whatever their size (our
+// compiler 0.1, `new WebAssembly.Module` 0.2, the instance 0.05; Liftoff's at the first call on
+// top), which a lower base would pay back, but 16 fires (about 900 calls) measured slower (#674):
+// twice the compiles on a route's tap or Back, its content 15 to 30 % later, while the interpreted
+// code that compiled code calls fell by 2 points of 20, as most of it runs too seldom to warm up.
+constexpr unsigned defaultWarmUpBase = 64;
+
+// BL_JIT_WARMUP_BASE overrides the base, for A/B runs
+unsigned warmUpBase()
+{
+    static const unsigned value = std::min<unsigned>(std::max(environmentNumber("BL_JIT_WARMUP_BASE", defaultWarmUpBase), 1), maximumWarmUpFires);
+    return value;
+}
+
 unsigned warmUpFires(CodeBlock* codeBlock)
 {
     size_t size = codeBlock->instructions().size();
-    return static_cast<unsigned>(std::min<size_t>(64 + size / 6, maximumWarmUpFires));
+    return static_cast<unsigned>(std::min<size_t>(warmUpBase() + size / 6, maximumWarmUpFires));
 }
 
 // The fires count calls and loop iterations, not the time they take. An obfuscated VM's large
 // functions (Turnstile's challenge: 19 to 78 KB of bytecode) fire every 100 to 150 ms, as one of
 // their iterations runs a whole instruction of the VM: their 512 fires took 35 to 45 s, most of a
 // step of 38 s in which the interpreter was 35 to 55 % of the engine thread. So for the functions
-// whose warm-up is at its maximum (from about 2.7 KB of bytecode) the time they run in the
-// interpreter counts too, sampled at the safepoints of the running script (bl_jsc_jit_sample):
-// such a function compiles once that time is 30 times the estimated cost of its compile (Liftoff
-// compiles about 30 MB of WASM per second on a desktop, the module is about 8 times the bytecode:
-// some 0.3 us per byte; a phone is slower at both alike), and at least 100 ms. Like the fires,
-// by UnlinkedCodeBlock.
+// whose warm-up is at its maximum with the default base (from 2688 bytes of bytecode) the time
+// they run in the interpreter counts too, sampled at the safepoints of the running script
+// (bl_jsc_jit_sample): such a function compiles once that time is 30 times the estimated cost of
+// its compile (Liftoff compiles about 30 MB of WASM per second on a desktop, the module is about 8
+// times the bytecode: some 0.3 us per byte; a phone is slower at both alike), and at least 100 ms.
+// Like the fires, by UnlinkedCodeBlock.
 bool warmsUpByTime(CodeBlock* codeBlock)
 {
-    return warmUpFires(codeBlock) == maximumWarmUpFires;
+    return codeBlock->instructions().size() >= (maximumWarmUpFires - defaultWarmUpBase) * 6;
 }
 
 Seconds interpretedTimeBeforeCompile(CodeBlock* codeBlock)
@@ -556,12 +575,15 @@ EM_JS(int, wasmJITInstallRuntime, (const uint8_t* bytes, uint32_t size, int dump
 // Installs compiled code: an instance of the module with the id (compiled from the bytes first when
 // `isNew`, then kept in a map of the thread until wasmJITReleaseModule) for the context, with the
 // helpers of the thread's runtime, in a slot of the thread's table. 0 when the browser refused the
-// module.
-EM_JS(uint32_t, wasmJITInstall, (const uint8_t* bytes, uint32_t size, uint32_t moduleId, int isNew, uint32_t context, int dump), {
+// module. With `times` (the log of compiles) the ms of the module's compile and of the instance
+// go there.
+EM_JS(uint32_t, wasmJITInstall, (const uint8_t* bytes, uint32_t size, uint32_t moduleId, int isNew, uint32_t context, int dump, double* times), {
     bytes >>>= 0;
+    times >>>= 0;
     try {
         const modules = (globalThis.blJitModules ||= new Map());
         let module = modules.get(moduleId);
+        const start = times ? performance.now() : 0;
         if (isNew) {
             const code = HEAPU8.slice(bytes, bytes + size);
             // BL_JIT=3 in node: every new module into the working directory, for wasm-dis
@@ -570,11 +592,16 @@ EM_JS(uint32_t, wasmJITInstall, (const uint8_t* bytes, uint32_t size, uint32_t m
             module = new WebAssembly.Module(code);
             modules.set(moduleId, module);
         }
+        const compiled = times ? performance.now() : 0;
         const instance = new WebAssembly.Instance(module, { env: { memory: wasmMemory, table: wasmTable, ctx: context }, rt: globalThis.blJitRuntime });
         // Slots of functions that went away first (tables are per thread, so is this list)
         const free = globalThis.blJitFreeSlots;
         const index = free && free.length ? free.pop() : wasmTable.grow(1);
         wasmTable.set(index, instance.exports.f);
+        if (times) {
+            HEAPF64[times >> 3] = compiled - start;
+            HEAPF64[(times >> 3) + 1] = performance.now() - compiled;
+        }
         return index;
     } catch (e) {
         err('[jit] ' + e);
@@ -650,12 +677,22 @@ unsigned moduleHash(std::span<const uint8_t> bytes)
     return hash == std::numeric_limits<unsigned>::max() || hash == std::numeric_limits<unsigned>::max() - 1 ? 0 : hash;
 }
 
+// What a compile took, for the log of compiles (BL_JIT=2): our compiler, the lookup of the module
+// of the same bytes (hash and compare), V8's `new WebAssembly.Module` (none when the module was
+// there) and `new WebAssembly.Instance` with the table slot
+struct CompileCost {
+    Seconds compiler;
+    Seconds share;
+    double hostMilliseconds[2] { };
+};
+
 // Installs the bytes for the context (wasmJITInstall) with the module of the same bytes when there
-// is one; the table index (0 when the browser refused the module), the module in *module (null
-// when it is not shared) and whether it was there
-std::tuple<uint32_t, SharedModule*, bool> installCompiledCode(std::vector<uint8_t>&& bytes, Context* context)
+// is one; the table index (0 when the browser refused the module), the module (null when it is
+// not shared) and whether it was there. With `cost` (the log of compiles) the times go there.
+std::tuple<uint32_t, SharedModule*, bool> installCompiledCode(std::vector<uint8_t>&& bytes, Context* context, CompileCost* cost)
 {
     static thread_local uint32_t nextModuleId;
+    MonotonicTime start = cost ? MonotonicTime::now() : MonotonicTime();
     unsigned hash = moduleHash(bytes);
     auto& modules = sharedModules();
     auto it = modules.find(hash);
@@ -668,7 +705,9 @@ std::tuple<uint32_t, SharedModule*, bool> installCompiledCode(std::vector<uint8_
         module->hash = hash;
         module->id = ++nextModuleId;
     }
-    uint32_t function = wasmJITInstall(module->bytes.data(), module->bytes.size(), module->id, !reused, reinterpret_cast<uintptr_t>(context), level() == 3);
+    if (cost)
+        cost->share = MonotonicTime::now() - start;
+    uint32_t function = wasmJITInstall(module->bytes.data(), module->bytes.size(), module->id, !reused, reinterpret_cast<uintptr_t>(context), level() == 3, cost ? cost->hostMilliseconds : nullptr);
     if (!function) {
         if (!reused) {
             wasmJITReleaseModule(module->id);
@@ -9034,13 +9073,17 @@ void wasmJITTierUp(CodeBlock* codeBlock)
             return;
         }
         Compiled compiled;
+        CompileCost cost;
+        MonotonicTime start = logsCompiles() ? MonotonicTime::now() : MonotonicTime();
         Compiler compiler(codeBlock);
         auto bytes = compiler.compile();
+        if (logsCompiles())
+            cost.compiler = MonotonicTime::now() - start;
         size_t size = bytes ? bytes->size() : 0;
         bool reused = false;
         if (bytes) {
             compiled.context = compiler.takeContext();
-            std::tie(compiled.function, compiled.module, reused) = installCompiledCode(WTF::move(*bytes), compiled.context.get());
+            std::tie(compiled.function, compiled.module, reused) = installCompiledCode(WTF::move(*bytes), compiled.context.get(), logsCompiles() ? &cost : nullptr);
             if (compiled.function) {
                 auto& compiledKeys = warmUps().compiled;
                 if (compiledKeys.size() >= maximumCompiledCodeKeys)
@@ -9054,9 +9097,10 @@ void wasmJITTierUp(CodeBlock* codeBlock)
             compiled.loops = compiler.takeLoops();
         }
         if (logsCompiles()) {
-            if (bytes)
-                dataLogLn("[jit] ", *codeBlock, ": ", size, " bytes, ", compiler.branchHints(), " branch hints, function ", compiled.function, reused ? ", module reused" : "", ", warm after ", fired, " fires and ", static_cast<int>(interpreted.milliseconds()), " ms interpreted");
-            else
+            if (bytes) {
+                auto us = [](double milliseconds) { return static_cast<int>(milliseconds * 1000); };
+                dataLogLn("[jit] ", *codeBlock, ": ", size, " bytes, ", compiler.branchHints(), " branch hints, function ", compiled.function, reused ? ", module reused" : "", ", warm after ", fired, " fires and ", static_cast<int>(interpreted.milliseconds()), " ms interpreted, cost in us: compiler ", us(cost.compiler.milliseconds()), ", share ", us(cost.share.milliseconds()), ", module ", us(cost.hostMilliseconds[0]), ", instance ", us(cost.hostMilliseconds[1]));
+            } else
                 dataLogLn("[jit] ", *codeBlock, ": not compiled (", compiler.tooLarge() ? "too large" : opcodeNames[compiler.unsupported()], ")");
         }
         compiledCode().add(codeBlock, WTF::move(compiled));

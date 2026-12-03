@@ -1208,8 +1208,12 @@ browser (Safari keeps Cmd+L, T and W for itself).
    still to measure. The larger helpers of compiled code are one runtime module per thread that
    every module imports (#673): a small function's module about 55 % smaller, 40 to 46 % less new
    WASM per route, Turnstile's managed widget no slower; the JIT's compile category in the route
-   profiles hardly fell, as V8's cost of a module is not proportional to its bytes (open: what of
-   it remains per module). Octane is still a
+   profiles hardly fell, as V8's cost of a module is not proportional to its bytes: about 0.35 ms
+   per small function's compile remain (our compiler 0.1, V8's module 0.2, the instance 0.05 ms,
+   logged by `BL_JIT=2`, #674). Compiling small functions sooner (a warm-up base of 16 fires
+   instead of 64) made routes slower: twice the compiles, 20min.ch's Back and blick.ch's tap
+   content 18 and 28 % later, while the interpreted code that compiled code calls fell only from
+   about 20 to 17 to 21 %; it is mostly code that runs too seldom to warm up. Octane is still a
    small part of Chromium's score: host calls without C++, stores of registers written again before
    the next safepoint, doubles in locals and inlining are open (phase 4 of [jit.md](jit.md)).
 2. WebGL contexts of page scripts (feature checks, fingerprinting): every synchronous query of the

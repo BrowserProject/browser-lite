@@ -65,7 +65,11 @@ never baked into the code (the GC resets inline caches).
   #630). A compile costs in proportion to the code: the module is 8 to 20 times the bytecode and
   V8 compiles it with Liftoff on the engine thread at its first call (in the engine about 4 ms
   for 25 KB, 0.35 ms of that our compiler), and code fresh from Liftoff runs little faster than
-  the interpreter, so a function compiles once it ran long enough to pay that back. The counter
+  the interpreter, so a function compiles once it ran long enough to pay that back. A small
+  function's compile costs about 0.35 ms whatever its size (our compiler 0.1, V8's
+  `new WebAssembly.Module` 0.2, the instance 0.05, Liftoff's at its first call on top; `BL_JIT=2`
+  logs it for every compile), yet a base of 16 fires instead of 64 measured slower on routes
+  (#674, Measured); `BL_JIT_WARMUP_BASE` sets the base for A/B runs. The counter
   belongs to the `UnlinkedCodeBlock`, which all `CodeBlock`s of the same code share (the same
   script in other frames, the builtins of every global object, the one that replaces a
   `CodeBlock` thrown away), so it keeps firing after a compile instead of stopping for good, which
@@ -82,9 +86,9 @@ never baked into the code (the GC resets inline caches).
   functions had fired within a minute, every fire went through the whole map (#632).
   A fire counts calls and iterations, not the time they take: the large functions of an
   obfuscated VM run a whole instruction of the VM per iteration and fired every 100 to 150 ms, so
-  their 512 fires took up to 45 s. A function whose warm-up is at its maximum (from about 2.7 KB
-  of bytecode) therefore also compiles once its time in the interpreter is 30 times the estimated
-  cost of its compile (about 0.3 us per byte of bytecode, at least 100 ms in all) (#654). That
+  their 512 fires took up to 45 s. A function from 2688 bytes of bytecode (where the warm-up
+  reaches its maximum with the default base) therefore also compiles once its time in the
+  interpreter is 30 times the estimated cost of its compile (about 0.3 us per byte of bytecode, at least 100 ms in all) (#654). That
   time is sampled: while such a function warms up, the JIT asks the embedder for a safepoint of
   the running script 5 ms later (`EngineLoop.cpp`, through the trap of `requestSafepointAfter`)
   and credits the time to the interpreted function on top there, or to its caller when the
@@ -786,6 +790,28 @@ every helper imported (an earlier build), NavierStokes took 1.9 times the cycles
 V8 had inlined the out-of-line functions of its double arithmetic, so the small helpers stay in
 each module.
 
+Warm-up base (#674, 2026-12-03, local, Chromium host, one build with `BL_JIT_WARMUP_BASE`). The
+log of `BL_JIT=2` now gives every compile's cost: on the full Speedometer list a new module of up
+to 50 bytes of bytecode took (medians) 89 us in our compiler, 204 us in `new WebAssembly.Module`
+and 39 us for the instance, of 200 to 500 bytes 214, 250 and 44 us, of 500 to 2000 bytes 390, 285
+and 45 us, above that 1.7 and 0.73 ms; a module that was there skips the 0.2 ms (the lookup and
+compare 0 to 30 us). So a small function costs about 0.35 ms plus Liftoff's compile at its first
+call, a fixed cost that alone would allow a lower base. The full list (2 iterations, 5 interleaved
+rounds at a load of 2 to 10) against `BL_JIT=0` (1.84 to 1.91): base 64 0.77 to 1.01 times
+(median 0.83), 32 0.62 to 1.05 (0.76), 16 0.91 to 1.02 (0.97), its slowest suites NewsSite-Next
+0.75 and NewsSite-Nuxt 0.86, Editor-CodeMirror 1.43 (0.85 with 64); 2149 compiles instead of 1307.
+On routes it was slower (4x slowdown of the renderer, 3 profiled runs each, medians): 20min.ch's
+Back compiled 1070 functions instead of 443 (2.3 instead of 1.0 s of compile cost by the log), the
+interpreted code that compiled code calls fell from 19.8 to 17.2 % of the engine thread, the JIT's
+compile category rose from 1.5 to 2.7 %, the article's content came after 56.8 instead of 48.1 s
+and the longest task took 30.1 instead of 29.4 s; blick.ch's tap 20.9 instead of 22.7 %
+interpreted callees, compiles 4.8 instead of 3.0 %, content after 27.3 instead of 21.3 s, longest
+task 8.7 instead of 4.9 s. Loads at 1x (2 rounds, longest task): netflix 1.73 against 1.68 s,
+duolingo 2.80 against 2.61 s, coursera 2.14 against 1.96 s, tiktok 2.11 against 3.77 s. The base
+stays 64: most of the interpreted time under compiled code is in functions that run too seldom
+per route to warm up even at 16 fires (about 900 calls), and the extra compiles cost more than
+they save there.
+
 ## Phases
 
 1. Infrastructure: emitter, install, entry and tier-up hooks, functions without calls (loops,
@@ -820,7 +846,8 @@ each module.
    before reuse a module, the whole list 1.14 and 1.26 times `BL_JIT=0` at a low load. The larger
    helpers are one runtime module per thread that every module imports (#673): a small function's
    module 55 % smaller, a route's new WASM 40 to 46 % less, V8's module compile about 13 % cheaper
-   (it is not proportional to the bytes). Next: host functions called from compiled code
+   (it is not proportional to the bytes). Small functions compiling sooner (a warm-up base of 16
+   fires instead of 64) cost more compiles than they saved on routes and stay off (#674). Next: host functions called from compiled code
    without C++ (most of the C++ call path), compiled callees with too few arguments in WASM, a
    faster lookup at sites of many callees (Turnstile's VM, where calls stay 13 to 14 %),
    `slow_path_enter` of interpreted callees, stores of registers that are written again before the
