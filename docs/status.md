@@ -1239,6 +1239,12 @@ browser (Safari keeps Cmd+L, T and W for itself).
    times in the `jsc` shell; in Turnstile's challenge the string method reads by name (59 % of the
    element reads that reached C++) no longer leave WASM, its time to the checkbox unchanged within
    the noise.
+   Writes by name that miss the interpreter's cache go through the megamorphic cache, also the
+   transitions that need a larger butterfly (the 7th name added to `{}`), and arguments objects
+   and `f.apply(this, arguments)` are made and called in WASM (#679): Splay 1.24, TypeScript 1.11
+   and RayTrace 1.23 times in the engine, Octane's geomean 1.03; the interpreter's slow path of
+   `put_by_id` 2 instead of 15 % of Splay. Writes that shadow a prototype's property and strict
+   code's arguments objects still go through C++.
    Octane is still a small part of Chromium's score: calls of interpreted callees, stores of
    registers written again before the next safepoint, doubles in locals and inlining are open
    (phase 4 of [jit.md](jit.md)).

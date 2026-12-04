@@ -213,9 +213,8 @@ never baked into the code (the GC resets inline caches).
   does (the base's structure and the epoch checked again, the larger out-of-line storage
   allocated, the structure nuked, the butterfly set, the value stored, the new structure set, with
   the write barriers) instead of the generic slow path (#676); allocating only requests a GC,
-  which runs at the next safepoint. A `put_by_id`'s cache never holds such a transition (the
-  interpreter's slow path caches only those without a new butterfly), so its sites still call
-  `llint_slow_path_put_by_id` for them. A write goes by the key along the prototype chain, like
+  which runs at the next safepoint. Writes by name (`put_by_id`) use the same entries (#679,
+  below). A write goes by the key along the prototype chain, like
   `JSObject::putInlineSlow` finds it (#676): the base's own writable data property, or a key no
   object of the chain has, is written and cached; accessors, read-only, custom and builtin
   properties of the key, static properties not reified yet and objects with their own prototype
@@ -242,6 +241,23 @@ never baked into the code (the GC resets inline caches).
   and the miss in C++ fills it (`getMegamorphic`) instead of replacing the interpreter's cache at every new
   shape. React's reads of `props`, elements and fibers of many shapes took the interpreter's slow
   path for every read before (#656).
+  A `put_by_id` whose interpreter cache misses goes the same way (#679): the runtime's `putById`
+  checks the interpreter's cache (a replacement, or a transition without a new butterfly whose
+  prototype chain still matches), then `megamorphicPutById` looks the name up among the store
+  entries of the megamorphic cache in WASM (the code of `keyedStore` with the name's uid from the
+  site's record instead of a string key): a replacement, a transition, one that needs a larger
+  butterfly through `putReallocatingFromCompiledCode`. A miss calls `putByIdFromCompiledCode`,
+  which runs the interpreter's slow path unchanged and then fills the megamorphic cache by the
+  rules of keyed writes (`plainWrite`: the base's own writable data property or a name no object of
+  the chain has, no exotic object, not `__proto__`) where the interpreter's cache cannot hold the
+  write: at a site that held another structure (its one entry was replaced at every miss, like
+  Splay's nodes, whose `left` and `right` come in either order) and for a transition that needs a
+  larger butterfly (the 7th name added to `{}`, the 11th, the 19th, which the interpreter never
+  caches). A write that shadows a prototype's property stays with the interpreter's cache, whose
+  transition checks the prototype chain: freezing the prototype moves no epoch of the megamorphic
+  cache. A direct put (an object literal) takes the same rule, so an entry serves both kinds, and
+  a site whose misses found nothing to cache 4 times in a row stops looking. Before, every such
+  write took `llint_slow_path_put_by_id`: 15 % of Splay and 10 % of TypeScript.
 - **Property access inline** (`get_by_id`, `get_length`, `put_by_id`): a site whose interpreter
   cache was filled when its function compiled checks that case at the site, like JSC's baseline
   JIT, instead of calling the `getById` helper for every read (a third of Richards' time and a
@@ -253,9 +269,9 @@ never baked into the code (the GC resets inline caches).
   too. An array's length needs no cache: a `JSArray` with a butterfly and a public length up to
   INT32_MAX. A write that replaced a property checks the structure, that no transition was cached
   since and the offset, and stores after the write barrier; sites of transitions keep their code.
-  A miss calls the helper as before (second structure, megamorphic cache, getters,
-  C++), and a site that was cold, unset or megamorphic at the compile only calls it. No call in
-  the inline path, so no safepoint. A site whose check misses more than it hits stays so until its
+  A miss calls the helper as before (second structure, megamorphic cache, getters, C++; for a
+  write `putById`, #679), and a site that was cold, unset or megamorphic at the compile only
+  calls it. No call in the inline path, so no safepoint. A site whose check misses more than it hits stays so until its
   function compiles again.
 - **Strict equality**: two values of different tags are strictly equal only as two numbers, so
   `x === undefined` or `x !== null` of an object is false in the out-of-line function without a
@@ -326,7 +342,13 @@ never baked into the code (the GC resets inline caches).
   `let` before its declaration). Its constructor also tells the symbol table of the new scope,
   which records the first as the only one until a second invalidates that for good, for DFG and
   FTL, which this build does not have; a site takes this path only if that happened before its
-  function compiled, else the slow path.
+  function compiled, else the slow path. The arguments object of a function that reads
+  `arguments` and captures none of its parameters (`create_direct_arguments`, a
+  `DirectArguments`) too (#679), like `DirectArguments::createByCopying`: its size is the frame's
+  argument count or the number of parameters, whichever is more, so the helper takes the allocator
+  of that size class from the subspace's table at run time like JSC's JITs for cells of a variable
+  size; the realm's structure of arguments objects (in the context), the callee, length and
+  capacity, no overrides and the frame's arguments copied.
   Beyond the interpreter, for hashing code (bot checks, fingerprinting, #424): bit operations
   and `~` also on doubles (ToInt32 inline, `i64.trunc_sat` below 2^63, so uint32 values above
   2^31 stay inline), `op_unsigned` (`x >>> 0`) and `>>>` with any result, elements of typed
@@ -355,12 +377,13 @@ never baked into the code (the GC resets inline caches).
   buffer, arguments of other types) makes the call, so the host function throws or converts.
   Other sites emit nothing; before, every call with two arguments called a function of the module
   that looked for `Math.imul` (#655).
-- **Runtime module** (#673): the larger helper functions of compiled code (`compiledCall`,
-  `getById` and `megamorphicGetById`, `getByVal` and `putByVal`, `keyedLoad` and `keyedStore`,
-  the scope functions, `newArray` and `newArrayBuffer`, `newObject`, `createThis` and
-  `newLexicalEnvironment`, `instanceOf`, `typeOf` and the out-of-line functions of equality) are
-  one module per thread, compiled and instantiated once at the thread's first compile (25
-  functions, 15 KB), whose instance every compiled module imports
+- **Runtime module** (#673): the larger helper functions of compiled code (`compiledCall` and
+  `varargsFrame`, `getById` and `megamorphicGetById`, `putById` and `megamorphicPutById`,
+  `getByVal` and `putByVal`, `keyedLoad` and `keyedStore`, the scope functions, `newArray` and
+  `newArrayBuffer`, `newObject`, `createThis`, `newLexicalEnvironment` and `newDirectArguments`,
+  `instanceOf`, `typeOf` and the out-of-line functions of equality) are one module per thread,
+  compiled and instantiated once at the thread's first compile (29 functions, 17 KB), whose
+  instance every compiled module imports
   the helpers it calls from (namespace `rt`, in the order its sites first need them, so equal code
   still writes equal bytes for the map above). Before, every module carried its own copy of each
   helper it called: about 60 % of the bytes of a small function's module, which V8 compiled again
@@ -434,7 +457,15 @@ never baked into the code (the GC resets inline caches).
   rest to JSC's generic call or construct. Varargs (`apply`, spread) get a frame like the
   interpreter's (`sizeFrameForVarargs`, `loadVarargs`), then a compiled or host callee in the
   table is called like `callFromCompiledCode` calls it (#675), the rest through the general path;
-  construct varargs always take the general path.
+  construct varargs always take the general path. A call or tail call of an arguments object that
+  nothing overrode (`f.apply(this, arguments)`: a `DirectArguments` without `m_mappedArguments`,
+  so its length and elements are its own) makes its frame in WASM (#679): the runtime's
+  `varargsFrame` puts it where `calleeFrameForVarargs` does, checks the C loop's stack and copies
+  `this` and up to 64 elements; the call goes through `compiledCall` with this call's argument
+  count and frame written into the site's cache, a tail call leaves the function like an
+  `op_tail_call`. Strict code's arguments objects (`ClonedArguments`), arrays, more arguments,
+  a frame without room and callees `compiledCall` does not take go through C++ as before, which
+  makes the frame again.
   `Function.prototype.call` (a builtin in JS, which obfuscated code reaches as
   `f["call"](a, b)` and the bytecode's own shortcut for `f.call` does not catch) and bound
   functions without arguments of their own give way to the call they make: `this` and the arguments
@@ -459,7 +490,7 @@ never baked into the code (the GC resets inline caches).
   garbage, an abort on developer.friendlycaptcha.com; for the same reason a call from compiled code
   makes its caller the top frame before its stack check, after a tail call to a compiled function
   that then calls a host function, which aborted weather.com and blick.ch); everything else
-  (varargs, other callees) goes through `finishTailCall`, which does the same
+  (varargs of other values, other callees) goes through `finishTailCall`, which does the same
   in C++ through the general path. Speed against the ordinary call before: about the same for
   compiled and host callees from compiled code, a strict recursion of 100 levels 7 to 9 times
   faster (it nested before), a compiled function with a tail call called from interpreted code
@@ -999,6 +1030,22 @@ megamorphic cache missed, 4 % symbols, none a double index (which the design had
 with the string reads 0.04 % strings, 85 % objects with string keys, 9.5 % symbols, and half as
 many misses in the same time.
 
+Writes by name through the megamorphic cache, arguments objects and `apply(this, arguments)`
+(#679, 2026-12-04, local, Chromium host, against the build of #678). Octane in the engine (6
+rounds of both engines at once, median of the per-round ratios): Splay 1.24, TypeScript 1.11,
+RayTrace 1.23 times, the geomean 1.03; RegExp 0.95 and PdfJS 0.97, which were 1.03 and 0.95 in 4
+sequential pairs of only those two (runs of one build vary by up to 20 %) and whose profiles show
+none of the changed paths. `llint_slow_path_put_by_id` from compiled code 2.0 % of Splay instead
+of 14.9 % (what is left: writes that shadow the prototype's `left` and `right`, in either order)
+and 1.0 % of TypeScript instead of 10.4 %; the C++ of varargs calls and arguments objects 1.4 % of
+RayTrace. In the `jsc` shell (fastest of 7, ns per operation): the 7th to 10th names added to `{}`
+50 against 120 (2.4 times), to `new E()` 70 against 117 (1.7 times), a site that replaces a
+property of two shapes 28 to 33 against 102 to 108, `f.apply(this, arguments)` 87 against 155 to
+157 (1.8 times), a strict function's tail call with a sloppy function's arguments object 88 to 97
+against 210 to 217, a host callee 78 to 100 against 185 to 187, `Function.prototype.apply.call`
+113 to 117 against 250 to 253; making an arguments object 93 to 103 against 107 to 113 (the call
+around it costs most). The runtime module has 29 functions of 16.6 KB instead of 25 of 15.4 KB.
+
 ## Phases
 
 1. Infrastructure: emitter, install, entry and tier-up hooks, functions without calls (loops,
@@ -1052,9 +1099,12 @@ many misses in the same time.
    characters, elements of double arrays are inline, and the helper of element reads takes
    characters, `length` and String.prototype's names of primitive strings (#678): NavierStokes
    1.76 times in the engine, `v === "abc"` 2.6 times, Turnstile's string method reads by name
-   out of C++. Next: the next
-   interval of a free list inline, `arguments` objects (`create_direct_arguments`), the
-   transitions of `put_by_id`, calls of interpreted callees (Turnstile's VM
+   out of C++. Writes by name that miss the interpreter's cache go through the megamorphic cache,
+   also the transitions that need a larger butterfly, and arguments objects and
+   `apply(this, arguments)` are made and called in WASM (#679): Splay, TypeScript and RayTrace
+   1.24, 1.11 and 1.23 times in the engine. Next: the next
+   interval of a free list inline, writes that shadow a prototype's property, strict code's
+   arguments objects, calls of interpreted callees (Turnstile's VM
    calls its handlers through JSC's generic call: 65 % of the time under `callFromCompiledCode`,
    which stays 2.2 to 3.6 % self), stores of registers that are written again before the
    next safepoint (the frame must hold every value only there) and doubles in f64 locals (a

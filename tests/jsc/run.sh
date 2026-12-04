@@ -100,6 +100,16 @@ run jit-switch "$here/jit-switch.js"
 # non-extensible objects, setters, changed prototypes, also with the GC every few allocations
 run jit-keyed-transitions "$here/jit-keyed-transitions.js"
 run jit-keyed-transitions-gc --slowPathAllocsBetweenGCs=10 "$here/jit-keyed-transitions.js"
+# Names added by o.p = v at sites of many shapes and past the inline capacity, through the
+# megamorphic cache: shadowed prototype properties, setters and read-only properties added later,
+# frozen objects and prototypes, literals, proxies, also with the GC every few allocations
+run jit-put-transitions "$here/jit-put-transitions.js"
+run jit-put-transitions-gc --slowPathAllocsBetweenGCs=10 "$here/jit-put-transitions.js"
+# Arguments objects made in WASM and f.apply(this, arguments) with their frame made in WASM:
+# overridden lengths and elements, mapped parameters, many arguments, callees of every kind, stack
+# overflow, tail calls, also with the GC every few allocations
+run jit-arguments-apply "$here/jit-arguments-apply.js"
+run jit-arguments-apply-gc --slowPathAllocsBetweenGCs=10 "$here/jit-arguments-apply.js"
 # Equality of strings that are no ropes in WASM, at every length and of both widths
 run jit-string-equality "$here/jit-string-equality.js"
 # Strict equality against constants inline: atoms, strings made at run time compared word by word,
