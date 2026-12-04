@@ -1823,20 +1823,37 @@ UGPRPair putByValFromCompiledCode(CallFrame* callFrame, const JSInstruction* pc)
             auto done = [&] {
                 return encodeResult(scope.exception() ? exceptionInstructions() : pc, callFrame);
             };
+            // The key along the prototype chain as putInlineSlow finds it: the base's own writable
+            // data property, or one no object of the chain has, putInlineFast writes, and only that
+            // write is cached. A prototype that gets the key later moves the cache's epoch; one
+            // that has it (shadowed by the write) may be frozen later, which does not, so such a
+            // write is not cached. Accessors, read-only, custom and builtin properties, static ones
+            // not reified yet and objects with their own prototype or (but the base) put stay
+            // with putInlineSlow, other keys of the chain's objects do not matter.
+            bool cacheable = true;
             for (JSObject* object = baseObject;;) {
-                if (structure->hasReadOnlyOrGetterSetterPropertiesExcludingProto() || structure->typeInfo().overridesGetPrototype() || structure->typeInfo().overridesPut() || structure->hasPolyProto()) [[unlikely]] {
+                Structure* objectStructure = object->structure();
+                if (objectStructure->typeInfo().overridesGetPrototype() || (object != baseObject && objectStructure->typeInfo().overridesPut()) || objectStructure->hasPolyProto() || objectStructure->hasNonReifiedStaticProperties()) [[unlikely]] {
                     baseObject->putInlineSlow(globalObject, uid, value, slot);
                     return done();
+                }
+                unsigned attributes;
+                if (isValidOffset(objectStructure->get(vm, uid, attributes))) {
+                    if (attributes & (PropertyAttribute::ReadOnly | PropertyAttribute::AccessorOrCustomAccessorOrValue | PropertyAttribute::BuiltinOrFunctionOrLazyProperty)) {
+                        baseObject->putInlineSlow(globalObject, uid, value, slot);
+                        return done();
+                    }
+                    cacheable = object == baseObject;
+                    break;
                 }
                 JSValue prototype = object->getPrototypeDirect();
                 if (prototype.isNull())
                     break;
                 object = asObject(prototype);
-                structure = object->structure();
             }
             Structure* oldStructure = baseObject->structure();
             baseObject->putInlineFast(globalObject, uid, value, slot);
-            if (scope.exception() || !slot.isCacheablePut() || !oldStructure->propertyAccessesAreCacheable() || slot.cachedOffset() > MegamorphicCache::maxOffset)
+            if (scope.exception() || !cacheable || !slot.isCacheablePut() || !oldStructure->propertyAccessesAreCacheable() || slot.cachedOffset() > MegamorphicCache::maxOffset)
                 return done();
             Structure* newStructure = baseObject->structure();
             if (slot.type() == PutPropertySlot::ExistingProperty) {
@@ -1855,6 +1872,32 @@ UGPRPair putByValFromCompiledCode(CallFrame* callFrame, const JSInstruction* pc)
         }
     }
     return llint_slow_path_put_by_val(callFrame, pc);
+}
+
+// A transition of the VM's megamorphic cache that needs a larger butterfly (the 7th key added to
+// `{}`), which compiled code does not allocate itself: what JSC's
+// operationPutByMegamorphicReallocating does, after the checks of the entry that compiled code
+// found (emitKeyedStoreFunction). 1 when stored, with the write barriers; 0 when the base's
+// structure or the cache's epoch changed since, then putByValFromCompiledCode does the write.
+// Allocating only requests a GC, which runs at the next safepoint (docs/architecture.md).
+int32_t putReallocatingFromCompiledCode(CallFrame* callFrame, JSObject* base, const MegamorphicCache::StoreEntry* entry, int32_t tag, int32_t payload)
+{
+    VM& vm = callFrame->codeBlock()->vm();
+    StructureID oldStructureID = entry->m_oldStructureID;
+    if (!entry->m_reallocating || entry->m_epoch != megamorphicEpoch(vm.ensureMegamorphicCache()) || base->structureID() != oldStructureID) [[unlikely]]
+        return 0;
+    SlowPathFrameTracer tracer(vm, callFrame);
+    Structure* oldStructure = oldStructureID.decode();
+    Structure* newStructure = entry->m_newStructureID.decode();
+    PropertyOffset offset = entry->m_offset;
+    auto bits = static_cast<uint64_t>(static_cast<uint32_t>(tag)) << 32 | static_cast<uint32_t>(payload);
+    Butterfly* butterfly = base->allocateMoreOutOfLineStorage(vm, oldStructure->outOfLineCapacity(), newStructure->outOfLineCapacity());
+    base->nukeStructureAndSetButterfly(vm, oldStructureID, butterfly);
+    base->putDirectOffset(vm, offset, JSValue::decode(static_cast<EncodedJSValue>(bits)));
+    base->setStructure(vm, newStructure);
+    ensureStillAliveHere(oldStructure);
+    ensureStillAliveHere(newStructure);
+    return 1;
 }
 
 bool equalsNull(CodeBlock* codeBlock, JSValue value)
@@ -1895,8 +1938,8 @@ UGPRPair typeofIsUndefinedFromCompiledCode(CallFrame* callFrame, const JSInstruc
     return encodeResult(pc, callFrame);
 }
 
-// op_switch_imm, op_switch_char, op_switch_string: the target, through the interpreter's slow
-// path for scrutinees it takes, else the default
+// op_switch_char, op_switch_string: the target, through the interpreter's slow path for
+// scrutinees it takes, else the default (op_switch_imm is all in WASM, emitSwitchImm)
 template<typename Bytecode>
 UGPRPair switchFromCompiledCode(CallFrame* callFrame, const JSInstruction* pc)
 {
@@ -1905,13 +1948,8 @@ UGPRPair switchFromCompiledCode(CallFrame* callFrame, const JSInstruction* pc)
     if constexpr (std::is_same_v<Bytecode, OpSwitchString>)
         return llint_slow_path_switch_string(callFrame, pc);
     else {
-        if constexpr (std::is_same_v<Bytecode, OpSwitchImm>) {
-            if (scrutinee.isNumber())
-                return llint_slow_path_switch_imm(callFrame, pc);
-        } else {
-            if (scrutinee.isString() && asString(scrutinee)->length() == 1)
-                return llint_slow_path_switch_char(callFrame, pc);
-        }
+        if (scrutinee.isString() && asString(scrutinee)->length() == 1)
+            return llint_slow_path_switch_char(callFrame, pc);
         auto& table = callFrame->codeBlock()->unlinkedSwitchJumpTable(bytecode.m_tableIndex);
         return encodeResult(instructionAt(pc, table.defaultOffset()), callFrame);
     }
@@ -2035,8 +2073,6 @@ int32_t toBooleanFromCompiledCode(JSGlobalObject* globalObject, int32_t tag, int
 // to 8 times their bytecode, so up to about 2 MB of WASM here (Octane zlib's hot function of 130 KB
 // of bytecode: 0.79 MB)
 constexpr unsigned maximumBytecodeSize = 256000;
-// Entries of a switch table that compiled code takes through a br_table
-constexpr unsigned maximumInlineSwitchSize = 4096;
 
 constexpr int32_t int32Tag = static_cast<int32_t>(JSValue::Int32Tag);
 constexpr int32_t booleanTag = static_cast<int32_t>(JSValue::BooleanTag);
@@ -2444,6 +2480,7 @@ private:
     // string, into the locals: address, length and the 8-bit flag (StringImpl::flagIs8Bit() or 0);
     // for another rope out of the innermost block. Uses m_g.
     void stringCharacters(uint32_t stringLocal, uint32_t dataLocal, uint32_t lengthLocal, uint32_t is8BitLocal);
+    template<typename Result> void compareCharacters(uint32_t first, uint32_t firstIs8Bit, uint32_t second, uint32_t secondIs8Bit, uint32_t lengthLocal, const Result&);
     void emitNegate(const JSInstructionStream::Ref&);
     // dst = src when it is a number (`numbers`), any other non-cell (`immediates`) or a cell the
     // condition (pushing a boolean, the cell in m_a) takes; else the slow path
@@ -2488,6 +2525,8 @@ private:
     template<typename Bytecode> void emitJumpIfNull(const JSInstructionStream::Ref&, unsigned block);
     template<typename Bytecode> void emitSwitchSlowPath(const JSInstructionStream::Ref&, unsigned block);
     template<typename Bytecode> void emitSwitch(const JSInstructionStream::Ref&, unsigned block);
+    void emitSwitchImm(const JSInstructionStream::Ref&, unsigned block);
+    template<typename Jump, typename Otherwise> void searchCases(uint32_t valueLocal, std::span<const std::pair<int32_t, unsigned>> cases, const Jump&, const Otherwise&);
     template<typename Bytecode> void emitGenericJump(const JSInstructionStream::Ref&, unsigned block, SlowPath);
     // Address of a property at the offset in the local, of the object in the local: inline storage
     // or the butterfly's (through the address local, m_c by default)
@@ -4183,17 +4222,18 @@ void Compiler::emitKeyedLoadFunction()
     m_body = main;
 }
 
-// (base, key, tag, payload) -> 1 when it stored the value for a string key that is no rope as an
-// entry of the VM's megamorphic cache says (a replacement or a transition without a new butterfly),
-// 2 after such a transition (the base needs the write barrier), 0 when not
+// (frame, base, key, tag, payload) -> 1 when it stored the value for a string key that is no rope
+// as an entry of the VM's megamorphic cache says (a replacement, a transition, one with a new
+// butterfly through putReallocatingFromCompiledCode), 2 after a transition without a new butterfly
+// (the base needs the write barrier), 0 when not
 void Compiler::emitKeyedStoreFunction()
 {
     using Entry = MegamorphicCache::StoreEntry;
-    const ValueType parameters[] = { ValueType::I32, ValueType::I32, ValueType::I32, ValueType::I32 };
+    const ValueType parameters[] = { ValueType::I32, ValueType::I32, ValueType::I32, ValueType::I32, ValueType::I32 };
     const ValueType status[] = { ValueType::I32 };
     auto* main = m_body;
     m_body = &m_module.addFunction(m_module.addType(parameters, status), std::size(parameters));
-    constexpr uint32_t base = 0, key = 1, tag = 2, payload = 3;
+    constexpr uint32_t frame = 0, base = 1, key = 2, tag = 3, payload = 4;
     uint32_t uid = m_body->addLocal(ValueType::I32);
     uint32_t structure = m_body->addLocal(ValueType::I32);
     uint32_t entry = m_body->addLocal(ValueType::I32);
@@ -4210,8 +4250,14 @@ void Compiler::emitKeyedStoreFunction()
         sizeof(Entry), Entry::offsetOfOldStructureID(), Entry::offsetOfUid(), Entry::offsetOfEpoch());
     m_body->localTee(entry);
     m_body->i32Load8U(Entry::offsetOfReallocating());
-    m_body->ifThen();
-    m_body->i32Const(0);
+    m_body->ifThen(Hint::Unlikely);
+    m_body->localGet(frame);
+    m_body->localGet(base);
+    m_body->localGet(entry);
+    m_body->localGet(tag);
+    m_body->localGet(payload);
+    m_body->i32Const(reinterpret_cast<uintptr_t>(&putReallocatingFromCompiledCode));
+    m_body->callIndirect(type({ ValueType::I32, ValueType::I32, ValueType::I32, ValueType::I32, ValueType::I32 }, { ValueType::I32 }));
     m_body->returnValue();
     m_body->end();
     m_body->localGet(entry);
@@ -5888,6 +5934,7 @@ void Compiler::putByValFastPaths(const Operand& base, const Operand& property, c
     m_body->op(Op::I32Eq);
     m_body->op(Op::I32And);
     m_body->ifThen();
+    m_body->localGet(cfr);
     loadPayload(base);
     m_body->localTee(m_d);
     loadPayload(property);
@@ -6006,9 +6053,6 @@ void Compiler::callOutOfLine(const JSInstructionStream::Ref& instruction, Virtua
         resultFromMemory();
 }
 
-// Equal lengths of two 8-bit strings up to this many characters compare in WASM, longer ones in C++
-constexpr unsigned maximumInlineStringComparison = 64;
-
 void Compiler::stringCharacters(uint32_t stringLocal, uint32_t dataLocal, uint32_t lengthLocal, uint32_t is8BitLocal)
 {
     static_assert(JSRopeString::is8BitInPointer == StringImpl::flagIs8Bit());
@@ -6059,6 +6103,89 @@ void Compiler::stringCharacters(uint32_t stringLocal, uint32_t dataLocal, uint32
         m_body->localSet(dataLocal);
     }
     m_body->end();
+}
+
+// The characters of two strings of the same length (StringImpl data, from stringCharacters):
+// two of the same width in i64 words from the end, then the bytes left one by one, an 8-bit one
+// against a 16-bit one character by character. `result` emits the code for equal or unequal, which
+// leaves the function. Clobbers the locals.
+template<typename Result>
+void Compiler::compareCharacters(uint32_t first, uint32_t firstIs8Bit, uint32_t second, uint32_t secondIs8Bit, uint32_t lengthLocal, const Result& result)
+{
+    // From the end down to 0 by `step` bytes while at least `step` are left: the loads at the
+    // position of each string differ
+    auto compareDown = [&](uint32_t step, const auto& differ) {
+        m_body->block();
+        m_body->loop();
+        m_body->localGet(lengthLocal);
+        m_body->i32Const(step);
+        m_body->op(Op::I32LtU);
+        m_body->brIf(1);
+        m_body->localGet(lengthLocal);
+        m_body->i32Const(step);
+        m_body->op(Op::I32Sub);
+        m_body->localSet(lengthLocal);
+        differ();
+        m_body->ifThen();
+        result(false);
+        m_body->end();
+        m_body->br(0);
+        m_body->end();
+        m_body->end();
+    };
+    auto at = [&](uint32_t data, uint32_t shift) {
+        m_body->localGet(data);
+        m_body->localGet(lengthLocal);
+        if (shift) {
+            m_body->i32Const(shift);
+            m_body->op(Op::I32Shl);
+        }
+        m_body->op(Op::I32Add);
+    };
+    m_body->localGet(firstIs8Bit);
+    m_body->localGet(secondIs8Bit);
+    m_body->op(Op::I32Eq);
+    m_body->ifThen();
+    {
+        // The same width: the length in bytes
+        m_body->localGet(lengthLocal);
+        m_body->localGet(firstIs8Bit);
+        m_body->op(Op::I32Eqz);
+        m_body->op(Op::I32Shl);
+        m_body->localSet(lengthLocal);
+        compareDown(8, [&] {
+            at(first, 0);
+            m_body->i64Load(0);
+            at(second, 0);
+            m_body->i64Load(0);
+            m_body->op(Op::I64Ne);
+        });
+        compareDown(1, [&] {
+            at(first, 0);
+            m_body->i32Load8U(0);
+            at(second, 0);
+            m_body->i32Load8U(0);
+            m_body->op(Op::I32Ne);
+        });
+        result(true);
+    }
+    m_body->end();
+    // An 8-bit one against a 16-bit one: the 8-bit one first
+    m_body->localGet(secondIs8Bit);
+    m_body->ifThen();
+    m_body->localGet(first);
+    m_body->localGet(second);
+    m_body->localSet(first);
+    m_body->localSet(second);
+    m_body->end();
+    compareDown(1, [&] {
+        at(first, 0);
+        m_body->i32Load8U(0);
+        at(second, 1);
+        m_body->i32Load16U(0);
+        m_body->op(Op::I32Ne);
+    });
+    result(true);
 }
 
 void Compiler::emitOutOfLineFunction(OpcodeID opcode)
@@ -6302,7 +6429,8 @@ void Compiler::emitOutOfLineFunction(OpcodeID opcode)
                     m_body->end();
                     // Strings made at run time (decoded text, substrings, which are ropes of a
                     // part of another string) against atoms: of another length unequal, the same
-                    // characters equal, two short 8-bit ones compared here byte by byte
+                    // characters equal, else compared here; other ropes go to C++, which resolves
+                    // them (an allocation)
                     m_body->block();
                     stringCharacters(lhsPayload, m_a, m_d, m_t1);
                     stringCharacters(rhsPayload, m_b, m_e, m_t2);
@@ -6322,42 +6450,7 @@ void Compiler::emitOutOfLineFunction(OpcodeID opcode)
                     m_body->ifThen();
                     known(true);
                     m_body->end();
-                    m_body->localGet(m_t1);
-                    m_body->localGet(m_t2);
-                    m_body->op(Op::I32And);
-                    m_body->localGet(m_d);
-                    m_body->i32Const(maximumInlineStringComparison);
-                    m_body->op(Op::I32LeU);
-                    m_body->op(Op::I32And);
-                    m_body->ifThen();
-                    {
-                        m_body->block();
-                        m_body->loop();
-                        m_body->localGet(m_d);
-                        m_body->op(Op::I32Eqz);
-                        m_body->brIf(1);
-                        m_body->localGet(m_d);
-                        m_body->i32Const(1);
-                        m_body->op(Op::I32Sub);
-                        m_body->localSet(m_d);
-                        m_body->localGet(m_a);
-                        m_body->localGet(m_d);
-                        m_body->op(Op::I32Add);
-                        m_body->i32Load8U(0);
-                        m_body->localGet(m_b);
-                        m_body->localGet(m_d);
-                        m_body->op(Op::I32Add);
-                        m_body->i32Load8U(0);
-                        m_body->op(Op::I32Ne);
-                        m_body->ifThen();
-                        known(false);
-                        m_body->end();
-                        m_body->br(0);
-                        m_body->end();
-                        m_body->end();
-                        known(true);
-                    }
-                    m_body->end();
+                    compareCharacters(m_a, m_t1, m_b, m_t2, m_d, [&](bool equal) { known(equal); });
                     m_body->end();
                 }
                 m_body->end();
@@ -8252,67 +8345,122 @@ Vector<unsigned> Compiler::switchTargets(const JSInstructionStream::Ref& instruc
 template<typename Bytecode>
 void Compiler::emitSwitch(const JSInstructionStream::Ref& instruction, unsigned block)
 {
-    if constexpr (std::is_same_v<Bytecode, OpSwitchImm>) {
-        // An int32 through a br_table to one jump per target (an obfuscated VM's dispatch), with
-        // a dense table of a sane size; other numbers and tables take the path below
-        auto bytecode = instruction->as<OpSwitchImm>();
-        auto& table = codeBlock()->unlinkedSwitchJumpTable(bytecode.m_tableIndex);
-        if (!table.isList() && table.m_branchOffsets.size() <= maximumInlineSwitchSize) {
-            Vector<unsigned> targets;
-            HashMap<unsigned, uint32_t, WTF::IntHash<unsigned>, WTF::UnsignedWithZeroKeyHashTraits<unsigned>> caseOf;
-            auto caseFor = [&](unsigned target) {
-                auto result = caseOf.add(target, targets.size());
-                if (result.isNewEntry)
-                    targets.append(target);
-                return result.iterator->value;
-            };
-            caseFor(instruction.offset() + table.defaultOffset());
-            // From the innermost block (the slow path's), case k is the end of the block k + 1 out
-            Vector<uint32_t> depths;
-            for (auto offset : table.m_branchOffsets)
-                depths.append(1 + caseFor(offset ? instruction.offset() + offset : instruction.offset() + table.defaultOffset()));
-            for (unsigned i = 0; i < targets.size(); ++i)
-                m_body->block();
-            m_body->block();
-            // An int32, or a double of an int32's value (an obfuscated VM's opcodes after `>>> 0`
-            // or a division); -0 is case 0 like 0 === -0, NaN and others go to the slow path
-            loadTag(bytecode.m_scrutinee);
-            m_body->localTee(m_t1);
-            m_body->i32Const(int32Tag);
-            m_body->op(Op::I32Eq);
-            m_body->ifThen(ValueType::I32);
-            loadPayload(bytecode.m_scrutinee);
-            m_body->elseThen();
-            m_body->localGet(m_t1);
-            m_body->i32Const(lowestTag);
-            m_body->op(Op::I32GeU);
-            m_body->brIf(1);
-            loadNumber(bytecode.m_scrutinee, m_t1);
-            m_body->localTee(m_x);
-            m_body->prefixedOp(Op::I32TruncSatF64S);
-            m_body->localTee(m_c);
-            m_body->op(Op::F64ConvertI32S);
-            m_body->localGet(m_x);
-            m_body->op(Op::F64Ne);
-            m_body->brIf(1);
-            m_body->localGet(m_c);
-            m_body->end();
-            m_body->i32Const(table.m_min);
-            m_body->op(Op::I32Sub);
-            m_body->brTable(depths.span(), 1);
-            m_body->end();
-            emitSwitchSlowPath<Bytecode>(instruction, block);
-            for (unsigned i = 0; i < targets.size(); ++i) {
-                m_body->end();
-                jumpTo(targets[i], block);
-            }
-            return;
-        }
-    }
-    emitSwitchSlowPath<Bytecode>(instruction, block);
+    if constexpr (std::is_same_v<Bytecode, OpSwitchImm>)
+        emitSwitchImm(instruction, block);
+    else
+        emitSwitchSlowPath<Bytecode>(instruction, block);
 }
 
-// The target from C++, then to its block
+// Nested ifs over the values of `cases` (sorted by value): `jump` for the case whose value the
+// local holds, `otherwise` when none has it. A compare chain up to 8 cases, a binary search above,
+// so a sparse switch of an obfuscated VM's opcodes costs about log2(cases) compares.
+template<typename Jump, typename Otherwise>
+void Compiler::searchCases(uint32_t valueLocal, std::span<const std::pair<int32_t, unsigned>> cases, const Jump& jump, const Otherwise& otherwise)
+{
+    constexpr size_t maximumCompareChain = 8;
+    if (cases.size() <= maximumCompareChain) {
+        for (auto& [value, target] : cases) {
+            m_body->localGet(valueLocal);
+            m_body->i32Const(value);
+            m_body->op(Op::I32Eq);
+            m_body->ifThen();
+            jump(target);
+            m_body->end();
+        }
+        otherwise();
+        return;
+    }
+    size_t middle = cases.size() / 2;
+    m_body->localGet(valueLocal);
+    m_body->i32Const(cases[middle].first);
+    m_body->op(Op::I32LtS);
+    m_body->ifThen();
+    searchCases(valueLocal, cases.first(middle), jump, otherwise);
+    m_body->elseThen();
+    searchCases(valueLocal, cases.subspan(middle), jump, otherwise);
+    m_body->end();
+}
+
+// op_switch_imm without C++: an int32, or a double of an int32's value (an obfuscated VM's
+// opcodes after `>>> 0` or a division), goes to its case, -0 to case 0 like 0 === -0; every other
+// value (NaN, other doubles, no number) to the default, like the interpreter. A dense table takes
+// a br_table to one jump per target, a sparse one (a list of value and offset pairs, which the
+// bytecode generator makes for a range above 1000 or a sparse range) searchCases. The values are
+// constants of the UnlinkedCodeBlock, the same in every CodeBlock of the code.
+void Compiler::emitSwitchImm(const JSInstructionStream::Ref& instruction, unsigned block)
+{
+    auto bytecode = instruction->as<OpSwitchImm>();
+    auto& table = codeBlock()->unlinkedSwitchJumpTable(bytecode.m_tableIndex);
+    Vector<unsigned> targets;
+    HashMap<unsigned, uint32_t, WTF::IntHash<unsigned>, WTF::UnsignedWithZeroKeyHashTraits<unsigned>> caseOf;
+    auto caseFor = [&](int32_t offset) {
+        unsigned target = instruction.offset() + (offset ? offset : table.defaultOffset());
+        auto result = caseOf.add(target, targets.size());
+        if (result.isNewEntry)
+            targets.append(target);
+        return result.iterator->value;
+    };
+    caseFor(0);
+    // Case k is the end of the k-th block from the innermost one, after which comes its jump
+    Vector<uint32_t> denseCases;
+    Vector<std::pair<int32_t, unsigned>> listCases;
+    if (table.isList()) {
+        for (unsigned i = 0; i + 1 < table.m_branchOffsets.size(); i += 2)
+            listCases.append({ table.m_branchOffsets[i], caseFor(table.m_branchOffsets[i + 1]) });
+        std::ranges::sort(listCases, { }, &std::pair<int32_t, unsigned>::first);
+    } else {
+        for (auto offset : table.m_branchOffsets)
+            denseCases.append(caseFor(offset));
+    }
+    for (unsigned i = 0; i < targets.size(); ++i)
+        m_body->block();
+    uint32_t innermost = m_body->depth();
+    auto caseDepth = [&](uint32_t index) {
+        return m_body->depth() - innermost + index;
+    };
+    loadTag(bytecode.m_scrutinee);
+    m_body->localTee(m_t1);
+    m_body->i32Const(int32Tag);
+    m_body->op(Op::I32Eq);
+    m_body->ifThen(ValueType::I32);
+    loadPayload(bytecode.m_scrutinee);
+    m_body->elseThen();
+    m_body->localGet(m_t1);
+    m_body->i32Const(lowestTag);
+    m_body->op(Op::I32GeU);
+    m_body->brIf(caseDepth(0));
+    loadNumber(bytecode.m_scrutinee, m_t1);
+    m_body->localTee(m_x);
+    m_body->prefixedOp(Op::I32TruncSatF64S);
+    m_body->localTee(m_c);
+    m_body->op(Op::F64ConvertI32S);
+    m_body->localGet(m_x);
+    m_body->op(Op::F64Ne);
+    m_body->brIf(caseDepth(0));
+    m_body->localGet(m_c);
+    m_body->end();
+    if (table.isList()) {
+        m_body->localSet(m_c);
+        searchCases(m_c, listCases.span(), [&](unsigned index) {
+            m_body->br(caseDepth(index));
+        }, [&] {
+            m_body->br(caseDepth(0));
+        });
+    } else {
+        for (auto& index : denseCases)
+            index = caseDepth(index);
+        m_body->i32Const(table.m_min);
+        m_body->op(Op::I32Sub);
+        m_body->brTable(denseCases.span(), caseDepth(0));
+    }
+    for (unsigned i = 0; i < targets.size(); ++i) {
+        m_body->end();
+        jumpTo(targets[i], block);
+    }
+}
+
+// op_switch_char and op_switch_string: the target from C++, then to its block, through
+// searchCases on the target's bytecode offset with more than a few targets
 template<typename Bytecode>
 void Compiler::emitSwitchSlowPath(const JSInstructionStream::Ref& instruction, unsigned block)
 {
@@ -8320,11 +8468,21 @@ void Compiler::emitSwitchSlowPath(const JSInstructionStream::Ref& instruction, u
     callSlowPath(switchFromCompiledCode<Bytecode>, instruction);
     HashSet<unsigned, WTF::IntHash<unsigned>, WTF::UnsignedWithZeroKeyHashTraits<unsigned>> seen;
     seen.add(targets[0]);
+    Vector<std::pair<int32_t, unsigned>> cases;
     for (unsigned i = 1; i < targets.size(); ++i) {
         if (seen.add(targets[i]).isNewEntry)
-            jumpIfSlowPathReturned(targets[i], block);
+            cases.append({ static_cast<int32_t>(targets[i]), targets[i] });
     }
-    jumpTo(targets[0], block);
+    std::ranges::sort(cases, { }, &std::pair<int32_t, unsigned>::first);
+    m_body->localGet(m_next);
+    instructionAddress(0);
+    m_body->op(Op::I32Sub);
+    m_body->localSet(m_c);
+    searchCases(m_c, cases.span(), [&](unsigned target) {
+        jumpTo(target, block);
+    }, [&] {
+        jumpTo(targets[0], block);
+    });
 }
 
 // Conditional jumps without a fast path: the slow path returns the target or the next instruction

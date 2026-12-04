@@ -93,6 +93,15 @@ run jit-host-calls-gc --slowPathAllocsBetweenGCs=10 "$here/jit-host-calls.js"
 # With the heap about full, functions that warm up stay interpreted instead of a failed allocation
 # of the compiler ending the process; every function compiles at its first fire (about 20 s, 1 GB)
 run jit-out-of-memory --thresholdForJITAfterWarmUp=1 --thresholdForJITSoon=1 "$here/jit-out-of-memory.js"
+# Switches on numbers all in WASM (sparse lists, dense tables, values of every kind), on
+# characters and strings through C++ and a search over the targets
+run jit-switch "$here/jit-switch.js"
+# Keys added by o[key] past the inline capacity, which need a new butterfly: frozen, sealed and
+# non-extensible objects, setters, changed prototypes, also with the GC every few allocations
+run jit-keyed-transitions "$here/jit-keyed-transitions.js"
+run jit-keyed-transitions-gc --slowPathAllocsBetweenGCs=10 "$here/jit-keyed-transitions.js"
+# Equality of strings that are no ropes in WASM, at every length and of both widths
+run jit-string-equality "$here/jit-string-equality.js"
 # Array literals and getters from compiled code, also while the GC collects continuously
 run jit-literals "$here/jit-literals.js"
 run jit-literals-gc --collectContinuously=1 "$here/jit-literals.js"
@@ -106,6 +115,8 @@ run jit-literals-gc --collectContinuously=1 "$here/jit-literals.js"
 [ "$jit" = 0 ] || run jit-keyed "$here/jit-keyed.js"
 # Array literals without a call into C++, getters without a VM entry
 [ "$jit" = 0 ] || run jit-literal-speed "$here/jit-literal-speed.js"
+# A sparse switch, keys that need a new butterfly and long strings against twins without them
+[ "$jit" = 0 ] || run jit-vm-paths-speed "$here/jit-vm-paths-speed.js" -- 1.4 2.5 5
 # Global and closure variables through the inline fast path of their resolve type
 [ "$jit" = 0 ] || run jit-scope "$here/jit-scope.js"
 # Element reads of int32 and contiguous arrays inline where the site's profile saw only those

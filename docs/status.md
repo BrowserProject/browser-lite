@@ -1219,6 +1219,14 @@ browser (Safari keeps Cmd+L, T and W for itself).
    0.6 instead of 2.8 % of the engine thread on 20min.ch's Back and 0.9 instead of 3.7 % on
    blick.ch's tap, 2 % of host calls left in C++, RayTrace about 1.1 times in the engine;
    Turnstile's calls are unchanged (its VM's handlers are interpreted callees, JSC's generic call).
+   The challenge VM's slow paths run in WASM (#676): a `switch` on numbers with a sparse table
+   (compare chain or binary search), keyed stores that need a larger butterfly, `===` of strings
+   that are no ropes at any length and width; keyed writes go by the key along the prototype
+   chain, so objects whose class has a getter are cached too (and a write that shadows a
+   prototype's property is not, which fixes writes that went on after the prototype was frozen).
+   Their C++ fell from about 11 % of the second phase of Turnstile's challenge to under 0.5 %;
+   the phases' times vary more between runs than that (8 runs each: the first phase's median 14.0
+   against 20.8 s, the second's 38.7 against 23.2 s, the checkbox after 74.8 against 76.1 s).
    Octane is still a small part of Chromium's score: calls of interpreted callees, stores of
    registers written again before the next safepoint, doubles in locals and inlining are open
    (phase 4 of [jit.md](jit.md)).

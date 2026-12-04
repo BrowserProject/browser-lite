@@ -18,8 +18,16 @@ never baked into the code (the GC resets inline caches).
 - **Control flow**: the basic blocks of the bytecode are WASM blocks nested in one loop with a
   `br_table` at its head. The code of block i sits after the end of the i-th of them, so a jump
   forward is a branch out to the end of its target's block and only a jump back goes through
-  the `br_table`. A dense `switch` on an int32 or a double of an int32's value (an obfuscated VM's
-  dispatch) takes a `br_table` of its own, other values and sparse tables ask C++ for the target.
+  the `br_table`. A `switch` on numbers is all in WASM (#676): an int32 or a double of an int32's
+  value (an obfuscated VM's dispatch) goes to its case, -0 to case 0, every other value (NaN,
+  other doubles, no number) to the default like in the interpreter. A dense table (a range up to
+  1000) takes a `br_table` of its own, a sparse one (a list of value and offset pairs, which the
+  bytecode generator makes for wider ranges) a compare chain of up to 8 cases or a binary search
+  over its values, constants of the `UnlinkedCodeBlock`. Before, a sparse table, NaN and other
+  values called `llint_slow_path_switch_imm`, which searched the list linearly, and the site then
+  compared the returned target with each of its targets in turn. Switches on characters and
+  strings still ask C++ for the target, whose block the same search over the targets' offsets
+  finds.
 - **Install**: the compiler writes a module that imports the engine's memory and function table,
   an immutable global `ctx` and the helper functions it calls from the thread's runtime module
   (below), and the module holds no address of its `CodeBlock` (#669): what
@@ -182,10 +190,27 @@ never baked into the code (the GC resets inline caches).
   Reads and writes with a string key (`o[key]`, which an obfuscated VM's handlers do for every
   property access of its program, so one site sees every key and shape) go through JSC's own
   megamorphic cache of the VM, which this build had but did not use: entries by structure and key
-  for an own or prototype data property, its absence, a replacement and a transition without a new
-  butterfly, emptied by every GC and every change of a prototype chain (its epoch). A helper
-  looks the key up there in WASM (a string that is no rope: its atom), and
-  the slow path fills it like JSC's JITs (`getByValMegamorphic`, `putByValMegamorphic`), atomizing
+  for an own or prototype data property, its absence, a replacement and a transition, emptied by
+  every GC and every change of a prototype chain (its epoch). A helper
+  looks the key up there in WASM (a string that is no rope: its atom); a transition that needs a
+  larger butterfly (the 7th key added to `{}`, then the 11th, the 19th ...) calls
+  `putReallocatingFromCompiledCode`, which does what JSC's `operationPutByMegamorphicReallocating`
+  does (the base's structure and the epoch checked again, the larger out-of-line storage
+  allocated, the structure nuked, the butterfly set, the value stored, the new structure set, with
+  the write barriers) instead of the generic slow path (#676); allocating only requests a GC,
+  which runs at the next safepoint. A `put_by_id`'s cache never holds such a transition (the
+  interpreter's slow path caches only those without a new butterfly), so its sites still call
+  `llint_slow_path_put_by_id` for them. A write goes by the key along the prototype chain, like
+  `JSObject::putInlineSlow` finds it (#676): the base's own writable data property, or a key no
+  object of the chain has, is written and cached; accessors, read-only, custom and builtin
+  properties of the key, static properties not reified yet and objects with their own prototype
+  or (but the base) put take `putInlineSlow`, other keys do not matter. Before, like JSC's
+  `putByValMegamorphic`, any accessor or read-only property in the chain sent every write to the
+  objects of a class with a getter through `putInlineSlow` (3.1 to 4.9 % of the second phase of
+  Turnstile's challenge). A write that shadows a writable data property of a prototype is not
+  cached: freezing that prototype moves no epoch, and the cached write had gone on adding the
+  property after `Object.freeze` (since #604). The
+  slow path fills it like JSC's JITs (`getByValMegamorphic`, `putByValMegamorphic`), atomizing
   the key first so the next access finds it; `length` (but a typed array's), `name`, `prototype`,
   `__proto__`, index keys and objects with their own lookup stay with the interpreter's slow path
   (#604). Getters go into that cache too, an own or prototype accessor like a data property: the
@@ -224,7 +249,9 @@ never baked into the code (the GC resets inline caches).
   are the same text or two atoms without C++ (#656). Two other cells are strictly equal only as
   two strings or two BigInts, so two objects, symbols or cells of different types (a symbol and
   a string) compare there too; `==` of two symbols is their identity. An object against a
-  primitive (its conversion may run code) and two BigInts stay with C++ (#663).
+  primitive (its conversion may run code) and two BigInts stay with C++ (#663). Two strings that
+  are no ropes compare in WASM at any length and of both widths (Fast paths, #676); only ropes
+  and BigInts call `JSValue::strictEqual`.
 - **Unsigned compares** (`below`, `beloweq`, `jbelow`, `jbeloweq`): the bytecode generator emits
   them for `(a >>> b) < (c >>> d)` and the like (asm.js and emscripten output, Octane's zlib),
   whose operands are the raw int32 bits of `>>>`; compiled code compares the payloads with
@@ -268,9 +295,11 @@ never baked into the code (the GC resets inline caches).
   only booleans (`!`) or booleans, int32, undefined, null and objects: a string is false only
   as the VM's empty string, which every empty string is (JSC's own JITs rely on that too), a
   double unless it is 0, -0 or NaN (#502). Equality of two strings that are no ropes: the same
-  text or two atoms compare as pointers, another length is unequal and two 8-bit strings of up to
-  64 characters compare in WASM (strings an obfuscated VM decodes at run time against its atoms,
-  #646).
+  text or two atoms compare as pointers, another length is unequal, and the characters of two
+  strings of equal length compare in WASM (strings an obfuscated VM decodes at run time against
+  its atoms, #646): since #676 at any length, two 8-bit or two 16-bit strings in i64 words, an
+  8-bit one against a 16-bit one character by character (before only two 8-bit strings of up to
+  64 characters). Ropes go to C++, which resolves them (an allocation).
 - **Host functions at their call site**: a call whose callee a `get_by_id` of the same basic
   block read by the name of one (`Math.imul(a, b)`, `s.charCodeAt(i)`, `view.getUint16(i, true)`
   and the other DataView getters of numbers) checks that the callee is that host function (its
@@ -854,6 +883,30 @@ which this did not change. A negative cache for `CodeBlock`s without
 compiled code in `wasmJITEnter` was not built: its hash lookup is about 21 % of `slow_path_enter`
 self time, about 0.7 % of blick.ch's tap, under the 1 % that would pay for it.
 
+The challenge VM's slow paths (#676, 2026-12-04, local, Chromium host, against the build of
+#675). In the `jsc` shell (fastest of 7, 3 interleaved rounds, ns per operation): a `switch` of 40
+sparse int cases 30 to 32.5 against 65 to 77.5, `===` of two equal 100-character strings that are
+no atoms 25 to 27.5 against 80 to 92.5 (8-bit) and 27.5 to 30 against 180 to 190 (16-bit); 10 keys
+added to `{}` 300 to 350 against 350 to 750, where the 7th key (the one that needs a butterfly)
+costs 40 to 60 instead of 120 to 180 ns and the rest is the same: `new_object` calls C++ and each
+cached keyed store is about 25 ns. peet.ws's managed widget at 4x, CPU profiles of the engine
+thread (self time, a profile per phase, as V8's profiler keeps about 75 s): in the second phase
+(from the first of `pat` and `ci` to the other) `putByValFromCompiledCode` with
+`JSObject::putInlineSlow` 0.12 and 0.17 % against 4.68 and 4.94 %, the C++ of `switch_imm` 0.00
+against 1.47 and 1.70 %, `JSString::equalSlowCase` with its slow path entries 0.17 and 0.26 %
+against 4.40 and 5.35 %; in the first phase (from `fo`) 0.08 against 1.26 %, 0.00 against 0.58 %
+and 0.29 against 2.20 %. A build with the reallocating transitions but the old rule for the
+prototype chain still had 3.53 % in `putByValFromCompiledCode` (no reallocating transition reached
+it): the writes there were by objects whose class has a getter. The time of the phases varies
+more between runs than these paths took (8 timed runs each, order alternating, load 1.5 to 5.5):
+the first phase 11.5 to 30.0 s (median 14.0) against 12.0 to 46.6 s (median 20.8), the second
+3.7 to 56.7 s (median 38.7) against 5.8 to 49.5 s (median 23.2), both together median 52.5
+against 50.4 s, from `fo` to the checkbox 63.8 to 86.3 s (median 74.8) against 65.7 to 89.0 s
+(median 76.1); the engine thread was busy 48.9 and 34.6 against 61.2 and 59.3 s of the profiled
+second phases. The Turnstile A/Bs of #673
+and #675 ran the build of #672 for both sides (their demo site linked it whatever engine the
+script was given), so their Turnstile numbers compare that build with itself.
+
 ## Phases
 
 1. Infrastructure: emitter, install, entry and tier-up hooks, functions without calls (loops,
@@ -895,7 +948,12 @@ self time, about 0.7 % of blick.ch's tap, under the 1 % that would pay for it.
    calls of callees in the table without the general path (#675): the C++ call path fell from 2.8
    to 0.6 % of the engine thread on 20min.ch's Back and from 3.7 to 0.9 % on blick.ch's tap, 2 %
    of the host calls still go through C++ (`InternalFunction`s), RayTrace 1.18 times in the `jsc`
-   shell and about 1.1 times in the engine. Next: calls of interpreted callees (Turnstile's VM
+   shell and about 1.1 times in the engine. The challenge VM's slow paths run in WASM (#676): a
+   `switch` on numbers with a sparse table, a keyed store that needs a larger butterfly, `===`
+   of strings that are no ropes at any length and width, and keyed writes by objects with
+   accessors of other keys are cached: their C++ fell from 10.8 and 11.8 % of the second phase of
+   Turnstile's challenge to 0.3 and 0.4 %, the `jsc` shell's sparse switch and long strings 2 to
+   7 times as fast. Next: calls of interpreted callees (Turnstile's VM
    calls its handlers through JSC's generic call: 65 % of the time under `callFromCompiledCode`,
    which stays 2.2 to 3.6 % self), stores of registers that are written again before the
    next safepoint (the frame must hold every value only there) and doubles in f64 locals, `===` of
