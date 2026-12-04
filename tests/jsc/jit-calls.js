@@ -43,7 +43,7 @@ compare("many callees at one site", callAll, many, callAll, one, 2);
 
 // Speed of a compiled call (docs/jit.md, Measured): 2 million calls, the fastest of 7 runs, in ns
 // per call including the loop around it: one callee, 16 callees at one site, an obfuscated VM's
-// dispatch to 8 handlers
+// dispatch to 8 handlers, three host functions
 const calls = 2000000;
 function add(s, x) { return (s + x) | 0; }
 function callOne() {
@@ -68,7 +68,32 @@ function dispatch() {
         handlers[program[i & 7]](state);
     return state.acc;
 }
-for (const [name, f] of [["one callee", callOne], ["16 callees at one site", callSixteen], ["a VM of 8 handlers", dispatch]]) {
+// Host functions called from compiled code in WASM, like the interpreter calls them
+function callMax() {
+    let s = 0;
+    for (let i = 0; i < calls; i++)
+        s = Math.max(s, i);
+    return s;
+}
+function callFromCharCode() {
+    let s = 0;
+    for (let i = 0; i < calls; i++)
+        s = String.fromCharCode(i & 127);
+    return s;
+}
+function callPush() {
+    let a = [];
+    for (let i = 0; i < calls; i++) {
+        if ((i & 1023) === 0)
+            a = [];
+        a.push(i);
+    }
+    return a.length;
+}
+if (callMax() !== calls - 1 || callFromCharCode() !== String.fromCharCode((calls - 1) & 127) || callPush() !== ((calls - 1) & 1023) + 1)
+    throw new Error("wrong result of a host function");
+for (const [name, f] of [["one callee", callOne], ["16 callees at one site", callSixteen], ["a VM of 8 handlers", dispatch],
+    ["Math.max(a, b)", callMax], ["String.fromCharCode(x)", callFromCharCode], ["array.push(x)", callPush]]) {
     let fastest = Infinity;
     for (let round = 0; round < 7; round++) {
         const start = now();

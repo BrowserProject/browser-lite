@@ -68,6 +68,7 @@
 #include "Watchpoint.h"
 #include "WasmModule.h"
 #include <emscripten.h>
+#include <emscripten/stack.h>
 #include <bit>
 #include <optional>
 #include <tuple>
@@ -263,19 +264,21 @@ struct GetByIdSite {
     EncodedJSValue constantBase { };
 };
 
-// The compiled callee of a call site (emitCompiledCallFunction), the first one of the current
-// epoch, copied from its entry in the callee table, so the next call of the same function needs
-// neither its executable nor the hash. Valid while the epoch is the table's: within one epoch no
-// collection ran, so the cell is still the function it was (a cell freed by a collection may come
-// back as another function) and its CodeBlock still has the compiled code. The cell is only
+// The compiled or host callee of a call site (emitCompiledCallFunction), the first one of the
+// current epoch, copied from its entry in the callee table, so the next call of the same function
+// needs neither its executable nor the hash. Valid while the epoch is the table's: within one epoch
+// no collection ran, so the cell is still the function it was (a cell freed by a collection may
+// come back as another function) and its CodeBlock still has the compiled code. The cell is only
 // compared with the callee, never read.
 struct CallSiteCache {
     uint32_t callee { 0 };
     uint32_t epoch { 0 };
+    // The compiled function, 0 for a host function
     uint32_t function { 0 };
     uint32_t numParameters { 0 };
     // numCalleeLocals in bytes: the callee's registers below its frame
     uint32_t localsBytes { 0 };
+    uint32_t hostFunction { 0 };
     // The site's operands, which the compiler writes: the callee's register (its offset from the
     // frame in bytes), the callee's frame below the caller's (argv in bytes), argc, the call
     // site's bits for the caller's frame, a construct
@@ -1143,6 +1146,57 @@ JSValue callInFrame(VM& vm, JSGlobalObject* globalObject, ThrowScope& scope, Cal
     }
 }
 
+// What callTableTarget did: the call, with its result or an exception, or nothing
+enum class TableCall : uint8_t { NotMade, Returned, Threw };
+
+// The common case of a call from compiled code, without the tracer and scope of the general path
+// (callInFrame): a compiled or host callee in the callee table, enough arguments, shallow nesting,
+// room in both stacks. The callee's frame below callFrame holds `this` and the arguments; the
+// caller's bytecode offset is set. A compiled callee runs at its call entry, a host function like
+// the interpreter calls it. The result is in `result`.
+TableCall callTableTarget(VM& vm, CallFrame* callFrame, CallFrame* calleeFrame, JSValue callee, unsigned argumentCount, bool isConstruct, JSValue& result)
+{
+    if (!callee.isCell() || callee.asCell()->type() != JSFunctionType || depth >= trustedDepth)
+        return TableCall::NotMade;
+    auto* function = uncheckedDowncast<JSFunction>(callee.asCell());
+    auto* cache = cachedCallTarget(vm, function->executable(), isConstruct);
+    auto* top = cache ? reinterpret_cast<Register*>(calleeFrame) - cache->numCalleeLocals : nullptr;
+    if (!cache || argumentCount < cache->numParameters || top < vm.cloopStackLimit())
+        return TableCall::NotMade;
+    // The stack check reads the top frame: the one a call or slow path left there may be a frame a
+    // tail call replaced, whose header the new frame covers
+    vm.topCallFrame = callFrame;
+    if (!cache->function && !vm.isSafeToRecurseSoft())
+        return TableCall::NotMade;
+    calleeFrame->setCallerFrame(callFrame);
+    calleeFrame->setReturnPC(nullptr);
+    calleeFrame->uncheckedR(VirtualRegister(CallFrameSlot::callee)) = callee;
+    calleeFrame->setArgumentCountIncludingThis(argumentCount);
+    auto* previous = vm.cloopStack().currentStackPointer();
+    if (!cache->function) {
+        // The whole frame is in use, its caller and return pc too: a host function that enters
+        // the VM again puts its entry frame below
+        calleeFrame->setCodeBlock(nullptr);
+        auto scope = DECLARE_THROW_SCOPE(vm);
+        vm.cloopStack().setCurrentStackPointer(reinterpret_cast<Register*>(calleeFrame));
+        vm.topCallFrame = calleeFrame;
+        result = JSValue::decode(cache->hostFunction(function->realm(), calleeFrame));
+        vm.cloopStack().setCurrentStackPointer(previous);
+        vm.topCallFrame = callFrame;
+        return scope.exception() ? TableCall::Threw : TableCall::Returned;
+    }
+    vm.cloopStack().setCurrentStackPointer(top);
+    auto status = runCompiled(cache->function, calleeFrame, callEntry);
+    if (status == tailCallStatus)
+        status = finishTailCall(calleeFrame);
+    vm.cloopStack().setCurrentStackPointer(previous);
+    vm.topCallFrame = callFrame;
+    if (status)
+        return TableCall::Threw;
+    result = calleeFrame->uncheckedR(virtualRegisterForArgumentIncludingThis(0)).jsValue();
+    return TableCall::Returned;
+}
+
 // A call from compiled code (op_call, op_call_ignore_result, op_construct, op_super_construct),
 // with the signature of a slow path: in the frame the bytecode prepared (argv slots below
 // callFrame).
@@ -1152,69 +1206,29 @@ UGPRPair callFromCompiledCode(CallFrame* callFrame, const JSInstruction* pc)
     constexpr bool isConstruct = std::is_same_v<Bytecode, OpConstruct> || std::is_same_v<Bytecode, OpSuperConstruct>;
     auto bytecode = pc->as<Bytecode>();
 
-    // The common case first, without the tracer and scope of the general path: a compiled or host
-    // callee in the table (also the one Function.prototype.call or a bound function calls), enough
-    // arguments, shallow nesting
+    // The common case first (also the callee Function.prototype.call or a bound function calls)
     VM& vm = callFrame->codeBlock()->vm();
     CallFrame* calleeFrame = callFrame - bytecode.m_argv;
     JSValue callee = callFrame->r(bytecode.m_callee).jsValue();
     unsigned argumentCount = bytecode.m_argc;
     if constexpr (!isConstruct)
         callee = unwrapForwardingCall(vm, calleeFrame, callee, argumentCount);
-    if (callee.isCell() && callee.asCell()->type() == JSFunctionType && depth < trustedDepth) {
-        auto* function = uncheckedDowncast<JSFunction>(callee.asCell());
-        auto* cache = cachedCallTarget(vm, function->executable(), isConstruct);
-        auto* top = cache ? reinterpret_cast<Register*>(calleeFrame) - cache->numCalleeLocals : nullptr;
-        bool cached = cache && argumentCount >= cache->numParameters && top >= vm.cloopStackLimit();
-        // The stack check reads the top frame: the one a call or slow path left there may be a
-        // frame a tail call replaced, whose header the new frame covers
-        vm.topCallFrame = callFrame;
-        if (cached && !cache->function && vm.isSafeToRecurseSoft()) {
-            // A host function, like the interpreter calls it
-            callFrame->setCurrentVPC(pc);
-            calleeFrame->setCallerFrame(callFrame);
-            calleeFrame->setReturnPC(nullptr);
-            calleeFrame->setCodeBlock(nullptr);
-            calleeFrame->uncheckedR(VirtualRegister(CallFrameSlot::callee)) = callee;
-            calleeFrame->setArgumentCountIncludingThis(argumentCount);
-            auto scope = DECLARE_THROW_SCOPE(vm);
-            auto* previous = vm.cloopStack().currentStackPointer();
-            vm.cloopStack().setCurrentStackPointer(reinterpret_cast<Register*>(calleeFrame));
-            vm.topCallFrame = calleeFrame;
-            JSValue result = JSValue::decode(cache->hostFunction(function->realm(), calleeFrame));
-            vm.cloopStack().setCurrentStackPointer(previous);
-            vm.topCallFrame = callFrame;
-            if (scope.exception()) [[unlikely]]
-                return encodeResult(exceptionInstructions(), callFrame);
-            if constexpr (requires { bytecode.m_dst; })
-                callFrame->uncheckedR(bytecode.m_dst) = result;
-            return encodeResult(pc, callFrame);
-        }
-        if (cached && cache->function) {
-            callFrame->setCurrentVPC(pc);
-            calleeFrame->setCallerFrame(callFrame);
-            calleeFrame->setReturnPC(nullptr);
-            calleeFrame->uncheckedR(VirtualRegister(CallFrameSlot::callee)) = callee;
-            calleeFrame->setArgumentCountIncludingThis(argumentCount);
-            auto* previous = vm.cloopStack().currentStackPointer();
-            vm.cloopStack().setCurrentStackPointer(top);
-            auto status = runCompiled(cache->function, calleeFrame, callEntry);
-            if (status == tailCallStatus)
-                status = finishTailCall(calleeFrame);
-            vm.cloopStack().setCurrentStackPointer(previous);
-            vm.topCallFrame = callFrame;
-            if (status)
-                return encodeResult(exceptionInstructions(), callFrame);
-            if constexpr (requires { bytecode.m_dst; })
-                callFrame->uncheckedR(bytecode.m_dst) = calleeFrame->uncheckedR(virtualRegisterForArgumentIncludingThis(0)).jsValue();
-            return encodeResult(pc, callFrame);
-        }
+    callFrame->setCurrentVPC(pc);
+    JSValue result;
+    switch (callTableTarget(vm, callFrame, calleeFrame, callee, argumentCount, isConstruct, result)) {
+    case TableCall::Threw:
+        return encodeResult(exceptionInstructions(), callFrame);
+    case TableCall::Returned:
+        if constexpr (requires { bytecode.m_dst; })
+            callFrame->uncheckedR(bytecode.m_dst) = result;
+        return encodeResult(pc, callFrame);
+    case TableCall::NotMade:
+        break;
     }
 
     SlowPathFrameTracer tracer(vm, callFrame);
-    callFrame->setCurrentVPC(pc);
     auto scope = DECLARE_THROW_SCOPE(vm);
-    JSValue result = callInFrame<isConstruct>(vm, callFrame->codeBlock()->globalObject(), scope, callFrame, calleeFrame, callee, argumentCount);
+    result = callInFrame<isConstruct>(vm, callFrame->codeBlock()->globalObject(), scope, callFrame, calleeFrame, callee, argumentCount);
     if (scope.exception()) [[unlikely]]
         return encodeResult(exceptionInstructions(), callFrame);
     if constexpr (requires { bytecode.m_dst; })
@@ -1335,7 +1349,8 @@ UGPRPair hostTailCallFromCompiledCode(CallFrame* frame, const JSInstruction*)
 // op_call_varargs, op_construct_varargs, op_super_construct_varargs
 // (f.apply(this, arguments), new F(...args)): like the interpreter, a frame below the caller's
 // registers in use with the arguments of the array-like (the stack pointer covers it while they
-// load), then the call in that frame
+// load), then the call in that frame: a call of a compiled or host callee in the callee table like
+// other calls of compiled code make it, everything else through callInFrame
 template<typename Bytecode>
 UGPRPair callVarargsFromCompiledCode(CallFrame* callFrame, const JSInstruction* pc)
 {
@@ -1358,8 +1373,12 @@ UGPRPair callVarargsFromCompiledCode(CallFrame* callFrame, const JSInstruction* 
     vm.cloopStack().setCurrentStackPointer(reinterpret_cast<Register*>(calleeFrame));
     setupVarargsFrameAndSetThis(globalObject, callFrame, calleeFrame, callFrame->r(bytecode.m_thisValue).jsValue(), source, bytecode.m_firstVarArg, length);
     JSValue result;
-    if (!scope.exception())
-        result = callInFrame<isConstruct>(vm, globalObject, scope, callFrame, calleeFrame, callFrame->r(bytecode.m_callee).jsValue(), length + 1);
+    if (!scope.exception()) {
+        JSValue callee = callFrame->r(bytecode.m_callee).jsValue();
+        auto call = isConstruct ? TableCall::NotMade : callTableTarget(vm, callFrame, calleeFrame, callee, length + 1, false, result);
+        if (call == TableCall::NotMade)
+            result = callInFrame<isConstruct>(vm, globalObject, scope, callFrame, calleeFrame, callee, length + 1);
+    }
     vm.cloopStack().setCurrentStackPointer(previous);
     if (scope.exception())
         return encodeResult(exceptionInstructions(), callFrame);
@@ -2532,13 +2551,15 @@ private:
     uint32_t checkType() { return cachedType(m_checkType, { ValueType::I32, ValueType::I32 }, { ValueType::I32 }); }
     uint32_t callType() { return cachedType(m_callType, { ValueType::I32, ValueType::I32, ValueType::I32 }, { ValueType::I64 }); }
     uint32_t toBooleanType() { return cachedType(m_toBooleanType, { ValueType::I32, ValueType::I32, ValueType::I32 }, { ValueType::I32 }); }
+    // emscripten_stack_get_current: () -> the C stack pointer
+    uint32_t stackPointerType() { return cachedType(m_stackPointerType, { }, { ValueType::I32 }); }
     uint32_t cachedType(std::optional<uint32_t>& index, std::initializer_list<ValueType> parameters, std::initializer_list<ValueType> results)
     {
         if (!index)
             index = type(parameters, results);
         return *index;
     }
-    std::optional<uint32_t> m_slowPathType, m_barrierType, m_checkType, m_callType, m_toBooleanType;
+    std::optional<uint32_t> m_slowPathType, m_barrierType, m_checkType, m_callType, m_toBooleanType, m_stackPointerType;
     // With one site per emitCompiledCall and emitGetById, counted by scan
     Context::Pointer m_context;
     unsigned m_callSiteCount { 0 };
@@ -3229,19 +3250,26 @@ void Compiler::emitTailCallExit(const JSInstructionStream::Ref& instruction)
     m_body->returnValue();
 }
 
-// A call of a compiled callee in the callee table, in WASM: what callFromCompiledCode does for it
-// without the call into C++, which took about a third of the time of a call. The work is in a
-// helper function (emitCompiledCallFunction), so a site costs a few instructions: with the
-// work at every site, compiled code grew by 20 to 40 % and a large VM function ran slower, also
-// once V8 had optimized it. Sets m_next when it did the call; everything else (host functions,
-// other callees, too few arguments, deep nesting, a full stack) is left to callFromCompiledCode.
+// A call of a compiled or host callee in the callee table, in WASM: what callFromCompiledCode does
+// for it without the call into C++, which took about a third of the time of a call. The work is in
+// a helper function (emitCompiledCallFunction), so a site costs a few instructions: with the work
+// at every site, compiled code grew by 20 to 40 % and a large VM function ran slower, also once V8
+// had optimized it. Sets m_next when it did the call; everything else (other callees, deep
+// nesting, a full stack) is left to callFromCompiledCode.
 void Compiler::emitCompiledCall(const JSInstructionStream::Ref& instruction, VirtualRegister callee, unsigned argc, unsigned argv, VirtualRegister dst, bool isConstruct)
 {
     RELEASE_ASSERT(m_nextCallSite < m_callSiteCount);
     CallSiteCache* site = &m_context->callSites()[m_nextCallSite++];
     beginFastPaths();
-    if (callee.isConstant())
-        return;
+    if (callee.isConstant()) {
+        // A constant callee (the link time constants that builtins call, like @toObject): into
+        // the callee slot of the callee's frame, which the call writes anyway, for compiledCall to
+        // read it there
+        VirtualRegister slot(static_cast<int>(CallFrameSlot::callee) - static_cast<int>(argv));
+        load(callee, m_t1, m_t2);
+        storeTagAndPayload(slot, m_t1, m_t2);
+        callee = slot;
+    }
     site->calleeOffset = callee.offset() * static_cast<int>(sizeof(Register));
     site->argvBytes = argv * sizeof(Register);
     site->argc = argc;
@@ -3269,9 +3297,11 @@ void Compiler::emitCompiledCall(const JSInstructionStream::Ref& instruction, Vir
 
 // The function of emitCompiledCall: (cfr, the site's CallSiteCache) -> 0 when it called (the result
 // in the `this` slot of the callee's frame), 1 after an exception, compiledCallNotDone when the
-// callee is not a compiled one in the table or the call needs C++. It writes the header of the
-// callee's frame that the call makes (caller, return pc, callee, argument count) and calls the
-// callee at callEntry, which does the rest of op_enter's work with its own constants. The site's
+// callee is neither a compiled nor a host function in the table or the call needs C++. For a
+// compiled callee it writes the header of the callee's frame that the call makes (caller, return
+// pc, callee, argument count), with too few arguments first moves the frame down like the
+// interpreter's arity fixup, and calls the callee at callEntry, which does the rest of op_enter's
+// work with its own constants. A host function it calls like callFromCompiledCode does. The site's
 // operands are in its cache, so a site passes two values.
 void Compiler::emitCompiledCallFunction()
 {
@@ -3299,6 +3329,10 @@ void Compiler::emitCompiledCallFunction()
     uint32_t moved = m_body->addLocal(ValueType::I32);
     uint32_t level = m_body->addLocal(ValueType::I32);
     uint32_t localsBytes = m_body->addLocal(ValueType::I32);
+    uint32_t numParameters = m_body->addLocal(ValueType::I32);
+    uint32_t hostFunction = m_body->addLocal(ValueType::I32);
+    uint32_t extent = m_body->addLocal(ValueType::I32);
+    uint32_t hostResult = m_body->addLocal(ValueType::I64);
     auto field = [](ptrdiff_t offset) { return static_cast<uint32_t>(offset); };
     auto header = [](CallFrameSlot slot, int32_t part) { return static_cast<uint32_t>(static_cast<int>(slot) * sizeof(Register) + part); };
     auto loadAddress = [&](const void* address) {
@@ -3323,10 +3357,10 @@ void Compiler::emitCompiledCallFunction()
     };
 
     // The callee: a JSFunction (its executable also through its rare data), its entry in the table
-    // (CallTargets::index) from this epoch with a compiled function and enough arguments, or with
-    // a host function (function 0) when hosts are taken. failIf leaves when the value on the stack
-    // is true.
-    auto lookUp = [&](const auto& failIf, bool hosts) {
+    // (CallTargets::index) from this epoch with a compiled function, or with a host function
+    // (function 0) when hosts are taken; with `arity`, a compiled function also needs enough
+    // arguments. failIf leaves when the value on the stack is true.
+    auto lookUp = [&](const auto& failIf, bool hosts, bool arity) {
         m_body->localGet(calleeTag);
         m_body->i32Const(cellTag);
         m_body->op(Op::I32Ne);
@@ -3376,19 +3410,22 @@ void Compiler::emitCompiledCallFunction()
         m_body->localGet(entry);
         m_body->i32Load(field(OBJECT_OFFSETOF(CallTarget, function)));
         m_body->localTee(function);
-        if (hosts)
-            m_body->ifThen();
-        else {
+        if (!hosts) {
             m_body->op(Op::I32Eqz);
             failIf();
+        } else if (arity)
+            m_body->ifThen();
+        else
+            m_body->drop();
+        if (arity) {
+            m_body->localGet(entry);
+            m_body->i32Load(field(OBJECT_OFFSETOF(CallTarget, numParameters)));
+            m_body->localGet(argc);
+            m_body->op(Op::I32GtU);
+            failIf();
+            if (hosts)
+                m_body->end();
         }
-        m_body->localGet(entry);
-        m_body->i32Load(field(OBJECT_OFFSETOF(CallTarget, numParameters)));
-        m_body->localGet(argc);
-        m_body->op(Op::I32GtU);
-        failIf();
-        if (hosts)
-            m_body->end();
     };
     // Room in the JS stack below the frame in the local for the callee's locals (their size in
     // bytes pushed by localsBytes): their end into top
@@ -3407,9 +3444,9 @@ void Compiler::emitCompiledCallFunction()
         m_body->i32Const(3);
         m_body->op(Op::I32Shl);
     };
-    // The call in the frame: the header of the callee's frame, the callee at its call entry with
-    // the stack pointer below its registers (runCompiled), the status into result
-    auto runInFrame = [&] {
+    // The header of the callee's frame that the caller writes (caller, return pc, callee, argument
+    // count)
+    auto storeHeader = [&] {
         m_body->localGet(frame);
         m_body->localGet(cfr);
         m_body->i32Store(field(CallFrame::callerFrameOffset()));
@@ -3425,6 +3462,11 @@ void Compiler::emitCompiledCallFunction()
         m_body->localGet(frame);
         m_body->localGet(argc);
         m_body->i32Store(header(CallFrameSlot::argumentCountIncludingThis, PayloadOffset));
+    };
+    // The call in the frame: the header of the callee's frame, the callee at its call entry with
+    // the stack pointer below its registers (runCompiled), the status into result
+    auto runInFrame = [&] {
+        storeHeader();
         storeAddress(cloopStackPointerAddress(vm), top);
         loadAddress(&depth);
         m_body->localTee(level);
@@ -3458,17 +3500,41 @@ void Compiler::emitCompiledCallFunction()
         m_body->end();
         storeAddress(&depth, level);
     };
-    // The end of the frame's arguments, aligned: where the frame of its tail call ends (the
-    // interpreter's prepareForTailCall), for a frame with argc arguments
-    auto alignedFrameSize = [&] {
+    // The end of a frame's arguments (the count in the local), aligned: where the frame of its tail
+    // call ends (the interpreter's prepareForTailCall)
+    auto alignedFrameSize = [&](uint32_t count) {
         const int32_t alignment = stackAlignmentRegisters();
-        m_body->localGet(argc);
+        m_body->localGet(count);
         m_body->i32Const(CallFrame::headerSizeInRegisters + alignment - 1);
         m_body->op(Op::I32Add);
         m_body->i32Const(-alignment);
         m_body->op(Op::I32And);
         m_body->i32Const(3);
         m_body->op(Op::I32Shl);
+    };
+    // A loop over the registers from `this` on up to the count in the local, `body` with the
+    // offset of each from the frame's `this` in bytes in temporary
+    auto forEachArgument = [&](uint32_t from, uint32_t to, const auto& body) {
+        m_body->localGet(from);
+        m_body->i32Const(3);
+        m_body->op(Op::I32Shl);
+        m_body->localSet(temporary);
+        m_body->block();
+        m_body->loop();
+        m_body->localGet(temporary);
+        m_body->localGet(to);
+        m_body->i32Const(3);
+        m_body->op(Op::I32Shl);
+        m_body->op(Op::I32GeU);
+        m_body->brIf(1);
+        body();
+        m_body->localGet(temporary);
+        m_body->i32Const(sizeof(Register));
+        m_body->op(Op::I32Add);
+        m_body->localSet(temporary);
+        m_body->br(0);
+        m_body->end();
+        m_body->end();
     };
 
     auto loadSite = [&](ptrdiff_t offset) {
@@ -3503,22 +3569,29 @@ void Compiler::emitCompiledCallFunction()
     loadAddress(&table.epoch);
     m_body->op(Op::I32Eq);
     m_body->ifThen(Hint::Likely);
-    loadSite(OBJECT_OFFSETOF(CallSiteCache, numParameters));
-    m_body->localGet(argc);
-    m_body->op(Op::I32GtU);
-    notDoneIf();
     loadSite(OBJECT_OFFSETOF(CallSiteCache, function));
     m_body->localSet(function);
+    loadSite(OBJECT_OFFSETOF(CallSiteCache, numParameters));
+    m_body->localSet(numParameters);
     loadSite(OBJECT_OFFSETOF(CallSiteCache, localsBytes));
     m_body->localSet(localsBytes);
+    loadSite(OBJECT_OFFSETOF(CallSiteCache, hostFunction));
+    m_body->localSet(hostFunction);
     m_body->br(2);
     m_body->end();
     m_body->end();
     loadSite(OBJECT_OFFSETOF(CallSiteCache, isConstruct));
     m_body->localSet(isConstruct);
-    lookUp(notDoneIf, false);
+    lookUp(notDoneIf, true, false);
+    m_body->localGet(entry);
+    m_body->i32Load(field(OBJECT_OFFSETOF(CallTarget, numParameters)));
+    m_body->localSet(numParameters);
     entryLocalsBytes();
     m_body->localSet(localsBytes);
+    static_assert(sizeof(TaggedNativeFunction) == sizeof(uint32_t));
+    m_body->localGet(entry);
+    m_body->i32Load(field(OBJECT_OFFSETOF(CallTarget, hostFunction)));
+    m_body->localSet(hostFunction);
     loadSite(OBJECT_OFFSETOF(CallSiteCache, epoch));
     loadAddress(&table.epoch);
     m_body->op(Op::I32Ne);
@@ -3526,11 +3599,9 @@ void Compiler::emitCompiledCallFunction()
     storeSite(OBJECT_OFFSETOF(CallSiteCache, callee), [&] { m_body->localGet(callee); });
     storeSite(OBJECT_OFFSETOF(CallSiteCache, epoch), [&] { loadAddress(&table.epoch); });
     storeSite(OBJECT_OFFSETOF(CallSiteCache, function), [&] { m_body->localGet(function); });
-    storeSite(OBJECT_OFFSETOF(CallSiteCache, numParameters), [&] {
-        m_body->localGet(entry);
-        m_body->i32Load(field(OBJECT_OFFSETOF(CallTarget, numParameters)));
-    });
+    storeSite(OBJECT_OFFSETOF(CallSiteCache, numParameters), [&] { m_body->localGet(numParameters); });
     storeSite(OBJECT_OFFSETOF(CallSiteCache, localsBytes), [&] { m_body->localGet(localsBytes); });
+    storeSite(OBJECT_OFFSETOF(CallSiteCache, hostFunction), [&] { m_body->localGet(hostFunction); });
     m_body->end();
     m_body->end();
     // Nesting without a probe (roomForCompiledCode)
@@ -3543,7 +3614,105 @@ void Compiler::emitCompiledCallFunction()
     m_body->op(Op::I32Sub);
     m_body->localTee(frame);
     m_body->localSet(first);
+
+    // A host function, like callFromCompiledCode calls one: the frame in the JS stack and room in
+    // the C stack (VM::isSafeToRecurseSoft; the machine stack has room at this depth), the whole
+    // frame in use (a host function that enters the VM again puts its entry frame below), the
+    // function with its realm, the global object of its structure (JSObject::realm). Its result in
+    // the `this` slot like a compiled callee's; an exception is in the VM.
+    m_body->localGet(function);
+    m_body->op(Op::I32Eqz);
+    m_body->ifThen();
+    roomIf(frame, [&] { m_body->i32Const(0); }, notDoneIf);
+    m_body->i32Const(reinterpret_cast<uintptr_t>(&emscripten_stack_get_current));
+    m_body->callIndirect(stackPointerType());
+    loadAddress(reinterpret_cast<uint8_t*>(&vm) + VM::offsetOfSoftStackLimit());
+    m_body->op(Op::I32LtU);
+    notDoneIf();
+    m_body->localGet(cfr);
+    loadSite(OBJECT_OFFSETOF(CallSiteCache, callSiteBits));
+    m_body->i32Store(header(CallFrameSlot::argumentCountIncludingThis, TagOffset));
+    storeHeader();
+    m_body->localGet(frame);
+    m_body->i32Const(0);
+    m_body->i32Store(header(CallFrameSlot::codeBlock, 0));
+    loadAddress(cloopStackPointerAddress(vm));
+    m_body->localSet(saved);
+    storeAddress(cloopStackPointerAddress(vm), frame);
+    storeAddress(&vm.topCallFrame, frame);
+    m_body->localGet(callee);
+    m_body->i32Load(JSCell::structureIDOffset());
+    m_body->i32Const(~static_cast<int32_t>(StructureID::nukedStructureIDBit));
+    m_body->op(Op::I32And);
+    m_body->i32Load(Structure::realmOffset());
+    m_body->localGet(frame);
+    m_body->localGet(hostFunction);
+    m_body->callIndirect(slowPathType());
+    m_body->localSet(hostResult);
+    storeAddress(cloopStackPointerAddress(vm), saved);
+    storeAddress(&vm.topCallFrame, cfr);
+    loadAddress(reinterpret_cast<uint8_t*>(&vm) + VM::exceptionOffset());
+    m_body->ifThen(Hint::Unlikely);
+    m_body->i32Const(1);
+    m_body->returnValue();
+    m_body->end();
+    m_body->localGet(frame);
+    m_body->localGet(hostResult);
+    m_body->i64Store(header(CallFrameSlot::thisArgument, 0));
+    m_body->i32Const(0);
+    m_body->returnValue();
+    m_body->end();
+
+    // Too few arguments: like the interpreter's arity fixup (and callInFrame), the frame moves down
+    // by the missing parameters rounded up to the stack alignment, its `this` and arguments with it,
+    // and the missing ones are undefined; the caller finds the result where it moved
+    m_body->localGet(argc);
+    m_body->localSet(extent);
+    m_body->localGet(numParameters);
+    m_body->localGet(argc);
+    m_body->op(Op::I32GtU);
+    m_body->ifThen(Hint::Unlikely);
+    {
+        const int32_t alignment = stackAlignmentRegisters();
+        m_body->localGet(numParameters);
+        m_body->localSet(extent);
+        m_body->localGet(frame);
+        m_body->localGet(numParameters);
+        m_body->localGet(argc);
+        m_body->op(Op::I32Sub);
+        m_body->i32Const(alignment - 1);
+        m_body->op(Op::I32Add);
+        m_body->i32Const(-alignment);
+        m_body->op(Op::I32And);
+        m_body->i32Const(3);
+        m_body->op(Op::I32Shl);
+        m_body->op(Op::I32Sub);
+        m_body->localSet(frame);
+        roomIf(frame, [&] { m_body->localGet(localsBytes); }, notDoneIf);
+        // Upwards: the frame moves down, so a register is read before the move writes it
+        m_body->i32Const(0);
+        m_body->localSet(key);
+        forEachArgument(key, argc, [&] {
+            m_body->localGet(frame);
+            m_body->localGet(temporary);
+            m_body->op(Op::I32Add);
+            m_body->localGet(first);
+            m_body->localGet(temporary);
+            m_body->op(Op::I32Add);
+            m_body->i64Load(header(CallFrameSlot::thisArgument, 0));
+            m_body->i64Store(header(CallFrameSlot::thisArgument, 0));
+        });
+        forEachArgument(argc, numParameters, [&] {
+            m_body->localGet(frame);
+            m_body->localGet(temporary);
+            m_body->op(Op::I32Add);
+            m_body->i64Const(JSValue::encode(jsUndefined()));
+            m_body->i64Store(header(CallFrameSlot::thisArgument, 0));
+        });
+    }
+    m_body->elseThen();
     roomIf(frame, [&] { m_body->localGet(localsBytes); }, notDoneIf);
+    m_body->end();
 
     // The caller's bytecode offset, the call
     m_body->localGet(cfr);
@@ -3570,10 +3739,10 @@ void Compiler::emitCompiledCallFunction()
     m_body->block();
     uint32_t viaFinishTailCall = m_body->depth();
     auto finishIf = [&] { m_body->brIf(m_body->depth() - viaFinishTailCall); };
-    // The end of the frame, then the call it made: the callee, argv (a frame below the frame's
-    // registers) and argc, argc 0 for a varargs call
+    // The end of the frame (its arguments, at least its parameters), then the call it made: the
+    // callee, argv (a frame below the frame's registers) and argc, argc 0 for a varargs call
     m_body->localGet(frame);
-    alignedFrameSize();
+    alignedFrameSize(extent);
     m_body->op(Op::I32Add);
     m_body->localSet(end);
     loadAddress(&pendingTailCall.argc);
@@ -3586,7 +3755,7 @@ void Compiler::emitCompiledCallFunction()
     m_body->localSet(callee);
     m_body->i32Const(0);
     m_body->localSet(isConstruct);
-    lookUp(finishIf, true);
+    lookUp(finishIf, true, true);
     // The arguments (`this` first) from below the frame's registers to their place, from the last
     // down: the place is above them
     m_body->localGet(frame);
@@ -3594,7 +3763,7 @@ void Compiler::emitCompiledCallFunction()
     m_body->op(Op::I32Sub);
     m_body->localSet(key);
     m_body->localGet(end);
-    alignedFrameSize();
+    alignedFrameSize(argc);
     m_body->op(Op::I32Sub);
     m_body->localTee(moved);
     m_body->localGet(key);
@@ -3603,6 +3772,8 @@ void Compiler::emitCompiledCallFunction()
     roomIf(moved, entryLocalsBytes, finishIf);
     m_body->localGet(moved);
     m_body->localSet(frame);
+    m_body->localGet(argc);
+    m_body->localSet(extent);
     m_body->localGet(argc);
     m_body->i32Const(3);
     m_body->op(Op::I32Shl);
@@ -3632,24 +3803,10 @@ void Compiler::emitCompiledCallFunction()
     runInFrame();
     m_body->elseThen();
     // A host function, like callFromCompiledCode calls one
-    m_body->localGet(frame);
-    m_body->localGet(cfr);
-    m_body->i32Store(field(CallFrame::callerFrameOffset()));
-    m_body->localGet(frame);
-    m_body->i32Const(0);
-    m_body->i32Store(field(CallFrame::returnPCOffset()));
+    storeHeader();
     m_body->localGet(frame);
     m_body->i32Const(0);
     m_body->i32Store(header(CallFrameSlot::codeBlock, 0));
-    m_body->localGet(frame);
-    m_body->i32Const(cellTag);
-    m_body->i32Store(header(CallFrameSlot::callee, TagOffset));
-    m_body->localGet(frame);
-    m_body->localGet(callee);
-    m_body->i32Store(header(CallFrameSlot::callee, PayloadOffset));
-    m_body->localGet(frame);
-    m_body->localGet(argc);
-    m_body->i32Store(header(CallFrameSlot::argumentCountIncludingThis, PayloadOffset));
     m_body->localGet(frame);
     m_body->i32Const(0);
     m_body->i32Const(reinterpret_cast<uintptr_t>(hostTailCallFromCompiledCode));
@@ -3671,20 +3828,17 @@ void Compiler::emitCompiledCallFunction()
     m_body->localSet(result);
     m_body->end();
     m_body->end();
+    m_body->end();
     // The result of the last call where the caller reads it: the `this` slot of the first frame
+    // (the frame moved for missing arguments or by tail calls)
     m_body->localGet(frame);
     m_body->localGet(first);
     m_body->op(Op::I32Ne);
-    m_body->ifThen();
+    m_body->ifThen(Hint::Unlikely);
     m_body->localGet(first);
     m_body->localGet(frame);
-    m_body->i32Load(header(CallFrameSlot::thisArgument, TagOffset));
-    m_body->i32Store(header(CallFrameSlot::thisArgument, TagOffset));
-    m_body->localGet(first);
-    m_body->localGet(frame);
-    m_body->i32Load(header(CallFrameSlot::thisArgument, PayloadOffset));
-    m_body->i32Store(header(CallFrameSlot::thisArgument, PayloadOffset));
-    m_body->end();
+    m_body->i64Load(header(CallFrameSlot::thisArgument, 0));
+    m_body->i64Store(header(CallFrameSlot::thisArgument, 0));
     m_body->end();
     storeAddress(cloopStackPointerAddress(vm), saved);
     storeAddress(&vm.topCallFrame, cfr);

@@ -317,11 +317,28 @@ never baked into the code (the GC resets inline caches).
   table serves every call site, so a site that calls many functions (an obfuscated VM that calls
   its handlers from one site) hits it like a site with one. Its epoch moves at the start and the
   end of every GC (a `HeapObserver`), which empties it; it lives while the VM has compiled code. A
-  call of a compiled callee in the table with enough arguments and shallow nesting runs in WASM,
-  without a call into C++: the helper `compiledCall` writes the header of the callee's frame
+  call of a compiled callee in the table with shallow nesting runs in WASM, without a call into
+  C++: the helper `compiledCall` (in the runtime module) writes the header of the callee's frame
   (caller, return pc, callee, argument count), puts the C loop's stack pointer below its registers
   (patch 0096 gives its offset and that of the stack's limit) and calls the callee with
-  `call_indirect` at its call entry, and again after a loop's return (see below). The call entry is
+  `call_indirect` at its call entry, and again after a loop's return (see below). With too few
+  arguments it first does the interpreter's arity fixup (#675): the frame moves down by the
+  missing parameters rounded up to the stack alignment, `this` and the arguments with it, the
+  missing ones are undefined, the room check takes the moved frame, and the caller reads the result
+  where the frame moved; the frame's argument count stays the one of the call (`arguments.length`).
+  A host function in the table (a `JSFunction` with a `NativeExecutable`; the table holds its
+  function) runs from `compiledCall` too (#675), like the interpreter calls it: room for the frame
+  in the C loop's stack and in the C stack (`VM::isSafeToRecurseSoft` as a comparison of
+  `emscripten_stack_get_current()`, called through the table, with the VM's soft stack limit; the
+  machine stack has room at a depth below the trusted one), the whole frame in use for a host
+  function that enters the VM again, the callee's frame as the top frame during the call and the
+  caller's after it, the function called with `call_indirect` and its realm (the global object of
+  its structure, `JSObject::realm`), its result in the `this` slot like a compiled callee's and an
+  exception in the VM's exception field. A constant callee (the link time constants that builtins
+  and object spread call, like `@copyDataProperties` or Map iteration's helpers, most of them host
+  functions) goes the same way: its site first stores it in the callee slot of the callee's frame,
+  which the call writes anyway, and `compiledCall` reads it there (#675); such sites called C++
+  for every call before, 25 to 40 % of the host calls on routes. The call entry is
   a block of every compiled function in front of its first block that does the work of `op_enter`
   and `slow_path_enter` with the constants of its own `CodeBlock`: the frame's `CodeBlock` and the
   write barrier on it, its variables undefined (up to 16 stores, a loop beyond), its scope register
@@ -337,13 +354,14 @@ never baked into the code (the GC resets inline caches).
   a collection and made again as another function never passes for the old one, and the cell is
   only compared, never read. Other callees at the site go through the table without writing the
   cache, which a site of many callees (an obfuscated VM's dispatch) would do at every call.
-  Everything else goes through C++: host functions
-  like the interpreter calls them, in the callee's realm (`Math.max`, `indexOf`, `push`; those of
-  the host functions at their call site above when the fast path does not take the call; the
-  builtin constructors of another realm, whose results take that realm's prototypes, #672), and the
-  general path, which fills the table, moves the frame down for missing arguments
-  (like the interpreter's arity fixup) and leaves the rest to JSC's generic call or construct.
-  Varargs (`apply`, spread) get a frame like the interpreter's and then the same call.
+  Everything else goes through C++: `callFromCompiledCode` makes the same calls (a callee the
+  site's `Function.prototype.call` or bound function calls, a nesting or stack the WASM checks
+  refused), the general path fills the table, calls the builtin constructors of another realm in
+  that realm (`InternalFunction`s, whose results take that realm's prototypes, #672) and leaves the
+  rest to JSC's generic call or construct. Varargs (`apply`, spread) get a frame like the
+  interpreter's (`sizeFrameForVarargs`, `loadVarargs`), then a compiled or host callee in the
+  table is called like `callFromCompiledCode` calls it (#675), the rest through the general path;
+  construct varargs always take the general path.
   `Function.prototype.call` (a builtin in JS, which obfuscated code reaches as
   `f["call"](a, b)` and the bytecode's own shortcut for `f.call` does not catch) and bound
   functions without arguments of their own give way to the call they make: `this` and the arguments
@@ -812,6 +830,30 @@ stays 64: most of the interpreted time under compiled code is in functions that 
 per route to warm up even at 16 fires (about 900 calls), and the extra compiles cost more than
 they save there.
 
+Calls without C++ (#675, 2026-12-03, local, Chromium host, against the build before). In the
+`jsc` shell (ns per call, `jit-calls.js`): `Math.max(a, b)` 38 against 111, `String.fromCharCode`
+32 against 107, `push` 41 against 106; a compiled callee with missing arguments 35 against 133;
+`f.apply(this, arguments)` 180 against 241, a spread call 144 against 199; Octane's RayTrace 1.18
+times (paired runs). On routes (4x slowdown, 3 interleaved runs each, medians): 20min.ch's Back
+0.6 against 2.8 % of the engine thread in the C++ call path (the calls category 4.4 against 6.6 %),
+the article's content after 53.4 against 55.5 s; blick.ch's tap 0.9 against 3.7 % (calls 7.7
+against 10.3 %); its content comes after 10 to 13 s or, in runs with a long task of about 8 s that
+the site starts in some of them in every build, after 17 to 32 s (17.3 to 20.8 against 25.4 to
+31.5 s there). An instrumented build counted the host calls: before the constant callees, 25 to
+40 % of them still went through C++, nearly all from constant callees, which their sites never
+gave to `compiledCall`; with them 2.0 and 2.3 % (`InternalFunction`s, the builtin
+constructors called as functions, about 250000 per route, against 11 to 12.5 million in WASM). Octane in the engine (6
+rounds, order alternating; a series without and one with the constant callees): RayTrace 1.09
+and 1.11 times (medians of the rounds' ratios), PdfJS 1.10 and 1.16, Box2D 1.10 and 1.07, no test
+below 0.97 (DeltaBlue 1.05 and 0.97); single
+rounds swing by 25 % for the whole suite at once, so only the medians count. peet.ws's managed
+widget at 4x showed its checkbox in 1 of 12 runs (both builds), so the first 100 s after `fo`
+were compared: `callFromCompiledCode` 2.2 to 3.6 % self in both, the calls category 13.3 to 14.6 %;
+below it, 65 % of the time is JSC's generic call of interpreted callees (the VM's handlers),
+which this did not change. A negative cache for `CodeBlock`s without
+compiled code in `wasmJITEnter` was not built: its hash lookup is about 21 % of `slow_path_enter`
+self time, about 0.7 % of blick.ch's tap, under the 1 % that would pay for it.
+
 ## Phases
 
 1. Infrastructure: emitter, install, entry and tier-up hooks, functions without calls (loops,
@@ -847,10 +889,15 @@ they save there.
    helpers are one runtime module per thread that every module imports (#673): a small function's
    module 55 % smaller, a route's new WASM 40 to 46 % less, V8's module compile about 13 % cheaper
    (it is not proportional to the bytes). Small functions compiling sooner (a warm-up base of 16
-   fires instead of 64) cost more compiles than they saved on routes and stay off (#674). Next: host functions called from compiled code
-   without C++ (most of the C++ call path), compiled callees with too few arguments in WASM, a
-   faster lookup at sites of many callees (Turnstile's VM, where calls stay 13 to 14 %),
-   `slow_path_enter` of interpreted callees, stores of registers that are written again before the
+   fires instead of 64) cost more compiles than they saved on routes and stay off (#674). Host
+   functions, constant callees (the link time constants of builtins and object spread) and
+   compiled callees with too few arguments are called from compiled code without C++, varargs
+   calls of callees in the table without the general path (#675): the C++ call path fell from 2.8
+   to 0.6 % of the engine thread on 20min.ch's Back and from 3.7 to 0.9 % on blick.ch's tap, 2 %
+   of the host calls still go through C++ (`InternalFunction`s), RayTrace 1.18 times in the `jsc`
+   shell and about 1.1 times in the engine. Next: calls of interpreted callees (Turnstile's VM
+   calls its handlers through JSC's generic call: 65 % of the time under `callFromCompiledCode`,
+   which stays 2.2 to 3.6 % self), stores of registers that are written again before the
    next safepoint (the frame must hold every value only there) and doubles in f64 locals, `===` of
    ropes, reads by
    name at sites that saw their shapes only after the compile (they call the helper

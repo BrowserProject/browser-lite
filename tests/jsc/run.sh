@@ -85,6 +85,11 @@ run jit-runtime-jettison --forceCodeBlockToJettisonDueToOldAge=true "$here/jit-r
 # Host functions of another realm, builtin constructors among them, run in their realm when compiled
 # code calls them
 run jit-host-realm "$here/jit-host-realm.js"
+# Calls from compiled code without C++: host functions (exceptions, callbacks, gc(), other realms,
+# deep recursion, Error.stack), too few arguments, apply and spread, also with the GC every few
+# allocations
+run jit-host-calls "$here/jit-host-calls.js"
+run jit-host-calls-gc --slowPathAllocsBetweenGCs=10 "$here/jit-host-calls.js"
 # With the heap about full, functions that warm up stay interpreted instead of a failed allocation
 # of the compiler ending the process; every function compiles at its first fire (about 20 s, 1 GB)
 run jit-out-of-memory --thresholdForJITAfterWarmUp=1 --thresholdForJITSoon=1 "$here/jit-out-of-memory.js"
@@ -95,7 +100,7 @@ run jit-literals-gc --collectContinuously=1 "$here/jit-literals.js"
 [ "$jit" = 0 ] || run jit-hash "$here/jit-hash.js"
 # A loop entered once gets V8's optimized code too
 [ "$jit" = 0 ] || run jit-tierup "$here/jit-tierup.js"
-# Calls: many callees at one site, compiled callees in WASM
+# Calls: many callees at one site, compiled and host callees in WASM
 [ "$jit" = 0 ] || run jit-calls "$here/jit-calls.js"
 # Keyed reads and writes: many keys and shapes at one site through the megamorphic cache
 [ "$jit" = 0 ] || run jit-keyed "$here/jit-keyed.js"

@@ -1213,9 +1213,15 @@ browser (Safari keeps Cmd+L, T and W for itself).
    logged by `BL_JIT=2`, #674). Compiling small functions sooner (a warm-up base of 16 fires
    instead of 64) made routes slower: twice the compiles, 20min.ch's Back and blick.ch's tap
    content 18 and 28 % later, while the interpreted code that compiled code calls fell only from
-   about 20 to 17 to 21 %; it is mostly code that runs too seldom to warm up. Octane is still a
-   small part of Chromium's score: host calls without C++, stores of registers written again before
-   the next safepoint, doubles in locals and inlining are open (phase 4 of [jit.md](jit.md)).
+   about 20 to 17 to 21 %; it is mostly code that runs too seldom to warm up. Host functions,
+   the constant callees of builtins and compiled callees with too few arguments are called from
+   compiled code without C++, varargs calls without the general path (#675): the C++ call path
+   0.6 instead of 2.8 % of the engine thread on 20min.ch's Back and 0.9 instead of 3.7 % on
+   blick.ch's tap, 2 % of host calls left in C++, RayTrace about 1.1 times in the engine;
+   Turnstile's calls are unchanged (its VM's handlers are interpreted callees, JSC's generic call).
+   Octane is still a small part of Chromium's score: calls of interpreted callees, stores of
+   registers written again before the next safepoint, doubles in locals and inlining are open
+   (phase 4 of [jit.md](jit.md)).
 2. WebGL contexts of page scripts (feature checks, fingerprinting): every synchronous query of the
    shared host context waits for the GPU process, which is slow while it is busy (a live video,
    compositing). A switch between contexts read the whole GL state back (about 100 queries, more
