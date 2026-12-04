@@ -147,7 +147,8 @@ function measure() {
   const full = median((i) => root.setProperty('font-size', `${16 + ((i % 2) + 1) / 64}px`));
   root.removeProperty('font-size');
   console.log(`FONTLOADS added=${added.toFixed(2)}ms full=${full.toFixed(2)}ms`);
-  if (added / full > 0.5) results.push(`an added font face costs ${Math.round((added / full) * 100)}% of a full restyle`);
+  // 30 to 38 % on a desktop, up to 58 % on a CI runner, 110 to 114 % before patch 0148
+  if (added / full > 0.8) results.push(`an added font face costs ${Math.round((added / full) * 100)}% of a full restyle`);
   console.log(`FONTLOADS done=${results.length ? results.join('/').replace(/\s+/g, '_') : 'ok'}`);
 }
 </script>

@@ -41,7 +41,7 @@ function expected() {
   let drive = 0;
   for (let i = 0; i < 500000; i++) drive = ((drive + i) * 3 + 1) | 0;
   let vm = 0;
-  for (let i = 0; i < 10000; i++) {
+  for (let i = 0; i < 40000; i++) {
     let v = i;
     for (let k = 0; k < 200; k++) v = ((v * 3 + 1) | 0) ^ 7;
     vm = (vm + v) | 0;
