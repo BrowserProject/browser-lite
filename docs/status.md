@@ -1230,6 +1230,15 @@ browser (Safari keeps Cmd+L, T and W for itself).
    Objects of `{}` and `new F` and the scopes of closures are allocated in WASM from the
    allocation profile's free list (#677): their C++ fell from 8 to 12 % of EarleyBoyer, RayTrace
    and Splay to under 0.6 %, those three 1.08 to 1.12 times in the engine, Octane's geomean 1.03.
+   `===` against a constant string is decided at the site (strings made at run time compared
+   word by word up to 16 characters), the same cell is strictly equal there, elements of double
+   arrays are read and written inline, and the helper of element reads takes characters, `length`
+   and String.prototype's names of primitive strings, which went through the interpreter's slow
+   path (#678): NavierStokes 1.76 times in the engine (its element helper 2.4 instead of 36.5 %),
+   PdfJS 1.16, Octane's geomean 1.04; `v === "abc"` 2.6 times and a double array loop 1.8 to 1.9
+   times in the `jsc` shell; in Turnstile's challenge the string method reads by name (59 % of the
+   element reads that reached C++) no longer leave WASM, its time to the checkbox unchanged within
+   the noise.
    Octane is still a small part of Chromium's score: calls of interpreted callees, stores of
    registers written again before the next safepoint, doubles in locals and inlining are open
    (phase 4 of [jit.md](jit.md)).

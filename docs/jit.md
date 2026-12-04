@@ -186,7 +186,22 @@ never baked into the code (the GC resets inline caches).
   An element read or write whose site's array profile saw only int32 and contiguous butterflies
   within bounds (an obfuscated VM's stack, registers and operands) is inline, like JSC's baseline
   JIT for its array mode: within the public length, into an int32 butterfly only an int32, with
-  the write barrier; after a miss the site calls the helper (#646).
+  the write barrier; after a miss the site calls the helper (#646). A site that saw double
+  butterflies, alone or with int32 and contiguous ones (an array of numbers starts as int32), reads
+  and writes them inline too (#678): a read that is no hole (NaN) stores the double as the
+  interpreter does, a write takes a number but NaN (an int32 as a double) without a write barrier;
+  NaN, other values, copy-on-write butterflies and everything out of bounds go to the helper,
+  which converts the array as before. The helper reads primitive strings too (#678), which before
+  went through the interpreter's slow path in C++: a character of a string or a substring at an
+  int32 index within its length as the VM's string of that character up to 0xFF (all made when
+  the VM starts), `length` with the atom as the key (C++ makes the atom of a key with its text),
+  and any other name but an index from the megamorphic cache's entry for the realm's
+  String.prototype (its address in the context): an obfuscated script reads its string methods
+  as `s[name]`, 59 % of the element reads that reached C++ in Turnstile's challenge (`charCodeAt`
+  and `length`). A getter there, or a proxy or another object that answers by its own lookup on
+  the chain, takes the interpreter's slow path, which gives it the string as this. `BL_JIT=2`
+  logs why element reads and writes reach C++, by kind of base and key, at every power of two
+  from 1024 counted.
   Reads and writes with a string key (`o[key]`, which an obfuscated VM's handlers do for every
   property access of its program, so one site sees every key and shape) go through JSC's own
   megamorphic cache of the VM, which this build had but did not use: entries by structure and key
@@ -251,7 +266,13 @@ never baked into the code (the GC resets inline caches).
   a string) compare there too; `==` of two symbols is their identity. An object against a
   primitive (its conversion may run code) and two BigInts stay with C++ (#663). Two strings that
   are no ropes compare in WASM at any length and of both widths (Fast paths, #676); only ropes
-  and BigInts call `JSValue::strictEqual`.
+  and BigInts call `JSValue::strictEqual`. A value against a constant string (bytecode string
+  constants are atoms) is decided at the site (#678): the same cell or the same atom equal,
+  another tag, a cell that is no string, another atom or a string of another length (a rope's
+  length is in the rope) unequal; a string made at run time of the same length compares with a
+  constant of up to 16 characters of 8 bits word by word against the constant's characters in
+  the code. Only ropes and 16-bit strings of the constant's length and longer constants call the
+  out-of-line function. Two operands that are the same cell are strictly equal at the site too.
 - **Unsigned compares** (`below`, `beloweq`, `jbelow`, `jbeloweq`): the bytecode generator emits
   them for `(a >>> b) < (c >>> d)` and the like (asm.js and emscripten output, Octane's zlib),
   whose operands are the raw int32 bits of `>>>`; compiled code compares the payloads with
@@ -952,6 +973,32 @@ with the helpers in each module instead of the runtime module made a module with
 instead of 507 bytes (450 before) and was no faster. Left: `create_direct_arguments` (4.8 % of
 RayTrace, 1.1 % of EarleyBoyer), `put_by_id` transitions (13 % of Splay) and `new_func_exp`.
 
+Strict equality against constants, double elements and string reads (#678, 2026-12-04, local,
+Chromium host, against the build of #677). In the `jsc` shell (fastest of 7, 3 interleaved
+rounds, ns per operation): `v === "abc"` over atoms, strings made at run time and objects 2.67
+against 7.0 to 7.33 (2.6 times), by kind an atom 6.3 to 6.7 against 9.3 to 11, a string made at
+run time of the same text 6.3 against 14.3 to 16, of another text 5.7 against 12 to 13.7;
+`a[i] = a[i - 1] * 0.5` over a double array 10.0 to 11.0 against 18.7 to 19.7 (1.8 to 1.9 times:
+the element read and write fell from about 14.5 to 4.7 ns, a copy `a[i] = a[i - 1]` 7.7 to 8.0
+against 17 to 17.3, the multiply stays about 3 ns out of line); `s[name]` of a string method with
+its call 28 to 29 against 81 to 90, `s[i]` 47 to 51 against 73 to 76. A variant that made a read
+double of an int32's value an int32 was 1.7 ns slower per element (11.7 against 10.0). Octane in
+the engine (3 rounds of both engines at once): NavierStokes 1.76 times (3700 against 2157; 1.50
+times the build of #672 in 3 more pairs), its element helper 2.4 instead of 36.5 % of its
+profile, PdfJS 1.16 times, the geomean 1.04 times (per round 1.04, 0.99 and 1.05); Richards
+measured 0.91 in that series and 1.01 in 4 more pairs of only Richards and DeltaBlue. Turnstile's
+managed widget at 4x on a phone profile (2 runs per build, each with its own demo site; V8's
+profiler kept 10 to 37 s of each second phase): the out-of-line function of `jstricteq` 0.6,
+0.4, 1.7 and 0.4 % of the second phase (two series) against 0.3, 2.4, 2.3 and 1.3 %, the interpreter's
+slow path of `get_by_val` 1.8 and 2.2 % of the first phase against 4.9 and 4.5 %; from `fo` to
+the checkbox 123, 118, 116 and 123 s against 121, 114, 125 and 110 s (the phases' times vary
+more between runs than these paths took: the second phase 10 to 79 s in both builds). A
+`BL_JIT=2` run counted why element reads still reached C++: before, 59 % were primitive strings
+read by name (`charCodeAt` 58 % and `length` 42 % of those), 36 % objects with string keys the
+megamorphic cache missed, 4 % symbols, none a double index (which the design had expected);
+with the string reads 0.04 % strings, 85 % objects with string keys, 9.5 % symbols, and half as
+many misses in the same time.
+
 ## Phases
 
 1. Infrastructure: emitter, install, entry and tier-up hooks, functions without calls (loops,
@@ -1000,12 +1047,19 @@ RayTrace, 1.1 % of EarleyBoyer), `put_by_id` transitions (13 % of Splay) and `ne
    Turnstile's challenge to 0.3 and 0.4 %, the `jsc` shell's sparse switch and long strings 2 to
    7 times as fast. Objects of `{}` and `new F`, and the scopes of closures, come from the
    allocator's free list in WASM (#677): EarleyBoyer, Splay and RayTrace 1.11, 1.12 and 1.08 times
-   in the engine, `{}` 2.6 and `new E()` 1.9 times as fast in the `jsc` shell. Next: the next
+   in the engine, `{}` 2.6 and `new E()` 1.9 times as fast in the `jsc` shell. `===` against a
+   constant string is decided at the site, also for strings made at run time of up to 16
+   characters, elements of double arrays are inline, and the helper of element reads takes
+   characters, `length` and String.prototype's names of primitive strings (#678): NavierStokes
+   1.76 times in the engine, `v === "abc"` 2.6 times, Turnstile's string method reads by name
+   out of C++. Next: the next
    interval of a free list inline, `arguments` objects (`create_direct_arguments`), the
    transitions of `put_by_id`, calls of interpreted callees (Turnstile's VM
    calls its handlers through JSC's generic call: 65 % of the time under `callFromCompiledCode`,
    which stays 2.2 to 3.6 % self), stores of registers that are written again before the
-   next safepoint (the frame must hold every value only there) and doubles in f64 locals, `===` of
-   ropes, reads by
+   next safepoint (the frame must hold every value only there) and doubles in f64 locals (a
+   double multiply out of line costs about 3 ns), keyed reads of objects whose string keys miss the
+   megamorphic cache and symbol keys (85 and 9.5 % of the element reads that still reach C++ in
+   Turnstile's challenge), `===` of ropes, reads by
    name at sites that saw their shapes only after the compile (they call the helper
    until the function compiles again), and the third phase of the challenge (from `ci` to the checkbox, 15 to 25 s of mostly compiled code).

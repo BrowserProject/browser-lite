@@ -102,6 +102,17 @@ run jit-keyed-transitions "$here/jit-keyed-transitions.js"
 run jit-keyed-transitions-gc --slowPathAllocsBetweenGCs=10 "$here/jit-keyed-transitions.js"
 # Equality of strings that are no ropes in WASM, at every length and of both widths
 run jit-string-equality "$here/jit-string-equality.js"
+# Strict equality against constants inline: atoms, strings made at run time compared word by word,
+# ropes, other cells and primitives, the same cell
+run jit-strict-equal-constants "$here/jit-strict-equal-constants.js"
+# Elements of double arrays inline: holes, NaN and other values written, copy-on-write, frozen and
+# sealed arrays, getters for holes, indices that are doubles, also with the GC every few allocations
+run jit-double-elements "$here/jit-double-elements.js"
+run jit-double-elements-gc --slowPathAllocsBetweenGCs=10 "$here/jit-double-elements.js"
+# Reads of strings by a computed key inline: characters, `length`, String.prototype's names through
+# the megamorphic cache, its getters, changes and other realms
+run jit-string-reads "$here/jit-string-reads.js"
+run jit-string-reads-gc --slowPathAllocsBetweenGCs=10 "$here/jit-string-reads.js"
 # Array literals and getters from compiled code, also while the GC collects continuously
 run jit-literals "$here/jit-literals.js"
 run jit-literals-gc --collectContinuously=1 "$here/jit-literals.js"

@@ -2,7 +2,8 @@
 // run.sh with the JIT): a switch of 40 sparse cases (a binary search in WASM) against a dense one
 // (a br_table), 10 keys added by `o[key]` to fresh objects (one transition with a new butterfly,
 // putReallocatingFromCompiledCode) against 10 writes of keys the objects have, and `===` of two
-// equal 100-character strings made at run time, 8-bit and 16-bit (in WASM) against two atoms.
+// equal 100-character strings made at run time, 8-bit and 16-bit (in WASM) against two different
+// atoms (the same cell is equal inline, without the out-of-line function).
 // Before, the sparse switch, the reallocating transition and the long strings took C++ at every
 // run. The limits are the arguments after `--`, one per pair.
 const now = typeof preciseTime === "function" ? () => preciseTime() * 1000 : () => Date.now();
@@ -87,8 +88,8 @@ if (addKeys(10).kj !== 9 || writeKeys(10).kj !== 9 || equalLoop(...pairs[0]) !==
 const results = [
     compare("sparse switch", () => switchLoop(sparse, sparseValues), () => switchLoop(dense, denseValues), limits[0]),
     compare("keys added", () => addKeys(n / 10), () => writeKeys(n / 10), limits[1]),
-    compare("long 8-bit strings", () => equalLoop(...pairs[0]), () => equalLoop("div", "div"), limits[2]),
-    compare("long 16-bit strings", () => equalLoop(...pairs[1]), () => equalLoop("div", "div"), limits[2]),
+    compare("long 8-bit strings", () => equalLoop(...pairs[0]), () => equalLoop("div", "dix"), limits[2]),
+    compare("long 16-bit strings", () => equalLoop(...pairs[1]), () => equalLoop("div", "dix"), limits[2]),
 ];
 if (failed)
     throw new Error(failed);

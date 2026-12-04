@@ -313,6 +313,8 @@ struct Context {
     Structure* arrayStructures[NumberOfArrayIndexingModes] { };
     // The structure of its lexical environments (scopes of closures)
     Structure* activationStructure { nullptr };
+    // Its realm's String.prototype, where a read by name of a primitive string looks (#678)
+    JSObject* stringPrototype { nullptr };
     uint32_t callSiteCount { 0 };
     uint32_t getByIdSiteCount { 0 };
 
@@ -352,6 +354,7 @@ Context::Pointer Context::create(CodeBlock* codeBlock, unsigned callSiteCount, u
     for (IndexingType type : { ArrayWithUndecided, ArrayWithInt32, ArrayWithDouble, ArrayWithContiguous, CopyOnWriteArrayWithInt32, CopyOnWriteArrayWithDouble, CopyOnWriteArrayWithContiguous })
         context->arrayStructures[arrayIndexFromIndexingType(type)] = globalObject->arrayStructureForIndexingTypeDuringAllocation(type);
     context->activationStructure = globalObject->activationStructure();
+    context->stringPrototype = globalObject->stringPrototype();
     return context;
 }
 
@@ -1580,27 +1583,33 @@ std::optional<JSValue> readMegamorphicEntry(VM& vm, JSGlobalObject* globalObject
     return value;
 }
 
-enum class MegamorphicWalk : uint8_t { Get, CacheGetters };
+enum class MegamorphicWalk : uint8_t { Get, CacheGetters, Primitive };
 
 // JSC's megamorphic read (getByValMegamorphic of JITOperations.cpp, which needs ENABLE(JIT)): the
 // prototype chain walked like a get, and an own or prototype data property, a getter or the
 // property's absence cached; a getter runs in a frame of compiled code. CacheGetters only caches
 // a getter and reads nothing (an object that answers by its own lookup ends the walk); returns
-// whether it did.
+// whether it did. Primitive reads for a primitive from its prototype, the base: a data property
+// or an absence, else the empty value (a getter would get the primitive as this).
 JSValue getMegamorphic(VM& vm, JSGlobalObject* globalObject, CallFrame* callFrame, JSObject* baseObject, UniquedStringImpl* uid, MegamorphicWalk walk = MegamorphicWalk::Get)
 {
     auto scope = DECLARE_THROW_SCOPE(vm);
     PropertySlot slot(baseObject, PropertySlot::InternalMethodType::Get);
     JSObject* object = baseObject;
     bool cacheable = true;
-    bool getOnly = walk == MegamorphicWalk::Get;
+    bool getOnly = walk != MegamorphicWalk::CacheGetters;
+    bool primitive = walk == MegamorphicWalk::Primitive;
     while (true) {
-        // Typed arrays look up indexes and numeric strings themselves, other names like objects
+        // Typed arrays look up indexes and numeric strings themselves, other names like objects;
+        // String.prototype (a String object) only its length and indexes
         bool ownLookup = TypeInfo::overridesGetOwnPropertySlot(object->inlineTypeFlags()) && object->type() != ArrayType && object->type() != JSFunctionType && object != globalObject->arrayPrototype()
-            && (!isTypedView(object->type()) || isCanonicalNumericIndexString(uid));
+            && (!isTypedView(object->type()) || isCanonicalNumericIndexString(uid))
+            && (object != globalObject->stringPrototype() || uid == vm.propertyNames->length.impl());
         if (ownLookup) [[unlikely]] {
             if (!getOnly)
                 return jsBoolean(false);
+            if (primitive)
+                return JSValue();
             bool found = object->getNonIndexPropertySlot(globalObject, uid, slot);
             RETURN_IF_EXCEPTION(scope, { });
             if (found)
@@ -1620,6 +1629,8 @@ JSValue getMegamorphic(VM& vm, JSGlobalObject* globalObject, CallFrame* callFram
                 vm.ensureMegamorphicCache().initAsHit(baseObject->structureID(), uid, slot.slotBase(), slot.cachedOffset(), slot.slotBase() == baseObject);
             if (!getOnly)
                 return jsBoolean(cached && getter);
+            if (primitive && !slot.isValue())
+                return JSValue();
             if (getter)
                 RELEASE_AND_RETURN(scope, callGetterFromCompiledCode(vm, globalObject, scope, callFrame, slot.getterSetter(), baseObject));
             RELEASE_AND_RETURN(scope, slot.getValue(globalObject, uid));
@@ -1639,6 +1650,90 @@ JSValue getMegamorphic(VM& vm, JSGlobalObject* globalObject, CallFrame* callFram
     }
 }
 
+// A read by name of a primitive string from compiled code (an obfuscated script's s[name] of
+// string methods): any name but `length`, an index and those JSC's caches leave out, which the
+// interpreter looks up in the realm's String.prototype, through the VM's megamorphic cache by
+// String.prototype's structure, where getByValFastPaths finds it in WASM. Only a data property or
+// an absence; nothing for a getter (the interpreter's slow path gives it the string as this).
+static std::optional<JSValue> getStringProperty(VM& vm, JSGlobalObject* globalObject, CallFrame* callFrame, UniquedStringImpl* uid)
+{
+    JSObject* prototype = globalObject->stringPrototype();
+    if (!uid || uid == vm.propertyNames->length.impl() || !keyedReadIsCacheable(vm, prototype, uid))
+        return std::nullopt;
+    if (auto* entry = findLoadEntry(vm.ensureMegamorphicCache(), prototype->structureID(), uid)) {
+        JSCell* holder = entry->m_holder;
+        if (!holder)
+            return jsUndefined();
+        JSValue value = asObject(holder == JSCell::seenMultipleCalleeObjects() ? prototype : holder)->getDirect(entry->m_offset);
+        if (asGetterSetter(value))
+            return std::nullopt;
+        return value;
+    }
+    JSValue value = getMegamorphic(vm, globalObject, callFrame, prototype, uid, MegamorphicWalk::Primitive);
+    if (!value)
+        return std::nullopt;
+    return value;
+}
+
+// Why element reads and writes of compiled code reach C++ (the helpers in WASM missed), counted per
+// kind and logged at BL_JIT=2 at every power of two from 1024: which fast path would pay off next
+static void countElementMiss(bool isPut, JSValue base, JSValue subscript)
+{
+    if (!logsCompiles())
+        return;
+    static const char* const names[] = { "base not cell", "string index of a rope", "string index out of bounds", "string index above 0xFF",
+        "string index", "string other key", "base other cell", "int typed array", "int no indexed shape", "int out of bounds", "int hole",
+        "double int32 value", "double other", "string key", "symbol key", "other key" };
+    static uint64_t counts[2][std::size(names)];
+    static uint64_t total[2];
+    unsigned reason;
+    if (!base.isCell())
+        reason = 0;
+    else if (base.isString()) {
+        JSString* string = asString(base);
+        if (!subscript.isInt32())
+            reason = 5;
+        else if (string->isRope())
+            reason = 1;
+        else if (static_cast<unsigned>(subscript.asInt32()) >= string->length())
+            reason = 2;
+        else
+            reason = string->tryGetValue()[subscript.asInt32()] > maxSingleCharacterString ? 3 : 4;
+    } else if (!base.isObject())
+        reason = 6;
+    else if (subscript.isInt32()) {
+        JSObject* object = asObject(base);
+        unsigned index = subscript.asInt32();
+        IndexingType shape = object->indexingType() & IndexingShapeMask;
+        if (isTypedArrayType(object->type()))
+            reason = 7;
+        else if (shape == NoIndexingShape || shape == UndecidedShape)
+            reason = 8;
+        else if (hasAnyArrayStorage(object->indexingType()) ? index >= object->butterfly()->arrayStorage()->vectorLength() : index >= object->butterfly()->publicLength())
+            reason = 9;
+        else
+            reason = 10;
+    } else if (subscript.isDouble())
+        reason = static_cast<double>(static_cast<int32_t>(subscript.asDouble())) == subscript.asDouble() ? 11 : 12;
+    else if (subscript.isString())
+        reason = 13;
+    else if (subscript.isSymbol())
+        reason = 14;
+    else
+        reason = 15;
+    counts[isPut][reason]++;
+    uint64_t n = ++total[isPut];
+    if (n < 1024 || (n & (n - 1)))
+        return;
+    StringBuilder line;
+    line.append(isPut ? "[jit] put_by_val misses "_s : "[jit] get_by_val misses "_s, n, ':');
+    for (unsigned i = 0; i < std::size(names); ++i) {
+        if (counts[isPut][i])
+            line.append(' ', String::fromLatin1(names[i]), ' ', counts[isPut][i]);
+    }
+    dataLogLn(line.toString());
+}
+
 // op_get_by_val after the fast paths missed: a string or symbol key of an object through the
 // megamorphic cache (a string not an atom yet becomes the atom of its text, so the next read with
 // it finds the entry in WASM), everything else the interpreter's slow path
@@ -1647,7 +1742,8 @@ UGPRPair getByValFromCompiledCode(CallFrame* callFrame, const JSInstruction* pc)
     auto bytecode = pc->as<OpGetByVal>();
     JSValue base = callFrame->r(bytecode.m_base).jsValue();
     JSValue subscript = callFrame->r(bytecode.m_property).jsValue();
-    if (!base.isObject() || !(subscript.isString() || subscript.isSymbol()))
+    countElementMiss(false, base, subscript);
+    if (!(base.isObject() || base.isString()) || !(subscript.isString() || subscript.isSymbol()))
         return llint_slow_path_get_by_val(callFrame, pc);
     CodeBlock* codeBlock = callFrame->codeBlock();
     VM& vm = codeBlock->vm();
@@ -1666,6 +1762,14 @@ UGPRPair getByValFromCompiledCode(CallFrame* callFrame, const JSInstruction* pc)
                 return encodeResult(exceptionInstructions(), callFrame);
         }
         UniquedStringImpl* uid = key.get();
+        if (base.isString()) {
+            if (auto value = getStringProperty(vm, globalObject, callFrame, uid)) {
+                RETURN_IF_EXCEPTION(scope, encodeResult(exceptionInstructions(), callFrame));
+                callFrame->uncheckedR(bytecode.m_dst) = *value;
+                return encodeResult(pc, callFrame);
+            }
+            return llint_slow_path_get_by_val(callFrame, pc);
+        }
         JSObject* object = asObject(base);
         if (uid && keyedReadIsCacheable(vm, object, uid)) {
             JSValue result;
@@ -1805,6 +1909,7 @@ UGPRPair putByValFromCompiledCode(CallFrame* callFrame, const JSInstruction* pc)
     auto bytecode = pc->as<OpPutByVal>();
     JSValue base = callFrame->r(bytecode.m_base).jsValue();
     JSValue subscript = callFrame->r(bytecode.m_property).jsValue();
+    countElementMiss(true, base, subscript);
     if (!base.isObject() || !(subscript.isString() || subscript.isSymbol()))
         return llint_slow_path_put_by_val(callFrame, pc);
     CodeBlock* codeBlock = callFrame->codeBlock();
@@ -2457,6 +2562,7 @@ private:
     template<typename Bytecode> void emitBitOp(const JSInstructionStream::Ref&, uint8_t i32Op);
     template<typename Bytecode> void emitCompare(const JSInstructionStream::Ref&, unsigned block, uint8_t i32Op);
     template<typename Bytecode> void emitEquality(const JSInstructionStream::Ref&, unsigned block, bool negate);
+    bool strictEqualsAtom(VirtualRegister constant, VirtualRegister other, uint32_t otherTag);
     template<typename Bytecode> void emitConditionJump(const JSInstructionStream::Ref&, unsigned block, bool jumpIfTrue);
     // below, beloweq, jbelow, jbeloweq: two uint32 values as their int32 payloads, compared unsigned
     template<typename Bytecode> void emitUnsignedCompare(const JSInstructionStream::Ref&, unsigned block, uint8_t i32Op);
@@ -2495,9 +2601,17 @@ private:
     void emitGetByIdDirect(const JSInstructionStream::Ref&);
     void emitPutById(const JSInstructionStream::Ref&);
     void emitGetByVal(const JSInstructionStream::Ref&);
-    // Whether the site's array profile saw only int32 and contiguous butterflies within bounds (for
-    // writes none that is copy-on-write)
-    bool profiledContiguousElements(ArrayProfile&, bool writes);
+    // Which butterflies the site's array profile saw, when it saw no others and stayed within
+    // bounds: int32 and contiguous ones, double ones (an array of numbers starts as int32 and
+    // becomes double), for writes none that is copy-on-write
+    struct ProfiledElements {
+        bool contiguous { false };
+        bool doubles { false };
+        explicit operator bool() const { return contiguous || doubles; }
+    };
+    ProfiledElements profiledElements(ArrayProfile&, bool writes);
+    // The payload of an element access's property into `indexLocal`: pushes whether it is an int32
+    void elementIndex(const Operand& property, uint32_t indexLocal);
     // The one typed array type the site's array profile saw, within bounds
     std::optional<JSType> profiledTypedArray(ArrayProfile&);
     void emitPutByVal(const JSInstructionStream::Ref&);
@@ -5261,15 +5375,29 @@ void Compiler::emitPutById(const JSInstructionStream::Ref& instruction)
 // The fast paths of get_by_val, in a helper function that all its sites call (they made
 // compiled code 20 to 40 times its bytecode, too much code for the processor's caches: an
 // obfuscated VM's function of 50 KB ran little faster than the interpreter, #630)
-bool Compiler::profiledContiguousElements(ArrayProfile& profile, bool writes)
+Compiler::ProfiledElements Compiler::profiledElements(ArrayProfile& profile, bool writes)
 {
     ConcurrentJSLocker locker(codeBlock()->m_lock);
     profile.computeUpdatedPrediction(codeBlock());
     constexpr ArrayModes contiguous = asArrayModesIgnoringTypedArrays(NonArrayWithInt32) | asArrayModesIgnoringTypedArrays(NonArrayWithContiguous)
         | asArrayModesIgnoringTypedArrays(ArrayWithInt32) | asArrayModesIgnoringTypedArrays(ArrayWithContiguous);
+    constexpr ArrayModes doubles = asArrayModesIgnoringTypedArrays(NonArrayWithDouble) | asArrayModesIgnoringTypedArrays(ArrayWithDouble);
     constexpr ArrayModes copyOnWrite = asArrayModesIgnoringTypedArrays(CopyOnWriteArrayWithInt32) | asArrayModesIgnoringTypedArrays(CopyOnWriteArrayWithContiguous);
+    constexpr ArrayModes copyOnWriteDoubles = asArrayModesIgnoringTypedArrays(CopyOnWriteArrayWithDouble);
     ArrayModes modes = profile.observedArrayModes(locker);
-    return modes && !(modes & ~(writes ? contiguous : contiguous | copyOnWrite)) && !profile.outOfBounds(locker);
+    ArrayModes allowed = writes ? contiguous | doubles : contiguous | doubles | copyOnWrite | copyOnWriteDoubles;
+    if (!modes || (modes & ~allowed) || profile.outOfBounds(locker))
+        return { };
+    return { !!(modes & (contiguous | copyOnWrite)), !!(modes & (doubles | copyOnWriteDoubles)) };
+}
+
+void Compiler::elementIndex(const Operand& property, uint32_t indexLocal)
+{
+    loadPayload(property);
+    m_body->localSet(indexLocal);
+    loadTag(property);
+    m_body->i32Const(int32Tag);
+    m_body->op(Op::I32Eq);
 }
 
 // An obfuscated script's bytecode and the buffers of hashing code are typed arrays of one type
@@ -5289,97 +5417,107 @@ std::optional<JSType> Compiler::profiledTypedArray(ArrayProfile& profile)
 }
 
 // A site whose profile saw only int32 and contiguous butterflies within bounds (an obfuscated VM's
-// stack, registers and operands) reads the element inline, like JSC's baseline JIT for its array
-// mode; anything else, and that site after a miss, calls the runtime's helper
+// stack, registers and operands), or only double ones (numeric code), reads the element inline,
+// like JSC's baseline JIT for its array mode; anything else, and that site after a miss, calls the
+// runtime's helper
 void Compiler::emitGetByVal(const JSInstructionStream::Ref& instruction)
 {
     auto bytecode = instruction->as<OpGetByVal>();
     auto& profile = bytecode.metadata(codeBlock()).m_arrayProfile;
-    bool inlineElement = profiledContiguousElements(profile, false);
-    std::optional<JSType> typedArray = inlineElement ? std::nullopt : profiledTypedArray(profile);
+    ProfiledElements elements = profiledElements(profile, false);
+    std::optional<JSType> typedArray = elements ? std::nullopt : profiledTypedArray(profile);
+    bool inlineElement = elements || typedArray;
     // The element in locals after the inline paths and the runtime's helper or the slow path
     std::optional<ResultScope> result;
-    if (inlineElement || typedArray)
+    if (inlineElement) {
         result.emplace(*this, bytecode.m_dst);
-    if (typedArray) {
         beginFastPaths();
         loadTag(bytecode.m_base);
         m_body->i32Const(cellTag);
         m_body->op(Op::I32Eq);
-        loadTag(bytecode.m_property);
-        m_body->i32Const(int32Tag);
-        m_body->op(Op::I32Eq);
+        elementIndex(bytecode.m_property, m_b);
         m_body->op(Op::I32And);
         m_body->ifThen(Hint::Likely);
         loadPayload(bytecode.m_base);
         m_body->localSet(m_d);
-        loadPayload(bytecode.m_property);
-        m_body->localSet(m_b);
+    }
+    if (typedArray)
         typedArrayElement(m_d, m_b, [&](JSType type) { typedArrayLoad(type, bytecode.m_dst); }, typedArray);
+    if (elements) {
+        m_body->localGet(m_d);
+        m_body->i32Load8U(JSCell::indexingTypeAndMiscOffset());
+        m_body->i32Const(IndexingShapeMask);
+        m_body->op(Op::I32And);
+        m_body->localSet(m_t1);
+    }
+    // The element's address in m_c when the index is within the public length
+    auto withinLength = [&](const auto& emitElement) {
+        m_body->localGet(m_b);
+        m_body->localGet(m_d);
+        m_body->i32Load(JSObject::butterflyOffset());
+        m_body->localTee(m_t2);
+        m_body->i32Const(Butterfly::offsetOfPublicLength());
+        m_body->op(Op::I32Add);
+        m_body->i32Load(0);
+        m_body->op(Op::I32LtU);
+        m_body->ifThen(Hint::Likely);
+        m_body->localGet(m_t2);
+        m_body->localGet(m_b);
+        m_body->i32Const(3);
+        m_body->op(Op::I32Shl);
+        m_body->op(Op::I32Add);
+        m_body->localSet(m_c);
+        emitElement();
         m_body->end();
-        m_body->localGet(m_next);
-        m_body->op(Op::I32Eqz);
-        m_body->ifThen(Hint::Unlikely);
+    };
+    if (elements.contiguous) {
+        m_body->localGet(m_t1);
+        m_body->i32Const(Int32Shape);
+        m_body->op(Op::I32Eq);
+        m_body->localGet(m_t1);
+        m_body->i32Const(ContiguousShape);
+        m_body->op(Op::I32Eq);
+        m_body->op(Op::I32Or);
+        m_body->ifThen(Hint::Likely);
+        withinLength([&] {
+            // Not a hole
+            m_body->localGet(m_c);
+            m_body->i32Load(TagOffset);
+            m_body->localTee(m_a);
+            m_body->i32Const(emptyTag);
+            m_body->op(Op::I32Ne);
+            m_body->ifThen(Hint::Likely);
+            m_body->localGet(m_c);
+            m_body->i32Load(PayloadOffset);
+            m_body->localSet(m_e);
+            storeTagAndPayload(bytecode.m_dst, m_a, m_e);
+            fastPathDone();
+            m_body->end();
+        });
+        m_body->end();
+    }
+    if (elements.doubles) {
+        m_body->localGet(m_t1);
+        m_body->i32Const(DoubleShape);
+        m_body->op(Op::I32Eq);
+        m_body->ifThen(Hint::Likely);
+        withinLength([&] {
+            // Not a hole (NaN): the double as the interpreter stores it (also one of an int32's
+            // value; making that an int32 cost more than later int32 paths saved), which the
+            // register cache does not keep
+            m_body->localGet(m_c);
+            m_body->f64Load(0);
+            m_body->localTee(m_x);
+            m_body->localGet(m_x);
+            m_body->op(Op::F64Eq);
+            m_body->ifThen(Hint::Likely);
+            storeDouble(bytecode.m_dst, m_x);
+            fastPathDone();
+            m_body->end();
+        });
+        m_body->end();
     }
     if (inlineElement) {
-        beginFastPaths();
-        loadTag(bytecode.m_base);
-        m_body->i32Const(cellTag);
-        m_body->op(Op::I32Eq);
-        loadTag(bytecode.m_property);
-        m_body->i32Const(int32Tag);
-        m_body->op(Op::I32Eq);
-        m_body->op(Op::I32And);
-        m_body->ifThen(Hint::Likely);
-        {
-            loadPayload(bytecode.m_base);
-            m_body->localTee(m_d);
-            m_body->i32Load8U(JSCell::indexingTypeAndMiscOffset());
-            m_body->i32Const(IndexingShapeMask);
-            m_body->op(Op::I32And);
-            m_body->localTee(m_t1);
-            m_body->i32Const(Int32Shape);
-            m_body->op(Op::I32Eq);
-            m_body->localGet(m_t1);
-            m_body->i32Const(ContiguousShape);
-            m_body->op(Op::I32Eq);
-            m_body->op(Op::I32Or);
-            m_body->ifThen(Hint::Likely);
-            {
-                loadPayload(bytecode.m_property);
-                m_body->localTee(m_b);
-                m_body->localGet(m_d);
-                m_body->i32Load(JSObject::butterflyOffset());
-                m_body->localTee(m_t2);
-                m_body->i32Const(Butterfly::offsetOfPublicLength());
-                m_body->op(Op::I32Add);
-                m_body->i32Load(0);
-                m_body->op(Op::I32LtU);
-                m_body->ifThen(Hint::Likely);
-                {
-                    // Not a hole
-                    m_body->localGet(m_t2);
-                    m_body->localGet(m_b);
-                    m_body->i32Const(3);
-                    m_body->op(Op::I32Shl);
-                    m_body->op(Op::I32Add);
-                    m_body->localTee(m_c);
-                    m_body->i32Load(TagOffset);
-                    m_body->localTee(m_a);
-                    m_body->i32Const(emptyTag);
-                    m_body->op(Op::I32Ne);
-                    m_body->ifThen(Hint::Likely);
-                    m_body->localGet(m_c);
-                    m_body->i32Load(PayloadOffset);
-                    m_body->localSet(m_e);
-                    storeTagAndPayload(bytecode.m_dst, m_a, m_e);
-                    fastPathDone();
-                    m_body->end();
-                }
-                m_body->end();
-            }
-            m_body->end();
-        }
         m_body->end();
         m_body->localGet(m_next);
         m_body->op(Op::I32Eqz);
@@ -5390,19 +5528,22 @@ void Compiler::emitGetByVal(const JSInstructionStream::Ref& instruction)
     loadTag(bytecode.m_property);
     loadPayload(bytecode.m_property);
     registerAddress(bytecode.m_dst);
+    pushContext();
     callHelper(Helper::GetByVal);
     m_body->localSet(m_next);
     endFastPaths(getByValFromCompiledCode, instruction, false);
-    if (inlineElement || typedArray) {
+    if (inlineElement) {
         resultFromMemory();
         m_body->end();
     }
 }
 
-// (base tag, base payload, property tag, property payload, destination address) -> 1 when done
+// (base tag, base payload, property tag, property payload, destination address, context) -> 1
+// when done
 void Compiler::emitGetByValFunction()
 {
-    const ValueType parameters[] = { ValueType::I32, ValueType::I32, ValueType::I32, ValueType::I32, ValueType::I32 };
+    const ValueType parameters[] = { ValueType::I32, ValueType::I32, ValueType::I32, ValueType::I32, ValueType::I32, ValueType::I32 };
+    m_helperContext = 5;
     emitFastPathFunction(parameters, [&] {
         getByValFastPaths(Operand::at(4), Operand::value(0, 1), Operand::value(2, 3));
     });
@@ -5452,9 +5593,7 @@ void Compiler::getByValFastPaths(const Operand& dst, const Operand& base, const 
     loadTag(base);
     m_body->i32Const(cellTag);
     m_body->op(Op::I32Eq);
-    loadTag(property);
-    m_body->i32Const(int32Tag);
-    m_body->op(Op::I32Eq);
+    elementIndex(property, m_b);
     m_body->op(Op::I32And);
     m_body->ifThen();
     {
@@ -5467,8 +5606,6 @@ void Compiler::getByValFastPaths(const Operand& dst, const Operand& base, const 
         m_body->localGet(m_d);
         m_body->i32Load(JSObject::butterflyOffset());
         m_body->localSet(m_t2);
-        loadPayload(property);
-        m_body->localSet(m_b);
 
         // The shape first: without one there may be no butterfly
         shapeIs(Int32Shape);
@@ -5513,12 +5650,71 @@ void Compiler::getByValFastPaths(const Operand& dst, const Operand& base, const 
         m_body->end();
         m_body->end();
 
+        // A character of a string or a substring within its length, like the interpreter's slow
+        // path: the VM's string of a character up to 0xFF (all made when the VM starts), others
+        // and other ropes in C++ (an obfuscated script reads its encoded program like this)
+        cellType(m_d);
+        m_body->i32Const(StringType);
+        m_body->op(Op::I32Eq);
+        m_body->ifThen();
+        m_body->block();
+        {
+            stringCharacters(m_d, m_a, m_c, m_e);
+            m_body->localGet(m_b);
+            m_body->localGet(m_c);
+            m_body->op(Op::I32GeU);
+            m_body->brIf(0);
+            m_body->localGet(m_e);
+            m_body->ifThen(ValueType::I32);
+            m_body->localGet(m_a);
+            m_body->localGet(m_b);
+            m_body->op(Op::I32Add);
+            m_body->i32Load8U(0);
+            m_body->elseThen();
+            m_body->localGet(m_a);
+            m_body->localGet(m_b);
+            m_body->i32Const(1);
+            m_body->op(Op::I32Shl);
+            m_body->op(Op::I32Add);
+            m_body->i32Load16U(0);
+            m_body->end();
+            m_body->localTee(m_c);
+            m_body->i32Const(maxSingleCharacterString);
+            m_body->op(Op::I32GtU);
+            m_body->brIf(0);
+            m_body->localGet(m_c);
+            m_body->i32Const(2);
+            m_body->op(Op::I32Shl);
+            m_body->i32Load(reinterpret_cast<uintptr_t>(m_vm.smallStrings.singleCharacterStrings()));
+            m_body->localSet(m_c);
+            storeCell(dst, m_c);
+            fastPathDone();
+        }
+        m_body->end();
+        m_body->end();
+
         // Typed arrays like the interpreter, also a Uint32 above 2^31 (a double) and Float32
         typedArrayElement(m_d, m_b, [&](JSType type) { typedArrayLoad(type, dst); });
     }
     m_body->end();
 
-    // A string key: the VM's megamorphic cache (emitKeyedLoadFunction)
+    // A string key: the VM's megamorphic cache (emitKeyedLoadFunction) for the object in m_d
+    auto keyedLoad = [&] {
+        m_body->localGet(m_d);
+        loadPayload(property);
+        callHelper(Helper::KeyedLoad);
+        m_body->localTee(m_c);
+        m_body->ifThen();
+        m_body->localGet(m_c);
+        m_body->i32Load(TagOffset);
+        m_body->localSet(m_a);
+        m_body->localGet(m_c);
+        m_body->i32Load(PayloadOffset);
+        m_body->localSet(m_b);
+        storeTagAndPayload(dst, m_a, m_b);
+        fastPathDone();
+        m_body->end();
+    };
     loadTag(base);
     m_body->i32Const(cellTag);
     m_body->op(Op::I32Eq);
@@ -5528,18 +5724,52 @@ void Compiler::getByValFastPaths(const Operand& dst, const Operand& base, const 
     m_body->op(Op::I32And);
     m_body->ifThen();
     loadPayload(base);
-    loadPayload(property);
-    callHelper(Helper::KeyedLoad);
-    m_body->localTee(m_c);
+    m_body->localSet(m_d);
+    cellType(m_d);
+    m_body->i32Const(StringType);
+    m_body->op(Op::I32Eq);
     m_body->ifThen();
-    m_body->localGet(m_c);
-    m_body->i32Load(TagOffset);
-    m_body->localSet(m_a);
-    m_body->localGet(m_c);
-    m_body->i32Load(PayloadOffset);
-    m_body->localSet(m_b);
-    storeTagAndPayload(dst, m_a, m_b);
-    fastPathDone();
+    {
+        // A primitive string (an obfuscated script's s[name] of string methods): its `length` (the
+        // atom as the key, which C++ makes of a key with its text), else the entry of its realm's
+        // String.prototype, where the interpreter looks up any other name but an index (C++
+        // makes no entry for those; a getter would get the string as this, so C++ calls it)
+        loadPayload(property);
+        m_body->localSet(m_a);
+        cellType(m_a);
+        m_body->i32Const(StringType);
+        m_body->op(Op::I32Eq);
+        m_body->localGet(m_a);
+        m_body->i32Load(JSString::offsetOfValue());
+        m_body->i32Const(reinterpret_cast<uintptr_t>(m_vm.propertyNames->length.impl()));
+        m_body->op(Op::I32Eq);
+        m_body->op(Op::I32And);
+        m_body->ifThen();
+        {
+            m_body->localGet(m_d);
+            m_body->i32Load(JSString::offsetOfValue());
+            m_body->localTee(m_g);
+            m_body->i32Const(JSString::isRopeInPointer);
+            m_body->op(Op::I32And);
+            m_body->ifThen(ValueType::I32);
+            m_body->localGet(m_d);
+            m_body->i32Load(JSRopeString::offsetOfLength());
+            m_body->elseThen();
+            m_body->localGet(m_g);
+            m_body->i32Load(StringImpl::lengthMemoryOffset());
+            m_body->end();
+            m_body->localSet(m_c);
+            storeInt32(dst, m_c);
+            fastPathDone();
+        }
+        m_body->elseThen();
+        contextField(OBJECT_OFFSETOF(Context, stringPrototype));
+        m_body->localSet(m_d);
+        keyedLoad();
+        m_body->end();
+    }
+    m_body->elseThen();
+    keyedLoad();
     m_body->end();
     m_body->end();
 }
@@ -5700,99 +5930,126 @@ void Compiler::typedArrayElement(uint32_t viewLocal, uint32_t indexLocal, const 
 // length) ; the write barrier first
 // Like reads: a site whose profile saw only int32 and contiguous butterflies within bounds writes
 // an element within the public length inline (into an int32 one an int32 value), with the write
-// barrier; anything else, and that site after a miss, calls the runtime's helper
+// barrier; one that saw only double butterflies a number but NaN; anything else, and that site
+// after a miss, calls the runtime's helper
 void Compiler::emitPutByVal(const JSInstructionStream::Ref& instruction)
 {
     auto bytecode = instruction->as<OpPutByVal>();
     auto& profile = bytecode.metadata(codeBlock()).m_arrayProfile;
-    bool inlineElement = profiledContiguousElements(profile, true);
-    std::optional<JSType> typedArray = inlineElement ? std::nullopt : profiledTypedArray(profile);
-    if (typedArray) {
-        // A number at an int32 index of a typed array of the site's type: no cell, no write barrier
-        beginFastPaths();
-        loadTag(bytecode.m_base);
-        m_body->i32Const(cellTag);
-        m_body->op(Op::I32Eq);
-        loadTag(bytecode.m_property);
-        m_body->i32Const(int32Tag);
-        m_body->op(Op::I32Eq);
-        m_body->op(Op::I32And);
-        loadTag(bytecode.m_value);
-        m_body->localSet(m_a);
-        isNumberTag(m_a);
-        m_body->op(Op::I32And);
-        m_body->ifThen(Hint::Likely);
-        toInt32(bytecode.m_value, m_a, m_e, m_x);
-        m_body->localSet(m_c);
-        loadPayload(bytecode.m_base);
-        m_body->localSet(m_d);
-        loadPayload(bytecode.m_property);
-        m_body->localSet(m_b);
-        typedArrayElement(m_d, m_b, [&](JSType type) { typedArrayStore(type); }, typedArray);
-        m_body->end();
-        m_body->localGet(m_next);
-        m_body->op(Op::I32Eqz);
-        m_body->ifThen(Hint::Unlikely);
-    }
+    ProfiledElements elements = profiledElements(profile, true);
+    std::optional<JSType> typedArray = elements ? std::nullopt : profiledTypedArray(profile);
+    bool inlineElement = elements || typedArray;
     if (inlineElement) {
         beginFastPaths();
         loadTag(bytecode.m_base);
         m_body->i32Const(cellTag);
         m_body->op(Op::I32Eq);
-        loadTag(bytecode.m_property);
+        elementIndex(bytecode.m_property, m_b);
+        m_body->op(Op::I32And);
+        m_body->ifThen(Hint::Likely);
+        loadPayload(bytecode.m_base);
+        m_body->localSet(m_d);
+    }
+    if (typedArray) {
+        // A number at an int32 index of a typed array of the site's type: no cell, no write barrier
+        loadTag(bytecode.m_value);
+        m_body->localSet(m_a);
+        isNumberTag(m_a);
+        m_body->ifThen(Hint::Likely);
+        toInt32(bytecode.m_value, m_a, m_e, m_x);
+        m_body->localSet(m_c);
+        typedArrayElement(m_d, m_b, [&](JSType type) { typedArrayStore(type); }, typedArray);
+        m_body->end();
+    }
+    if (elements) {
+        m_body->localGet(m_d);
+        m_body->i32Load8U(JSCell::indexingTypeAndMiscOffset());
+        m_body->i32Const(IndexingShapeMask | CopyOnWrite);
+        m_body->op(Op::I32And);
+        m_body->localSet(m_t1);
+    }
+    if (elements.contiguous) {
+        // An int32 butterfly and an int32 value, or a contiguous one; not copy-on-write
+        m_body->localGet(m_t1);
+        m_body->i32Const(Int32Shape);
+        m_body->op(Op::I32Eq);
+        loadTag(bytecode.m_value);
         m_body->i32Const(int32Tag);
         m_body->op(Op::I32Eq);
         m_body->op(Op::I32And);
+        m_body->localGet(m_t1);
+        m_body->i32Const(ContiguousShape);
+        m_body->op(Op::I32Eq);
+        m_body->op(Op::I32Or);
         m_body->ifThen(Hint::Likely);
         {
-            // An int32 butterfly and an int32 value, or a contiguous one; not copy-on-write
-            loadPayload(bytecode.m_base);
-            m_body->localTee(m_d);
-            m_body->i32Load8U(JSCell::indexingTypeAndMiscOffset());
-            m_body->i32Const(IndexingShapeMask | CopyOnWrite);
-            m_body->op(Op::I32And);
-            m_body->localTee(m_t1);
-            m_body->i32Const(Int32Shape);
-            m_body->op(Op::I32Eq);
-            loadTag(bytecode.m_value);
-            m_body->i32Const(int32Tag);
-            m_body->op(Op::I32Eq);
-            m_body->op(Op::I32And);
-            m_body->localGet(m_t1);
-            m_body->i32Const(ContiguousShape);
-            m_body->op(Op::I32Eq);
-            m_body->op(Op::I32Or);
+            m_body->localGet(m_b);
+            m_body->localGet(m_d);
+            m_body->i32Load(JSObject::butterflyOffset());
+            m_body->localTee(m_t2);
+            m_body->i32Const(Butterfly::offsetOfPublicLength());
+            m_body->op(Op::I32Add);
+            m_body->i32Load(0);
+            m_body->op(Op::I32LtU);
             m_body->ifThen(Hint::Likely);
             {
-                loadPayload(bytecode.m_property);
-                m_body->localTee(m_b);
-                m_body->localGet(m_d);
-                m_body->i32Load(JSObject::butterflyOffset());
-                m_body->localTee(m_t2);
-                m_body->i32Const(Butterfly::offsetOfPublicLength());
+                writeBarrierOnOperands(bytecode.m_base, bytecode.m_value);
+                m_body->localGet(m_t2);
+                m_body->localGet(m_b);
+                m_body->i32Const(3);
+                m_body->op(Op::I32Shl);
                 m_body->op(Op::I32Add);
-                m_body->i32Load(0);
-                m_body->op(Op::I32LtU);
-                m_body->ifThen(Hint::Likely);
-                {
-                    writeBarrierOnOperands(bytecode.m_base, bytecode.m_value);
-                    m_body->localGet(m_t2);
-                    m_body->localGet(m_b);
-                    m_body->i32Const(3);
-                    m_body->op(Op::I32Shl);
-                    m_body->op(Op::I32Add);
-                    m_body->localTee(m_c);
-                    loadTag(bytecode.m_value);
-                    m_body->i32Store(TagOffset);
-                    m_body->localGet(m_c);
-                    loadPayload(bytecode.m_value);
-                    m_body->i32Store(PayloadOffset);
-                    fastPathDone();
-                }
-                m_body->end();
+                m_body->localTee(m_c);
+                loadTag(bytecode.m_value);
+                m_body->i32Store(TagOffset);
+                m_body->localGet(m_c);
+                loadPayload(bytecode.m_value);
+                m_body->i32Store(PayloadOffset);
+                fastPathDone();
             }
             m_body->end();
         }
+        m_body->end();
+    }
+    if (elements.doubles) {
+        // A double butterfly, not copy-on-write, and a number that is no NaN (its hole): an int32
+        // as a double. No cell, so no write barrier.
+        m_body->localGet(m_t1);
+        m_body->i32Const(DoubleShape);
+        m_body->op(Op::I32Eq);
+        m_body->ifThen(Hint::Likely);
+        {
+            loadTag(bytecode.m_value);
+            m_body->localSet(m_a);
+            loadNumber(bytecode.m_value, m_a);
+            m_body->localTee(m_x);
+            m_body->localGet(m_x);
+            m_body->op(Op::F64Eq);
+            isNumberTag(m_a);
+            m_body->op(Op::I32And);
+            m_body->localGet(m_b);
+            m_body->localGet(m_d);
+            m_body->i32Load(JSObject::butterflyOffset());
+            m_body->localTee(m_t2);
+            m_body->i32Const(Butterfly::offsetOfPublicLength());
+            m_body->op(Op::I32Add);
+            m_body->i32Load(0);
+            m_body->op(Op::I32LtU);
+            m_body->op(Op::I32And);
+            m_body->ifThen(Hint::Likely);
+            m_body->localGet(m_t2);
+            m_body->localGet(m_b);
+            m_body->i32Const(3);
+            m_body->op(Op::I32Shl);
+            m_body->op(Op::I32Add);
+            m_body->localGet(m_x);
+            m_body->f64Store(0);
+            fastPathDone();
+            m_body->end();
+        }
+        m_body->end();
+    }
+    if (inlineElement) {
         m_body->end();
         m_body->localGet(m_next);
         m_body->op(Op::I32Eqz);
@@ -5808,7 +6065,7 @@ void Compiler::emitPutByVal(const JSInstructionStream::Ref& instruction)
     callHelper(Helper::PutByVal);
     m_body->localSet(m_next);
     endFastPaths(putByValFromCompiledCode, instruction);
-    if (inlineElement || typedArray)
+    if (inlineElement)
         m_body->end();
 }
 
@@ -5837,9 +6094,7 @@ void Compiler::putByValFastPaths(const Operand& base, const Operand& property, c
     loadTag(base);
     m_body->i32Const(cellTag);
     m_body->op(Op::I32Eq);
-    loadTag(property);
-    m_body->i32Const(int32Tag);
-    m_body->op(Op::I32Eq);
+    elementIndex(property, m_b);
     m_body->op(Op::I32And);
     m_body->ifThen();
     {
@@ -5882,8 +6137,7 @@ void Compiler::putByValFastPaths(const Operand& base, const Operand& property, c
             m_body->localGet(m_d);
             m_body->i32Load(JSObject::butterflyOffset());
             m_body->localSet(m_t2);
-            loadPayload(property);
-            m_body->localTee(m_b);
+            m_body->localGet(m_b);
             length(Butterfly::offsetOfPublicLength());
             m_body->i32Load(0);
             m_body->op(Op::I32GeU);
@@ -5941,8 +6195,6 @@ void Compiler::putByValFastPaths(const Operand& base, const Operand& property, c
         m_body->ifThen();
         toInt32(value, m_a, m_e, m_x);
         m_body->localSet(m_c);
-        loadPayload(property);
-        m_body->localSet(m_b);
         typedArrayElement(m_d, m_b, [&](JSType type) { typedArrayStore(type); });
         m_body->end();
     }
@@ -6675,12 +6927,15 @@ void Compiler::emitCompare(const JSInstructionStream::Ref& instruction, unsigned
 }
 
 // eq, neq, stricteq, nstricteq into a boolean or a jump: two int32, booleans, undefined or null
-// compare their payloads inline, the rest (cells, doubles, mixed tags) out of line
+// compare their payloads inline, the rest (cells, doubles, mixed tags) out of line. Strictly, the
+// same cell is equal inline too, and a value against a constant string that is an atom is decided
+// inline but for ropes and strings that are no atoms.
 template<typename Bytecode>
 void Compiler::emitEquality(const JSInstructionStream::Ref& instruction, unsigned block, bool negate)
 {
     auto bytecode = instruction->as<Bytecode>();
     constexpr bool isJump = requires { bytecode.m_targetLabel; };
+    constexpr bool strict = std::is_same_v<Bytecode, OpStricteq> || std::is_same_v<Bytecode, OpNstricteq> || std::is_same_v<Bytecode, OpJstricteq> || std::is_same_v<Bytecode, OpJnstricteq>;
     static_assert(JSValue::UndefinedTag < JSValue::NullTag && JSValue::NullTag < JSValue::BooleanTag && JSValue::BooleanTag < JSValue::Int32Tag && JSValue::CellTag < JSValue::UndefinedTag);
     constexpr int32_t lowestPayloadTag = static_cast<int32_t>(JSValue::UndefinedTag);
     std::optional<ResultScope> result;
@@ -6706,6 +6961,35 @@ void Compiler::emitEquality(const JSInstructionStream::Ref& instruction, unsigne
         return;
     }
     if (constantTag) {
+        if (strict && *constantTag == cellTag) {
+            bool lhsIsConstant = bytecode.m_lhs.isConstant();
+            if (strictEqualsAtom(lhsIsConstant ? bytecode.m_lhs : bytecode.m_rhs, lhsIsConstant ? bytecode.m_rhs : bytecode.m_lhs, lhsIsConstant ? rhsTag : lhsTag)) {
+                // m_c: 0 unequal, 1 equal, 2 unknown (the out-of-line function decides)
+                m_body->localGet(m_c);
+                m_body->i32Const(2);
+                m_body->op(Op::I32Eq);
+                auto known = [&] {
+                    m_body->localGet(m_c);
+                    if (negate)
+                        m_body->op(Op::I32Eqz);
+                };
+                if constexpr (isJump) {
+                    m_body->ifThen(ValueType::I32);
+                    callOutOfLine(instruction, bytecode.m_lhs, lhsTag, bytecode.m_rhs, rhsTag, std::nullopt);
+                    m_body->elseThen();
+                    known();
+                    m_body->end();
+                    jumpIf(targetOf(instruction, bytecode.m_targetLabel.target()), block);
+                } else {
+                    m_body->ifThen();
+                    callOutOfLine(instruction, bytecode.m_lhs, lhsTag, bytecode.m_rhs, rhsTag, bytecode.m_dst);
+                    m_body->elseThen();
+                    storeTagWithPayload(bytecode.m_dst, booleanTag, known);
+                    m_body->end();
+                }
+                return;
+            }
+        }
         if (static_cast<uint32_t>(*constantTag) < static_cast<uint32_t>(lowestPayloadTag)) {
             callOutOfLineAndJump();
             return;
@@ -6720,6 +7004,17 @@ void Compiler::emitEquality(const JSInstructionStream::Ref& instruction, unsigne
         m_body->localGet(lhsTag);
         m_body->i32Const(lowestPayloadTag);
         m_body->op(Op::I32GeU);
+        if (strict) {
+            // Or the same cell (a cell never has the tag of a double, and NaN is no cell)
+            m_body->localGet(lhsTag);
+            m_body->i32Const(cellTag);
+            m_body->op(Op::I32Eq);
+            loadPayload(bytecode.m_lhs);
+            loadPayload(bytecode.m_rhs);
+            m_body->op(Op::I32Eq);
+            m_body->op(Op::I32And);
+            m_body->op(Op::I32Or);
+        }
         m_body->op(Op::I32And);
     }
     auto compare = [&] {
@@ -6741,6 +7036,142 @@ void Compiler::emitEquality(const JSInstructionStream::Ref& instruction, unsigne
         callOutOfLine(instruction, bytecode.m_lhs, lhsTag, bytecode.m_rhs, rhsTag, bytecode.m_dst);
         m_body->end();
     }
+}
+
+// Strict equality of a value with a constant string that is an atom (bytecode string constants
+// are identifiers), into m_c: 0 unequal, 1 equal, 2 unknown. The same cell is equal; another tag
+// (a cell is never strictly equal to a non-cell) or a cell that is no string is unequal; a string
+// whose text is an atom is equal exactly when it is the same atom, since two atoms never hold the
+// same text; a string of another length (a rope's is in the rope) is unequal. Of the same length,
+// a string made at run time (decoded text) compares with a constant of up to 16 characters of 8
+// bits here, word by word against the constant's characters. Only ropes, 16-bit strings and longer
+// constants of that length stay unknown. Returns false, emitting nothing, for other constants.
+bool Compiler::strictEqualsAtom(VirtualRegister constant, VirtualRegister other, uint32_t otherTag)
+{
+    JSValue value = codeBlock()->getConstant(constant);
+    if (!value.isString())
+        return false;
+    StringImpl* impl = asString(value)->tryGetValueImpl();
+    if (!impl || !impl->isAtom())
+        return false;
+    constexpr unsigned maxInlineCharacters = 16;
+    auto setUnknownUnless = [&](uint32_t equalLengthLocal) {
+        // 2 for the same length, else 0
+        m_body->localGet(equalLengthLocal);
+        m_body->i32Const(1);
+        m_body->op(Op::I32Shl);
+        m_body->localSet(m_c);
+    };
+    m_body->i32Const(0);
+    m_body->localSet(m_c);
+    m_body->localGet(otherTag);
+    m_body->i32Const(cellTag);
+    m_body->op(Op::I32Eq);
+    m_body->ifThen();
+    {
+        loadPayload(other);
+        m_body->localTee(m_a);
+        loadPayload(constant);
+        m_body->localTee(m_d);
+        m_body->op(Op::I32Eq);
+        m_body->ifThen();
+        m_body->i32Const(1);
+        m_body->localSet(m_c);
+        m_body->elseThen();
+        {
+            cellType(m_a);
+            m_body->i32Const(StringType);
+            m_body->op(Op::I32Eq);
+            m_body->ifThen();
+            {
+                m_body->localGet(m_a);
+                m_body->i32Load(JSString::offsetOfValue());
+                m_body->localTee(m_b);
+                m_body->i32Const(JSString::isRopeInPointer);
+                m_body->op(Op::I32And);
+                m_body->ifThen();
+                {
+                    m_body->localGet(m_a);
+                    m_body->i32Load(JSRopeString::offsetOfLength());
+                    m_body->i32Const(impl->length());
+                    m_body->op(Op::I32Eq);
+                    m_body->localSet(m_e);
+                    setUnknownUnless(m_e);
+                }
+                m_body->elseThen();
+                {
+                    m_body->localGet(m_b);
+                    m_body->i32Load(StringImpl::flagsOffset());
+                    m_body->localTee(m_e);
+                    m_body->i32Const(StringImpl::flagIsAtom());
+                    m_body->op(Op::I32And);
+                    m_body->ifThen();
+                    m_body->localGet(m_b);
+                    m_body->localGet(m_d);
+                    m_body->i32Load(JSString::offsetOfValue());
+                    m_body->op(Op::I32Eq);
+                    m_body->localSet(m_c);
+                    m_body->elseThen();
+                    {
+                        m_body->localGet(m_b);
+                        m_body->i32Load(StringImpl::lengthMemoryOffset());
+                        m_body->i32Const(impl->length());
+                        m_body->op(Op::I32Eq);
+                        m_body->localSet(m_g);
+                        setUnknownUnless(m_g);
+                        if (impl->is8Bit() && impl->length() <= maxInlineCharacters) {
+                            // The same length and 8 bits: the characters
+                            m_body->localGet(m_e);
+                            m_body->i32Const(StringImpl::flagIs8Bit());
+                            m_body->op(Op::I32And);
+                            m_body->i32Const(0);
+                            m_body->op(Op::I32Ne);
+                            m_body->localGet(m_g);
+                            m_body->op(Op::I32And);
+                            m_body->ifThen();
+                            m_body->localGet(m_b);
+                            m_body->i32Load(StringImpl::dataOffset());
+                            m_body->localSet(m_b);
+                            m_body->i32Const(1);
+                            auto characters = impl->span8();
+                            for (unsigned offset = 0; offset < characters.size();) {
+                                unsigned size = std::min<unsigned>(characters.size() - offset, 8);
+                                size = size >= 8 ? 8 : size >= 4 ? 4 : size >= 2 ? 2 : 1;
+                                uint64_t bits = 0;
+                                for (unsigned i = 0; i < size; ++i)
+                                    bits |= static_cast<uint64_t>(characters[offset + i]) << (8 * i);
+                                m_body->localGet(m_b);
+                                if (size == 8) {
+                                    m_body->i64Load(offset);
+                                    m_body->i64Const(static_cast<int64_t>(bits));
+                                    m_body->op(Op::I64Eq);
+                                } else {
+                                    if (size == 4)
+                                        m_body->i32Load(offset);
+                                    else if (size == 2)
+                                        m_body->i32Load16U(offset);
+                                    else
+                                        m_body->i32Load8U(offset);
+                                    m_body->i32Const(static_cast<int32_t>(bits));
+                                    m_body->op(Op::I32Eq);
+                                }
+                                m_body->op(Op::I32And);
+                                offset += size;
+                            }
+                            m_body->localSet(m_c);
+                            m_body->end();
+                        }
+                    }
+                    m_body->end();
+                }
+                m_body->end();
+            }
+            m_body->end();
+        }
+        m_body->end();
+    }
+    m_body->end();
+    return true;
 }
 
 void Compiler::emitToBoolean(const Operand& operand)
