@@ -1227,6 +1227,9 @@ browser (Safari keeps Cmd+L, T and W for itself).
    Their C++ fell from about 11 % of the second phase of Turnstile's challenge to under 0.5 %;
    the phases' times vary more between runs than that (8 runs each: the first phase's median 14.0
    against 20.8 s, the second's 38.7 against 23.2 s, the checkbox after 74.8 against 76.1 s).
+   Objects of `{}` and `new F` and the scopes of closures are allocated in WASM from the
+   allocation profile's free list (#677): their C++ fell from 8 to 12 % of EarleyBoyer, RayTrace
+   and Splay to under 0.6 %, those three 1.08 to 1.12 times in the engine, Octane's geomean 1.03.
    Octane is still a small part of Chromium's score: calls of interpreted callees, stores of
    registers written again before the next safepoint, doubles in locals and inlining are open
    (phase 4 of [jit.md](jit.md)).

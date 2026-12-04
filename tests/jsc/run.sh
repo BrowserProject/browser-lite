@@ -105,6 +105,11 @@ run jit-string-equality "$here/jit-string-equality.js"
 # Array literals and getters from compiled code, also while the GC collects continuously
 run jit-literals "$here/jit-literals.js"
 run jit-literals-gc --collectContinuously=1 "$here/jit-literals.js"
+# Objects of `{}` and `new F` from compiled code: shapes, prototypes, new.target of every kind,
+# classes, also with the GC every few allocations and collecting continuously
+run jit-objects "$here/jit-objects.js"
+run jit-objects-gc --slowPathAllocsBetweenGCs=10 "$here/jit-objects.js"
+run jit-objects-gc-continuous --collectContinuously=1 "$here/jit-objects.js"
 # Speed of the JIT's fast paths for hashing code against their int32 twins
 [ "$jit" = 0 ] || run jit-hash "$here/jit-hash.js"
 # A loop entered once gets V8's optimized code too
@@ -115,6 +120,8 @@ run jit-literals-gc --collectContinuously=1 "$here/jit-literals.js"
 [ "$jit" = 0 ] || run jit-keyed "$here/jit-keyed.js"
 # Array literals without a call into C++, getters without a VM entry
 [ "$jit" = 0 ] || run jit-literal-speed "$here/jit-literal-speed.js"
+# Objects without a call into C++
+[ "$jit" = 0 ] || run jit-object-speed "$here/jit-object-speed.js"
 # A sparse switch, keys that need a new butterfly and long strings against twins without them
 [ "$jit" = 0 ] || run jit-vm-paths-speed "$here/jit-vm-paths-speed.js" -- 1.4 2.5 5
 # Global and closure variables through the inline fast path of their resolve type

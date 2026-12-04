@@ -311,6 +311,8 @@ struct Context {
     // The global object's structures of new arrays at the compile, by arrayIndexFromIndexingType
     // (array literals check havingABadTime first)
     Structure* arrayStructures[NumberOfArrayIndexingModes] { };
+    // The structure of its lexical environments (scopes of closures)
+    Structure* activationStructure { nullptr };
     uint32_t callSiteCount { 0 };
     uint32_t getByIdSiteCount { 0 };
 
@@ -349,6 +351,7 @@ Context::Pointer Context::create(CodeBlock* codeBlock, unsigned callSiteCount, u
     context->varReadOnly = &globalObject->varReadOnlyWatchpointSet();
     for (IndexingType type : { ArrayWithUndecided, ArrayWithInt32, ArrayWithDouble, ArrayWithContiguous, CopyOnWriteArrayWithInt32, CopyOnWriteArrayWithDouble, CopyOnWriteArrayWithContiguous })
         context->arrayStructures[arrayIndexFromIndexingType(type)] = globalObject->arrayStructureForIndexingTypeDuringAllocation(type);
+    context->activationStructure = globalObject->activationStructure();
     return context;
 }
 
@@ -781,7 +784,7 @@ const JSInstruction* instructionAt(const JSInstruction* pc, int offset)
 // Instructions the interpreter runs only as a slow path (slowPathOp, llintSlowPathOp in its
 // assembly, and some more): compiled code calls the same one
 #define BL_JIT_COMMON_SLOW_PATH_OPS(v) \
-    v(create_async_generator) v(create_generator) v(create_promise) v(create_rest) v(create_this) \
+    v(create_async_generator) v(create_generator) v(create_promise) v(create_rest) \
     v(define_accessor_property) v(define_data_property) v(enumerator_has_own_property) v(enumerator_next) \
     v(get_by_val_with_this) v(get_property_enumerator) v(is_callable) v(is_constructor) \
     v(new_array_with_species) v(new_array_with_spread) v(new_async_function_generator) v(new_generator) \
@@ -789,7 +792,7 @@ const JSInstruction* instructionAt(const JSInstruction* pc, int offset)
     v(throw_static_error) v(typeof_is_function) v(typeof_is_object) v(get_prototype_of) v(pow) \
     v(enumerator_get_by_val) v(enumerator_in_by_val) v(enumerator_put_by_val)
 #define BL_JIT_LLINT_SLOW_PATH_OPS(v) \
-    v(create_cloned_arguments) v(create_direct_arguments) v(create_lexical_environment) \
+    v(create_cloned_arguments) v(create_direct_arguments) \
     v(create_scoped_arguments) v(del_by_id) v(del_by_val) v(get_by_id_with_this) v(has_private_brand) \
     v(has_private_name) v(has_structure_with_flags) v(new_array_with_size) v(new_async_func) \
     v(new_async_func_exp) v(new_async_generator_func) v(new_async_generator_func_exp) v(new_func) \
@@ -2360,7 +2363,7 @@ private:
     // The helper functions of compiled code: in the thread's runtime module (compileRuntime), which
     // every compiled module imports the ones it calls from, except the small ones that a module
     // calling them holds a copy of (inModule). OutOfLine is one function per opcode.
-    enum class Helper : uint8_t { CompiledCall, KeyedLoad, KeyedStore, SlowPathCall, GetById, GetByVal, PutByVal, ResolveScope, GetFromScope, PutToScope, OutOfLine, ToBoolean, NewArray, NewArrayBuffer, MegamorphicGetById, InstanceOf, TypeOf };
+    enum class Helper : uint8_t { CompiledCall, KeyedLoad, KeyedStore, SlowPathCall, GetById, GetByVal, PutByVal, ResolveScope, GetFromScope, PutToScope, OutOfLine, ToBoolean, NewArray, NewArrayBuffer, MegamorphicGetById, InstanceOf, TypeOf, NewObject, CreateThis, NewLexicalEnvironment };
     // The helpers that stay in each module that calls them: the out-of-line functions of
     // arithmetic, bitwise operators and relational comparisons, ToBoolean and the slow path call,
     // 17 to 200 bytes each. V8 inlines a function of the same module of at most 500 bytes into a
@@ -2517,8 +2520,24 @@ private:
     // into C++, else returns 0 from the helper; checkFreeCell only checks that there is one
     void checkFreeCell(LocalAllocator*, uint32_t allocatorLocal);
     void allocateCell(LocalAllocator*, uint32_t allocatorLocal, uint32_t cellLocal);
+    // The header of a new cell of the structure in the local: its structure ID and the type info
+    void initializeCell(uint32_t cellLocal, uint32_t structureLocal);
     // The header of a new array of the structure in the local, its butterfly in the local
     void initializeArray(uint32_t arrayLocal, uint32_t structureLocal, uint32_t butterflyLocal);
+    // Objects of `{}` and `new F` without a call into C++ (emitNewObjectFunction,
+    // emitCreateThisFunction), like JSC's baseline JIT: a cell of the allocation profile's
+    // allocator and structure, else the slow path
+    void emitNewObject(const JSInstructionStream::Ref&);
+    void emitNewObjectFunction();
+    void emitCreateThis(const JSInstructionStream::Ref&);
+    void emitCreateThisFunction();
+    // The scope of a closure's variables (create_lexical_environment) without a call into C++,
+    // where its symbol table is known (emitNewLexicalEnvironmentFunction)
+    void emitCreateLexicalEnvironment(const JSInstructionStream::Ref&);
+    void emitNewLexicalEnvironmentFunction();
+    // After a helper that returned a new object or 0: the object into the destination, else the
+    // slow path (which stores it)
+    void storeNewObject(const JSInstructionStream::Ref&, VirtualRegister dst, SlowPath);
     void emitResolveScope(const JSInstructionStream::Ref&);
     void emitGetFromScope(const JSInstructionStream::Ref&);
     void emitPutToScope(const JSInstructionStream::Ref&);
@@ -3060,6 +3079,8 @@ void Compiler::setRegisterClobbers(const JSInstructionStream::Ref& instruction)
     case op_super_construct_varargs: case op_call_direct_eval: case op_iterator_open: case op_iterator_next:
     case op_get_from_arguments: case op_put_to_arguments: case op_check_traps: case op_loop_hint:
     case op_catch: case op_enter:
+    // (create_this's slow path may read new.target's prototype through a getter or a proxy)
+    case op_create_this:
 #define BL_JIT_CASE(name) case op_##name:
         BL_JIT_COMMON_SLOW_PATH_OPS(BL_JIT_CASE)
         BL_JIT_LLINT_SLOW_PATH_OPS(BL_JIT_CASE)
@@ -3908,7 +3929,7 @@ const Vector<std::pair<Compiler::Helper, OpcodeID>>& Compiler::runtimeHelpers()
 {
     static NeverDestroyed<Vector<std::pair<Helper, OpcodeID>>> helpers = [] {
         Vector<std::pair<Helper, OpcodeID>> list;
-        for (uint8_t value = 0; value <= static_cast<uint8_t>(Helper::TypeOf); ++value) {
+        for (uint8_t value = 0; value <= static_cast<uint8_t>(Helper::NewLexicalEnvironment); ++value) {
             auto kind = static_cast<Helper>(value);
             if (kind != Helper::OutOfLine) {
                 if (!inModule(kind, op_nop))
@@ -3935,8 +3956,8 @@ size_t Compiler::runtimeHelperIndex(Helper kind, OpcodeID opcode)
 std::string Compiler::helperName(Helper kind, OpcodeID opcode)
 {
     // Profiles show the helpers by name (wasm-function[n] otherwise)
-    static constexpr const char* names[] = { "compiledCall", "keyedLoad", "keyedStore", "slowPathCall", "getById", "getByVal", "putByVal", "resolveScope", "getFromScope", "putToScope", "outOfLine ", "toBoolean", "newArray", "newArrayBuffer", "megamorphicGetById", "instanceOf", "typeOf" };
-    static_assert(std::size(names) == static_cast<size_t>(Helper::TypeOf) + 1);
+    static constexpr const char* names[] = { "compiledCall", "keyedLoad", "keyedStore", "slowPathCall", "getById", "getByVal", "putByVal", "resolveScope", "getFromScope", "putToScope", "outOfLine ", "toBoolean", "newArray", "newArrayBuffer", "megamorphicGetById", "instanceOf", "typeOf", "newObject", "createThis", "newLexicalEnvironment" };
+    static_assert(std::size(names) == static_cast<size_t>(Helper::NewLexicalEnvironment) + 1);
     std::string name = names[static_cast<size_t>(kind)];
     if (kind == Helper::OutOfLine)
         name += opcodeNames[opcode];
@@ -3994,6 +4015,9 @@ void Compiler::emitHelper(Helper kind, OpcodeID opcode)
     case Helper::MegamorphicGetById: emitMegamorphicGetByIdFunction(); break;
     case Helper::InstanceOf: emitInstanceOfFunction(); break;
     case Helper::TypeOf: emitTypeOfFunction(); break;
+    case Helper::NewObject: emitNewObjectFunction(); break;
+    case Helper::CreateThis: emitCreateThisFunction(); break;
+    case Helper::NewLexicalEnvironment: emitNewLexicalEnvironmentFunction(); break;
     }
     m_helperContext = noLocal;
     // One function per helper
@@ -7466,18 +7490,24 @@ void Compiler::allocateCell(LocalAllocator*, uint32_t allocatorLocal, uint32_t c
     m_body->i32Store(LocalAllocator::offsetOfFreeList() + FreeList::offsetOfIntervalStart());
 }
 
-void Compiler::initializeArray(uint32_t arrayLocal, uint32_t structureLocal, uint32_t butterflyLocal)
+void Compiler::initializeCell(uint32_t cellLocal, uint32_t structureLocal)
 {
     // The structure ID (its pointer on 32 bits) and the type info of the structure in one store,
-    // like JSC's JITs (emitStoreStructureWithTypeInfo)
+    // like JSC's JITs (emitStoreStructureWithTypeInfo): indexing type, type, flags and the cell
+    // state of a new cell
     static_assert(sizeof(StructureID) == sizeof(Structure*));
-    m_body->localGet(arrayLocal);
+    m_body->localGet(cellLocal);
     m_body->localGet(structureLocal);
     m_body->i32Store(JSCell::structureIDOffset());
-    m_body->localGet(arrayLocal);
+    m_body->localGet(cellLocal);
     m_body->localGet(structureLocal);
     m_body->i32Load(Structure::indexingModeIncludingHistoryOffset());
     m_body->i32Store(JSCell::indexingTypeAndMiscOffset());
+}
+
+void Compiler::initializeArray(uint32_t arrayLocal, uint32_t structureLocal, uint32_t butterflyLocal)
+{
+    initializeCell(arrayLocal, structureLocal);
     m_body->localGet(arrayLocal);
     m_body->localGet(butterflyLocal);
     m_body->i32Store(JSObject::butterflyOffset());
@@ -7809,6 +7839,262 @@ void Compiler::emitNewArrayBufferFunction()
     m_body->i32Const(1);
     m_body = main;
     std::tie(m_t1, m_t2) = temporaries;
+}
+
+// Objects of `{}` (new_object) and the `this` of a constructor (create_this) without a call into
+// C++, like JSC's baseline JIT (emit_op_new_object, emit_op_create_this): a cell from the free list
+// of the allocation profile's allocator (within the current interval, else the slow path, which
+// takes the next one), the header of the profile's structure, no butterfly and the inline storage
+// zeroed up to the structure's capacity like JSFinalObject's constructor. The profile is read at
+// run time: a new_object's is the CodeBlock's, a create_this's the one of the callee's
+// FunctionRareData, which the slow path makes and a write of `prototype` clears. Before, each
+// object was a call of the interpreter's slow path (EarleyBoyer, RayTrace and Splay spent 7 to 11 %
+// of their time there).
+void Compiler::emitNewObject(const JSInstructionStream::Ref& instruction)
+{
+    auto bytecode = instruction->as<OpNewObject>();
+    auto& profile = bytecode.metadata(codeBlock()).m_objectAllocationProfile;
+    ResultScope result(*this, bytecode.m_dst, cellTag);
+    uint32_t offset = metadataBase(&profile);
+    m_body->i32Load(offset + ObjectAllocationProfile::offsetOfAllocator());
+    offset = metadataBase(&profile);
+    m_body->i32Load(offset + ObjectAllocationProfile::offsetOfStructure());
+    callHelper(Helper::NewObject);
+    storeNewObject(instruction, bytecode.m_dst, llint_slow_path_new_object);
+}
+
+// Like the slow path's cases with a profile: the callee (new.target) a JSFunction, the site's
+// cached callee that one or many (the slow path caches the first and marks a second), the
+// function's rare data with a profile that has an allocator (none for poly proto structures, none
+// after `prototype` was written until the slow path makes it again). Everything else, derived
+// classes' constructors have no create_this, takes the slow path.
+void Compiler::emitCreateThis(const JSInstructionStream::Ref& instruction)
+{
+    auto bytecode = instruction->as<OpCreateThis>();
+    ResultScope result(*this, bytecode.m_dst, cellTag);
+    loadTag(bytecode.m_callee);
+    loadPayload(bytecode.m_callee);
+    metadataAddress(&bytecode.metadata(codeBlock()).m_cachedCallee);
+    callHelper(Helper::CreateThis);
+    storeNewObject(instruction, bytecode.m_dst, slow_path_create_this);
+}
+
+void Compiler::storeNewObject(const JSInstructionStream::Ref& instruction, VirtualRegister dst, SlowPath slowPath)
+{
+    // Stored before any call, so the object is in the frame at the next safepoint
+    m_body->localTee(m_a);
+    m_body->op(Op::I32Eqz);
+    m_body->ifThen(Hint::Unlikely);
+    callSlowPath(slowPath, instruction);
+    resultFromMemory();
+    m_body->elseThen();
+    storeCell(dst, m_a);
+    m_body->end();
+}
+
+// (allocator, structure) -> the new object, or 0 when there is no allocator or no free cell in the
+// current interval of its free list. Nothing between taking the cell and writing its header calls
+// out, so no collection sees a cell half made.
+void Compiler::emitNewObjectFunction()
+{
+    const ValueType parameters[] = { ValueType::I32, ValueType::I32 };
+    const ValueType result[] = { ValueType::I32 };
+    auto* main = m_body;
+    m_body = &m_module.addFunction(m_module.addType(parameters, result), std::size(parameters));
+    constexpr uint32_t allocator = 0, structure = 1;
+    uint32_t object = m_body->addLocal(ValueType::I32);
+    uint32_t slot = m_body->addLocal(ValueType::I32);
+    uint32_t end = m_body->addLocal(ValueType::I32);
+    m_body->localGet(allocator);
+    m_body->op(Op::I32Eqz);
+    m_body->ifThen(Hint::Unlikely);
+    m_body->i32Const(0);
+    m_body->returnValue();
+    m_body->end();
+    checkFreeCell(nullptr, allocator);
+    allocateCell(nullptr, allocator, object);
+    initializeCell(object, structure);
+    m_body->localGet(object);
+    m_body->i32Const(0);
+    m_body->i32Store(JSObject::butterflyOffset());
+    static_assert(!(JSObject::offsetOfInlineStorage() % sizeof(EncodedJSValue)));
+    m_body->localGet(object);
+    m_body->i32Const(JSObject::offsetOfInlineStorage());
+    m_body->op(Op::I32Add);
+    m_body->localTee(slot);
+    m_body->localGet(structure);
+    m_body->i32Load8U(Structure::inlineCapacityOffset());
+    m_body->i32Const(3);
+    m_body->op(Op::I32Shl);
+    m_body->op(Op::I32Add);
+    m_body->localSet(end);
+    m_body->block();
+    m_body->loop();
+    m_body->localGet(slot);
+    m_body->localGet(end);
+    m_body->op(Op::I32GeU);
+    m_body->brIf(1);
+    m_body->localGet(slot);
+    m_body->i64Const(0);
+    m_body->i64Store(0);
+    m_body->localGet(slot);
+    m_body->i32Const(sizeof(EncodedJSValue));
+    m_body->op(Op::I32Add);
+    m_body->localSet(slot);
+    m_body->br(0);
+    m_body->end();
+    m_body->end();
+    m_body->localGet(object);
+    m_body = main;
+}
+
+// (callee's tag, callee, address of the site's cached callee) -> the new object, or 0 for the
+// slow path
+void Compiler::emitCreateThisFunction()
+{
+    const ValueType parameters[] = { ValueType::I32, ValueType::I32, ValueType::I32 };
+    const ValueType result[] = { ValueType::I32 };
+    auto* main = m_body;
+    m_body = &m_module.addFunction(m_module.addType(parameters, result), std::size(parameters));
+    constexpr uint32_t tag = 0, callee = 1, cachedCallee = 2;
+    uint32_t value = m_body->addLocal(ValueType::I32);
+    auto failIf = [&] {
+        m_body->ifThen(Hint::Unlikely);
+        m_body->i32Const(0);
+        m_body->returnValue();
+        m_body->end();
+    };
+    m_body->localGet(tag);
+    m_body->i32Const(cellTag);
+    m_body->op(Op::I32Ne);
+    failIf();
+    // A JSFunction, the site's cached callee or one of many
+    m_body->localGet(callee);
+    m_body->i32Load8U(JSCell::typeInfoTypeOffset());
+    m_body->i32Const(JSFunctionType);
+    m_body->op(Op::I32Ne);
+    m_body->localGet(cachedCallee);
+    m_body->i32Load(0);
+    m_body->localTee(value);
+    m_body->localGet(callee);
+    m_body->op(Op::I32Ne);
+    m_body->localGet(value);
+    m_body->i32Const(reinterpret_cast<uintptr_t>(JSCell::seenMultipleCalleeObjects()));
+    m_body->op(Op::I32Ne);
+    m_body->op(Op::I32And);
+    m_body->op(Op::I32Or);
+    failIf();
+    // Its rare data, whose profile's allocator the object helper checks
+    m_body->localGet(callee);
+    m_body->i32Load(JSFunction::offsetOfExecutableOrRareData());
+    m_body->localTee(value);
+    m_body->i32Const(JSFunction::rareDataTag);
+    m_body->op(Op::I32And);
+    m_body->op(Op::I32Eqz);
+    failIf();
+    constexpr ptrdiff_t profile = FunctionRareData::offsetOfObjectAllocationProfile() - JSFunction::rareDataTag;
+    m_body->localGet(value);
+    m_body->i32Load(profile + ObjectAllocationProfileWithPrototype::offsetOfAllocator());
+    m_body->localGet(value);
+    m_body->i32Load(profile + ObjectAllocationProfileWithPrototype::offsetOfStructure());
+    callHelper(Helper::NewObject);
+    m_body = main;
+}
+
+// The scope of a function's captured variables, made at every call of it (a closure's
+// environment), like the slow path's JSLexicalEnvironment::create: a cell of the size its symbol
+// table asks for from the allocator of that size (within the current interval of its free list,
+// else the slow path), the header of the global object's activation structure, the next scope, the
+// symbol table and every variable set to the initial value (undefined, or empty for `let` before
+// its declaration). The constructor also tells the symbol table of the scope it made, which
+// records it as the only one until a second one invalidates that for good; only DFG and FTL read
+// it. So the site takes this path only when the table of the CodeBlock was invalidated by the time
+// its function compiled (after its first two scopes), and the slow path otherwise.
+void Compiler::emitCreateLexicalEnvironment(const JSInstructionStream::Ref& instruction)
+{
+    auto bytecode = instruction->as<OpCreateLexicalEnvironment>();
+    SymbolTable* symbolTable = nullptr;
+    if (bytecode.m_symbolTable.isConstant() && bytecode.m_initialValue.isConstant())
+        symbolTable = dynamicDowncast<SymbolTable>(codeBlock()->getConstant(bytecode.m_symbolTable));
+    LocalAllocator* allocator = nullptr;
+    if (symbolTable && symbolTable->singleton().hasBeenInvalidated()) {
+        size_t size = JSLexicalEnvironment::allocationSize(symbolTable);
+        allocator = JSLexicalEnvironment::subspaceFor<JSLexicalEnvironment, SubspaceAccess::OnMainThread>(m_vm)->allocatorFor(size, AllocatorForMode::EnsureAllocator).localAllocator();
+    }
+    if (!allocator) {
+        callSlowPath(llint_slow_path_create_lexical_environment, instruction);
+        return;
+    }
+    ResultScope result(*this, bytecode.m_dst, cellTag);
+    m_body->i32Const(reinterpret_cast<uintptr_t>(allocator));
+    m_body->i32Const(symbolTable->scopeSize());
+    loadPayload(bytecode.m_scope);
+    loadPayload(bytecode.m_symbolTable);
+    loadTag(bytecode.m_initialValue);
+    loadPayload(bytecode.m_initialValue);
+    pushContext();
+    callHelper(Helper::NewLexicalEnvironment);
+    storeNewObject(instruction, bytecode.m_dst, llint_slow_path_create_lexical_environment);
+}
+
+// (allocator, number of variables, next scope, symbol table, tag and payload of the initial value,
+// context) -> the new scope, or 0 when the allocator has no free cell in its current interval
+void Compiler::emitNewLexicalEnvironmentFunction()
+{
+    const ValueType parameters[] = { ValueType::I32, ValueType::I32, ValueType::I32, ValueType::I32, ValueType::I32, ValueType::I32, ValueType::I32 };
+    const ValueType result[] = { ValueType::I32 };
+    auto* main = m_body;
+    m_body = &m_module.addFunction(m_module.addType(parameters, result), std::size(parameters));
+    constexpr uint32_t allocator = 0, count = 1, next = 2, symbolTable = 3, tag = 4, payload = 5;
+    m_helperContext = 6;
+    uint32_t scope = m_body->addLocal(ValueType::I32);
+    uint32_t structure = m_body->addLocal(ValueType::I32);
+    uint32_t slot = m_body->addLocal(ValueType::I32);
+    uint32_t end = m_body->addLocal(ValueType::I32);
+    checkFreeCell(nullptr, allocator);
+    allocateCell(nullptr, allocator, scope);
+    contextField(OBJECT_OFFSETOF(Context, activationStructure));
+    m_body->localSet(structure);
+    initializeCell(scope, structure);
+    m_body->localGet(scope);
+    m_body->i32Const(0);
+    m_body->i32Store(JSObject::butterflyOffset());
+    m_body->localGet(scope);
+    m_body->localGet(next);
+    m_body->i32Store(JSScope::offsetOfNext());
+    m_body->localGet(scope);
+    m_body->localGet(symbolTable);
+    m_body->i32Store(JSSymbolTableObject::offsetOfSymbolTable());
+    m_body->localGet(scope);
+    m_body->i32Const(JSLexicalEnvironment::offsetOfVariables());
+    m_body->op(Op::I32Add);
+    m_body->localTee(slot);
+    m_body->localGet(count);
+    m_body->i32Const(3);
+    m_body->op(Op::I32Shl);
+    m_body->op(Op::I32Add);
+    m_body->localSet(end);
+    m_body->block();
+    m_body->loop();
+    m_body->localGet(slot);
+    m_body->localGet(end);
+    m_body->op(Op::I32GeU);
+    m_body->brIf(1);
+    m_body->localGet(slot);
+    m_body->localGet(tag);
+    m_body->i32Store(TagOffset);
+    m_body->localGet(slot);
+    m_body->localGet(payload);
+    m_body->i32Store(PayloadOffset);
+    m_body->localGet(slot);
+    m_body->i32Const(sizeof(EncodedJSValue));
+    m_body->op(Op::I32Add);
+    m_body->localSet(slot);
+    m_body->br(0);
+    m_body->end();
+    m_body->end();
+    m_body->localGet(scope);
+    m_body = main;
 }
 
 // Scope access inline, like JSC's baseline JIT before it shared its code: a closure variable that
@@ -8523,7 +8809,7 @@ bool Compiler::scan()
         case op_stricteq: case op_nstricteq: case op_bitand: case op_bitor: case op_bitxor: case op_lshift:
         case op_rshift: case op_urshift: case op_not: case op_to_number: case op_to_numeric: case op_get_by_id:
         case op_put_by_id: case op_get_by_id_direct: case op_get_length: case op_get_by_val: case op_put_by_val:
-        case op_get_from_scope: case op_put_to_scope: case op_resolve_scope: case op_typeof: case op_new_object:
+        case op_get_from_scope: case op_put_to_scope: case op_resolve_scope: case op_typeof: case op_new_object: case op_create_this: case op_create_lexical_environment:
         case op_new_array: case op_new_array_buffer: case op_to_primitive: case op_to_string: case op_to_object: case op_to_this:
         case op_to_property_key: case op_to_property_key_or_number: case op_check_traps: case op_call:
         case op_call_ignore_result: case op_tail_call: case op_construct: case op_call_varargs:
@@ -9030,7 +9316,9 @@ void Compiler::emitInstruction(const JSInstructionStream::Ref& instruction, unsi
     case op_beloweq: emitUnsignedCompare<OpBeloweq>(instruction, block, Op::I32LeU); return;
     case op_jbelow: emitUnsignedCompare<OpJbelow>(instruction, block, Op::I32LtU); return;
     case op_jbeloweq: emitUnsignedCompare<OpJbeloweq>(instruction, block, Op::I32LeU); return;
-    case op_new_object: callSlowPath(llint_slow_path_new_object, instruction); return;
+    case op_new_object: emitNewObject(instruction); return;
+    case op_create_this: emitCreateThis(instruction); return;
+    case op_create_lexical_environment: emitCreateLexicalEnvironment(instruction); return;
     case op_new_array: emitNewArray(instruction); return;
     case op_new_array_buffer: emitNewArrayBuffer(instruction); return;
 #define BL_JIT_COMMON(name) case op_##name: callSlowPath(slow_path_##name, instruction); return;

@@ -284,6 +284,28 @@ never baked into the code (the GC resets inline caches).
   numbers but NaN, its hole) and the rest of the vector filled with holes; a literal of constants
   gets the constant's copy-on-write butterfly. Up to 32 elements and while the global object has
   no bad time; everything else is the slow path (#646).
+  Objects of `{}` (`new_object`) and the `this` of a constructor (`create_this`) without a call
+  into C++ either, like JSC's baseline JIT (#677): a cell from the free list of the allocation
+  profile's allocator (within the current interval, else the slow path, never a call between the
+  two), the header of the profile's structure (its structure ID and the word of indexing type,
+  type, flags and cell state), no butterfly and the inline storage up to the structure's capacity
+  zeroed like `JSFinalObject`'s constructor. The profile is read at run time: a `new_object`'s is
+  the `CodeBlock`'s metadata, a `create_this`'s the `FunctionRareData` of the callee (new.target,
+  a `JSFunction`) when the site's cached callee is that function or the marker of many, and its
+  profile has an allocator. The slow path makes the rare data and the profile, which a write of
+  `prototype` clears; a poly proto structure has no allocator, nor does a host function's (bound
+  functions), and new.target of another kind (a proxy) takes the slow path, which reads its
+  `prototype`. A global object's bad time does not matter here: the slow path makes the object of
+  the same structure. The object is stored right after the helper returns, before any call, and
+  the destination's tag is known to be a cell. The scope of a closure's variables
+  (`create_lexical_environment`, made at every call of a function whose variables a closure
+  captures) the same way, like `JSLexicalEnvironment::create`: a cell from the allocator of the
+  size its symbol table (a constant) asks for, the global object's activation structure, the next
+  scope, the symbol table and every variable set to the initial value (undefined, or empty for a
+  `let` before its declaration). Its constructor also tells the symbol table of the new scope,
+  which records the first as the only one until a second invalidates that for good, for DFG and
+  FTL, which this build does not have; a site takes this path only if that happened before its
+  function compiled, else the slow path.
   Beyond the interpreter, for hashing code (bot checks, fingerprinting, #424): bit operations
   and `~` also on doubles (ToInt32 inline, `i64.trunc_sat` below 2^63, so uint32 values above
   2^31 stay inline), `op_unsigned` (`x >>> 0`) and `>>>` with any result, elements of typed
@@ -314,9 +336,10 @@ never baked into the code (the GC resets inline caches).
   that looked for `Math.imul` (#655).
 - **Runtime module** (#673): the larger helper functions of compiled code (`compiledCall`,
   `getById` and `megamorphicGetById`, `getByVal` and `putByVal`, `keyedLoad` and `keyedStore`,
-  the scope functions, `newArray` and `newArrayBuffer`, `instanceOf`, `typeOf` and the
-  out-of-line functions of equality) are one module per thread, compiled and instantiated once at
-  the thread's first compile (22 functions, 13 KB), whose instance every compiled module imports
+  the scope functions, `newArray` and `newArrayBuffer`, `newObject`, `createThis` and
+  `newLexicalEnvironment`, `instanceOf`, `typeOf` and the out-of-line functions of equality) are
+  one module per thread, compiled and instantiated once at the thread's first compile (25
+  functions, 15 KB), whose instance every compiled module imports
   the helpers it calls from (namespace `rt`, in the order its sites first need them, so equal code
   still writes equal bytes for the map above). Before, every module carried its own copy of each
   helper it called: about 60 % of the bytes of a small function's module, which V8 compiled again
@@ -907,6 +930,28 @@ second phases. The Turnstile A/Bs of #673
 and #675 ran the build of #672 for both sides (their demo site linked it whatever engine the
 script was given), so their Turnstile numbers compare that build with itself.
 
+Objects and closure scopes without C++ (#677, 2026-12-04, local, Chromium host, against the build
+of #676). Octane in the engine, 5 interleaved rounds at a load of 2 to 8, medians: EarleyBoyer
+4771 against 4285 (1.11 times, the median of the rounds' ratios 1.12), Splay 5052 against 4515
+(1.12, 1.08), RayTrace 2913 against 2695 (1.08, 1.07), the geomean 1.03 times; a build with only
+objects measured 1.12, 1.07 and 1.12 for the three, the geomean 1.01. CPU profiles of the engine
+thread per benchmark (Octane's marks): the slow paths of `create_this` and `new_object` from
+compiled code fell from 11.5 % of EarleyBoyer, 7.6 % of RayTrace and 7.9 + 1.3 % of Splay to
+0.56, 0.29 and 0.20 + 0.33 %; what remains is mostly the allocator's slow case (a new block swept, which every
+allocation pays) and the C++ trip to the free list's next interval, which JSC's JITs take inline
+and this one leaves to the slow path. `create_lexical_environment` from compiled code fell from
+1.2 % of EarleyBoyer to about 0.1 %. 20min.ch's Back at 4x (2 profiles each): `new_object` from
+compiled code 0.2 and 0.2 % of the engine thread against 0.6 and 0.8 %, `create_this` under 0.1
+against 0.2 and 0.3 %, `create_lexical_environment` 0.2 and 0.1 against 0.6 and 0.4 % (scopes
+whose symbol table was still a singleton at the compile keep the slow path). In the `jsc` shell (fastest of 7, 3 interleaved
+rounds, ns per operation): `{}` 11 to 13.3 against 28 to 38 (2.6 times), `new E()` of an empty
+`E` 31 to 37 against 58 to 75 (1.9 times), `new C(i)` that sets a property 37 to 47 against 61 to
+73 (1.6 times: the call of `C` and the property's transition now cost more than the object), a
+call that makes a closure's scope 64 to 78 against 80 to 104. `BL_JIT=0` is unchanged. A variant
+with the helpers in each module instead of the runtime module made a module with one `{}` 643
+instead of 507 bytes (450 before) and was no faster. Left: `create_direct_arguments` (4.8 % of
+RayTrace, 1.1 % of EarleyBoyer), `put_by_id` transitions (13 % of Splay) and `new_func_exp`.
+
 ## Phases
 
 1. Infrastructure: emitter, install, entry and tier-up hooks, functions without calls (loops,
@@ -953,7 +998,11 @@ script was given), so their Turnstile numbers compare that build with itself.
    of strings that are no ropes at any length and width, and keyed writes by objects with
    accessors of other keys are cached: their C++ fell from 10.8 and 11.8 % of the second phase of
    Turnstile's challenge to 0.3 and 0.4 %, the `jsc` shell's sparse switch and long strings 2 to
-   7 times as fast. Next: calls of interpreted callees (Turnstile's VM
+   7 times as fast. Objects of `{}` and `new F`, and the scopes of closures, come from the
+   allocator's free list in WASM (#677): EarleyBoyer, Splay and RayTrace 1.11, 1.12 and 1.08 times
+   in the engine, `{}` 2.6 and `new E()` 1.9 times as fast in the `jsc` shell. Next: the next
+   interval of a free list inline, `arguments` objects (`create_direct_arguments`), the
+   transitions of `put_by_id`, calls of interpreted callees (Turnstile's VM
    calls its handlers through JSC's generic call: 65 % of the time under `callFromCompiledCode`,
    which stays 2.2 to 3.6 % self), stores of registers that are written again before the
    next safepoint (the frame must hold every value only there) and doubles in f64 locals, `===` of
