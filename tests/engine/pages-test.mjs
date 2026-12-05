@@ -74,6 +74,10 @@
 //   native-functions.html  the engine's polyfills and WebAssembly bridge print as [native code]
 //                  like JSC's builtins (patch 0169), page functions their source;
 //                  navigator.hardwareConcurrency 8 for a host with 10 processors (patch 0168)
+//   window-names.html  window[name] of the page's own window, interpreted and compiled:
+//                  interface objects as data properties, also written and deleted, named frames
+//                  and elements, names defined later, a frame that navigated, a SecurityError for
+//                  a frame of another origin; with the JIT and in the interpreter alone
 //   canvas-text-fonts.html  text drawn or measured into a 2D canvas waits for its lazy fonts of
 //                  emoji, symbols, CJK and other scripts (patch 0171), also late in a long task
 //                  whose layout already went on without them: the same widths and pixels as once
@@ -197,6 +201,13 @@ const CASES = [
     ],
   },
   { name: 'native-functions', wait: 'NATIVE done', env: { BL_HARDWARE_CONCURRENCY: '10' } },
+  { name: 'window-names', wait: 'WINDOWNAMES done', env: { RENDER_URL: 'https://example.com/' } },
+  {
+    name: 'window-names',
+    label: 'window-names (interpreter)',
+    wait: 'WINDOWNAMES done',
+    env: { RENDER_URL: 'https://example.com/', BL_JIT: '0' },
+  },
   { name: 'tail-calls', wait: 'TAILCALLS done' },
   {
     name: 'tail-calls',

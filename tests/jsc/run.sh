@@ -47,6 +47,12 @@ run jit "$here/jit.js"
 # cache about as fast as at a site of one shape
 if [ "$jit" = 0 ]; then run jit-megamorphic "$here/jit-megamorphic.js"; else run jit-megamorphic "$here/jit-megamorphic.js" -- 2.5; fi
 run jit-megamorphic-gc --collectContinuously=1 "$here/jit-megamorphic.js"
+# Reads, writes and `in` with string and symbol keys at sites of many shapes, interpreted and
+# compiled: getters, setters and read-only properties added later, changed prototypes, frozen
+# objects, proxies, index-like strings, the global object through its proxy and another realm's,
+# also with the GC every few allocations
+run keyed-access "$here/keyed-access.js"
+run keyed-access-gc --slowPathAllocsBetweenGCs=10 "$here/keyed-access.js"
 # Strict equality of every kind of value, and its speed for two tags and atoms (patch 0185)
 run strict-equality "$here/strict-equality.js"
 if [ "$jit" = 0 ]; then limit=1.3; else limit=3; fi

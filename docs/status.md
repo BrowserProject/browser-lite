@@ -1253,6 +1253,10 @@ browser (Safari keeps Cmd+L, T and W for itself).
    first two phases, its checkbox came after a median of 61.4 against 64.4 s; on 20min.ch's Back
    and blick.ch's tap interpreted code under compiled code fell by 13 and 19 %, for 0.3 and 0.6
    points more compiles. What is left there is code that runs once or a few times.
+   The interpreter's keyed reads through the megamorphic cache and `window[name]` through the
+   window's own entries were tried and not taken (#681): the challenge's window reads mostly make
+   interface objects, once per realm and name across its frames, and on routes the cache is
+   emptied too often (every GC, every change of a prototype) to save time in cold code.
    Octane is still a small part of Chromium's score: stores of
    registers written again before the next safepoint, doubles in locals and inlining are open
    (phase 4 of [jit.md](jit.md)).

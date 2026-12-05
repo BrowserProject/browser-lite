@@ -1089,6 +1089,24 @@ interpreted callee entered in place costs about the same as through `JSC::call` 
 VM entry itself), and a table of 64 handlers called 300 times each took 24 to 43 instead of 29
 to 113 ms in its first round.
 
+Keyed reads of cold code and of `window` through the megamorphic cache (#681, 2026-12-05, local,
+Chromium host, slowd at 4x on a phone profile, against the build of #680; tried and reverted):
+the interpreter's slow paths of `get_by_val`, `put_by_val` and `in_by_val` looked up and filled
+the cache with the JIT's rules, reads through the realm's own window proxy used its global
+object's entries, and the window's interface objects became data properties at their first read.
+In the engine at 1x those reads alone got faster (a constructor by its global name 14 times
+compiled and 2.7 times interpreted, `window[name]` 2.5 times compiled), but the targets did not:
+Turnstile's first phase (`fo` to `pat`) took a median of 24.9 against 15.4 s in 5 runs each (11.7
+to 37 s in both builds; its length follows the server's answer to `pat`), the keyed slow paths and
+`PropertySlot::customGetter` 4.8 and 5.5 against 4.1 and 6.4 % of it. Their time fell by about
+half, but most of the challenge's window reads make interface objects (about 2 s of each first
+phase in both builds, once per realm and name in the many frames it makes), and the reads no
+cache holds (custom attributes such as `document` and `navigator`, absences and prototype names
+through the window) remain. On 20min.ch's Back and blick.ch's tap the inclusive time of the keyed
+slow paths stayed within 10 % (the cache's epoch moves at every GC and every change of a
+prototype, which route code makes all the time), the interpreter's slow paths category 3.6 to
+3.8 against 3.0 to 3.1 % and 4.4 to 5.1 against 4.8 to 5.1 %.
+
 ## Phases
 
 1. Infrastructure: emitter, install, entry and tier-up hooks, functions without calls (loops,
@@ -1149,7 +1167,10 @@ to 113 ms in its first round.
    it and interpreted ones are entered in place, getters of keyed reads go through the callee
    table (#680): Turnstile's challenge makes 12 times fewer calls through C++, the C++ call path
    and the interpreter's dispatch about 40 % less of its first two phases, 20min.ch's Back and
-   blick.ch's tap run 13 and 19 % less interpreted code under compiled code. Next: the next
+   blick.ch's tap run 13 and 19 % less interpreted code under compiled code. The interpreter's
+   keyed slow paths through the megamorphic cache and `window[name]` by the global object's
+   entries gained nothing on the challenge or on routes and were not taken (#681): the
+   challenge's window reads mostly make interface objects, once per realm. Next: the next
    interval of a free list inline, writes that shadow a prototype's property, strict code's
    arguments objects, interpreted code that compiled code runs once or a few times (module
    factories, handlers of a page's first events: still 15 to 17 % of a route's engine thread,

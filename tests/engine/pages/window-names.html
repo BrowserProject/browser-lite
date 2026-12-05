@@ -1,0 +1,206 @@
+<!doctype html>
+<title>window[name]</title>
+<!-- Reads of window[name] with a computed name, in the interpreter and in compiled code (whose
+     keyed reads go through the VM's megamorphic cache): the values like the language and HTML
+     give them. Interface objects read as data properties (writable, configurable, not enumerable),
+     also those a setting enables, written before and after a read and deleted; named frames and
+     elements, which no cache may hold; properties defined, changed into accessors and deleted
+     later; the window of a frame that navigated, read by the frame's old and new code and by this
+     page; and a frame of another origin, whose window throws a SecurityError for every name but
+     the few it shares. Every site sees many names and runs often enough to compile (about 3000
+     times). -->
+<body>
+<iframe name="kid" srcdoc="<p>kid</p>"></iframe>
+<div id="namedElement"></div>
+<script>
+const ROUNDS = 3000;
+const failures = [];
+const check = (name, ok) => {
+  if (!ok) failures.push(name);
+};
+const read = (w, k) => w[k];
+const has = (w, k) => k in w;
+const write = (w, k, v) => {
+  w[k] = v;
+};
+
+// Interface objects: data properties from the first read, written, deleted
+function constructors() {
+  const fresh = Object.getOwnPropertyDescriptor(window, 'HTMLTableCaptionElement');
+  check('descriptor fresh', fresh && fresh.value === HTMLTableCaptionElement && fresh.writable && fresh.configurable && !fresh.enumerable && !fresh.get);
+  // One that a setting enables, installed when the window is made
+  const runtime = Object.getOwnPropertyDescriptor(window, 'IDBCursor');
+  check('descriptor runtime', runtime && runtime.value === IDBCursor && runtime.writable && runtime.configurable && !runtime.enumerable && !runtime.get);
+  const names = ['HTMLDivElement', 'HTMLSpanElement', 'Event', 'Node', 'Document', 'URL', 'Image', 'Option', 'Audio', 'Blob', 'Headers', 'Request', 'AudioContext', 'IDBKeyRange'];
+  const values = [HTMLDivElement, HTMLSpanElement, Event, Node, Document, URL, Image, Option, Audio, Blob, Headers, Request, AudioContext, IDBKeyRange];
+  for (let i = 0; i < ROUNDS; i++) {
+    for (let j = 0; j < names.length; j++) {
+      if (read(window, names[j]) !== values[j]) {
+        check(`constructor ${names[j]} ${i}`, false);
+        return;
+      }
+    }
+    if (!has(window, 'HTMLDivElement')) check('in', false);
+  }
+  for (const n of ['HTMLDivElement', 'AudioContext']) {
+    const d = Object.getOwnPropertyDescriptor(window, n);
+    check(`descriptor ${n}`, d.value === globalThis[n] && d.writable && d.configurable && !d.enumerable && !('get' in d));
+  }
+  write(window, 'IDBRequest', 'written');
+  check('runtime written before read', read(window, 'IDBRequest') === 'written' && !Object.getOwnPropertyDescriptor(window, 'IDBRequest').enumerable);
+  delete window.IDBIndex;
+  check('runtime deleted', read(window, 'IDBIndex') === undefined && !has(window, 'IDBIndex'));
+  check('not enumerated', !Object.keys(window).includes('HTMLDivElement'));
+  check('own names', Object.getOwnPropertyNames(window).includes('HTMLParagraphElement'));
+  check('instance', document.createElement('div') instanceof read(window, 'HTMLDivElement'));
+  check('new Image', new (read(window, 'Image'))() instanceof HTMLImageElement);
+  write(window, 'Option', 5);
+  check('written', read(window, 'Option') === 5 && !Object.getOwnPropertyDescriptor(window, 'Option').enumerable);
+  write(window, 'HTMLTitleElement', 'never read');
+  check('written before read', read(window, 'HTMLTitleElement') === 'never read');
+  delete window.Audio;
+  check('deleted', read(window, 'Audio') === undefined && !has(window, 'Audio'));
+  check('others after delete', read(window, 'HTMLSpanElement') === values[1] && document.createElement('span') instanceof read(window, 'HTMLSpanElement'));
+  check('accessors', read(window, 'document') === document && read(window, 'self') === window && read(window, 'window') === window);
+}
+
+// Named frames and elements live on the window's prototype chain and change with the document
+function namedProperties() {
+  const kid = document.querySelector('iframe[name=kid]');
+  for (let i = 0; i < ROUNDS; i++) {
+    if (read(window, 'kid') !== kid.contentWindow || read(window, 'namedElement') !== document.getElementById('namedElement')) {
+      check(`named ${i}`, false);
+      return;
+    }
+  }
+  document.getElementById('namedElement').remove();
+  check('named element removed', read(window, 'namedElement') === undefined);
+  const late = document.createElement('div');
+  late.id = 'lateElement';
+  document.body.append(late);
+  check('named element added', read(window, 'lateElement') === late);
+  window.kid = 'own';
+  check('own shadows frame', read(window, 'kid') === 'own');
+  delete window.kid;
+  check('frame again', read(window, 'kid') === kid.contentWindow);
+}
+
+// Properties defined later, changed into accessors, read-only and deleted
+var declared = 'var';
+function laterProperties() {
+  const keys = [];
+  for (let k = 0; k < 16; k++) keys.push(`later${k}`);
+  for (let i = 0; i < ROUNDS; i++) {
+    const k = keys[i & 15];
+    if (i < 16) check(`absent ${k}`, read(window, k) === undefined);
+    write(window, k, i);
+    if (read(window, k) !== i || read(window, 'declared') !== declared) {
+      check(`later ${i}`, false);
+      return;
+    }
+  }
+  declared = 'changed';
+  check('var changed', read(window, 'declared') === 'changed');
+  let self = null;
+  Object.defineProperty(window, 'later3', {
+    get() {
+      self = this;
+      return 'getter';
+    },
+    configurable: true,
+  });
+  check('getter', read(window, 'later3') === 'getter' && self === window);
+  Object.defineProperty(window, 'later4', { value: 'fixed', writable: false, configurable: true });
+  write(window, 'later4', 'other');
+  check('read-only', read(window, 'later4') === 'fixed');
+  delete window.later5;
+  check('deleted later', read(window, 'later5') === undefined && !has(window, 'later5'));
+  Object.prototype.fromObjectPrototype = 'inherited';
+  check('inherited later', read(window, 'fromObjectPrototype') === 'inherited');
+  delete Object.prototype.fromObjectPrototype;
+  check('inherited deleted', read(window, 'fromObjectPrototype') === undefined);
+}
+
+// A frame that navigates: its old code, its new code and this page read the window it has now
+const loaded = (frame) => new Promise((resolve) => frame.addEventListener('load', resolve, { once: true }));
+async function navigation() {
+  const frame = document.createElement('iframe');
+  const first = loaded(frame);
+  frame.srcdoc = '<script>var value = "old"; function readOwn(k) { return window[k]; }<\/script>';
+  document.body.append(frame);
+  await first;
+  const w = frame.contentWindow;
+  const oldRead = w.readOwn;
+  for (let i = 0; i < ROUNDS; i++) {
+    if (oldRead('value') !== 'old' || oldRead('HTMLDivElement') !== w.HTMLDivElement || read(w, 'value') !== 'old') {
+      check(`frame before ${i}`, false);
+      return;
+    }
+  }
+  const second = loaded(frame);
+  frame.srcdoc = '<script>var value = "new"; function readOwn(k) { return window[k]; }<\/script>';
+  await second;
+  check('same window proxy', frame.contentWindow === w);
+  const newRead = w.readOwn;
+  check('new code', newRead !== oldRead);
+  for (let i = 0; i < ROUNDS; i++) {
+    if (oldRead('value') !== 'new' || newRead('value') !== 'new' || read(w, 'value') !== 'new' || newRead('HTMLDivElement') === HTMLDivElement) {
+      check(`frame after ${i}`, false);
+      return;
+    }
+  }
+  frame.remove();
+  check('removed frame', read(w, 'value') === 'new' || read(w, 'value') === undefined);
+}
+
+// A frame of another origin (a sandbox without allow-same-origin): a SecurityError for every name
+// but those all origins share, the same in the interpreter and in compiled code
+async function crossOrigin() {
+  const frame = document.createElement('iframe');
+  frame.sandbox = 'allow-scripts';
+  const done = loaded(frame);
+  frame.srcdoc = '<script>var secret = "secret"; window.open = "own";<\/script>';
+  document.body.append(frame);
+  await done;
+  const w = frame.contentWindow;
+  const names = ['secret', 'document', 'HTMLDivElement', 'open', 'name'];
+  for (let i = 0; i < ROUNDS; i++) {
+    for (const k of names) {
+      let error = null;
+      try {
+        read(w, k);
+      } catch (e) {
+        error = e;
+      }
+      if (!(error instanceof DOMException && error.name === 'SecurityError')) {
+        check(`cross-origin ${k} ${i} ${error}`, false);
+        return;
+      }
+    }
+    if (typeof read(w, 'postMessage') !== 'function' || read(w, 'window') !== w || read(w, 'closed') !== false) {
+      check(`cross-origin allowed ${i}`, false);
+      return;
+    }
+  }
+  let error = null;
+  try {
+    write(w, 'secret', 1);
+  } catch (e) {
+    error = e;
+  }
+  check('cross-origin write', error instanceof DOMException && error.name === 'SecurityError');
+}
+
+(async () => {
+  try {
+    constructors();
+    namedProperties();
+    laterProperties();
+    await navigation();
+    await crossOrigin();
+  } catch (error) {
+    check(`error ${error}`, false);
+  }
+  console.log(`WINDOWNAMES done=${failures.length ? failures.join(',').replace(/\s/g, '_') : 'ok'}`);
+})();
+</script>
