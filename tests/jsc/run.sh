@@ -76,6 +76,11 @@ run jit-property-inline-gc --collectContinuously=1 "$here/jit-property-inline.js
 # kind of clobber point, also with the GC every few allocations
 run jit-locals "$here/jit-locals.js"
 run jit-locals-gc --slowPathAllocsBetweenGCs=10 "$here/jit-locals.js"
+# Registers written right before a point that reads the frame: exceptions of getters, valueOf and
+# proxies, catch blocks, generators, sloppy arguments, eval and with, a GC in a getter, tail calls,
+# the exit at a loop hint, Error.stack, also while the GC collects continuously
+run jit-dead-stores "$here/jit-dead-stores.js"
+run jit-dead-stores-gc --collectContinuously=1 "$here/jit-dead-stores.js"
 # One script in several realms, whose CodeBlocks share modules: each realm's own constants, globals,
 # structures and caches, also with the GC every few allocations and after compiled code was thrown
 # away and compiled again
@@ -170,6 +175,25 @@ run jit-intrinsics "$here/jit-intrinsics.js"
 [ "$jit" = 0 ] || run jit-warmup-map "$here/jit-warmup-map.js"
 run jit-warmup-base "$here/jit-warmup-base.js"
 done
+
+# The results of jit-dead-stores.js (its digest) with the JIT on, without the register cache
+# (BL_JIT=4) and while the GC collects continuously are the interpreter's
+digest() {
+    # shellcheck disable=SC2086
+    env $1 node "$jsc" "${@:2}" "$here/jit-dead-stores.js" 2>&1 | sed -n 's/^OK jit-dead-stores //p'
+}
+interpreted="$(digest BL_JIT=0)"
+mismatch=""
+for mode in "BL_JIT=1" "BL_JIT=4"; do
+    [ -n "$interpreted" ] && [ "$(digest "$mode")" = "$interpreted" ] || mismatch="$mismatch $mode"
+done
+[ "$(digest BL_JIT=1 --collectContinuously=1)" = "$interpreted" ] || mismatch="$mismatch collectContinuously"
+if [ -z "$mismatch" ]; then
+    echo "ok    jit-dead-stores digest (jit): $interpreted"
+else
+    echo "FAIL  jit-dead-stores digest (jit): other results than BL_JIT=0 ($interpreted) with$mismatch"
+    fail=1
+fi
 
 # The base of the warm-up: a small function called 1500 times stays interpreted with the default
 # (64 fires), compiles with BL_JIT_WARMUP_BASE=16; one called 20 times never compiles. Every

@@ -1257,8 +1257,10 @@ browser (Safari keeps Cmd+L, T and W for itself).
    window's own entries were tried and not taken (#681): the challenge's window reads mostly make
    interface objects, once per realm and name across its frames, and on routes the cache is
    emptied too often (every GC, every change of a prototype) to save time in cold code.
-   Octane is still a small part of Chromium's score: stores of
-   registers written again before the next safepoint, doubles in locals and inlining are open
+   Stores of registers deferred to where the frame is read (calls, exits, jumps, block ends) were
+   tried and not taken either (#682): correct in every test, but only temporaries that die
+   within a chain of blocks are saved, Octane in the engine 1.00 to 1.02, our compiler 31 % slower.
+   Octane is still a small part of Chromium's score: doubles in locals and inlining are open
    (phase 4 of [jit.md](jit.md)).
 2. WebGL contexts of page scripts (feature checks, fingerprinting): every synchronous query of the
    shared host context waits for the GPU process, which is slow while it is busy (a live video,

@@ -159,7 +159,8 @@ never baked into the code (the GC resets inline caches).
   hit and the helper) every branch sets the same two locals, the slow ones by loading
   the register again after their call. Stores still write the frame, always: the frame is the
   truth, at every safepoint every value is in its register (#60), and frames look exactly like the
-  interpreter's. A value in a local holds only within the WASM block, loop or branch where its
+  interpreter's (stores deferred to where the frame is read gained nothing in the engine, #682,
+  Measured). A value in a local holds only within the WASM block, loop or branch where its
   local was set (`FunctionBody::scope`), and it is dropped at every basic block's start (jumps,
   loop heads, exception handlers, entries), at every store of the register, when its address goes
   to a helper, when a WASM loop starts and after every call of the instruction
@@ -1107,6 +1108,37 @@ slow paths stayed within 10 % (the cache's epoch moves at every GC and every cha
 prototype, which route code makes all the time), the interpreter's slow paths category 3.6 to
 3.8 against 3.0 to 3.1 % and 4.4 to 5.1 against 4.8 to 5.1 %.
 
+Fewer frame stores (#682, 2026-12-05, local, against the build of #681; tried and reverted): with
+JSC's liveness of locals (`BytecodeLivenessAnalysis`), a register a fast path wrote stayed in its
+locals of the pool, dirty, and reached the frame only where something reads it: before the calls
+that read it (its instruction's slow paths and helpers as an operand, every call for a cell or a
+value of unknown tag, for the collector, #60), at exits with a status (exceptions, tail calls, the
+exit at a loop hint), before a jump to a block where it is live and at the end of its block. A
+register dead or written again before such a point was never stored; one read and written by the
+same instruction (`x = x + 1`) kept its old value for the paths that had not written it yet
+(path bits that flow along the WASM control flow), else it was stored at the instruction's start.
+A block whose only entry is the fall through or one forward jump from an earlier block (an `else`,
+the second arm of `?:`) kept the pool. Correct in every test (`tests/jsc/run.sh` with the JIT off
+and on, with `BL_JIT=4`, the new `jit-dead-stores.js` with the same digest of results as the
+interpreter, also while the GC collects continuously), but no gain where it counts. In the `jsc`
+shell a loop of int32 arithmetic with temporaries took 30 instead of 36 ms and an array sum 28
+instead of 30 ms; a first version stored a dirty register again at every slow path of the later
+instructions until it died: NavierStokes (all doubles, every arithmetic takes its out-of-line
+call) 8 to 10 % slower and a VM's module 6.8 % larger, after it once at the instruction's start
+instead: NavierStokes equal (3801 to 3828 against 3721 to 3924), the module 1.1 % larger, `s = s ^
+c` and `s = s + j` 86.0 and 115.9 bytes per statement against 83.0 and 112.9. Octane in the engine,
+both builds at the same time, 5 rounds: a geomean of 1.00 (per round 0.99, 0.98, 1.00, 1.03, 1.01;
+Richards 1.06, DeltaBlue 1.01, Crypto 1.08, zlib 1.08, TypeScript 0.96) and, with the carry across
+forward jumps, 1.02 (1.00, 1.00, 1.02, 1.02, 1.02; Richards 0.99, DeltaBlue 0.99, Crypto 1.04, zlib
+1.07, NavierStokes 0.96, PdfJS 0.95), against the criterion of 1.06 and each of those four at least
+1.05. Our compiler took 31 % longer (TypeScript's 421 compiles 203 against 155 ms, the liveness
+analysis 32 ms of it). Turnstile at 4x (2 profiled runs each, a token in all 4): compiled bodies
+40.7 and 35.6 % of the second phase against 47.7 and 46.8 %, but the phases' lengths differed too
+much to compare their time (34.9 and 6.1 s sampled against 29.2 and 2.5 s); from `fo` to the
+checkbox 92.2 and 119.2 against 113.0 and 120.5 s. A store of a register is one `i64.store` that
+V8 issues next to the work around it; only temporaries that die within a chain of blocks are
+saved, and every value live across a block's end is still stored there.
+
 ## Phases
 
 1. Infrastructure: emitter, install, entry and tier-up hooks, functions without calls (loops,
@@ -1170,15 +1202,16 @@ prototype, which route code makes all the time), the interpreter's slow paths ca
    blick.ch's tap run 13 and 19 % less interpreted code under compiled code. The interpreter's
    keyed slow paths through the megamorphic cache and `window[name]` by the global object's
    entries gained nothing on the challenge or on routes and were not taken (#681): the
-   challenge's window reads mostly make interface objects, once per realm. Next: the next
+   challenge's window reads mostly make interface objects, once per realm. Stores of registers
+   deferred to where the frame is read (only temporaries that die in a chain of blocks are saved)
+   gained nothing in the engine and were not taken either (#682): Octane 1.00 to 1.02, our
+   compiler 31 % slower. Next: the next
    interval of a free list inline, writes that shadow a prototype's property, strict code's
    arguments objects, interpreted code that compiled code runs once or a few times (module
    factories, handlers of a page's first events: still 15 to 17 % of a route's engine thread,
    which no warm-up reaches), host functions that `Function.prototype.call` and tail calls reach
    through C++ (`charCodeAt`, `push`: 40 % of the calls through C++ left in Turnstile's
-   challenge), stores of registers that are written again before the
-   next safepoint (the frame must hold every value only there) and doubles in f64 locals (a
-   double multiply out of line costs about 3 ns), keyed reads of objects whose string keys miss the
+   challenge), doubles in f64 locals (a double multiply out of line costs about 3 ns), keyed reads of objects whose string keys miss the
    megamorphic cache and symbol keys (85 and 9.5 % of the element reads that still reach C++ in
    Turnstile's challenge), `===` of ropes, reads by
    name at sites that saw their shapes only after the compile (they call the helper
