@@ -28,6 +28,7 @@
 #include "CommonSlowPaths.h"
 #include "DeferGC.h"
 #include "DirectArguments.h"
+#include "ExceptionHelpers.h"
 #include "Fits.h"
 #include "FrameTracers.h"
 #include "FunctionExecutable.h"
@@ -38,6 +39,7 @@
 #include "IndexingType.h"
 #include "Interpreter.h"
 #include "InterpreterInlines.h"
+#include "JITCode.h"
 #include "JSArrayBufferView.h"
 #include "JSBoundFunction.h"
 #include "JSCJSValueInlines.h"
@@ -53,18 +55,22 @@
 #include "JSString.h"
 #include "LLIntData.h"
 #include "LLIntSlowPaths.h"
+#include "LLIntThunks.h"
 #include "LocalAllocator.h"
 #include "MathObjectInlines.h"
 #include "MegamorphicCache.h"
 #include "NativeExecutable.h"
 #include "Options.h"
+#include "ProtoCallFrameInlines.h"
 #include "SlowPathCall.h"
 #include "StackAlignment.h"
 #include "StringPrototypeInlines.h"
 #include "StructureChain.h"
 #include "Symbol.h"
 #include "TypedArrayType.h"
+#include "VMEntryScopeInlines.h"
 #include "VMTraps.h"
+#include "VMTrapsInlines.h"
 #include "Watchpoint.h"
 #include "WasmModule.h"
 #include <emscripten.h>
@@ -421,6 +427,19 @@ unsigned warmUpFires(CodeBlock* codeBlock)
     return static_cast<unsigned>(std::min<size_t>(warmUpBase() + size / 6, maximumWarmUpFires));
 }
 
+// The calls from compiled code through the general path that count as one more fire of an
+// interpreted callee (creditCompiledCaller), where a fire of the interpreter's counter stands for
+// about 50 calls: a function that hot compiled code calls warms up about 6 times as fast. Only
+// such callees: the rest of a route's cold code keeps the base of 64 fires (#674).
+constexpr unsigned defaultCompiledCallerCredit = 8;
+
+// BL_JIT_CALLEE_CREDIT overrides it, for A/B runs; 0 turns the credit off
+unsigned compiledCallerCredit()
+{
+    static const unsigned value = std::max(environmentNumber("BL_JIT_CALLEE_CREDIT", defaultCompiledCallerCredit), 0);
+    return value;
+}
+
 // The fires count calls and loop iterations, not the time they take. An obfuscated VM's large
 // functions (Turnstile's challenge: 19 to 78 KB of bytecode) fire every 100 to 150 ms, as one of
 // their iterations runs a whole instruction of the VM: their 512 fires took 35 to 45 s, most of a
@@ -459,6 +478,9 @@ struct WarmUp {
     uint64_t lastFire { 0 };
     // The time its code ran in the interpreter, by samples (interpretedTimeBeforeCompile)
     Seconds interpreted;
+    // Calls from compiled code through the general path since its last fire by them
+    // (creditCompiledCaller)
+    unsigned compiledCallerCalls { 0 };
 };
 
 // The entries of this thread's VM. Their age counts in fires of the whole thread, not in time: a
@@ -1041,10 +1063,151 @@ JSValue unwrapForwardingCall(VM& vm, CallFrame* calleeFrame, JSValue callee, uns
 
 int32_t finishTailCall(CallFrame*);
 
+// Why a call of compiled code takes the general path of callInFrame instead of running its callee
+// in WASM: counted at BL_JIT=2 and logged at every power of two from 1024, with the callees not
+// compiled yet by UnlinkedCodeBlock (their calls from compiled code and fires so far) and the host
+// functions by name
+enum class GenericCall : uint8_t { NotCompiled, CompiledMissed, Refused, NotFunction, Host };
+
+struct GenericCallee {
+    uint64_t calls { 0 };
+    CString name;
+};
+
+struct GenericCalls {
+    uint64_t counts[5] { };
+    uint64_t total { 0 };
+    HashMap<UnlinkedCodeBlock*, GenericCallee> callees;
+    HashMap<String, uint64_t> hosts;
+};
+
+GenericCalls& genericCalls()
+{
+    static thread_local NeverDestroyed<GenericCalls> calls;
+    return calls;
+}
+
+void countGenericCall(VM& vm, GenericCall reason, CodeBlock* notCompiled, JSValue callee)
+{
+    static const char* const names[] = { "callee not compiled", "compiled callee not taken", "nesting or stack refused", "not a JSFunction", "host function" };
+    auto& calls = genericCalls();
+    calls.counts[static_cast<unsigned>(reason)]++;
+    if (notCompiled) {
+        auto result = calls.callees.add(notCompiled->unlinkedCodeBlock(), GenericCallee { });
+        if (result.isNewEntry)
+            result.iterator->value.name = toCString(notCompiled->inferredNameWithHash(), ' ', notCompiled->instructions().size(), 'B');
+        result.iterator->value.calls++;
+    }
+    if (reason == GenericCall::Host)
+        calls.hosts.add(uncheckedDowncast<JSFunction>(callee.asCell())->name(vm), 0).iterator->value++;
+    uint64_t n = ++calls.total;
+    if (n < 1024 || (n & (n - 1)))
+        return;
+    StringBuilder line;
+    line.append("[jit] generic calls "_s, n, ':');
+    for (unsigned i = 0; i < std::size(names); ++i) {
+        if (calls.counts[i])
+            line.append(' ', String::fromLatin1(names[i]), ' ', calls.counts[i]);
+    }
+    Vector<std::pair<uint64_t, UnlinkedCodeBlock*>> callees;
+    for (auto& entry : calls.callees)
+        callees.append({ entry.value.calls, entry.key });
+    std::ranges::sort(callees, std::greater { }, &std::pair<uint64_t, UnlinkedCodeBlock*>::first);
+    line.append("; "_s, callees.size(), " callees not compiled:"_s);
+    auto& warm = warmUps().map;
+    for (size_t i = 0; i < std::min<size_t>(callees.size(), 20); ++i) {
+        line.append(' ', String::fromUTF8(calls.callees.find(callees[i].second)->value.name.data()), ' ', callees[i].first);
+        auto it = warm.find(callees[i].second);
+        if (it != warm.end())
+            line.append(" (fires "_s, it->value.fires, ')');
+        line.append(',');
+    }
+    Vector<std::pair<uint64_t, String>> hosts;
+    for (auto& entry : calls.hosts)
+        hosts.append({ entry.value, entry.key });
+    std::ranges::sort(hosts, std::greater { }, &std::pair<uint64_t, String>::first);
+    line.append("; host functions:"_s);
+    for (size_t i = 0; i < std::min<size_t>(hosts.size(), 12); ++i)
+        line.append(' ', hosts[i].second, ' ', hosts[i].first, ',');
+    dataLogLn(line.toString());
+}
+
+// The calls from compiled code that went through the general path to a callee before it compiled
+// (BL_JIT=2), for the log of compiles
+uint64_t genericCallsBeforeCompile(CodeBlock* codeBlock)
+{
+    auto& callees = genericCalls().callees;
+    auto it = callees.find(codeBlock->unlinkedCodeBlock());
+    return it == callees.end() ? 0 : it->value.calls;
+}
+
+void fireWarmUp(CodeBlock*);
+
+// A call from compiled code that goes through the general path to a callee not compiled yet: every
+// compiledCallerCredit()-th such call counts as one more fire of the callee's warm-up (by its
+// UnlinkedCodeBlock, like the interpreter's), and the callee compiles at the fire that makes it
+// warm, like at the interpreter's. A large function (warmsUpByTime) still compiles by its sampled
+// time too, whichever comes first. Returns the callee's compiled function when it compiled now,
+// else 0.
+uint32_t creditCompiledCaller(CodeBlock* callee)
+{
+    unsigned credit = compiledCallerCredit();
+    if (!credit)
+        return 0;
+    auto& map = warmUps().map;
+    auto it = map.find(callee->unlinkedCodeBlock());
+    auto& entry = it != map.end() ? it->value : warmUpOf(callee);
+    if (++entry.compiledCallerCalls < credit)
+        return 0;
+    entry.compiledCallerCalls = 0;
+    fireWarmUp(callee);
+    return compiledFunction(callee);
+}
+
+// A call of an interpreted function in its frame below the caller (callInFrame), like JSC's generic
+// call (Interpreter::executeCall), but the VM entry copies `this` and the arguments into the
+// callee's frame from where the bytecode put them, instead of from a MarkedArgumentBuffer filled
+// from there first. A VM entry like JSC's: the C loop runs the callee in a frame below its entry
+// record, which unwinding, stack walks (Error.stack, the incumbent realm) and the GC (GenericEntry)
+// see as before. The callee prepared like JSC::call prepares it (its CodeBlock made when it has
+// none). Returns the result, empty after an exception. The argument count is within
+// Interpreter::maxArguments: a call site's, or one sizeFrameForVarargs checked.
+JSValue callInterpreted(VM& vm, ThrowScope& scope, JSObject* callee, const CallData& callData, CallFrame* calleeFrame, unsigned argumentCount)
+{
+    JSScope* functionScope = callData.js.scope;
+    FunctionExecutable* executable = callData.js.functionExecutable;
+    JSGlobalObject* calleeGlobalObject = functionScope->realm();
+    VMEntryScope entryScope(vm, calleeGlobalObject);
+    if (!vm.isSafeToRecurseSoft()) [[unlikely]] {
+        throwStackOverflowError(calleeGlobalObject, scope);
+        return JSValue();
+    }
+    if (vm.disallowVMEntryCount) [[unlikely]]
+        return VM::checkVMEntryPermission();
+    RefPtr<JITCode> jitCode;
+    ProtoCallFrame protoCallFrame;
+    {
+        // The code must not be thrown away before it runs
+        DeferTraps deferTraps(vm);
+        CodeBlock* codeBlock = nullptr;
+        executable->prepareForExecution<FunctionExecutable>(vm, uncheckedDowncast<JSFunction>(callee), functionScope, CodeSpecializationKind::CodeForCall, codeBlock);
+        if (scope.exception()) [[unlikely]]
+            return JSValue();
+        codeBlock->m_shouldAlwaysBeInlined = false;
+        jitCode = executable->generatedJITCodeForCall();
+        JSValue thisValue = calleeFrame->uncheckedR(virtualRegisterForArgumentIncludingThis(0)).jsValue();
+        auto* arguments = reinterpret_cast<EncodedJSValue*>(&calleeFrame->uncheckedR(virtualRegisterForArgumentIncludingThis(1)));
+        protoCallFrame.init(codeBlock, calleeGlobalObject, callee, thisValue, nullptr, argumentCount, arguments);
+    }
+    GenericEntry entry;
+    return JSValue::decode(vmEntryToJavaScript(jitCode->addressForCall(), &vm, &protoCallFrame));
+}
+
 // Calls the callee in its frame below callFrame, where `this` (new.target for a construct) and
 // the arguments already are: a compiled callee directly in that frame, a host function like the
-// interpreter calls it, everything else through JSC's generic call or construct (bound functions
-// with arguments, proxies, interpreted functions, stack overflow). Function.prototype.call and
+// interpreter calls it, an interpreted function through a VM entry from that frame
+// (callInterpreted), everything else through JSC's generic call or construct (constructs, bound
+// functions with arguments, proxies, stack overflow). Function.prototype.call and
 // bound functions without arguments of their own give way to the call they make. Returns the
 // result, empty after an exception.
 template<bool isConstruct>
@@ -1060,14 +1223,26 @@ JSValue callInFrame(VM& vm, JSGlobalObject* globalObject, ThrowScope& scope, Cal
         calleeFrame->setArgumentCountIncludingThis(argumentCount);
     };
 
-    if (callee.isCell() && callee.asCell()->type() == JSFunctionType && vm.isSafeToRecurseSoft() && roomForCompiledCode()) {
+    GenericCall reason = GenericCall::NotFunction;
+    CodeBlock* notCompiled = nullptr;
+    if (callee.isCell() && callee.asCell()->type() == JSFunctionType)
+        reason = GenericCall::Refused;
+    if (reason == GenericCall::Refused && vm.isSafeToRecurseSoft() && roomForCompiledCode()) {
         auto* function = uncheckedDowncast<JSFunction>(callee.asCell());
         auto* executable = function->executable();
         auto* cache = cachedCallTarget(vm, executable, isConstruct);
+        reason = function->isHostFunction() ? GenericCall::Host : GenericCall::CompiledMissed;
         if (!cache && !function->isHostFunction()) {
             CodeBlock* calleeCodeBlock = function->jsExecutable()->codeBlockFor(isConstruct ? CodeSpecializationKind::CodeForConstruct : CodeSpecializationKind::CodeForCall);
-            if (uint32_t compiled = calleeCodeBlock && !calleeCodeBlock->couldBeTainted() ? compiledFunction(calleeCodeBlock) : 0)
+            uint32_t compiled = calleeCodeBlock ? compiledFunction(calleeCodeBlock) : 0;
+            if (!compiled && calleeCodeBlock)
+                compiled = creditCompiledCaller(calleeCodeBlock);
+            if (compiled && !calleeCodeBlock->couldBeTainted())
                 cache = fillCallTarget(vm, function->jsExecutable(), calleeCodeBlock, compiled, isConstruct);
+            else if (!compiled) {
+                reason = GenericCall::NotCompiled;
+                notCompiled = calleeCodeBlock;
+            }
         }
         if (cache && cache->function) {
             // Too few arguments: like the interpreter's arity fixup, the frame moves down (by a
@@ -1099,6 +1274,9 @@ JSValue callInFrame(VM& vm, JSGlobalObject* globalObject, ThrowScope& scope, Cal
             }
         }
     }
+
+    if (logsCompiles())
+        countGenericCall(vm, reason, notCompiled, callee);
 
     MarkedArgumentBuffer arguments;
     auto collectArguments = [&] {
@@ -1148,11 +1326,10 @@ JSValue callInFrame(VM& vm, JSGlobalObject* globalObject, ThrowScope& scope, Cal
             throwException(globalObject, scope, createNotAFunctionError(globalObject, callee));
             return JSValue();
         }
+        if (callData.type == CallData::Type::JS)
+            return callInterpreted(vm, scope, asObject(callee), callData, calleeFrame, argumentCount);
         if (!collectArguments())
             return JSValue();
-        if (callData.type != CallData::Type::JS)
-            return JSC::call(globalObject, callee, callData, thisValue, arguments);
-        GenericEntry entry;
         return JSC::call(globalObject, callee, callData, thisValue, arguments);
     }
 }
@@ -1560,8 +1737,9 @@ GetterSetter* asGetterSetter(JSValue value)
 
 // A getter's call from compiled code, `this` its only argument: in a frame above the caller's
 // registers, so a compiled getter runs directly and a host getter (a typed array's `length`) like
-// the interpreter calls host functions (callInFrame). GetterSetter::callGetter made a VM entry of
-// JSC's generic call for each, about 200 ns in the jsc shell.
+// the interpreter calls host functions, either from the callee table like other calls of compiled
+// code (callTableTarget) or through callInFrame. GetterSetter::callGetter made a VM entry of JSC's
+// generic call for each, about 200 ns in the jsc shell.
 JSValue callGetterFromCompiledCode(VM& vm, JSGlobalObject* globalObject, ThrowScope& scope, CallFrame* callFrame, GetterSetter* getterSetter, JSValue thisValue)
 {
     unsigned frameSize = callFrame->codeBlock()->frameRegisterCount() + WTF::roundUpToMultipleOf(stackAlignmentRegisters(), static_cast<unsigned>(CallFrame::headerSizeInRegisters) + 1);
@@ -1569,7 +1747,19 @@ JSValue callGetterFromCompiledCode(VM& vm, JSGlobalObject* globalObject, ThrowSc
     if (!vm.cloopStack().ensureCapacityFor(reinterpret_cast<Register*>(calleeFrame))) [[unlikely]]
         RELEASE_AND_RETURN(scope, getterSetter->callGetter(globalObject, thisValue));
     calleeFrame->uncheckedR(virtualRegisterForArgumentIncludingThis(0)) = thisValue;
-    RELEASE_AND_RETURN(scope, callInFrame<false>(vm, globalObject, scope, callFrame, calleeFrame, getterSetter->getter(), 1));
+    // A typed array's `length` that an obfuscated VM reads by key made about 90 % of the calls
+    // through callInFrame in Turnstile's challenge
+    JSValue getter = getterSetter->getter();
+    JSValue result;
+    switch (callTableTarget(vm, callFrame, calleeFrame, getter, 1, false, result)) {
+    case TableCall::Returned:
+        return result;
+    case TableCall::Threw:
+        return JSValue();
+    case TableCall::NotMade:
+        break;
+    }
+    RELEASE_AND_RETURN(scope, callInFrame<false>(vm, globalObject, scope, callFrame, calleeFrame, getter, 1));
 }
 
 // A read through a current entry of the megamorphic cache: the property's value, its getter's
@@ -10642,14 +10832,18 @@ static bool heapHasRoomToCompile(CodeBlock* codeBlock)
     return true;
 }
 
-void wasmJITTierUp(CodeBlock* codeBlock)
+namespace {
+
+// A fire of the CodeBlock's warm-up: the interpreter's counter (wasmJITTierUp) or calls from
+// compiled code (creditCompiledCaller). Compiles the CodeBlock once it is warm, if the JIT is on
+// and it can.
+void fireWarmUp(CodeBlock* codeBlock)
 {
     // The callee table of the VM, which compiled calls read at its address: a thread compiles for
     // one VM at a time
     auto& table = threadCallTargets();
     bool otherVM = table && &table->vm != &codeBlock->vm();
     if (enabled() && !otherVM && !compiledCode().contains(codeBlock)) {
-        // Not yet hot enough: the interpreter's counter once more
         auto& entry = warmUpOf(codeBlock);
         unsigned fires = warmUpFires(codeBlock);
         if (entry.fires < fires)
@@ -10657,25 +10851,22 @@ void wasmJITTierUp(CodeBlock* codeBlock)
         unsigned fired = entry.fires;
         Seconds interpreted = entry.interpreted;
         if (entry.fires < fires) {
+            // Not warm yet
             if (!warmsUpByTime(codeBlock) || entry.interpreted < interpretedTimeBeforeCompile(codeBlock)) {
                 if (warmsUpByTime(codeBlock))
                     requestSample(codeBlock->vm(), warmUps());
-                codeBlock->unlinkedCodeBlock()->llintExecuteCounter().setNewThreshold(Options::thresholdForJITAfterWarmUp(), codeBlock);
                 return;
             }
             // Warm by its time: the next CodeBlock of this code compiles at its first fire too
             entry.fires = fires;
         }
-        if (!heapHasRoomToCompile(codeBlock)) {
-            codeBlock->unlinkedCodeBlock()->llintExecuteCounter().setNewThreshold(Options::thresholdForJITAfterWarmUp(), codeBlock);
+        if (!heapHasRoomToCompile(codeBlock))
             return;
-        }
         if (!table)
             table = makeUnique<CallTargets>(codeBlock->vm());
         if (!ensureRuntime(codeBlock->vm())) {
             if (!table->compiledCodeBlocks)
                 table = nullptr;
-            codeBlock->unlinkedCodeBlock()->llintExecuteCounter().setNewThreshold(Options::thresholdForJITAfterWarmUp(), codeBlock);
             return;
         }
         Compiled compiled;
@@ -10705,7 +10896,7 @@ void wasmJITTierUp(CodeBlock* codeBlock)
         if (logsCompiles()) {
             if (bytes) {
                 auto us = [](double milliseconds) { return static_cast<int>(milliseconds * 1000); };
-                dataLogLn("[jit] ", *codeBlock, ": ", size, " bytes, ", compiler.branchHints(), " branch hints, function ", compiled.function, reused ? ", module reused" : "", ", warm after ", fired, " fires and ", static_cast<int>(interpreted.milliseconds()), " ms interpreted, cost in us: compiler ", us(cost.compiler.milliseconds()), ", share ", us(cost.share.milliseconds()), ", module ", us(cost.hostMilliseconds[0]), ", instance ", us(cost.hostMilliseconds[1]));
+                dataLogLn("[jit] ", *codeBlock, ": ", size, " bytes, ", compiler.branchHints(), " branch hints, function ", compiled.function, reused ? ", module reused" : "", ", warm after ", fired, " fires, ", genericCallsBeforeCompile(codeBlock), " general calls from compiled code and ", static_cast<int>(interpreted.milliseconds()), " ms interpreted, cost in us: compiler ", us(cost.compiler.milliseconds()), ", share ", us(cost.share.milliseconds()), ", module ", us(cost.hostMilliseconds[0]), ", instance ", us(cost.hostMilliseconds[1]));
             } else
                 dataLogLn("[jit] ", *codeBlock, ": not compiled (", compiler.tooLarge() ? "too large" : opcodeNames[compiler.unsupported()], ")");
         }
@@ -10713,6 +10904,13 @@ void wasmJITTierUp(CodeBlock* codeBlock)
         if (!table->compiledCodeBlocks)
             table = nullptr;
     }
+}
+
+} // namespace
+
+void wasmJITTierUp(CodeBlock* codeBlock)
+{
+    fireWarmUp(codeBlock);
     // The counter belongs to the UnlinkedCodeBlock, which every CodeBlock of the same code shares:
     // those of the same script in other frames, of the builtins in every global object and the
     // one that replaces this when the code was thrown away (memory short, or before it compiled).

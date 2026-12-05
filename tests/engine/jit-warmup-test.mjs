@@ -91,7 +91,7 @@ await runEngine({
   height: 200,
   onPrintErr(text) {
     const match =
-      /\[jit\] (\w+)#\w+:\[[^,]*, \w+, (\d+)[^\]]*\]: \d+ bytes, \d+ branch hints, function [1-9].*warm after (\d+) fires and (\d+) ms interpreted/.exec(
+      /\[jit\] (\w+)#\w+:\[[^,]*, \w+, (\d+)[^\]]*\]: \d+ bytes, \d+ branch hints, function [1-9].*warm after (\d+) fires, \d+ general calls from compiled code and (\d+) ms interpreted/.exec(
         text,
       );
     if (match)

@@ -102,6 +102,13 @@ never baked into the code (the GC resets inline caches).
   and credits the time to the interpreted function on top there, or to its caller when the
   safepoint is the entry of a function, which ran nothing yet; the next sample follows while the
   interpreter runs. The `jsc` shell has no embedder and counts only fires.
+  A function that compiled code calls while it is not compiled (an obfuscated VM's handlers, each
+  a function of its own, called from the VM's compiled dispatch) also gets a fire for every 8 such
+  calls (#680, `BL_JIT_CALLEE_CREDIT` sets the number for A/B runs, 0 turns it off): it reaches
+  its warm-up after about a seventh of the calls (a handler of 2 KB after about 3000 instead of
+  20000), where Turnstile's handlers had run up to 17000 times through a VM entry each. A large
+  function still compiles by its sampled time too, whichever comes first. A smaller number (4 or
+  2 calls) left less interpreted code on routes but cost more compiles than it saved (Measured).
   A compile first checks that the heap has room for it (1 MB and 40 bytes per byte of bytecode,
   allocated and freed again): a failed allocation of the compiler ends the process, so with the
   heap about full the function stays interpreted, where the script gets its RangeError for
@@ -229,9 +236,9 @@ never baked into the code (the GC resets inline caches).
   `__proto__`, index keys and objects with their own lookup stay with the interpreter's slow path
   (#604). Getters go into that cache too, an own or prototype accessor like a data property: the
   WASM lookup leaves them to C++, which calls the getter in a frame above the caller's registers
-  like a call of compiled code (`callInFrame`: a compiled getter directly, a host getter such as a
-  typed array's `length` like the interpreter calls host functions) instead of the VM entry of
-  `GetterSetter::callGetter`. A `get_by_id` or `get_length` whose interpreter cache missed (it takes
+  like a call of compiled code (a compiled or host getter such as a typed array's `length` through
+  the callee table like `compiledCall`, #680, the rest through `callInFrame`) instead of the VM
+  entry of `GetterSetter::callGetter`. A `get_by_id` or `get_length` whose interpreter cache missed (it takes
   only data properties) caches a getter there after the interpreter's slow path read it, and
   looks it up there first; a site whose misses found no getter 4 times stops looking (#646).
   A `get_by_id` whose interpreter cache is full (two own properties, patch 0179, or a prototype's
@@ -453,8 +460,13 @@ never baked into the code (the GC resets inline caches).
   Everything else goes through C++: `callFromCompiledCode` makes the same calls (a callee the
   site's `Function.prototype.call` or bound function calls, a nesting or stack the WASM checks
   refused), the general path fills the table, calls the builtin constructors of another realm in
-  that realm (`InternalFunction`s, whose results take that realm's prototypes, #672) and leaves the
-  rest to JSC's generic call or construct. Varargs (`apply`, spread) get a frame like the
+  that realm (`InternalFunction`s, whose results take that realm's prototypes, #672) and enters an
+  interpreted callee in place (#680): its `ProtoCallFrame` points at `this` and the arguments where
+  the caller's bytecode put them, and `vmEntryToJavaScript` runs it after the checks of JSC's
+  `executeCall` (the VM entry in the callee's realm, the stack, the entry permission, deferred
+  traps, `prepareForExecution`), without copying the arguments into a `MarkedArgumentBuffer` for
+  `JSC::call`. Constructs, proxies, bound functions with arguments of their own and other host
+  objects keep JSC's generic call or construct. Varargs (`apply`, spread) get a frame like the
   interpreter's (`sizeFrameForVarargs`, `loadVarargs`), then a compiled or host callee in the
   table is called like `callFromCompiledCode` calls it (#675), the rest through the general path;
   construct varargs always take the general path. A call or tail call of an arguments object that
@@ -508,7 +520,9 @@ never baked into the code (the GC resets inline caches).
   WASM locals only between safepoints, and nothing lives only in WASM locals across
   them. A compiled function checks the traps at its entry too, like the interpreter's stack check:
   calls between compiled functions check no limit that a trap moves, so code of calls without a
-  loop reached no safepoint at all (no watchdog, no pause of a hidden view for the user, #585). JSC's generic call to a callee that is not compiled yet enters the VM again; between that
+  loop reached no safepoint at all (no watchdog, no pause of a hidden view for the user, #585). A
+  call of a callee that is not compiled yet enters the VM again (in place or through JSC's generic
+  call); between that
   entry and the compiled caller C++ holds no JS values outside the frames, so the safepoint GC
   looks through these entries (the JIT counts them, `wasmJITGenericEntries`, patch 0090, #448).
   Before, the GC waited inside them until the task ended: Cloudflare's Turnstile piled up 0.5 to
@@ -1046,6 +1060,35 @@ against 210 to 217, a host callee 78 to 100 against 185 to 187, `Function.protot
 113 to 117 against 250 to 253; making an arguments object 93 to 103 against 107 to 113 (the call
 around it costs most). The runtime module has 29 functions of 16.6 KB instead of 25 of 15.4 KB.
 
+Callees of compiled code (#680, 2026-12-04, local, Chromium host, slowd at 4x on a phone profile,
+against the build of #679). A `BL_JIT=2` counter of the calls through `callInFrame` by reason
+sized the design: in Turnstile's challenge 2.1 million by 64 s, 1.66 million of them the typed
+array `length` getter of keyed reads (a host function, which `callInFrame` called without the
+callee table) and 440000 calls of 297 callees not compiled yet, the VM's handlers of 9 bytes to 35 KB
+of bytecode, up to 17000 times each through JSC's generic call while their warm-up ran; on
+20min.ch about a million on the engine thread, 832000 of them to 3412 callees not compiled, 203000
+not a `JSFunction`. With the credit and the getters from the table: 131000 by 48 s in the challenge
+(81 % callees not compiled, 18 % host functions that `Function.prototype.call` reaches, `charCodeAt`
+and `push`), under 65536 in the whole 20min.ch run. Turnstile (2 profiled runs per build): the
+C++ call path (`callFromCompiledCode`, `callInFrame`, `executeCall`, `vmEntryToJavaScript`,
+`slow_path_enter`) 3.3 and 2.5 % of the second phase against 5.4 and 7.1 %, the interpreter's
+dispatch 5.9 and 2.0 % against 8.5 and 10.8 % (one second phase lasted only 2.8 s; from `fo` to
+`ci` 3.8 and 4.5 against 6.8 and 6.6 %, and 8.2 and 7.3 against 13.4 and 12.8 %); 5 timed runs
+in alternating order: from `fo` to the checkbox a median of 61.4 against 64.4 s (54 to 68 against
+63 to 74 s), `ci` answered 200 in 5 against 4 runs. Routes (3 profiled runs each, alternating):
+on 20min.ch's Back interpreted code called from compiled code 16.9 % of the engine thread against
+19.5 % (medians), the JIT's compiles 1.8 against 1.5 %, content after 60.7 against 77.2 s, the
+longest task 28.6 against 30.2 s; on blick.ch's tap 15.8 against 19.4 %, compiles 2.8 against 2.2
+%, the article's heading after 21.5 against 17.9 s (base 15.8 to 38.1 s in 6 runs, median 25.5)
+and the longest task 5.8 against 11.7 s. A credit of one fire per 4 or 2 calls took more
+interpreted code away (4: 18 and 32 % less, 2: 42 and 46 % less) but cost more compiles than the
+budget of one point (4: 0.7 and 1.2 points more, 2: 1.8 and 2.4) and gave no earlier content;
+in the challenge's second phase 4 measured 2.3 and 3.4 % for the call path and 4.5 and 3.2 % for
+dispatch. Speedometer (3 rounds of both engines at once): 1.04 times `BL_JIT=0` (per round 1.04, 1.06 and 0.99; 0.99 before). In the `jsc` shell an
+interpreted callee entered in place costs about the same as through `JSC::call` (30 to 45 ns, the
+VM entry itself), and a table of 64 handlers called 300 times each took 24 to 43 instead of 29
+to 113 ms in its first round.
+
 ## Phases
 
 1. Infrastructure: emitter, install, entry and tier-up hooks, functions without calls (loops,
@@ -1102,11 +1145,17 @@ around it costs most). The runtime module has 29 functions of 16.6 KB instead of
    out of C++. Writes by name that miss the interpreter's cache go through the megamorphic cache,
    also the transitions that need a larger butterfly, and arguments objects and
    `apply(this, arguments)` are made and called in WASM (#679): Splay, TypeScript and RayTrace
-   1.24, 1.11 and 1.23 times in the engine. Next: the next
+   1.24, 1.11 and 1.23 times in the engine. Callees of compiled code warm up by their calls from
+   it and interpreted ones are entered in place, getters of keyed reads go through the callee
+   table (#680): Turnstile's challenge makes 12 times fewer calls through C++, the C++ call path
+   and the interpreter's dispatch about 40 % less of its first two phases, 20min.ch's Back and
+   blick.ch's tap run 13 and 19 % less interpreted code under compiled code. Next: the next
    interval of a free list inline, writes that shadow a prototype's property, strict code's
-   arguments objects, calls of interpreted callees (Turnstile's VM
-   calls its handlers through JSC's generic call: 65 % of the time under `callFromCompiledCode`,
-   which stays 2.2 to 3.6 % self), stores of registers that are written again before the
+   arguments objects, interpreted code that compiled code runs once or a few times (module
+   factories, handlers of a page's first events: still 15 to 17 % of a route's engine thread,
+   which no warm-up reaches), host functions that `Function.prototype.call` and tail calls reach
+   through C++ (`charCodeAt`, `push`: 40 % of the calls through C++ left in Turnstile's
+   challenge), stores of registers that are written again before the
    next safepoint (the frame must hold every value only there) and doubles in f64 locals (a
    double multiply out of line costs about 3 ns), keyed reads of objects whose string keys miss the
    megamorphic cache and symbol keys (85 and 9.5 % of the element reads that still reach C++ in

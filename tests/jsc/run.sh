@@ -123,6 +123,12 @@ run jit-double-elements-gc --slowPathAllocsBetweenGCs=10 "$here/jit-double-eleme
 # the megamorphic cache, its getters, changes and other realms
 run jit-string-reads "$here/jit-string-reads.js"
 run jit-string-reads-gc --slowPathAllocsBetweenGCs=10 "$here/jit-string-reads.js"
+# Callees of compiled code: interpreted ones entered in their caller's frame (arity, `this`,
+# generators, functions without a CodeBlock yet, exceptions in try/finally, Function.prototype.call,
+# bound functions, getters, tail calls, Error.stack, Function.caller, stack overflow), handlers that
+# compile by their calls from compiled code, also with the GC every few allocations
+run jit-callee-tierup "$here/jit-callee-tierup.js"
+run jit-callee-tierup-gc --slowPathAllocsBetweenGCs=10 "$here/jit-callee-tierup.js"
 # Array literals and getters from compiled code, also while the GC collects continuously
 run jit-literals "$here/jit-literals.js"
 run jit-literals-gc --collectContinuously=1 "$here/jit-literals.js"
@@ -172,6 +178,21 @@ if ! grep -q '^\[jit\] \(often\|rare\)#' <<< "$default" && grep -q '^\[jit\] oft
     echo "ok    jit-warmup-base (jit)"
 else
     echo "FAIL  jit-warmup-base (jit): compiles with the default base: $(grep -c '^\[jit\] \(often\|rare\)#' <<< "$default" || true) (expected 0); with base 16: $(grep '^\[jit\] \(often\|rare\)#' <<< "$low" | head -2)"
+    fail=1
+fi
+
+# Callees of compiled code warm up faster: the 200 handlers of a table that a compiled loop calls
+# 1000 times each compile (every 8 calls from compiled code count as a fire), with
+# BL_JIT_CALLEE_CREDIT=0 (only the interpreter's fires, about 30 each) none does
+handlers() {
+    env -u BL_JIT_CALLEE_CREDIT "$@" BL_JIT=2 node "$jsc" "$here/jit-callee-tierup.js" 2>&1 | grep -c '^\[jit\] h[0-9]*#.* bytes' || true
+}
+credited="$(handlers)"
+uncredited="$(handlers BL_JIT_CALLEE_CREDIT=0)"
+if [ "$credited" -ge 190 ] && [ "$uncredited" = 0 ]; then
+    echo "ok    jit-callee-tierup compiles (jit): $credited of 200 handlers, $uncredited without the credit"
+else
+    echo "FAIL  jit-callee-tierup compiles (jit): $credited of 200 handlers compiled (at least 190), $uncredited without the credit (expected 0)"
     fail=1
 fi
 

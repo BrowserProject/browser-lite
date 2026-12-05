@@ -1245,7 +1245,15 @@ browser (Safari keeps Cmd+L, T and W for itself).
    and RayTrace 1.23 times in the engine, Octane's geomean 1.03; the interpreter's slow path of
    `put_by_id` 2 instead of 15 % of Splay. Writes that shadow a prototype's property and strict
    code's arguments objects still go through C++.
-   Octane is still a small part of Chromium's score: calls of interpreted callees, stores of
+   A function that compiled code calls while it is not compiled gets a fire of its warm-up for
+   every 8 such calls, an interpreted callee is entered from the frame the caller's bytecode
+   prepared instead of through `JSC::call`, and getters of keyed reads (a typed array's `length`)
+   come from the callee table (#680): Turnstile's challenge makes about 12 times fewer calls
+   through C++, the C++ call path and the interpreter's dispatch take about 40 % less of its
+   first two phases, its checkbox came after a median of 61.4 against 64.4 s; on 20min.ch's Back
+   and blick.ch's tap interpreted code under compiled code fell by 13 and 19 %, for 0.3 and 0.6
+   points more compiles. What is left there is code that runs once or a few times.
+   Octane is still a small part of Chromium's score: stores of
    registers written again before the next safepoint, doubles in locals and inlining are open
    (phase 4 of [jit.md](jit.md)).
 2. WebGL contexts of page scripts (feature checks, fingerprinting): every synchronous query of the
