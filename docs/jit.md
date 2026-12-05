@@ -1139,6 +1139,37 @@ checkbox 92.2 and 119.2 against 113.0 and 120.5 s. A store of a register is one 
 V8 issues next to the work around it; only temporaries that die within a chain of blocks are
 saved, and every value live across a block's end is still stored there.
 
+Time warm-up for every warm function (#683, 2026-12-05, not taken; local, Chromium host, phone
+profile, every renderer thread at a fourth of the CPU by cgroup). Tried: a function from 512 bytes
+of bytecode took part in the sampled time warm-up once it reached the base of its warm-up (64
+fires) or got a fire from calls of compiled code (from 2688 bytes from its first fire, as before),
+and compiled once its sampled time reached 4 times the estimated cost of its compile, at least
+15 ms: the thread's measured cost per byte of bytecode (every compile timed, our compiler, V8's
+module and the instance; an average decaying by an eighth per compile over fresh compiles of 512
+bytes or more) plus as much again for Liftoff. Correct in every suite (`tests/jsc/run.sh` with the
+JIT off and on, the engine and core suites); a 1 KB function that ran about 60 ms in 4 calls
+compiled by its time after 80 of its 240 fires, the 2.5 KB handlers of a table called from
+compiled code after 170 to 1800 calls instead of about 3000. Turnstile's managed widget (5
+alternated timed runs each): `pat` a median 22.2 s after `fo` against 13.7 s, the checkbox after
+62.8 against 70.9 s (58.8 to 93.4 against 58.5 to 190.3 s), a token in every run and `ci` with 200
+in 4 of 5 for both; factors 2 and 8 (3 runs each) `pat` after 17.3 and 18.3 s, the checkbox after
+64.6 and 60.8 s. In 2 profiled runs each the interpreted share of the first phase's JS was 47.9 and
+35.6 % against 49.4 and 47.3 % (0.86 times, against a goal of 0.7), the phase took 22.4 and 33.3 s
+against 20.4 and 20.2 s, the JIT's compiles 2.3 against 2.2 % of it; 46 functions compiled by
+their time in a run. At a fourth of the CPU the measured cost was 2 to 7 us per byte (0.5 to 1 on
+a desktop), so the threshold of 16 to 56 us of interpreted time per byte came later than the fixed
+9 us per byte before for the large functions; mid-sized handlers compiled by their time at 15 to
+80 ms, some 1.5 to 3 times sooner than by their fires (a handler of 1230 bytes after 97 instead of
+269 fires), others at about the fires they needed anyway. Most of the interpreted time under
+compiled code is where no time warm-up reaches: callees under 512 bytes, functions without a loop
+(a sample at a function's entry goes to its caller, a compiled dispatch), code that runs a few
+times. Routes stayed open: a first series ran the old engine on both sides, as the demo site's
+`engine/` link decides the engine and not the folder handed to the harness, and showed that the
+order within a pair moves the result more than the guard of 10 %: 20min.ch's Back 34 to 59 s in
+the first run of each pair and 18 to 23 s in the second, blick.ch's tap 12.3 against 15.6 s, with
+the same engine; the series with both engines (same order) gave the same pattern (20.1 against
+38.5 s and 16.3 against 13.2 s).
+
 ## Phases
 
 1. Infrastructure: emitter, install, entry and tier-up hooks, functions without calls (loops,
@@ -1205,7 +1236,10 @@ saved, and every value live across a block's end is still stored there.
    challenge's window reads mostly make interface objects, once per realm. Stores of registers
    deferred to where the frame is read (only temporaries that die in a chain of blocks are saved)
    gained nothing in the engine and were not taken either (#682): Octane 1.00 to 1.02, our
-   compiler 31 % slower. Next: the next
+   compiler 31 % slower. A time warm-up for every warm function from 512 bytes with a threshold
+   from the measured compile cost did not lower the interpreted share of Turnstile's first phase
+   enough (0.86 times) and was not taken (#683): what stays interpreted there is small, loop free
+   or seldom run. Next: the next
    interval of a free list inline, writes that shadow a prototype's property, strict code's
    arguments objects, interpreted code that compiled code runs once or a few times (module
    factories, handlers of a page's first events: still 15 to 17 % of a route's engine thread,

@@ -1260,6 +1260,12 @@ browser (Safari keeps Cmd+L, T and W for itself).
    Stores of registers deferred to where the frame is read (calls, exits, jumps, block ends) were
    tried and not taken either (#682): correct in every test, but only temporaries that die
    within a chain of blocks are saved, Octane in the engine 1.00 to 1.02, our compiler 31 % slower.
+   A time warm-up for every warm function from 512 bytes of bytecode, its threshold 4 times the
+   measured compile cost (twice for Liftoff), at least 15 ms, was tried and not taken (#683): on
+   Turnstile at a fourth of the CPU the interpreted share of the first phase fell only to 0.86
+   times (callees under 512 bytes, functions without a loop and code run a few times stay
+   interpreted), `pat` came later (median 22.2 against 13.7 s), the checkbox within the spread.
+   A/B runs through `tests/lib` with `E2E_SITE_DIR` take the engine of that site's `engine/` link.
    Octane is still a small part of Chromium's score: doubles in locals and inlining are open
    (phase 4 of [jit.md](jit.md)).
 2. WebGL contexts of page scripts (feature checks, fingerprinting): every synchronous query of the
