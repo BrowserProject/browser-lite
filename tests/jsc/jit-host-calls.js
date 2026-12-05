@@ -283,4 +283,130 @@ round("mixed callees at one site", (i) => {
     check("parseInt", callEach(parseInt, "" + i, 10), i);
 });
 
+// Function.prototype.call (also as f["call"], which the bytecode's shortcut for f.call does not
+// catch) and bound functions without arguments of their own give way to the call they make, in
+// WASM: compiled, host and bound targets, too few arguments, call.call, the call of a bound
+// Function.prototype.call, a replaced call, targets that are no JSFunction, a construct. Each site
+// also runs with a callee of another kind in turn (its cache holds a forwarder or a function).
+const fcall = Function.prototype.call;
+function who(a, b) { "use strict"; return [typeof this === "object" && this ? this.tag : String(this), a, b, arguments.length].join(); }
+function sloppyWho(a) { return [typeof this, this === globalThis, a].join(); }
+function manyParameters(a, b, c, d, e) { "use strict"; return [this && this.tag, a, b, c, d, e, arguments.length].join(); }
+const tag = { tag: "t" };
+const boundWho = who.bind(tag);
+const boundBoundWho = boundWho.bind({ tag: "ignored" });
+const boundWhoWithArgument = who.bind(tag, "b");
+const boundCharCodeAt = String.prototype.charCodeAt.bind("abc");
+const callOfWho = fcall.bind(who);
+const charCodeAt = String.prototype.charCodeAt;
+const push = Array.prototype.push;
+const otherRealm = createGlobalObject();
+const otherWho = otherRealm.eval("(function (a) { return [typeof this, a].join(); })");
+otherRealm.Function.prototype.call = function (t, a) { return "replaced " + a; };
+const ownCall = function (a) { return "own " + a; };
+ownCall.call = function (t, a) { return "own call " + a; };
+class Klass {}
+function keyed0(f) { return f["call"](); }
+function keyed1(f, t) { return f["call"](t); }
+function keyed2(f, t, a) { return f["call"](t, a); }
+function keyed3(f, t, a, b) { return f["call"](t, a, b); }
+function plain2(f, a, b) { return f(a, b); }
+function callCall3(f, t, a) { return fcall["call"](f, t, a); }
+function callCallCall(f, t, a) { return fcall["call"](fcall, f, t, a); }
+function fiveLevels(f, t, a) { return fcall["call"](fcall, fcall, fcall, fcall, f, t, a); }
+function constructBound(C, a) { return new C(a); }
+function caught(body) {
+    try {
+        return body();
+    } catch (e) {
+        return e.constructor.name + ": " + e.message;
+    }
+}
+round("Function.prototype.call and bound functions", (i) => {
+    check("call 2", keyed2(who, tag, i), "t," + i + ",,1");
+    check("call 3", keyed3(who, tag, i, "x"), "t," + i + ",x,2");
+    check("call 1", keyed1(who, tag), "t,,,0");
+    check("call 0", keyed0(who), "undefined,,,0");
+    check("call primitive this", keyed2(who, 5, i), "5," + i + ",,1");
+    check("call sloppy", keyed2(sloppyWho, undefined, i), "object,true," + i);
+    check("call sloppy primitive", keyed2(sloppyWho, "s", i), "object,false," + i);
+    check("call too few", keyed3(manyParameters, tag, i, 2), ["t", i, 2, "", "", "", 2].join());
+    check("call too few 1", keyed1(manyParameters, tag), ["t", "", "", "", "", "", 0].join());
+    check("call host", keyed2(charCodeAt, "abcdef", i % 6), 97 + i % 6);
+    const list = [i];
+    check("call push", keyed3(push, list, 1, 2), 3);
+    check("pushed", list.join(), [i, 1, 2].join());
+    check("call max", keyed3(Math.max, null, i, 7), Math.max(i, 7));
+    check("call host without arguments", keyed0(Math.max), -Infinity);
+    check("call bound", keyed2(boundWho, null, i), "t," + i + ",,1");
+    check("call bound 0", keyed0(boundWho), "t,,,0");
+    check("call bound twice", keyed2(boundBoundWho, null, i), "t," + i + ",,1");
+    check("call bound with argument", keyed2(boundWhoWithArgument, null, i), "t,b," + i + ",2");
+    check("call bound host", keyed2(boundCharCodeAt, null, i % 3), 97 + i % 3);
+    check("call call", callCall3(who, tag, i), "t," + i + ",,1");
+    check("call call call", callCallCall(who, tag, i), "t," + i + ",,1");
+    check("five levels", fiveLevels(who, tag, i), "t," + i + ",,1");
+    check("bound call", plain2(callOfWho, tag, i), "t," + i + ",,1");
+    check("bound", plain2(boundWho, i, 2), "t," + i + ",2,2");
+    check("bound twice", plain2(boundBoundWho, i, 2), "t," + i + ",2,2");
+    check("bound with argument", plain2(boundWhoWithArgument, i, 2), "t,b," + i + ",3");
+    check("bound host", plain2(boundCharCodeAt, i % 3), 97 + i % 3);
+    check("plain at a site of forwarders", plain2(who, i, 2), "undefined," + i + ",2,2");
+    check("call of another realm replaced", keyed2(otherWho, null, i), "replaced " + i);
+    check("own call", keyed2(ownCall, null, i), "own call " + i);
+    check("call of a proxy", keyed2(new Proxy(who, {}), tag, i), "t," + i + ",,1");
+    check("call of no function", caught(() => keyed2(fcall, {}, i)).startsWith("TypeError"), true);
+    check("call of a class", caught(() => keyed1(Klass, null)).startsWith("TypeError"), true);
+    check("construct bound", constructBound(Point.bind(null, i), 2).y, 2);
+    check("construct bound x", constructBound(Point.bind(null, i), 2).x, i);
+});
+
+// Exceptions through Function.prototype.call and bound functions: caught in the caller, and
+// Error.stack the same compiled as interpreted (the forwarding frames are not in it, as before)
+function throwing(a) { "use strict"; if (a >= 0) throw new RangeError("thrown " + a); return a; }
+const boundThrowing = throwing.bind(null);
+function throughCall(a) { return throwing["call"](null, a); }
+function throughBound(a) { return boundThrowing(a); }
+function throughHost(text) { return JSON.parse["call"](JSON, text); }
+function catchThrough(f, a) {
+    try {
+        return f(a);
+    } catch (e) {
+        return e.message + "|" + e.stack.split("\n").slice(0, 3).join(";");
+    }
+}
+const firstThroughCall = catchThrough(throughCall, 1);
+const firstThroughBound = catchThrough(throughBound, 1);
+check("stack through call", /throwing[\s\S]*throughCall[\s\S]*catchThrough/.test(firstThroughCall), true);
+check("stack through bound", /throwing[\s\S]*throughBound[\s\S]*catchThrough/.test(firstThroughBound), true);
+round("exceptions through call and bound functions", (i) => {
+    check("stack through call", catchThrough(throughCall, 1), firstThroughCall);
+    check("stack through bound", catchThrough(throughBound, 1), firstThroughBound);
+    check("returned through call", throughCall(-i - 1), -i - 1);
+    check("host throws through call", catchThrough(throughHost, "{" + i).startsWith("JSON Parse error"), true);
+    check("host returns through call", throughHost("" + i), i);
+});
+
+// Deep recursion through Function.prototype.call and bound functions ends in a RangeError and the
+// stack is usable after it; a tail call through call neither nests nor grows the stack
+function recurseThroughCall(n) { return recurseThroughCall["call"](null, n + 1) + 1; }
+function recurseThroughBound(n) { return boundRecurse(n + 1) + 1; }
+const boundRecurse = recurseThroughBound.bind(null);
+function tailThroughCall(n) { "use strict"; return n ? tailThroughCall["call"](null, n - 1) : "done"; }
+for (const recurse of [recurseThroughCall, recurseThroughBound]) {
+    for (let i = 0; i < 4; i++) {
+        let error;
+        try {
+            recurse(0);
+        } catch (e) {
+            error = e;
+        }
+        check("RangeError of " + recurse.name, error instanceof RangeError, true);
+        check("after the RangeError", keyed2(who, tag, i), "t," + i + ",,1");
+        ++checks;
+    }
+}
+round("tail call through call", (i) => check("tail", tailThroughCall(i % 20), "done"));
+check("deep tail call through call", tailThroughCall(100000), "done");
+
 print("OK " + checks + " checks of calls from compiled code");

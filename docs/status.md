@@ -1265,6 +1265,13 @@ browser (Safari keeps Cmd+L, T and W for itself).
    Turnstile at a fourth of the CPU the interpreted share of the first phase fell only to 0.86
    times (callees under 512 bytes, functions without a loop and code run a few times stay
    interpreted), `pat` came later (median 22.2 against 13.7 s), the checkbox within the spread.
+   Calls of compiled functions take a straight common case (`compiledCall`, 510 instead of 1419
+   bytes) and a miss path, where `Function.prototype.call` and bound functions without arguments
+   of their own are forwarded in WASM up to 4 levels, host targets included (#684):
+   `f["call"](t, x)` 1.7, `charCodeAt["call"]` and `push["call"]` 2.1 to 2.2 and a bound function
+   1.8 times as fast in the `jsc` shell, a monomorphic call 1.00 to 1.10 times; Octane in the
+   engine about 1.02; the C++ call path fell from 5.4 to about 2 % of Turnstile's first phase,
+   but the call helpers together only from 11.0 to 10.5 %, as the miss path now does that work.
    A/B runs through `tests/lib` with `E2E_SITE_DIR` take the engine of that site's `engine/` link.
    Octane is still a small part of Chromium's score: doubles in locals and inlining are open
    (phase 4 of [jit.md](jit.md)).

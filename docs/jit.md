@@ -385,12 +385,13 @@ never baked into the code (the GC resets inline caches).
   buffer, arguments of other types) makes the call, so the host function throws or converts.
   Other sites emit nothing; before, every call with two arguments called a function of the module
   that looked for `Math.imul` (#655).
-- **Runtime module** (#673): the larger helper functions of compiled code (`compiledCall` and
+- **Runtime module** (#673): the larger helper functions of compiled code (`compiledCall`,
+  `compiledCallMiss`, `compiledTailCalls` and
   `varargsFrame`, `getById` and `megamorphicGetById`, `putById` and `megamorphicPutById`,
   `getByVal` and `putByVal`, `keyedLoad` and `keyedStore`, the scope functions, `newArray` and
   `newArrayBuffer`, `newObject`, `createThis`, `newLexicalEnvironment` and `newDirectArguments`,
   `instanceOf`, `typeOf` and the out-of-line functions of equality) are one module per thread,
-  compiled and instantiated once at the thread's first compile (29 functions, 17 KB), whose
+  compiled and instantiated once at the thread's first compile (31 functions, 18 KB), whose
   instance every compiled module imports
   the helpers it calls from (namespace `rt`, in the order its sites first need them, so equal code
   still writes equal bytes for the map above). Before, every module carried its own copy of each
@@ -458,9 +459,18 @@ never baked into the code (the GC resets inline caches).
   a collection and made again as another function never passes for the old one, and the cell is
   only compared, never read. Other callees at the site go through the table without writing the
   cache, which a site of many callees (an obfuscated VM's dispatch) would do at every call.
-  Everything else goes through C++: `callFromCompiledCode` makes the same calls (a callee the
-  site's `Function.prototype.call` or bound function calls, a nesting or stack the WASM checks
-  refused), the general path fills the table, calls the builtin constructors of another realm in
+  `compiledCall` itself is only the common case, straight and with few locals (#684): the site's
+  callee of this epoch or its entry in the table, a compiled function with enough arguments,
+  shallow nesting and room in the C loop's stack; it writes the header, moves the stack pointer
+  and the depth and makes the `call_indirect`, with the loop's calls again and the tail calls
+  (`compiledTailCalls`) behind unlikely branches. Everything else is `compiledCallMiss`, with the
+  same parameters and results: the site's cache filled at the first callee of an epoch, host
+  functions, the arity fixup, and the calls that `Function.prototype.call` and bound functions
+  make (below). Before, one function of 1.4 KB with 22 locals did all of it, whose frame and
+  spills cost every call.
+  Everything else goes through C++: `callFromCompiledCode` makes the same calls (what the WASM
+  path refused: a nesting or stack its checks refused, more than 4 levels of forwarding), the
+  general path fills the table, calls the builtin constructors of another realm in
   that realm (`InternalFunction`s, whose results take that realm's prototypes, #672) and enters an
   interpreted callee in place (#680): its `ProtoCallFrame` points at `this` and the arguments where
   the caller's bytecode put them, and `vmEntryToJavaScript` runs it after the checks of JSC's
@@ -483,8 +493,24 @@ never baked into the code (the GC resets inline caches).
   `f["call"](a, b)` and the bytecode's own shortcut for `f.call` does not catch) and bound
   functions without arguments of their own give way to the call they make: `this` and the arguments
   move in the frame and the target is called like any callee, where each of them had made a VM
-  entry of the generic call (2 to 3 times faster); they stay out of the table. The interpreter's
-  calls of compiled functions (`slow_path_enter`) find them in the same table.
+  entry of the generic call (2 to 3 times faster). Since #684 that happens in WASM too, in
+  `compiledCallMiss`, up to 4 levels (`f.call.call(...)`, bound functions of bound functions,
+  `Function.prototype.call.bind(f)`) like C++'s `unwrapForwardingCall`: C++ puts their executables
+  into the callee table under a key of their own (the executable's address plus 2, in the
+  executable's slot, so no call of a callee matches it) with how they forward, and the site's cache
+  keeps such a callee too. The WASM path reads the chain first (the target of `call` is its `this`,
+  a `JSFunction`, the arguments move down by one or `this` becomes undefined without arguments; a
+  bound function with no arguments of its own gives its `this` and its target), looks the last
+  target up in the table and changes the frame only once every check passed, so C++ finds the frame
+  as it was when the WASM path leaves the call to it. A compiled target is called like any, a host
+  target (`charCodeAt`, `push`) in its realm with the stack checks and the top frame of the host
+  path. The forwarding frames vanish as in C++ (`call` ends in a tail call, a bound function's frame
+  does not count for the incumbent realm, patch 0164), so `Error.stack`, `postMessage`'s source and
+  frame walks are unchanged. Function.prototype.call is found by that entry and not by the
+  builtin's `UnlinkedFunctionExecutable`, which `VM::deleteAllCode` may make anew at another
+  address. Constructs, tail calls through `call` and targets that are no `JSFunction` stay with
+  C++. The interpreter's calls of compiled functions (`slow_path_enter`) find compiled callees in
+  the same table.
 - **Tail calls** (`return f()` in strict code, `op_tail_call` and `op_tail_call_varargs`): the
   callee's frame replaces the caller's, like in the interpreter, so no stack walk sees the frame
   that made the call. JSC's `Function.prototype.call` and `apply` and `Reflect.apply` end in such
@@ -1170,6 +1196,28 @@ the first run of each pair and 18 to 23 s in the second, blick.ch's tap 12.3 aga
 the same engine; the series with both engines (same order) gave the same pattern (20.1 against
 38.5 s and 16.3 against 13.2 s).
 
+Lean calls between compiled functions and forwarding in WASM (#684, 2026-12-05; local, `jsc`
+shell fastest of 7 in 3 interleaved rounds, ns per call, against #683). `f["call"](t, x)` to a
+compiled function 55.5 against 95.5, `f.call.call(...)` 50 against 84, a bound function 36
+against 65, `charCodeAt["call"](s, i)` 60.5 against 130.5 and `push["call"]` 66 against 136; `f.call`
+(the bytecode's shortcut) 33 against 35, a monomorphic call 25.5 against 25.5 (8 to 10 % less in
+earlier rounds), a site of 64 callees 47 against 48.5, a bound function with an argument of its own
+(C++ as before) 315 against 309. The criteria were 2 times for `call` to a compiled function and
+1.15 times for the monomorphic call. The runtime's `compiledCall` is 510 bytes with 15 locals
+instead of 1419 with 22, `compiledCallMiss` 1696 and `compiledTailCalls` 531 bytes, the runtime
+module 18.0 instead of 16.6 KB. A copy of the common case in every module (so V8 could inline it,
+which it does only within a module and up to about 500 bytes) made modules 10 to 21 % larger
+(DeltaBlue 152.5 to 178.7 KB) for DeltaBlue 1.03 to 1.06 and Richards 1.00 times and was not
+kept (criterion 1.05 for both at most 3 % more bytes). Octane in the engine, both builds at the same
+time, 5 rounds: Richards, DeltaBlue and RayTrace a geomean of 1.02 (1.015, 0.993, 1.044) and all
+tests 1.01 in quiet rounds, 1.03 while the core suite ran beside them (criterion 1.05). Turnstile at
+4x (phone profile, 3 profiled runs each, a token in every run): `compiledCall` with its miss and
+tail calls, `callInFrame`, `callTableTarget` and `callFromCompiledCode` were a median 10.5 % of the
+first phase against 11.0 % (criterion at least 30 % less) and 10.0 against 10.6 % of the second;
+their C++ fell from 5.4 to 1.4 to 2.4 % of the first phase, but `compiledCallMiss` took 3.1 to
+5.0 %: the forwarded and host calls that went through C++ now run there, and the common case
+stayed at about 5 %.
+
 ## Phases
 
 1. Infrastructure: emitter, install, entry and tier-up hooks, functions without calls (loops,
@@ -1239,13 +1287,16 @@ the same engine; the series with both engines (same order) gave the same pattern
    compiler 31 % slower. A time warm-up for every warm function from 512 bytes with a threshold
    from the measured compile cost did not lower the interpreted share of Turnstile's first phase
    enough (0.86 times) and was not taken (#683): what stays interpreted there is small, loop free
-   or seldom run. Next: the next
+   or seldom run. Calls of compiled functions take a straight common case of 510 bytes and
+   everything else a miss path, where `Function.prototype.call` and bound functions without
+   arguments of their own are forwarded in WASM, also to host functions (#684): such calls 1.7 to
+   2.2 times as fast, their C++ about a third of what it was in Turnstile's first phase, Octane
+   about 1.02. Next: the next
    interval of a free list inline, writes that shadow a prototype's property, strict code's
    arguments objects, interpreted code that compiled code runs once or a few times (module
    factories, handlers of a page's first events: still 15 to 17 % of a route's engine thread,
-   which no warm-up reaches), host functions that `Function.prototype.call` and tail calls reach
-   through C++ (`charCodeAt`, `push`: 40 % of the calls through C++ left in Turnstile's
-   challenge), doubles in f64 locals (a double multiply out of line costs about 3 ns), keyed reads of objects whose string keys miss the
+   which no warm-up reaches), the cost of a call itself (the common case is still about 5 % of
+   Turnstile's first phase, the miss path with its forwarding 3 to 5 %), doubles in f64 locals (a double multiply out of line costs about 3 ns), keyed reads of objects whose string keys miss the
    megamorphic cache and symbol keys (85 and 9.5 % of the element reads that still reach C++ in
    Turnstile's challenge), `===` of ropes, reads by
    name at sites that saw their shapes only after the compile (they call the helper

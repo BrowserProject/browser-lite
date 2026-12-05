@@ -43,9 +43,15 @@ compare("many callees at one site", callAll, many, callAll, one, 2);
 
 // Speed of a compiled call (docs/jit.md, Measured): 2 million calls, the fastest of 7 runs, in ns
 // per call including the loop around it: one callee, 16 callees at one site, an obfuscated VM's
-// dispatch to 8 handlers, three host functions
+// dispatch to 8 handlers, three host functions, Function.prototype.call and a bound function
 const calls = 2000000;
 function add(s, x) { return (s + x) | 0; }
+function expectedOf(term) {
+    let s = 0;
+    for (let i = 0; i < calls; i++)
+        s = (s + term(i)) | 0;
+    return s;
+}
 function callOne() {
     let s = 0;
     for (let i = 0; i < calls; i++)
@@ -92,8 +98,37 @@ function callPush() {
 }
 if (callMax() !== calls - 1 || callFromCharCode() !== String.fromCharCode((calls - 1) & 127) || callPush() !== ((calls - 1) & 1023) + 1)
     throw new Error("wrong result of a host function");
+// Function.prototype.call as obfuscated code reaches it (f["call"], which the bytecode's shortcut
+// for f.call does not catch) to a compiled and a host function, and a bound function: the call
+// they forward to in WASM
+const callKey = "call";
+const base = { base: 1 };
+function addThis(x) { return (this.base + x) | 0; }
+const charCodeAt = String.prototype.charCodeAt;
+const boundAdd = add.bind(null);
+function keyedCall() {
+    let s = 0;
+    for (let i = 0; i < calls; i++)
+        s = (s + addThis[callKey](base, i)) | 0;
+    return s;
+}
+function keyedCallHost() {
+    let s = 0;
+    for (let i = 0; i < calls; i++)
+        s = (s + charCodeAt[callKey]("abcdefgh", i & 7)) | 0;
+    return s;
+}
+function callBound() {
+    let s = 0;
+    for (let i = 0; i < calls; i++)
+        s = boundAdd(s, i);
+    return s;
+}
+if (keyedCall() !== expectedOf((i) => (i + 1) | 0) || callBound() !== callOne())
+    throw new Error("wrong result of a forwarded call");
 for (const [name, f] of [["one callee", callOne], ["16 callees at one site", callSixteen], ["a VM of 8 handlers", dispatch],
-    ["Math.max(a, b)", callMax], ["String.fromCharCode(x)", callFromCharCode], ["array.push(x)", callPush]]) {
+    ["Math.max(a, b)", callMax], ["String.fromCharCode(x)", callFromCharCode], ["array.push(x)", callPush],
+    ["f[\"call\"](t, x)", keyedCall], ["charCodeAt[\"call\"](s, i)", keyedCallHost], ["a bound function", callBound]]) {
     let fastest = Infinity;
     for (let round = 0; round < 7; round++) {
         const start = now();
