@@ -818,7 +818,24 @@ browser (Safari keeps Cmd+L, T and W for itself).
    measured again: the remaining cost is spread over the interpreter's dispatch, the call of
    compiled code (about 25 ns against 1 ns in V8), lazy parsing, the runtime and layout, none of
    them more than 7 %, so it needs a faster call convention or tier for compiled code, not a
-   single fast path. A touch's
+   single fast path. Which of the two ways 20min.ch's Back takes is decided by its CDN and the
+   order of the runs, not by the engine (2026-12-06, 18 alternated runs at a fourth of the CPU:
+   the engine of the JIT's round 5 and the one of round 4's start, the JIT on and off, both demo
+   builds, which differ only in their `engine/` link, a fresh profile per run). Next.js
+   prefetches the home page's data (`/_next/data/<build>/de.json`) during the load with
+   `x-middleware-prefetch`, which the origin answers with `{}` and `x-middleware-skip`; Next drops
+   that on Back, fetches the data again and renders the list in later tasks (content after 31 to
+   46 s). But CloudFront keeps a full answer (`s-maxage=60`, served stale for up to about 30 s
+   more) under a key without that header, so a prefetch within about 90 to 110 s of an earlier
+   full fetch, here the previous run's Back, gets the whole list: Next renders it in the
+   `popstate` listener in one step (content after 19 to 25 s). The runs alternated strictly
+   (fast way 72 to 110 s after the previous run's Back, slow way 205 to 281 s), each engine took
+   both (4 and 5 of 9 the fast one), and per way round 5's engine was not slower: 20.3 against
+   23.9 s and 32.0 against 34.5 s (medians with the JIT, 3 runs each). The earlier 35 against
+   20 s, and the first run of each pair being slower in the series of #683, compared the slow way
+   with the fast way. Route A/Bs on 20min.ch therefore log the way of every run (whether Next's
+   data cache holds the full `de.json` before Back), compare medians per way, and use one demo
+   build and a fresh profile per run. A touch's
    move does not update `:hover` (its hit test is read-only); its press and release do. On edition.cnn.com
    (2026-11-21, local, phone emulation at a fourth of the CPU, a touch probe 4 times a second
    during the load, CPU profiles of 3 interleaved runs each) rules like

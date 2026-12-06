@@ -1271,7 +1271,9 @@ times. Routes stayed open: a first series ran the old engine on both sides, as t
 order within a pair moves the result more than the guard of 10 %: 20min.ch's Back 34 to 59 s in
 the first run of each pair and 18 to 23 s in the second, blick.ch's tap 12.3 against 15.6 s, with
 the same engine; the series with both engines (same order) gave the same pattern (20.1 against
-38.5 s and 16.3 against 13.2 s).
+38.5 s and 16.3 against 13.2 s). On 20min.ch that order effect is the site's CDN: a run within
+about 100 s of the previous run's Back gets the full home page data for Next's prefetch and
+renders Back in one step, a later one fetches it again on Back ([status.md](status.md), routes).
 
 Lean calls between compiled functions and forwarding in WASM (#684, 2026-12-05; local, `jsc`
 shell fastest of 7 in 3 interleaved rounds, ns per call, against #683). `f["call"](t, x)` to a
