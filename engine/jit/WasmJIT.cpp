@@ -2665,6 +2665,37 @@ constexpr int32_t cellTag = static_cast<int32_t>(JSValue::CellTag);
 constexpr int32_t emptyTag = static_cast<int32_t>(JSValue::EmptyValueTag);
 constexpr int32_t lowestTag = static_cast<int32_t>(JSValue::LowestTag);
 
+// The label of a jump (conditional or not), relative to the instruction (0: the out-of-line offset)
+std::optional<int> jumpLabel(const JSInstructionStream::Ref& instruction)
+{
+    switch (instruction->opcodeID()) {
+    case op_jundefined_or_null: return instruction->as<OpJundefinedOrNull>().m_targetLabel.target();
+    case op_jnundefined_or_null: return instruction->as<OpJnundefinedOrNull>().m_targetLabel.target();
+    case op_jeq_null: return instruction->as<OpJeqNull>().m_targetLabel.target();
+    case op_jneq_null: return instruction->as<OpJneqNull>().m_targetLabel.target();
+    case op_jeq_ptr: return instruction->as<OpJeqPtr>().m_targetLabel.target();
+    case op_jneq_ptr: return instruction->as<OpJneqPtr>().m_targetLabel.target();
+    case op_jmp: return instruction->as<OpJmp>().m_targetLabel.target();
+    case op_jtrue: return instruction->as<OpJtrue>().m_targetLabel.target();
+    case op_jfalse: return instruction->as<OpJfalse>().m_targetLabel.target();
+    case op_jless: return instruction->as<OpJless>().m_targetLabel.target();
+    case op_jlesseq: return instruction->as<OpJlesseq>().m_targetLabel.target();
+    case op_jgreater: return instruction->as<OpJgreater>().m_targetLabel.target();
+    case op_jgreatereq: return instruction->as<OpJgreatereq>().m_targetLabel.target();
+    case op_jnless: return instruction->as<OpJnless>().m_targetLabel.target();
+    case op_jnlesseq: return instruction->as<OpJnlesseq>().m_targetLabel.target();
+    case op_jngreater: return instruction->as<OpJngreater>().m_targetLabel.target();
+    case op_jngreatereq: return instruction->as<OpJngreatereq>().m_targetLabel.target();
+    case op_jeq: return instruction->as<OpJeq>().m_targetLabel.target();
+    case op_jneq: return instruction->as<OpJneq>().m_targetLabel.target();
+    case op_jstricteq: return instruction->as<OpJstricteq>().m_targetLabel.target();
+    case op_jnstricteq: return instruction->as<OpJnstricteq>().m_targetLabel.target();
+    case op_jbelow: return instruction->as<OpJbelow>().m_targetLabel.target();
+    case op_jbeloweq: return instruction->as<OpJbeloweq>().m_targetLabel.target();
+    default: return std::nullopt;
+    }
+}
+
 // The helper functions of compiled code on this thread: one runtime module (Compiler::compileRuntime)
 // that every compiled module imports the helpers it calls from, instead of a copy of each in every
 // module. Compiled at the thread's first compile, instantiated once (wasmJITInstallRuntime) and
@@ -2688,9 +2719,9 @@ std::unique_ptr<Runtime>& threadRuntime()
 class Compiler {
 public:
     explicit Compiler(CodeBlock* codeBlock)
-        : m_codeBlock(codeBlock)
-        , m_vm(codeBlock->vm())
+        : m_vm(codeBlock->vm())
     {
+        m_outermostFrame.codeBlock = codeBlock;
     }
     // The compiler of the thread's runtime module (compileRuntime)
     explicit Compiler(VM& vm)
@@ -2716,6 +2747,8 @@ private:
     OpcodeID m_unsupported { op_enter };
     bool m_tooLarge { false };
     void emitInstruction(const JSInstructionStream::Ref&, unsigned block);
+    // The instructions of the current frame's basic block, from where its code starts
+    void emitBlock(unsigned block);
     void emitTrapCheck(const JSInstructionStream::Ref&);
     // The work of a call at callEntry, in front of block 0
     void emitCallEntry();
@@ -2880,7 +2913,6 @@ private:
         Vector<int, 2> writtenAndRead;
     };
     void computeRegisterReuse(unsigned start, unsigned end);
-    Vector<RegisterReuse> m_registerReuse;
     bool isCacheable(const Operand&) const;
     // Drops values that changed or may have changed: the register's, every one (block starts), or
     // after calls of the current instruction those of the registers it may write
@@ -2929,12 +2961,11 @@ private:
     // (emitTailCallExit)
     template<typename Bytecode> void emitCall(const JSInstructionStream::Ref&);
     // A host function in WASM at a call site whose callee a get_by_id read by its name (the
-    // names of the current basic block's get_by_id destinations in m_calleeNames): sets m_next when
-    // the callee was that host function and it did the call
+    // names of the current basic block's get_by_id destinations in its frame's calleeNames): sets
+    // m_next when the callee was that host function and it did the call
     void emitHostIntrinsic(HostIntrinsic, VirtualRegister callee, unsigned argv, unsigned argc, VirtualRegister dst);
     void emitDataViewRead(HostIntrinsic, const Operand& view, const Operand& index, std::optional<Operand> littleEndian, VirtualRegister dst);
     std::optional<HostIntrinsic> calleeIntrinsic(VirtualRegister callee, unsigned argc);
-    Vector<std::pair<int, Identifier>> m_calleeNames;
     void emitCompiledCall(const JSInstructionStream::Ref&, VirtualRegister callee, unsigned argc, unsigned argv, VirtualRegister dst, bool isConstruct);
     void emitTailCallExit(const JSInstructionStream::Ref&);
     static constexpr int32_t compiledCallNotDone = 2;
@@ -3010,6 +3041,11 @@ private:
     void checkException(const JSInstructionStream::Ref&);
     // There is an exception: to the instruction's handler or out
     void exceptionExit(const JSInstructionStream::Ref&);
+    // Out of the frame with its exception (no handler of it takes it): the outermost frame returns
+    // 1, an inlined callee goes to the exception exit of its call; exceptionOutIf when the value
+    // on the stack is not 0
+    void exceptionOut();
+    void exceptionOutIf();
     // Fast paths mark m_next when they did the instruction; the slow path does it otherwise
     void beginFastPaths();
     void fastPathDone();
@@ -3206,14 +3242,13 @@ private:
     // payload (or tag, with `offset`)
     uint32_t constantBase(VirtualRegister, int32_t offset);
 
-    // The CodeBlock being compiled: none in the runtime module, whose helpers serve every CodeBlock
-    // and so hold nothing of one
+    // The CodeBlock of the frame being compiled: none in the runtime module, whose helpers serve
+    // every CodeBlock and so hold nothing of one
     CodeBlock* codeBlock() const
     {
-        RELEASE_ASSERT(m_codeBlock);
-        return m_codeBlock;
+        RELEASE_ASSERT(m_frame->codeBlock);
+        return m_frame->codeBlock;
     }
-    CodeBlock* m_codeBlock { nullptr };
     VM& m_vm;
     Module m_module;
     FunctionBody* m_body { nullptr };
@@ -3245,40 +3280,77 @@ private:
     // With one site per emitCompiledCall, emitGetById and emitNewFunction, counted by scan
     Context::Pointer m_context;
     unsigned m_callSiteCount { 0 };
-    unsigned m_nextCallSite { 0 };
     unsigned m_getByIdSiteCount { 0 };
-    unsigned m_nextGetByIdSite { 0 };
     unsigned m_functionSiteCount { 0 };
-    unsigned m_nextFunctionSite { 0 };
     // The new_func_exp instructions whose function a set_function_name names, the last one that
     // wrote its register before it (computed names keep the slow path)
     HashSet<unsigned, WTF::IntHash<unsigned>, WTF::UnsignedWithZeroKeyHashTraits<unsigned>> m_namedFunctionSites;
-    // In the compiled function: the context and the base of the metadata
-    uint32_t m_contextLocal { 0 };
-    uint32_t m_metadataLocal { 0 };
     // Parameters: the frame and the block to start with
     static constexpr uint32_t cfr = 0;
     static constexpr uint32_t entry = 1;
-    // cfr minus m_baseBias, below every local
-    uint32_t m_base { 0 };
-    uint32_t m_baseBias { 0 };
     uint32_t m_block { 0 }, m_a { 0 }, m_b { 0 }, m_c { 0 }, m_d { 0 }, m_e { 0 }, m_g { 0 }, m_t1 { 0 }, m_t2 { 0 }, m_next { 0 }, m_wide { 0 }, m_x { 0 }, m_y { 0 };
     // Loop iterations left before the function returns to be called again (runCompiled)
     uint32_t m_iterations { 0 };
-    // Basic blocks: bytecode offset of each start, and the block of an offset
-    Vector<unsigned> m_starts;
-    OffsetMap m_blockAt;
     OffsetMap m_loops;
-    unsigned m_blockCount { 0 };
-    // The block being compiled and the depth of its code, for branches out of nested blocks
-    unsigned m_currentBlock { 0 };
-    uint32_t m_blockDepth { 0 };
+    // The frame whose instructions are emitted: what the emission of an instruction reads of its
+    // CodeBlock (constants, metadata, profiles, sites) and of its call frame goes through it. The
+    // compiled CodeBlock's own frame is the outermost one.
+    struct Frame {
+        CodeBlock* codeBlock { nullptr };
+        // Its context: at compile time for the offsets of its sites and metadata, at run time in a
+        // local of the compiled function with the base of its metadata
+        Context* context { nullptr };
+        uint32_t contextLocal { 0 };
+        uint32_t metadataLocal { 0 };
+        // The local of its call frame, and of the base below its registers (the frame minus
+        // baseBias, below every register, so a register's offset is an immediate)
+        uint32_t frameLocal { cfr };
+        uint32_t base { 0 };
+        uint32_t baseBias { 0 };
+        // The next site of each kind in its context, in the order of its instructions
+        unsigned nextCallSite { 0 };
+        unsigned nextGetByIdSite { 0 };
+        unsigned nextFunctionSite { 0 };
+        // Basic blocks: bytecode offset of each start, the block of an offset, the block being
+        // compiled and the depth of its code, for branches out of nested blocks
+        Vector<unsigned> starts;
+        OffsetMap blockAt;
+        unsigned blockCount { 0 };
+        unsigned currentBlock { 0 };
+        uint32_t blockDepth { 0 };
+        // The register cache's view of the current block: which registers its instructions read
+        // again, and the names of its get_by_id destinations (calleeIntrinsic)
+        Vector<RegisterReuse> registerReuse;
+        Vector<std::pair<int, Identifier>> calleeNames;
+        // An inlined callee's: the depth of the block an exception leaves to (exceptionOut)
+        std::optional<uint32_t> exceptionDepth;
+    };
+    Frame m_outermostFrame;
+    Frame* m_frame { &m_outermostFrame };
+    // Pushes the current frame's call frame
+    void pushFrame() { m_body->localGet(inCompiledFunction() ? m_frame->frameLocal : cfr); }
+    // The next site of each kind of the current frame's context
+    CallSiteCache* nextCallSite()
+    {
+        RELEASE_ASSERT(m_frame->nextCallSite < m_frame->context->callSiteCount);
+        return &m_frame->context->callSites()[m_frame->nextCallSite++];
+    }
+    GetByIdSite* nextGetByIdSite()
+    {
+        RELEASE_ASSERT(m_frame->nextGetByIdSite < m_frame->context->getByIdSiteCount);
+        return &m_frame->context->getByIdSites()[m_frame->nextGetByIdSite++];
+    }
+    FunctionSite* nextFunctionSite()
+    {
+        RELEASE_ASSERT(m_frame->nextFunctionSite < m_frame->context->functionSiteCount);
+        return &m_frame->context->functionSites()[m_frame->nextFunctionSite++];
+    }
 };
 
 void Compiler::pushContext()
 {
     if (inCompiledFunction()) {
-        m_body->localGet(m_contextLocal);
+        m_body->localGet(m_frame->contextLocal);
         return;
     }
     // A helper function of the runtime module, which serves every compiled CodeBlock: their
@@ -3289,9 +3361,10 @@ void Compiler::pushContext()
 
 void Compiler::contextAddress(const void* site)
 {
-    RELEASE_ASSERT(m_context);
-    auto offset = reinterpret_cast<const uint8_t*>(site) - reinterpret_cast<const uint8_t*>(m_context.get());
-    RELEASE_ASSERT(offset > 0 && static_cast<size_t>(offset) < m_context->size());
+    auto* context = m_frame->context;
+    RELEASE_ASSERT(context);
+    auto offset = reinterpret_cast<const uint8_t*>(site) - reinterpret_cast<const uint8_t*>(context);
+    RELEASE_ASSERT(offset > 0 && static_cast<size_t>(offset) < context->size());
     pushContext();
     m_body->i32Const(offset);
     m_body->op(Op::I32Add);
@@ -3315,12 +3388,12 @@ void Compiler::instructionAddressAt(uint32_t offsetLocal)
 
 uint32_t Compiler::metadataBase(const void* address)
 {
-    RELEASE_ASSERT(m_context);
-    auto offset = reinterpret_cast<const uint8_t*>(address) - m_context->metadata;
+    RELEASE_ASSERT(m_frame->context);
+    auto offset = reinterpret_cast<const uint8_t*>(address) - m_frame->context->metadata;
     // The metadata of all instructions of one CodeBlock, far below this
     RELEASE_ASSERT(offset >= 0 && offset < (1 << 26));
     if (inCompiledFunction())
-        m_body->localGet(m_metadataLocal);
+        m_body->localGet(m_frame->metadataLocal);
     else
         contextField(OBJECT_OFFSETOF(Context, metadata));
     return offset;
@@ -3345,14 +3418,14 @@ uint32_t Compiler::constantBase(VirtualRegister reg, int32_t offset)
 // them, so every access is one load or store with the register's offset as its immediate
 void Compiler::address(const Operand& operand)
 {
-    m_body->localGet(operand.address != noLocal ? operand.address : m_base);
+    m_body->localGet(operand.address != noLocal ? operand.address : m_frame->base);
 }
 
 uint32_t Compiler::slot(const Operand& operand) const
 {
     if (operand.address != noLocal)
         return 0;
-    int offset = operand.reg.offset() * static_cast<int>(sizeof(Register)) + static_cast<int>(m_baseBias);
+    int offset = operand.reg.offset() * static_cast<int>(sizeof(Register)) + static_cast<int>(m_frame->baseBias);
     RELEASE_ASSERT(offset >= 0);
     return offset;
 }
@@ -3360,7 +3433,7 @@ uint32_t Compiler::slot(const Operand& operand) const
 void Compiler::registerAddress(VirtualRegister reg)
 {
     forgetRegister(reg);
-    m_body->localGet(m_base);
+    m_body->localGet(m_frame->base);
     m_body->i32Const(slot(reg));
     m_body->op(Op::I32Add);
 }
@@ -3469,7 +3542,7 @@ Compiler::CachedValue* Compiler::newCachedValue(const Operand& operand, bool isT
 
 std::optional<uint32_t> Compiler::cacheOnRead(const Operand& operand, bool isTag)
 {
-    if (!isCacheable(operand) || !m_registerReuse[m_instructionIndex].readAgain.contains(operand.reg.offset()))
+    if (!isCacheable(operand) || !m_frame->registerReuse[m_instructionIndex].readAgain.contains(operand.reg.offset()))
         return std::nullopt;
     // The load goes to the instruction's start, where the register has the value this read sees:
     // the instruction does not write it, and no call or loop of it ran yet
@@ -3493,8 +3566,8 @@ void Compiler::computeRegisterReuse(unsigned start, unsigned end)
     Vector<unsigned, 32> offsets;
     for (unsigned offset = start; offset < end; offset += instructions.at(offset)->size())
         offsets.append(offset);
-    m_registerReuse.clear();
-    m_registerReuse.grow(offsets.size());
+    m_frame->registerReuse.clear();
+    m_frame->registerReuse.grow(offsets.size());
     // Registers that instructions after the current one read before they write them
     HashSet<int, IntHash<int>, WTF::SignedWithZeroKeyHashTraits<int>> readLater;
     for (size_t i = offsets.size(); i--;) {
@@ -3510,7 +3583,7 @@ void Compiler::computeRegisterReuse(unsigned start, unsigned end)
                 defs.append(reg.offset());
             });
         }
-        auto& reuse = m_registerReuse[i];
+        auto& reuse = m_frame->registerReuse[i];
         for (int reg : uses) {
             if (readLater.contains(reg) && !defs.contains(reg) && !reuse.readAgain.contains(reg))
                 reuse.readAgain.append(reg);
@@ -3576,7 +3649,7 @@ void Compiler::keepStored(const Operand& operand, bool isTag, std::optional<int3
         value = { operand.reg.offset(), true, true, false, 0, *constantTag, m_body->scope(), 0 };
         return;
     }
-    if (!m_registerReuse[m_instructionIndex].writtenAndRead.contains(operand.reg.offset()))
+    if (!m_frame->registerReuse[m_instructionIndex].writtenAndRead.contains(operand.reg.offset()))
         return;
     if (auto* value = newCachedValue(operand, isTag, m_body->scope()))
         m_body->localTee(value->local);
@@ -3585,7 +3658,7 @@ void Compiler::keepStored(const Operand& operand, bool isTag, std::optional<int3
 void Compiler::beginResult(VirtualRegister reg, std::optional<int32_t> slowPathTag)
 {
     ASSERT(!m_result);
-    if (!isCacheable(reg) || !m_registerReuse[m_instructionIndex].writtenAndRead.contains(reg.offset()))
+    if (!isCacheable(reg) || !m_frame->registerReuse[m_instructionIndex].writtenAndRead.contains(reg.offset()))
         return;
     syncRegisterCache();
     Result result;
@@ -3825,7 +3898,7 @@ void Compiler::writeBarrier(uint32_t cellLocal)
     m_body->i32Const(blackThreshold);
     m_body->op(Op::I32LeU);
     m_body->ifThen();
-    m_body->localGet(cfr);
+    pushFrame();
     m_body->localGet(cellLocal);
     m_body->i32Const(reinterpret_cast<uintptr_t>(&llint_write_barrier_slow));
     m_body->callIndirect(barrierType());
@@ -3862,7 +3935,7 @@ void Compiler::writeBarrierOnContextCell(ptrdiff_t field, const Operand& value)
 
 void Compiler::callSlowPath(SlowPath slowPath, const JSInstructionStream::Ref& instruction)
 {
-    m_body->localGet(cfr);
+    pushFrame();
     m_body->i32Const(instruction.offset());
     m_body->i32Const(reinterpret_cast<uintptr_t>(slowPath));
     pushContext();
@@ -3933,7 +4006,7 @@ void Compiler::emitTailCallExit(const JSInstructionStream::Ref& instruction)
         m_body->i32Const(0);
     m_body->localSet(m_a);
     store(&pendingTailCall.argc);
-    m_body->localGet(cfr);
+    pushFrame();
     m_body->i32Const(CallSiteIndex(BytecodeIndex(instruction.offset())).bits());
     m_body->i32Store(static_cast<uint32_t>(static_cast<int>(CallFrameSlot::argumentCountIncludingThis) * sizeof(Register) + TagOffset));
     m_body->i32Const(tailCallStatus);
@@ -3948,8 +4021,7 @@ void Compiler::emitTailCallExit(const JSInstructionStream::Ref& instruction)
 // nesting, a full stack) is left to callFromCompiledCode.
 void Compiler::emitCompiledCall(const JSInstructionStream::Ref& instruction, VirtualRegister callee, unsigned argc, unsigned argv, VirtualRegister dst, bool isConstruct)
 {
-    RELEASE_ASSERT(m_nextCallSite < m_callSiteCount);
-    CallSiteCache* site = &m_context->callSites()[m_nextCallSite++];
+    CallSiteCache* site = nextCallSite();
     beginFastPaths();
     if (callee.isConstant()) {
         // A constant callee (the link time constants that builtins call, like @toObject): into
@@ -3965,7 +4037,7 @@ void Compiler::emitCompiledCall(const JSInstructionStream::Ref& instruction, Vir
     site->argc = argc;
     site->callSiteBits = CallSiteIndex(BytecodeIndex(instruction.offset())).bits();
     site->isConstruct = isConstruct;
-    m_body->localGet(cfr);
+    pushFrame();
     contextAddress(site);
     callHelper(Helper::CompiledCall);
     m_body->localTee(m_g);
@@ -5344,7 +5416,7 @@ void Compiler::emitKeyedStoreFunction(bool byUid)
 
 std::optional<HostIntrinsic> Compiler::calleeIntrinsic(VirtualRegister callee, unsigned argc)
 {
-    for (auto& [offset, name] : m_calleeNames) {
+    for (auto& [offset, name] : m_frame->calleeNames) {
         if (offset != callee.offset())
             continue;
         auto intrinsic = hostIntrinsicNamed(name, argc);
@@ -5654,8 +5726,7 @@ void Compiler::checkException(const JSInstructionStream::Ref& instruction)
     m_body->i32Const(reinterpret_cast<uintptr_t>(exceptionInstructions()));
     m_body->op(Op::I32Eq);
     if (!codeBlock()->handlerForBytecodeIndex(BytecodeIndex(instruction.offset()))) {
-        // Out through the block around everything, which returns 1
-        m_body->brIf(m_body->depth() - 1, Hint::Unlikely);
+        exceptionOutIf();
         return;
     }
     m_body->ifThen(Hint::Unlikely);
@@ -5663,23 +5734,36 @@ void Compiler::checkException(const JSInstructionStream::Ref& instruction)
     m_body->end();
 }
 
+void Compiler::exceptionOut()
+{
+    if (m_frame->exceptionDepth) {
+        m_body->br(m_body->depth() - *m_frame->exceptionDepth);
+        return;
+    }
+    m_body->i32Const(1);
+    m_body->returnValue();
+}
+
+void Compiler::exceptionOutIf()
+{
+    // The outermost frame out through the block around everything, which returns 1
+    m_body->brIf(m_body->depth() - m_frame->exceptionDepth.value_or(1), Hint::Unlikely);
+}
+
 void Compiler::exceptionExit(const JSInstructionStream::Ref& instruction)
 {
     if (auto* handler = codeBlock()->handlerForBytecodeIndex(BytecodeIndex(instruction.offset()))) {
-        m_body->localGet(cfr);
+        pushFrame();
         m_body->i32Const(0);
         m_body->i32Const(reinterpret_cast<uintptr_t>(&exceptionIsCatchable));
         m_body->callIndirect(checkType());
         m_body->op(Op::I32Eqz);
         m_body->ifThen();
-        m_body->i32Const(1);
-        m_body->returnValue();
+        exceptionOut();
         m_body->end();
-        jumpTo(handler->target, m_currentBlock);
-    } else {
-        m_body->i32Const(1);
-        m_body->returnValue();
-    }
+        jumpTo(handler->target, m_frame->currentBlock);
+    } else
+        exceptionOut();
 }
 
 void Compiler::beginFastPaths()
@@ -5710,14 +5794,14 @@ void Compiler::endFastPaths(SlowPath slowPath, const JSInstructionStream::Ref& i
 // block, a jump back goes through the loop's br_table with the block of the target
 void Compiler::jumpTo(unsigned targetOffset, unsigned fromBlock)
 {
-    unsigned target = m_blockAt.get(targetOffset);
+    unsigned target = m_frame->blockAt.get(targetOffset);
     if (target > fromBlock) {
-        m_body->br(m_body->depth() - m_blockDepth + target - fromBlock - 1);
+        m_body->br(m_body->depth() - m_frame->blockDepth + target - fromBlock - 1);
         return;
     }
     m_body->i32Const(target);
     m_body->localSet(m_block);
-    m_body->br(m_body->depth() - m_blockDepth + m_blockCount - 1 - fromBlock);
+    m_body->br(m_body->depth() - m_frame->blockDepth + m_frame->blockCount - 1 - fromBlock);
 }
 
 void Compiler::jumpIfSlowPathReturned(unsigned targetOffset, unsigned fromBlock)
@@ -5798,8 +5882,7 @@ void Compiler::emitGetById(const JSInstructionStream::Ref& instruction)
 {
     auto bytecode = instruction->as<Bytecode>();
     auto& modeMetadata = bytecode.metadata(codeBlock()).m_modeMetadata;
-    RELEASE_ASSERT(m_nextGetByIdSite < m_getByIdSiteCount);
-    GetByIdSite* site = &m_context->getByIdSites()[m_nextGetByIdSite++];
+    GetByIdSite* site = nextGetByIdSite();
     UniquedStringImpl* uid = m_vm.propertyNames->length.impl();
     if constexpr (std::is_same_v<Bytecode, OpGetById>)
         uid = codeBlock()->identifier(bytecode.m_property).impl();
@@ -5922,7 +6005,7 @@ void Compiler::emitGetById(const JSInstructionStream::Ref& instruction)
         }
         m_body->end();
     }
-    m_body->localGet(cfr);
+    pushFrame();
     contextAddress(site);
     callHelper(Helper::GetById);
     checkException(instruction);
@@ -6215,8 +6298,7 @@ void Compiler::emitPutById(const JSInstructionStream::Ref& instruction)
 {
     auto bytecode = instruction->as<OpPutById>();
     auto& cache = bytecode.metadata(codeBlock());
-    RELEASE_ASSERT(m_nextGetByIdSite < m_getByIdSiteCount);
-    GetByIdSite* site = &m_context->getByIdSites()[m_nextGetByIdSite++];
+    GetByIdSite* site = nextGetByIdSite();
     site->metadata = reinterpret_cast<uintptr_t>(&cache);
     site->uid = reinterpret_cast<uintptr_t>(codeBlock()->identifier(bytecode.m_property).impl());
     site->pc = reinterpret_cast<uintptr_t>(instruction.ptr());
@@ -6323,7 +6405,7 @@ void Compiler::emitPutById(const JSInstructionStream::Ref& instruction)
         m_body->op(Op::I32Eqz);
         m_body->ifThen(Hint::Unlikely);
     }
-    m_body->localGet(cfr);
+    pushFrame();
     contextAddress(site);
     loadTag(bytecode.m_base);
     loadPayload(bytecode.m_base);
@@ -7231,7 +7313,7 @@ void Compiler::emitPutByVal(const JSInstructionStream::Ref& instruction)
         m_body->op(Op::I32Eqz);
         m_body->ifThen(Hint::Unlikely);
     }
-    m_body->localGet(cfr);
+    pushFrame();
     loadTag(bytecode.m_base);
     loadPayload(bytecode.m_base);
     loadTag(bytecode.m_property);
@@ -7386,7 +7468,7 @@ void Compiler::putByValFastPaths(const Operand& base, const Operand& property, c
     m_body->op(Op::I32Eq);
     m_body->op(Op::I32And);
     m_body->ifThen();
-    m_body->localGet(cfr);
+    pushFrame();
     loadPayload(base);
     m_body->localTee(m_d);
     loadPayload(property);
@@ -7462,9 +7544,9 @@ void Compiler::bothInt32(VirtualRegister lhs, uint32_t lhsTag, VirtualRegister r
 
 void Compiler::jumpIf(unsigned targetOffset, unsigned fromBlock)
 {
-    unsigned target = m_blockAt.get(targetOffset);
+    unsigned target = m_frame->blockAt.get(targetOffset);
     if (target > fromBlock) {
-        m_body->brIf(m_body->depth() - m_blockDepth + target - fromBlock - 1);
+        m_body->brIf(m_body->depth() - m_frame->blockDepth + target - fromBlock - 1);
         return;
     }
     m_body->ifThen();
@@ -7475,7 +7557,7 @@ void Compiler::jumpIf(unsigned targetOffset, unsigned fromBlock)
 void Compiler::callOutOfLine(const JSInstructionStream::Ref& instruction, VirtualRegister lhs, uint32_t lhsTag, VirtualRegister rhs, uint32_t rhsTag, std::optional<VirtualRegister> dst, Helper helper)
 {
     bool isJump = !dst;
-    m_body->localGet(cfr);
+    pushFrame();
     m_body->i32Const(instruction.offset());
     pushTag(lhs, lhsTag);
     loadPayload(lhs);
@@ -7495,10 +7577,8 @@ void Compiler::callOutOfLine(const JSInstructionStream::Ref& instruction, Virtua
         m_body->ifThen(Hint::Unlikely);
         exceptionExit(instruction);
         m_body->end();
-    } else {
-        // Out through the block around everything, which returns 1
-        m_body->brIf(m_body->depth() - 1, Hint::Unlikely);
-    }
+    } else
+        exceptionOutIf();
     if (isJump)
         m_body->localGet(m_next);
     else
@@ -9888,8 +9968,7 @@ void Compiler::emitNewFunction(const JSInstructionStream::Ref& instruction)
     constexpr bool isDeclaration = std::is_same_v<Bytecode, OpNewFunc>;
     constexpr SlowPath slowPath = isDeclaration ? llint_slow_path_new_func : llint_slow_path_new_func_exp;
     auto bytecode = instruction->as<Bytecode>();
-    RELEASE_ASSERT(m_nextFunctionSite < m_functionSiteCount);
-    FunctionSite* site = &m_context->functionSites()[m_nextFunctionSite++];
+    FunctionSite* site = nextFunctionSite();
     FunctionExecutable* executable = isDeclaration ? codeBlock()->functionDecl(bytecode.m_functionDecl) : codeBlock()->functionExpr(bytecode.m_functionDecl);
     if (executable->isClassConstructorFunction() || m_namedFunctionSites.contains(instruction.offset())) {
         callSlowPath(slowPath, instruction);
@@ -10183,7 +10262,7 @@ void Compiler::emitCreateDirectArguments(const JSInstructionStream::Ref& instruc
 {
     auto bytecode = instruction->as<OpCreateDirectArguments>();
     ResultScope result(*this, bytecode.m_dst, cellTag);
-    m_body->localGet(cfr);
+    pushFrame();
     m_body->i32Const(codeBlock()->numParameters() - 1);
     pushContext();
     callHelper(Helper::NewDirectArguments);
@@ -10315,8 +10394,7 @@ void Compiler::emitVarargsCall(const JSInstructionStream::Ref& instruction)
     auto bytecode = instruction->as<Bytecode>();
     CallSiteCache* site = nullptr;
     if constexpr (!isTailCall) {
-        RELEASE_ASSERT(m_nextCallSite < m_callSiteCount);
-        site = &m_context->callSites()[m_nextCallSite++];
+        site = nextCallSite();
     }
     if (bytecode.m_callee.isConstant()) {
         if constexpr (isTailCall)
@@ -10326,7 +10404,7 @@ void Compiler::emitVarargsCall(const JSInstructionStream::Ref& instruction)
         return;
     }
     auto header = [](CallFrameSlot slot, int32_t part) { return static_cast<uint32_t>(static_cast<int>(slot) * sizeof(Register) + part); };
-    m_body->localGet(cfr);
+    pushFrame();
     loadTag(bytecode.m_arguments);
     loadPayload(bytecode.m_arguments);
     loadTag(bytecode.m_thisValue);
@@ -10346,7 +10424,7 @@ void Compiler::emitVarargsCall(const JSInstructionStream::Ref& instruction)
         store(&pendingTailCall.calleeTag, [&] { loadTag(bytecode.m_callee); });
         store(&pendingTailCall.callee, [&] { loadPayload(bytecode.m_callee); });
         store(&pendingTailCall.argvBytes, [&] {
-            m_body->localGet(cfr);
+            pushFrame();
             m_body->localGet(m_g);
             m_body->op(Op::I32Sub);
         });
@@ -10354,7 +10432,7 @@ void Compiler::emitVarargsCall(const JSInstructionStream::Ref& instruction)
             m_body->localGet(m_g);
             m_body->i32Load(header(CallFrameSlot::argumentCountIncludingThis, PayloadOffset));
         });
-        m_body->localGet(cfr);
+        pushFrame();
         m_body->i32Const(CallSiteIndex(BytecodeIndex(instruction.offset())).bits());
         m_body->i32Store(header(CallFrameSlot::argumentCountIncludingThis, TagOffset));
         m_body->i32Const(tailCallStatus);
@@ -10371,7 +10449,7 @@ void Compiler::emitVarargsCall(const JSInstructionStream::Ref& instruction)
         {
             // This call's frame and argument count, which compiledCall reads before the call
             contextAddress(site);
-            m_body->localGet(cfr);
+            pushFrame();
             m_body->localGet(m_g);
             m_body->op(Op::I32Sub);
             m_body->i32Store(OBJECT_OFFSETOF(CallSiteCache, argvBytes));
@@ -10379,7 +10457,7 @@ void Compiler::emitVarargsCall(const JSInstructionStream::Ref& instruction)
             m_body->localGet(m_g);
             m_body->i32Load(header(CallFrameSlot::argumentCountIncludingThis, PayloadOffset));
             m_body->i32Store(OBJECT_OFFSETOF(CallSiteCache, argc));
-            m_body->localGet(cfr);
+            pushFrame();
             contextAddress(site);
             callHelper(Helper::CompiledCall);
             m_body->localTee(m_e);
@@ -10885,7 +10963,7 @@ void Compiler::emitPutToScope(const JSInstructionStream::Ref& instruction)
         writeBarrierOnOperands(bytecode.m_scope, bytecode.m_value);
         return;
     }
-    m_body->localGet(cfr);
+    pushFrame();
     loadTag(bytecode.m_scope);
     loadPayload(bytecode.m_scope);
     loadTag(bytecode.m_value);
@@ -11376,33 +11454,14 @@ bool Compiler::scan()
                 starts.add(target);
             starts.add(next);
             break;
-        case op_jundefined_or_null: jump(instruction->as<OpJundefinedOrNull>().m_targetLabel.target()); break;
-        case op_jnundefined_or_null: jump(instruction->as<OpJnundefinedOrNull>().m_targetLabel.target()); break;
-        case op_jeq_null: jump(instruction->as<OpJeqNull>().m_targetLabel.target()); break;
-        case op_jneq_null: jump(instruction->as<OpJneqNull>().m_targetLabel.target()); break;
-        case op_jeq_ptr: jump(instruction->as<OpJeqPtr>().m_targetLabel.target()); break;
-        case op_jneq_ptr: jump(instruction->as<OpJneqPtr>().m_targetLabel.target()); break;
         case op_ret:
             starts.add(next);
             break;
-        case op_jmp: jump(instruction->as<OpJmp>().m_targetLabel.target()); break;
-        case op_jtrue: jump(instruction->as<OpJtrue>().m_targetLabel.target()); break;
-        case op_jfalse: jump(instruction->as<OpJfalse>().m_targetLabel.target()); break;
-        case op_jless: jump(instruction->as<OpJless>().m_targetLabel.target()); break;
-        case op_jlesseq: jump(instruction->as<OpJlesseq>().m_targetLabel.target()); break;
-        case op_jgreater: jump(instruction->as<OpJgreater>().m_targetLabel.target()); break;
-        case op_jgreatereq: jump(instruction->as<OpJgreatereq>().m_targetLabel.target()); break;
-        case op_jnless: jump(instruction->as<OpJnless>().m_targetLabel.target()); break;
-        case op_jnlesseq: jump(instruction->as<OpJnlesseq>().m_targetLabel.target()); break;
-        case op_jngreater: jump(instruction->as<OpJngreater>().m_targetLabel.target()); break;
-        case op_jngreatereq: jump(instruction->as<OpJngreatereq>().m_targetLabel.target()); break;
-        case op_jeq: jump(instruction->as<OpJeq>().m_targetLabel.target()); break;
-        case op_jneq: jump(instruction->as<OpJneq>().m_targetLabel.target()); break;
-        case op_jstricteq: jump(instruction->as<OpJstricteq>().m_targetLabel.target()); break;
-        case op_jnstricteq: jump(instruction->as<OpJnstricteq>().m_targetLabel.target()); break;
-        case op_jbelow: jump(instruction->as<OpJbelow>().m_targetLabel.target()); break;
-        case op_jbeloweq: jump(instruction->as<OpJbeloweq>().m_targetLabel.target()); break;
         default:
+            if (auto label = jumpLabel(instruction)) {
+                jump(*label);
+                break;
+            }
             m_unsupported = instruction->opcodeID();
             return false;
         }
@@ -11413,16 +11472,17 @@ bool Compiler::scan()
     unsigned end = instructions.size();
     for (auto start : starts) {
         if (start < end)
-            m_starts.append(start);
+            m_frame->starts.append(start);
     }
-    std::sort(m_starts.begin(), m_starts.end());
-    for (unsigned i = 0; i < m_starts.size(); ++i)
-        m_blockAt.add(m_starts[i], i);
-    m_blockCount = m_starts.size();
+    std::sort(m_frame->starts.begin(), m_frame->starts.end());
+    for (unsigned i = 0; i < m_frame->starts.size(); ++i)
+        m_frame->blockAt.add(m_frame->starts[i], i);
+    m_frame->blockCount = m_frame->starts.size();
     m_context = Context::create(codeBlock(), m_callSiteCount, m_getByIdSiteCount, m_functionSiteCount);
+    m_outermostFrame.context = m_context.get();
     for (auto start : loopStarts) {
         if (start < end)
-            m_loops.add(start, m_blockAt.get(start));
+            m_loops.add(start, m_frame->blockAt.get(start));
     }
     return true;
 }
@@ -11436,17 +11496,16 @@ void Compiler::emitTrapCheck(const JSInstructionStream::Ref& instruction)
     m_body->i32Const(VMTraps::AsyncEvents);
     m_body->op(Op::I32And);
     m_body->ifThen(Hint::Unlikely);
-    m_body->localGet(cfr);
+    pushFrame();
     m_body->i32Const(instruction.offset());
     m_body->i32Store(CallFrameSlot::argumentCountIncludingThis * sizeof(Register) + TagOffset);
-    m_body->localGet(cfr);
+    pushFrame();
     instructionAddress(instruction.offset());
     m_body->i32Const(reinterpret_cast<uintptr_t>(static_cast<SlowPath>(llint_slow_path_handle_traps)));
     m_body->callIndirect(slowPathType());
     m_body->op(Op::I32WrapI64);
     m_body->ifThen(Hint::Unlikely);
-    m_body->i32Const(1);
-    m_body->returnValue();
+    exceptionOut();
     m_body->end();
     m_body->end();
 }
@@ -11459,7 +11518,7 @@ void Compiler::emitCallEntry()
 {
     contextField(OBJECT_OFFSETOF(Context, codeBlock));
     m_body->localSet(m_e);
-    m_body->localGet(cfr);
+    pushFrame();
     m_body->localGet(m_e);
     m_body->i32Store(static_cast<uint32_t>(static_cast<int>(CallFrameSlot::codeBlock) * sizeof(Register)));
     writeBarrier(m_e);
@@ -11474,17 +11533,17 @@ void Compiler::emitCallEntry()
         static_assert(PayloadOffset == 0 && TagOffset == 4);
         if (static_cast<unsigned>(last - first + 1) <= unrolled) {
             for (int local = first; local <= last; ++local) {
-                m_body->localGet(m_base);
+                m_body->localGet(m_frame->base);
                 m_body->localGet(undefined);
                 m_body->i64Store(slot(virtualRegisterForLocal(local)));
             }
         } else {
             // From the last variable (the lowest address) up to the first
-            m_body->localGet(m_base);
+            m_body->localGet(m_frame->base);
             m_body->i32Const(slot(virtualRegisterForLocal(last)));
             m_body->op(Op::I32Add);
             m_body->localSet(m_a);
-            m_body->localGet(m_base);
+            m_body->localGet(m_frame->base);
             m_body->i32Const(slot(virtualRegisterForLocal(first)) + sizeof(Register));
             m_body->op(Op::I32Add);
             m_body->localSet(m_b);
@@ -11505,11 +11564,11 @@ void Compiler::emitCallEntry()
 
     VirtualRegister scope = codeBlock()->scopeRegister();
     RELEASE_ASSERT(scope.isValid());
-    m_body->localGet(m_base);
+    m_body->localGet(m_frame->base);
     m_body->i32Const(cellTag);
     m_body->i32Store(slot(scope) + TagOffset);
-    m_body->localGet(m_base);
-    m_body->localGet(cfr);
+    m_body->localGet(m_frame->base);
+    pushFrame();
     m_body->i32Load(static_cast<uint32_t>(static_cast<int>(CallFrameSlot::callee) * sizeof(Register) + PayloadOffset));
     m_body->i32Load(JSCallee::offsetOfScopeChain());
     m_body->i32Store(slot(scope) + PayloadOffset);
@@ -11578,7 +11637,7 @@ void Compiler::emitInstruction(const JSInstructionStream::Ref& instruction, unsi
         m_body->localTee(m_iterations);
         m_body->op(Op::I32Eqz);
         m_body->ifThen();
-        m_body->i32Const(reenterStatus + static_cast<int32_t>(m_blockAt.get(instruction.offset() + instruction->size())));
+        m_body->i32Const(reenterStatus + static_cast<int32_t>(m_frame->blockAt.get(instruction.offset() + instruction->size())));
         m_body->returnValue();
         m_body->end();
         return;
@@ -11762,7 +11821,7 @@ void Compiler::emitInstruction(const JSInstructionStream::Ref& instruction, unsi
         return;
     }
     case op_get_scope: {
-        m_body->localGet(cfr);
+        pushFrame();
         m_body->i32Load(CallFrameSlot::callee * sizeof(Register) + PayloadOffset);
         m_body->i32Load(JSCallee::offsetOfScopeChain());
         m_body->localSet(m_a);
@@ -11838,8 +11897,8 @@ void Compiler::emitInstruction(const JSInstructionStream::Ref& instruction, unsi
     }
     case op_get_by_id: {
         auto bytecode = instruction->as<OpGetById>();
-        m_calleeNames.removeFirstMatching([&](auto& entry) { return entry.first == bytecode.m_dst.offset(); });
-        m_calleeNames.append({ bytecode.m_dst.offset(), codeBlock()->identifier(bytecode.m_property) });
+        m_frame->calleeNames.removeFirstMatching([&](auto& entry) { return entry.first == bytecode.m_dst.offset(); });
+        m_frame->calleeNames.append({ bytecode.m_dst.offset(), codeBlock()->identifier(bytecode.m_property) });
         emitGetById<OpGetById>(instruction);
         return;
     }
@@ -11926,7 +11985,7 @@ void Compiler::emitInstruction(const JSInstructionStream::Ref& instruction, unsi
     }
     case op_argument_count: {
         // argc including this, minus this
-        m_body->localGet(cfr);
+        pushFrame();
         m_body->i32Load(CallFrameSlot::argumentCountIncludingThis * sizeof(Register) + PayloadOffset);
         m_body->i32Const(1);
         m_body->op(Op::I32Sub);
@@ -11937,7 +11996,7 @@ void Compiler::emitInstruction(const JSInstructionStream::Ref& instruction, unsi
     case op_get_argument: {
         // The argument at the index (with this at 0), undefined past the ones passed
         auto bytecode = instruction->as<OpGetArgument>();
-        m_body->localGet(cfr);
+        pushFrame();
         m_body->i32Load(CallFrameSlot::argumentCountIncludingThis * sizeof(Register) + PayloadOffset);
         m_body->i32Const(bytecode.m_index);
         m_body->op(Op::I32GtS);
@@ -12002,6 +12061,33 @@ void Compiler::emitInstruction(const JSInstructionStream::Ref& instruction, unsi
     }
 }
 
+void Compiler::emitBlock(unsigned block)
+{
+    auto& instructions = codeBlock()->instructions();
+    m_frame->currentBlock = block;
+    m_frame->blockDepth = m_body->depth();
+    unsigned end = block + 1 < m_frame->blockCount ? m_frame->starts[block + 1] : instructions.size();
+    m_frame->calleeNames.clear();
+    // Jumps, loops and exception handlers enter here
+    m_registerCacheOn = usesRegisterCache();
+    invalidateRegisterCache();
+    if (m_registerCacheOn)
+        computeRegisterReuse(m_frame->starts[block], end);
+    for (unsigned offset = m_frame->starts[block], index = 0; offset < end; ++index) {
+        auto instruction = instructions.at(offset);
+        setRegisterClobbers(instruction);
+        m_instructionIndex = index;
+        m_instructionStart = m_body->code().size();
+        m_instructionScope = m_body->scope();
+        m_instructionCalls = m_body->calls();
+        m_instructionLoops = m_body->loops();
+        m_instructionClock = m_registerCacheClock;
+        emitInstruction(instruction, block);
+        syncRegisterCache();
+        offset += instruction->size();
+    }
+}
+
 std::optional<std::vector<uint8_t>> Compiler::compile()
 {
     if (codeBlock()->instructions().size() > maximumBytecodeSize) {
@@ -12019,21 +12105,21 @@ std::optional<std::vector<uint8_t>> Compiler::compile()
     addScratchLocals();
     m_iterations = m_body->addLocal(ValueType::I32);
 
-    m_base = m_body->addLocal(ValueType::I32);
-    m_baseBias = (codeBlock()->numCalleeLocals() + 16) * sizeof(Register);
-    m_contextLocal = m_body->addLocal(ValueType::I32);
-    m_metadataLocal = m_body->addLocal(ValueType::I32);
+    m_frame->base = m_body->addLocal(ValueType::I32);
+    m_frame->baseBias = (codeBlock()->numCalleeLocals() + 16) * sizeof(Register);
+    m_frame->contextLocal = m_body->addLocal(ValueType::I32);
+    m_frame->metadataLocal = m_body->addLocal(ValueType::I32);
     // The register cache's locals come when it needs them: every local costs at each call
     for (auto& value : m_registerCache)
         value.local = noLocal;
     m_body->localGet(cfr);
-    m_body->i32Const(m_baseBias);
+    m_body->i32Const(m_frame->baseBias);
     m_body->op(Op::I32Sub);
-    m_body->localSet(m_base);
+    m_body->localSet(m_frame->base);
     m_body->globalGet(0);
-    m_body->localTee(m_contextLocal);
+    m_body->localTee(m_frame->contextLocal);
     m_body->i32Load(OBJECT_OFFSETOF(Context, metadata));
-    m_body->localSet(m_metadataLocal);
+    m_body->localSet(m_frame->metadataLocal);
     // A call: op_enter's work, then block 0
     m_body->localGet(entry);
     m_body->i32Const(static_cast<int32_t>(callEntry));
@@ -12056,42 +12142,21 @@ std::optional<std::vector<uint8_t>> Compiler::compile()
     m_body->localGet(entry);
     m_body->op(Op::I32Eqz);
     m_body->ifThen();
-    emitTrapCheck(instructions.at(m_starts[0]));
+    emitTrapCheck(instructions.at(m_frame->starts[0]));
     m_body->end();
     m_body->block();
     m_body->loop();
-    for (unsigned i = 0; i < m_blockCount; ++i)
+    for (unsigned i = 0; i < m_frame->blockCount; ++i)
         m_body->block();
     m_body->localGet(m_block);
     Vector<uint32_t> depths;
-    for (unsigned i = 0; i < m_blockCount; ++i)
+    for (unsigned i = 0; i < m_frame->blockCount; ++i)
         depths.append(i);
-    m_body->brTable(depths.span(), m_blockCount - 1);
+    m_body->brTable(depths.span(), m_frame->blockCount - 1);
 
-    for (unsigned block = 0; block < m_blockCount; ++block) {
+    for (unsigned block = 0; block < m_frame->blockCount; ++block) {
         m_body->end();
-        m_currentBlock = block;
-        m_blockDepth = m_body->depth();
-        unsigned end = block + 1 < m_blockCount ? m_starts[block + 1] : instructions.size();
-        m_calleeNames.clear();
-        // Jumps, loops and exception handlers enter here
-        m_registerCacheOn = usesRegisterCache();
-        invalidateRegisterCache();
-        if (m_registerCacheOn)
-            computeRegisterReuse(m_starts[block], end);
-        for (unsigned offset = m_starts[block], index = 0; offset < end; ++index) {
-            auto instruction = instructions.at(offset);
-            setRegisterClobbers(instruction);
-            m_instructionIndex = index;
-            m_instructionStart = m_body->code().size();
-            m_instructionScope = m_body->scope();
-            m_instructionCalls = m_body->calls();
-            m_instructionLoops = m_body->loops();
-            m_instructionClock = m_registerCacheClock;
-            emitInstruction(instruction, block);
-            syncRegisterCache();
-            offset += instruction->size();
-        }
+        emitBlock(block);
     }
     m_registerCacheOn = false;
     m_body->end();
