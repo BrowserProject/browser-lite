@@ -1282,6 +1282,19 @@ browser (Safari keeps Cmd+L, T and W for itself).
    compiled code fell from 0.53 to 0.03 to 0.08 % of 20min.ch's Back and from 2.0 to about 0.3 %
    of Turnstile's phase up to the checkbox (one run 0.7 %); functions with a computed name, class
    constructors, generators and async functions keep the C++ path.
+   `BL_JIT=2` counts every entry of compiled code into an out-of-line function or a C++ slow
+   path by opcode and operand kinds (#686); the largest paths it found are now in WASM: `===`
+   decided at the site for two tags of which one is no number and two cells of which one is no
+   string or BigInt (Air's symbols, Turnstile's `x === undefined`), `switch` on strings whose
+   cases are all atoms (hash-map), holes and reads past the end of arrays of an original
+   structure while the realm's array prototype chain is sane (hash-map), `a["length"]` of arrays,
+   and scope access with var injection checks (tagcloud). Engine, both builds at the same time:
+   hash-map 1.17 to 1.23, tagcloud 1.21, Air 1.12 and 0.99 in two series, JetStream's subset 1.04
+   to 1.05, Octane 0.99 (NavierStokes 0.94 to 0.99, PdfJS 0.90 to 1.02, by series); in Turnstile's phase from `ci`
+   to the checkbox out-of-line `===` and element and keyed C++ stayed 4.3 to 5.0 % against 3.5 to
+   4.2 % (its largest `===` is a string against a substring, which still calls the function).
+   Open: `===` of a string and a substring, typed arrays' `length` by key and `get_length`
+   through the getter in C++, relational compares of strings.
    A/B runs through `tests/lib` with `E2E_SITE_DIR` take the engine of that site's `engine/` link.
    Octane is still a small part of Chromium's score: doubles in locals and inlining are open
    (phase 4 of [jit.md](jit.md)).

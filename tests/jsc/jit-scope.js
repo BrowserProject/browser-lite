@@ -73,11 +73,52 @@ function locals(n) {
         s = (s + localVariable + localLexical + localConstant) & 0xffff;
     sink = s;
 }
-// Compiled before timing
-for (let i = 0; i < 300; i++) { globals(100); closures(100); locals(100); closureWrites(100); localWrites(100); }
-const [global, closure, local, closureWrite, localWrite] = fastest([globals, closures, locals, closureWrites, localWrites], 1500000);
-const ratios = [global / local, closure / local, closureWrite / localWrite];
-const text = ratios.map((r) => r.toFixed(1)).join(" ");
-if (ratios.some((r) => r > 3))
-    throw new Error("scope access too slow: " + text + " times local variables (limit 3)");
+// Compiled before timing; run.sh leaves the timing out with the JIT off (argument "correctness")
+let text = "";
+if (!(typeof arguments !== "undefined" && arguments[0] === "correctness")) {
+    for (let i = 0; i < 300; i++) { globals(100); closures(100); locals(100); closureWrites(100); localWrites(100); }
+    const [global, closure, local, closureWrite, localWrite] = fastest([globals, closures, locals, closureWrites, localWrites], 1500000);
+    const ratios = [global / local, closure / local, closureWrite / localWrite];
+    text = ratios.map((r) => r.toFixed(1)).join(" ");
+    if (ratios.some((r) => r > 3))
+        throw new Error("scope access too slow: " + text + " times local variables (limit 3)");
+}
+
+// Then the resolve types WithVarInjectionChecks, which a function below one with a sloppy eval
+// has: compiled code takes them like their plain types while the realm's var injection watchpoint
+// holds, the slow path after an eval added a variable to a function's scope (which may shadow a
+// global) and inside `with`. A global made after the compile resolves at run time.
+var injectedGlobal = "global var";
+let injectedLexical = "global let";
+globalThis.injectedProperty = "global property";
+function injecting(code) {
+    var closed = "closure";
+    eval(code);
+    return function reads(late) {
+        return injectedGlobal + "," + injectedLexical + "," + injectedProperty + "," + closed + (late ? "," + addedLater : "");
+    };
+}
+function withScope(o) {
+    with (o)
+        return function reads() { return injectedGlobal + "," + injectedProperty; };
+}
+function expectScope(f, expected, rounds = 3000, late = false) {
+    for (let i = 0; i < rounds; i++) {
+        const value = f(late);
+        if (value !== expected)
+            throw new Error("scope read " + value + " instead of " + expected);
+    }
+}
+const plain = injecting("1 + 1");
+expectScope(plain, "global var,global let,global property,closure");
+globalThis.addedLater = "later";
+expectScope(plain, "global var,global let,global property,closure,later", 3000, true);
+injectedProperty = "changed property";
+expectScope(plain, "global var,global let,changed property,closure,later", 300, true);
+expectScope(withScope({ injectedGlobal: "with" }), "with,changed property");
+expectScope(withScope({}), "global var,changed property");
+const shadowed = injecting("var injectedGlobal = 'injected'; var addedLater = 'shadow'");
+expectScope(shadowed, "injected,global let,changed property,closure,shadow", 3000, true);
+expectScope(plain, "global var,global let,changed property,closure,later", 3000, true);
+injectedProperty = "global property";
 print("OK " + text);

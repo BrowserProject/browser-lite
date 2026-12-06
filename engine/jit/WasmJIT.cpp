@@ -346,6 +346,14 @@ struct Context {
     JSObject* stringPrototype { nullptr };
     // The structure of its arguments objects (create_direct_arguments)
     Structure* directArgumentsStructure { nullptr };
+    // The structures of the arrays its realm makes, by arrayIndexFromIndexingType, and the
+    // watchpoint that no prototype of their chain has an indexed property: a hole of such an array
+    // or an index beyond its length reads undefined (getByValFastPaths)
+    StructureID originalArrayStructures[NumberOfArrayIndexingModes] { };
+    WatchpointSet* arrayPrototypeChainIsSane { nullptr };
+    // Fires when a sloppy eval or `with` may have added a variable to a scope (the resolve types
+    // WithVarInjectionChecks)
+    WatchpointSet* varInjection { nullptr };
     uint32_t callSiteCount { 0 };
     uint32_t getByIdSiteCount { 0 };
     uint32_t functionSiteCount { 0 };
@@ -394,6 +402,10 @@ Context::Pointer Context::create(CodeBlock* codeBlock, unsigned callSiteCount, u
     context->activationStructure = globalObject->activationStructure();
     context->stringPrototype = globalObject->stringPrototype();
     context->directArgumentsStructure = globalObject->directArgumentsStructure();
+    for (IndexingType type : { ArrayWithInt32, ArrayWithDouble, ArrayWithContiguous, CopyOnWriteArrayWithInt32, CopyOnWriteArrayWithDouble, CopyOnWriteArrayWithContiguous })
+        context->originalArrayStructures[arrayIndexFromIndexingType(type)] = StructureID::encode(globalObject->originalArrayStructureForIndexingType(type));
+    context->arrayPrototypeChainIsSane = globalObject->arrayPrototypeChainIsSaneWatchpointSet().inflate();
+    context->varInjection = &globalObject->varInjectionWatchpointSet();
     return context;
 }
 
@@ -1923,10 +1935,8 @@ static std::optional<JSValue> getStringProperty(VM& vm, JSGlobalObject* globalOb
 
 // Why element reads and writes of compiled code reach C++ (the helpers in WASM missed), counted per
 // kind and logged at BL_JIT=2 at every power of two from 1024: which fast path would pay off next
-static void countElementMiss(bool isPut, JSValue base, JSValue subscript)
+static NEVER_INLINE void countElementMiss(bool isPut, JSValue base, JSValue subscript)
 {
-    if (!logsCompiles())
-        return;
     static const char* const names[] = { "base not cell", "string index of a rope", "string index out of bounds", "string index above 0xFF",
         "string index", "string other key", "base other cell", "int typed array", "int no indexed shape", "int out of bounds", "int hole",
         "double int32 value", "double other", "string key", "symbol key", "other key" };
@@ -1980,6 +1990,161 @@ static void countElementMiss(bool isPut, JSValue base, JSValue subscript)
     dataLogLn(line.toString());
 }
 
+// Where compiled code leaves its inline code for an instruction, for the reason counter: C++ through
+// the module's slow path call, the out-of-line function of an arithmetic, comparison or equality
+// (in WASM) and its C++ slow path, the C++ of getById and putById after their helpers missed
+enum class SlowEntry : uint8_t { SlowPath, OutOfLine, OutOfLineSlowPath, GetById, PutById };
+
+// The kind of an operand for the reason counter: primitives and strings below 16, other cells
+// 256 plus their JSType
+static unsigned valueKind(JSValue value)
+{
+    if (value.isEmpty())
+        return 1;
+    if (value.isInt32())
+        return 2;
+    if (value.isDouble())
+        return 3;
+    if (value.isUndefined())
+        return 4;
+    if (value.isNull())
+        return 5;
+    if (value.isBoolean())
+        return 6;
+    if (!value.isCell())
+        return 7;
+    if (value.isString()) {
+        JSString* string = asString(value);
+        if (string->isRope())
+            return static_cast<JSRopeString*>(string)->isSubstring() ? 11 : 10;
+        return string->tryGetValueImpl()->isAtom() ? 8 : 9;
+    }
+    return 256 + value.asCell()->type();
+}
+
+static String valueKindName(unsigned kind)
+{
+    static const char* const names[] = { "-", "empty", "int32", "double", "undefined", "null", "boolean", "other", "atom", "string", "rope", "substring" };
+    if (kind < std::size(names))
+        return String::fromLatin1(names[kind]);
+    return String::fromLatin1(toCString(static_cast<JSType>(kind - 256)).data());
+}
+
+// Every exit of compiled code to an out-of-line function or to C++ (SlowEntry) by opcode and the
+// kinds of its first two operands, and for scope access the resolve type of its metadata, for
+// keyed access the indexing type of an object base, for getById the mode of the interpreter's
+// cache: counted at BL_JIT=2 (the modules call it only then) and logged at every power of two from
+// 1024 with the largest entries, which says which slow case would pay off next
+// Out of line (NEVER_INLINE): inlined, its locals made the hot C++ paths that call it slower
+static NEVER_INLINE void countSlowEntry(SlowEntry entry, CallFrame* callFrame, const JSInstruction* pc)
+{
+    static thread_local NeverDestroyed<HashMap<uint64_t, uint64_t>> counts;
+    static thread_local NeverDestroyed<HashMap<String, uint64_t>> keys;
+    static thread_local uint64_t total;
+    CodeBlock* codeBlock = callFrame->codeBlock();
+    OpcodeID opcode = pc->opcodeID();
+    unsigned kinds[2] = { 0, 0 };
+    unsigned operands = 0;
+    JSValue values[2];
+    computeUsesForBytecodeIndex(codeBlock, pc, 0, [&](VirtualRegister reg) {
+        if (operands >= 2)
+            return;
+        values[operands] = callFrame->r(reg).jsValue();
+        kinds[operands] = valueKind(values[operands]);
+        ++operands;
+    });
+    JSValue first = values[0];
+    unsigned extra = 0;
+    switch (opcode) {
+    case op_resolve_scope:
+        extra = 1 + pc->as<OpResolveScope>().metadata(codeBlock).m_resolveType;
+        break;
+    case op_get_from_scope:
+        extra = 1 + pc->as<OpGetFromScope>().metadata(codeBlock).m_getPutInfo.resolveType();
+        break;
+    case op_put_to_scope:
+        extra = 1 + pc->as<OpPutToScope>().metadata(codeBlock).m_getPutInfo.resolveType();
+        break;
+    case op_get_by_id:
+        extra = 1 + static_cast<unsigned>(pc->as<OpGetById>().metadata(codeBlock).m_modeMetadata.mode);
+        break;
+    case op_get_by_val:
+    case op_put_by_val:
+    case op_in_by_val:
+        if (first.isObject())
+            extra = 1 + asObject(first)->indexingType();
+        if (values[1].isString()) {
+            if (auto* impl = asString(values[1])->tryGetValueImpl())
+                keys->add(makeString(opcodeNames[opcode], ' ', String(impl).left(24)), 0).iterator->value++;
+        }
+        break;
+    case op_stricteq:
+    case op_nstricteq:
+    case op_jstricteq:
+    case op_jnstricteq:
+    case op_eq:
+    case op_neq:
+    case op_jeq:
+    case op_jneq:
+        if (values[0].isString() && values[1].isString())
+            extra = 1 + (asString(values[0])->length() == asString(values[1])->length());
+        break;
+    default:
+        break;
+    }
+    uint64_t key = 1ull << 63 | static_cast<uint64_t>(entry) << 56 | static_cast<uint64_t>(opcode) << 40 | static_cast<uint64_t>(kinds[0]) << 24 | static_cast<uint64_t>(kinds[1]) << 8 | extra;
+    counts->add(key, 0).iterator->value++;
+    // At every power of two, and every 2^22 entries beyond, to see a phase of a page
+    uint64_t n = ++total;
+    if (n < 1024 || ((n & (n - 1)) && (n & ((1u << 22) - 1))))
+        return;
+    static const char* const entries[] = { "C++", "outOfLine", "outOfLine C++", "getById C++", "putById C++" };
+    Vector<std::pair<uint64_t, uint64_t>> sorted;
+    for (auto& item : counts.get())
+        sorted.append({ item.value, item.key });
+    std::ranges::sort(sorted, std::greater { });
+    // A line per entry (logs cut long lines)
+    dataLogLn("[jit] slow entries "_s, n);
+    for (size_t i = 0; i < std::min<size_t>(sorted.size(), 40); ++i) {
+        auto [count, key] = sorted[i];
+        auto keyOpcode = static_cast<OpcodeID>((key >> 40) & 0xffff);
+        unsigned keyExtra = key & 0xff;
+        StringBuilder line;
+        line.append("[jit] slow entry "_s, n, ' ', count, ' ', FormattedNumber::fixedWidth(100.0 * count / n, 2), "% "_s, String::fromLatin1(entries[(key >> 56) & 0x7f]), ' ', opcodeNames[keyOpcode], ' ', valueKindName((key >> 24) & 0xffff), ',', valueKindName((key >> 8) & 0xffff));
+        if (keyExtra) {
+            if (keyOpcode == op_resolve_scope || keyOpcode == op_get_from_scope || keyOpcode == op_put_to_scope)
+                line.append(',', String::fromLatin1(resolveTypeName(static_cast<ResolveType>(keyExtra - 1))));
+            else if (keyOpcode == op_stricteq || keyOpcode == op_nstricteq || keyOpcode == op_jstricteq || keyOpcode == op_jnstricteq || keyOpcode == op_eq || keyOpcode == op_neq || keyOpcode == op_jeq || keyOpcode == op_jneq)
+                line.append(keyExtra == 2 ? ",same length"_s : ",other length"_s);
+            else if (keyOpcode == op_get_by_id) {
+                static const char* const modes[] = { "ProtoLoad", "Default", "Unset", "ArrayLength" };
+                line.append(',', String::fromLatin1(modes[(keyExtra - 1) & 3]));
+            } else
+                line.append(",indexing "_s, hex(keyExtra - 1));
+        }
+        dataLogLn(line.toString());
+    }
+    Vector<std::pair<uint64_t, String>> sortedKeys;
+    for (auto& item : keys.get())
+        sortedKeys.append({ item.value, item.key });
+    std::ranges::sort(sortedKeys, std::greater { }, &std::pair<uint64_t, String>::first);
+    for (size_t i = 0; i < std::min<size_t>(sortedKeys.size(), 12); ++i)
+        dataLogLn("[jit] slow entry key "_s, n, ' ', sortedKeys[i].first, ' ', sortedKeys[i].second);
+}
+
+// The reason counter's entries from compiled code (slowPathType: frame, instruction)
+UGPRPair countSlowPathEntry(CallFrame* callFrame, const JSInstruction* pc)
+{
+    countSlowEntry(SlowEntry::SlowPath, callFrame, pc);
+    return makeUGPRPair(0, 0);
+}
+
+UGPRPair countOutOfLineEntry(CallFrame* callFrame, const JSInstruction* pc)
+{
+    countSlowEntry(SlowEntry::OutOfLine, callFrame, pc);
+    return makeUGPRPair(0, 0);
+}
+
 // op_get_by_val after the fast paths missed: a string or symbol key of an object through the
 // megamorphic cache (a string not an atom yet becomes the atom of its text, so the next read with
 // it finds the entry in WASM), everything else the interpreter's slow path
@@ -1988,7 +2153,8 @@ UGPRPair getByValFromCompiledCode(CallFrame* callFrame, const JSInstruction* pc)
     auto bytecode = pc->as<OpGetByVal>();
     JSValue base = callFrame->r(bytecode.m_base).jsValue();
     JSValue subscript = callFrame->r(bytecode.m_property).jsValue();
-    countElementMiss(false, base, subscript);
+    if (logsCompiles()) [[unlikely]]
+        countElementMiss(false, base, subscript);
     if (!(base.isObject() || base.isString()) || !(subscript.isString() || subscript.isSymbol()))
         return llint_slow_path_get_by_val(callFrame, pc);
     CodeBlock* codeBlock = callFrame->codeBlock();
@@ -2068,6 +2234,8 @@ UGPRPair getByIdFromCompiledCode(CallFrame* callFrame, const JSInstruction* pc, 
 {
     constexpr bool isGetLength = std::is_same_v<Bytecode, OpGetLength>;
     constexpr SlowPath slowPath = isGetLength ? llint_slow_path_get_length : llint_slow_path_get_by_id;
+    if (logsCompiles()) [[unlikely]]
+        countSlowEntry(SlowEntry::GetById, callFrame, pc);
     auto bytecode = pc->as<Bytecode>();
     JSValue base = callFrame->r(bytecode.m_base).jsValue();
     if (!base.isObject())
@@ -2215,7 +2383,8 @@ UGPRPair putByValFromCompiledCode(CallFrame* callFrame, const JSInstruction* pc)
     auto bytecode = pc->as<OpPutByVal>();
     JSValue base = callFrame->r(bytecode.m_base).jsValue();
     JSValue subscript = callFrame->r(bytecode.m_property).jsValue();
-    countElementMiss(true, base, subscript);
+    if (logsCompiles()) [[unlikely]]
+        countElementMiss(true, base, subscript);
     if (!base.isObject() || !(subscript.isString() || subscript.isSymbol()))
         return llint_slow_path_put_by_val(callFrame, pc);
     CodeBlock* codeBlock = callFrame->codeBlock();
@@ -2261,6 +2430,8 @@ UGPRPair putByValFromCompiledCode(CallFrame* callFrame, const JSInstruction* pc)
 // to cache 4 times in a row stops looking.
 UGPRPair putByIdFromCompiledCode(CallFrame* callFrame, const JSInstruction* pc, GetByIdSite* site)
 {
+    if (logsCompiles()) [[unlikely]]
+        countSlowEntry(SlowEntry::PutById, callFrame, pc);
     auto bytecode = pc->as<OpPutById>();
     JSValue base = callFrame->r(bytecode.m_base).jsValue();
     if (!base.isObject() || site->misses >= GetByIdSite::missesBeforeGivingUp)
@@ -2416,6 +2587,8 @@ UGPRPair outOfLineSlowPath(CallFrame* callFrame, const JSInstruction* pc)
 {
     const void* next;
     const void* unused;
+    if (logsCompiles()) [[unlikely]]
+        countSlowEntry(SlowEntry::OutOfLineSlowPath, callFrame, pc);
     decodeResult(slowPath(callFrame, pc), next, unused);
     int32_t status = outOfLineDone;
     if (next == exceptionInstructions())
@@ -2819,6 +2992,10 @@ private:
     // or out of line as `outOfLine` says, both when it has no value.
     void resolveScopeFastPath(ResolveType, uint32_t scopeLocal, uint32_t metadataLocal, const Operand& dst);
     void getFromScopeFastPath(ResolveType, uint32_t scopeLocal, uint32_t metadataLocal, const Operand& dst, std::optional<bool> outOfLine = std::nullopt);
+    // Pushes whether no sloppy eval or `with` added a variable to a scope yet (the realm's var
+    // injection watchpoint): the WithVarInjectionChecks types are then their plain ones, like the
+    // interpreter's varInjectionCheck
+    void noVarInjection();
     // Whether a site of the global resolve type gets its fast path inline
     static bool inlinesGlobalAccess(ResolveType);
     void emitPutToScopeFunction();
@@ -2987,6 +3164,9 @@ private:
     void emitPutToScope(const JSInstructionStream::Ref&);
     template<typename Bytecode> void emitJumpIfNull(const JSInstructionStream::Ref&, unsigned block);
     template<typename Bytecode> void emitSwitchSlowPath(const JSInstructionStream::Ref&, unsigned block);
+    // op_switch_string's jumps for values that are no strings and for atoms; ropes and other
+    // strings fall through to the slow path after it
+    void emitSwitchStringAtoms(const JSInstructionStream::Ref&, unsigned block);
     template<typename Bytecode> void emitSwitch(const JSInstructionStream::Ref&, unsigned block);
     void emitSwitchImm(const JSInstructionStream::Ref&, unsigned block);
     template<typename Jump, typename Otherwise> void searchCases(uint32_t valueLocal, std::span<const std::pair<int32_t, unsigned>> cases, const Jump&, const Otherwise&);
@@ -4912,6 +5092,13 @@ void Compiler::emitSlowPathCallFunction()
     m_body = &m_module.addFunction(m_module.addType(parameters, result), std::size(parameters));
     // (frame, the instruction's bytecode offset, slow path, context)
     m_helperContext = 3;
+    if (logsCompiles()) {
+        m_body->localGet(0);
+        instructionAddressAt(1);
+        m_body->i32Const(reinterpret_cast<uintptr_t>(&countSlowPathEntry));
+        m_body->callIndirect(slowPathType());
+        m_body->drop();
+    }
     m_body->localGet(0);
     instructionAddressAt(1);
     m_body->localGet(2);
@@ -6548,6 +6735,53 @@ void Compiler::getByValFastPaths(const Operand& dst, const Operand& base, const 
         m_body->end();
         m_body->end();
 
+        // A hole of an array of an original structure of this realm, or an index beyond its
+        // length, reads undefined while the realm's watchpoint says that no prototype of its
+        // chain (Array.prototype, Object.prototype) has an indexed property and the realm is not
+        // having a bad time: there the interpreter's slow path (JSObject::get) finds nothing. A
+        // negative index is a name, which goes to C++.
+        m_body->localGet(m_next);
+        m_body->op(Op::I32Eqz);
+        m_body->localGet(m_b);
+        m_body->i32Const(0);
+        m_body->op(Op::I32GeS);
+        m_body->op(Op::I32And);
+        m_body->localGet(m_t1);
+        m_body->i32Const(Int32Shape);
+        m_body->op(Op::I32Sub);
+        m_body->i32Const(ContiguousShape - Int32Shape);
+        m_body->op(Op::I32LeU);
+        m_body->op(Op::I32And);
+        m_body->ifThen();
+        {
+            m_body->localGet(m_d);
+            m_body->i32Load(JSCell::structureIDOffset());
+            m_body->localSet(m_e);
+            m_body->i32Const(0);
+            for (IndexingType type : { ArrayWithInt32, ArrayWithDouble, ArrayWithContiguous, CopyOnWriteArrayWithInt32, CopyOnWriteArrayWithDouble, CopyOnWriteArrayWithContiguous }) {
+                m_body->localGet(m_e);
+                contextField(OBJECT_OFFSETOF(Context, originalArrayStructures) + arrayIndexFromIndexingType(type) * sizeof(StructureID));
+                m_body->op(Op::I32Eq);
+                m_body->op(Op::I32Or);
+            }
+            for (ptrdiff_t watchpoint : { OBJECT_OFFSETOF(Context, arrayPrototypeChainIsSane), OBJECT_OFFSETOF(Context, havingABadTime) }) {
+                contextField(watchpoint);
+                m_body->i32Load8U(WatchpointSet::offsetOfState());
+                m_body->i32Const(IsInvalidated);
+                m_body->op(Op::I32Ne);
+                m_body->op(Op::I32And);
+            }
+            m_body->ifThen();
+            m_body->i32Const(JSValue::UndefinedTag);
+            m_body->localSet(m_a);
+            m_body->i32Const(0);
+            m_body->localSet(m_e);
+            storeTagAndPayload(dst, m_a, m_e);
+            fastPathDone();
+            m_body->end();
+        }
+        m_body->end();
+
         // A character of a string or a substring within its length, like the interpreter's slow
         // path: the VM's string of a character up to 0xFF (all made when the VM starts), others
         // and other ropes in C++ (an obfuscated script reads its encoded program like this)
@@ -6667,7 +6901,51 @@ void Compiler::getByValFastPaths(const Operand& dst, const Operand& base, const 
         m_body->end();
     }
     m_body->elseThen();
-    keyedLoad();
+    {
+        // `length` of a JSArray with a butterfly (an obfuscated VM's a["length"]): its own
+        // property, which no accessor can replace, is the public length, unless above INT32_MAX
+        loadPayload(property);
+        m_body->localSet(m_a);
+        cellType(m_a);
+        m_body->i32Const(StringType);
+        m_body->op(Op::I32Eq);
+        m_body->localGet(m_a);
+        m_body->i32Load(JSString::offsetOfValue());
+        m_body->i32Const(reinterpret_cast<uintptr_t>(m_vm.propertyNames->length.impl()));
+        m_body->op(Op::I32Eq);
+        m_body->op(Op::I32And);
+        m_body->localGet(m_d);
+        m_body->i32Load8U(JSCell::indexingTypeAndMiscOffset());
+        m_body->localTee(m_t1);
+        m_body->i32Const(IsArray);
+        m_body->op(Op::I32And);
+        m_body->op(Op::I32And);
+        m_body->localGet(m_t1);
+        m_body->i32Const(IndexingShapeMask);
+        m_body->op(Op::I32And);
+        m_body->i32Const(0);
+        m_body->op(Op::I32Ne);
+        m_body->op(Op::I32And);
+        m_body->ifThen();
+        m_body->localGet(m_d);
+        m_body->i32Load(JSObject::butterflyOffset());
+        m_body->i32Const(Butterfly::offsetOfPublicLength());
+        m_body->op(Op::I32Add);
+        m_body->i32Load(0);
+        m_body->localTee(m_c);
+        m_body->i32Const(0);
+        m_body->op(Op::I32GeS);
+        m_body->ifThen();
+        storeInt32(dst, m_c);
+        fastPathDone();
+        m_body->end();
+        m_body->end();
+        m_body->localGet(m_next);
+        m_body->op(Op::I32Eqz);
+        m_body->ifThen();
+        keyedLoad();
+        m_body->end();
+    }
     m_body->end();
     m_body->end();
 }
@@ -7408,6 +7686,13 @@ void Compiler::emitOutOfLineFunction(OpcodeID opcode, bool strings)
     const ValueType parameters[] = { ValueType::I32, ValueType::I32, ValueType::I32, ValueType::I32, ValueType::I32, ValueType::I32, ValueType::I32, ValueType::I32 };
     m_helperContext = isJump ? 6 : 7;
     emitFastPathFunction(std::span(parameters).first(m_helperContext + 1), [&] {
+        if (logsCompiles()) {
+            m_body->localGet(frame);
+            instructionAddressAt(instructionLocal);
+            m_body->i32Const(reinterpret_cast<uintptr_t>(&countOutOfLineEntry));
+            m_body->callIndirect(slowPathType());
+            m_body->drop();
+        }
         auto done = [&] {
             m_body->i32Const(outOfLineDone);
             m_body->returnValue();
@@ -7917,6 +8202,27 @@ void Compiler::emitEquality(const JSInstructionStream::Ref& instruction, unsigne
             callOutOfLineAndJump();
             return;
         }
+        if (strict && (*constantTag == static_cast<int32_t>(JSValue::UndefinedTag) || *constantTag == static_cast<int32_t>(JSValue::NullTag) || *constantTag == static_cast<int32_t>(JSValue::BooleanTag))) {
+            // undefined, null or a boolean is strictly equal only to a value of its tag and
+            // payload (`x === undefined`): no out-of-line function for any other value
+            auto decide = [&] {
+                m_body->localGet(bytecode.m_lhs.isConstant() ? rhsTag : lhsTag);
+                m_body->i32Const(*constantTag);
+                m_body->op(Op::I32Eq);
+                loadPayload(bytecode.m_lhs);
+                loadPayload(bytecode.m_rhs);
+                m_body->op(Op::I32Eq);
+                m_body->op(Op::I32And);
+                if (negate)
+                    m_body->op(Op::I32Eqz);
+            };
+            if constexpr (isJump) {
+                decide();
+                jumpIf(targetOf(instruction, bytecode.m_targetLabel.target()), block);
+            } else
+                storeTagWithPayload(bytecode.m_dst, booleanTag, decide);
+            return;
+        }
         m_body->localGet(bytecode.m_lhs.isConstant() ? rhsTag : lhsTag);
         m_body->i32Const(*constantTag);
         m_body->op(Op::I32Eq);
@@ -7945,18 +8251,88 @@ void Compiler::emitEquality(const JSInstructionStream::Ref& instruction, unsigne
         loadPayload(bytecode.m_rhs);
         m_body->op(negate ? Op::I32Ne : Op::I32Eq);
     };
+    // Where the inline compare does not decide, what the site still knows before the out-of-line
+    // call (on that side only, so the common case runs no more code): for `===` two tags of which
+    // one is no number (a cell, undefined, null, a boolean) are unequal, and so are two cells whose
+    // first is no string or BigInt (an object or a symbol equals only itself); for `==` the same
+    // cell equals itself (no conversion runs). Pushes whether it knows; the result is `!strict`.
+    auto knownWithoutCall = [&] {
+        if (strict) {
+            auto noNumber = [&](uint32_t tag) {
+                m_body->localGet(tag);
+                m_body->i32Const(-cellTag);
+                m_body->op(Op::I32Add);
+                m_body->i32Const(int32Tag - cellTag);
+                m_body->op(Op::I32LtU);
+            };
+            m_body->localGet(lhsTag);
+            m_body->localGet(rhsTag);
+            m_body->op(Op::I32Ne);
+            m_body->ifThen(ValueType::I32);
+            noNumber(lhsTag);
+            noNumber(rhsTag);
+            m_body->op(Op::I32Or);
+            m_body->elseThen();
+            m_body->localGet(lhsTag);
+            m_body->i32Const(cellTag);
+            m_body->op(Op::I32Eq);
+            m_body->ifThen(ValueType::I32);
+            loadPayload(bytecode.m_lhs);
+            m_body->localSet(m_a);
+            cellType(m_a);
+            m_body->i32Const(LastValueCompareCellType);
+            m_body->op(Op::I32GtU);
+            m_body->elseThen();
+            m_body->i32Const(0);
+            m_body->end();
+            m_body->end();
+        } else {
+            m_body->localGet(lhsTag);
+            m_body->localGet(rhsTag);
+            m_body->op(Op::I32Eq);
+            m_body->localGet(lhsTag);
+            m_body->i32Const(cellTag);
+            m_body->op(Op::I32Eq);
+            m_body->op(Op::I32And);
+            loadPayload(bytecode.m_lhs);
+            loadPayload(bytecode.m_rhs);
+            m_body->op(Op::I32Eq);
+            m_body->op(Op::I32And);
+        }
+    };
+    auto known = [&] {
+        m_body->i32Const(!strict != negate);
+    };
     if constexpr (isJump) {
         m_body->ifThen(ValueType::I32);
         compare();
         m_body->elseThen();
-        callOutOfLine(instruction, bytecode.m_lhs, lhsTag, bytecode.m_rhs, rhsTag, std::nullopt);
+        if (constantTag)
+            callOutOfLine(instruction, bytecode.m_lhs, lhsTag, bytecode.m_rhs, rhsTag, std::nullopt);
+        else {
+            knownWithoutCall();
+            m_body->ifThen(ValueType::I32);
+            known();
+            m_body->elseThen();
+            callOutOfLine(instruction, bytecode.m_lhs, lhsTag, bytecode.m_rhs, rhsTag, std::nullopt);
+            m_body->end();
+        }
         m_body->end();
         jumpIf(targetOf(instruction, bytecode.m_targetLabel.target()), block);
     } else {
         m_body->ifThen();
         storeTagWithPayload(bytecode.m_dst, booleanTag, compare);
         m_body->elseThen();
-        callOutOfLine(instruction, bytecode.m_lhs, lhsTag, bytecode.m_rhs, rhsTag, bytecode.m_dst);
+        if (constantTag)
+            callOutOfLine(instruction, bytecode.m_lhs, lhsTag, bytecode.m_rhs, rhsTag, bytecode.m_dst);
+        else {
+            knownWithoutCall();
+            m_body->ifThen();
+            storeTagWithPayload(bytecode.m_dst, booleanTag, known);
+            m_body->elseThen();
+            callOutOfLine(instruction, bytecode.m_lhs, lhsTag, bytecode.m_rhs, rhsTag, bytecode.m_dst);
+            m_body->end();
+        }
         m_body->end();
     }
 }
@@ -10158,6 +10534,19 @@ void Compiler::emitVarargsFrameFunction()
 // runtime's helper, which dispatches on the type), the slow path otherwise. Calls of that
 // function at every access to a global or a free variable of a closure were 13 to 15 % of the
 // engine thread in Turnstile's challenge.
+// The plain resolve type of one WithVarInjectionChecks, which the interpreter takes like it after
+// varInjectionCheck
+static ResolveType withoutVarInjectionChecks(ResolveType type)
+{
+    switch (type) {
+    case GlobalPropertyWithVarInjectionChecks: return GlobalProperty;
+    case GlobalVarWithVarInjectionChecks: return GlobalVar;
+    case GlobalLexicalVarWithVarInjectionChecks: return GlobalLexicalVar;
+    case ClosureVarWithVarInjectionChecks: return ClosureVar;
+    default: RELEASE_ASSERT_NOT_REACHED();
+    }
+}
+
 bool Compiler::inlinesGlobalAccess(ResolveType type)
 {
     return type == GlobalProperty || type == GlobalVar || type == GlobalLexicalVar;
@@ -10192,6 +10581,7 @@ void Compiler::emitResolveScope(const JSInstructionStream::Ref& instruction)
     loadPayload(bytecode.m_scope);
     metadataAddress(&metadata);
     registerAddress(bytecode.m_dst);
+    pushContext();
     callHelper(Helper::ResolveScope);
     m_body->localSet(m_next);
     endFastPaths(slow_path_resolve_scope, instruction);
@@ -10248,18 +10638,36 @@ void Compiler::resolveScopeFastPath(ResolveType type, uint32_t scope, uint32_t m
         storeCell(dst, m_a);
         fastPathDone();
         return;
+    case GlobalPropertyWithVarInjectionChecks:
+    case GlobalVarWithVarInjectionChecks:
+    case GlobalLexicalVarWithVarInjectionChecks:
+    case ClosureVarWithVarInjectionChecks:
+        noVarInjection();
+        m_body->ifThen();
+        resolveScopeFastPath(withoutVarInjectionChecks(type), scope, metadata, dst);
+        m_body->end();
+        return;
     default:
         RELEASE_ASSERT_NOT_REACHED();
     }
 }
 
-// (scope, metadata, destination address) -> 1 when done
+void Compiler::noVarInjection()
+{
+    contextField(OBJECT_OFFSETOF(Context, varInjection));
+    m_body->i32Load8U(WatchpointSet::offsetOfState());
+    m_body->i32Const(IsInvalidated);
+    m_body->op(Op::I32Ne);
+}
+
+// (scope, metadata, destination address, context) -> 1 when done
 void Compiler::emitResolveScopeFunction()
 {
-    const ValueType parameters[] = { ValueType::I32, ValueType::I32, ValueType::I32 };
+    const ValueType parameters[] = { ValueType::I32, ValueType::I32, ValueType::I32, ValueType::I32 };
     constexpr uint32_t scope = 0, metadata = 1;
+    m_helperContext = 3;
     emitFastPathFunction(parameters, [&] {
-        for (auto type : { GlobalProperty, GlobalVar, GlobalLexicalVar, ModuleVar, ClosureVar }) {
+        for (auto type : { GlobalProperty, GlobalVar, GlobalLexicalVar, ModuleVar, ClosureVar, GlobalPropertyWithVarInjectionChecks, GlobalVarWithVarInjectionChecks, GlobalLexicalVarWithVarInjectionChecks, ClosureVarWithVarInjectionChecks }) {
             m_body->localGet(metadata);
             m_body->i32Load(OBJECT_OFFSETOF(OpResolveScope::Metadata, m_resolveType));
             m_body->i32Const(type);
@@ -10314,6 +10722,7 @@ void Compiler::emitGetFromScope(const JSInstructionStream::Ref& instruction)
     loadPayload(bytecode.m_scope);
     metadataAddress(&cache);
     registerAddress(bytecode.m_dst);
+    pushContext();
     callHelper(Helper::GetFromScope);
     m_body->localSet(m_next);
     endFastPaths(llint_slow_path_get_from_scope, instruction);
@@ -10419,18 +10828,28 @@ void Compiler::getFromScopeFastPath(ResolveType type, uint32_t scope, uint32_t m
         loadValue();
         finish();
         return;
+    case GlobalPropertyWithVarInjectionChecks:
+    case GlobalVarWithVarInjectionChecks:
+    case GlobalLexicalVarWithVarInjectionChecks:
+    case ClosureVarWithVarInjectionChecks:
+        noVarInjection();
+        m_body->ifThen();
+        getFromScopeFastPath(withoutVarInjectionChecks(type), scope, metadata, dst, outOfLine);
+        m_body->end();
+        return;
     default:
         RELEASE_ASSERT_NOT_REACHED();
     }
 }
 
-// (scope, metadata, destination address) -> 1 when done
+// (scope, metadata, destination address, context) -> 1 when done
 void Compiler::emitGetFromScopeFunction()
 {
-    const ValueType parameters[] = { ValueType::I32, ValueType::I32, ValueType::I32 };
+    const ValueType parameters[] = { ValueType::I32, ValueType::I32, ValueType::I32, ValueType::I32 };
     constexpr uint32_t scope = 0, metadata = 1;
+    m_helperContext = 3;
     emitFastPathFunction(parameters, [&] {
-        for (auto type : { GlobalProperty, GlobalVar, GlobalLexicalVar, ClosureVar }) {
+        for (auto type : { GlobalProperty, GlobalVar, GlobalLexicalVar, ClosureVar, GlobalPropertyWithVarInjectionChecks, GlobalVarWithVarInjectionChecks, GlobalLexicalVarWithVarInjectionChecks, ClosureVarWithVarInjectionChecks }) {
             m_body->localGet(metadata);
             m_body->i32Load(OBJECT_OFFSETOF(OpGetFromScope::Metadata, m_getPutInfo));
             m_body->i32Const(GetPutInfo::typeBits);
@@ -10799,12 +11218,69 @@ void Compiler::emitSwitchImm(const JSInstructionStream::Ref& instruction, unsign
     }
 }
 
+// op_switch_string without C++ for what identity decides: a value that is no string goes to the
+// default like the interpreter's slow path; an atom to the case of the same atom, else the default,
+// since the table's keys are atoms (identifiers of the bytecode generator, which its
+// UnlinkedCodeBlock keeps alive) and two atoms never hold the same text: a compare chain or a
+// binary search on the pointers (searchCases). A rope or a string that is no atom falls through to
+// the slow path, which resolves or hashes it; so do all strings of a table with a key that is no atom.
+void Compiler::emitSwitchStringAtoms(const JSInstructionStream::Ref& instruction, unsigned block)
+{
+    auto bytecode = instruction->as<OpSwitchString>();
+    auto& table = codeBlock()->unlinkedStringSwitchJumpTable(bytecode.m_tableIndex);
+    unsigned defaultTarget = instruction.offset() + table.defaultOffset();
+    Vector<std::pair<int32_t, unsigned>> cases;
+    bool atoms = true;
+    for (auto& entry : table.m_offsetTable) {
+        atoms &= entry.key->isAtom();
+        cases.append({ static_cast<int32_t>(reinterpret_cast<uintptr_t>(entry.key.get())), instruction.offset() + entry.value.m_branchOffset });
+    }
+    std::ranges::sort(cases, { }, &std::pair<int32_t, unsigned>::first);
+    m_body->block();
+    loadTag(bytecode.m_scrutinee);
+    m_body->i32Const(cellTag);
+    m_body->op(Op::I32Ne);
+    m_body->ifThen();
+    jumpTo(defaultTarget, block);
+    m_body->end();
+    loadPayload(bytecode.m_scrutinee);
+    m_body->localSet(m_a);
+    cellType(m_a);
+    m_body->i32Const(StringType);
+    m_body->op(Op::I32Ne);
+    m_body->ifThen();
+    jumpTo(defaultTarget, block);
+    m_body->end();
+    if (atoms) {
+        m_body->localGet(m_a);
+        m_body->i32Load(JSString::offsetOfValue());
+        m_body->localTee(m_b);
+        m_body->i32Const(JSString::isRopeInPointer);
+        m_body->op(Op::I32And);
+        m_body->brIf(0);
+        m_body->localGet(m_b);
+        m_body->i32Load(StringImpl::flagsOffset());
+        m_body->i32Const(StringImpl::flagIsAtom());
+        m_body->op(Op::I32And);
+        m_body->op(Op::I32Eqz);
+        m_body->brIf(0);
+        searchCases(m_b, cases.span(), [&](unsigned target) {
+            jumpTo(target, block);
+        }, [&] {
+            jumpTo(defaultTarget, block);
+        });
+    }
+    m_body->end();
+}
+
 // op_switch_char and op_switch_string: the target from C++, then to its block, through
 // searchCases on the target's bytecode offset with more than a few targets
 template<typename Bytecode>
 void Compiler::emitSwitchSlowPath(const JSInstructionStream::Ref& instruction, unsigned block)
 {
     auto targets = switchTargets(instruction);
+    if constexpr (std::is_same_v<Bytecode, OpSwitchString>)
+        emitSwitchStringAtoms(instruction, block);
     callSlowPath(switchFromCompiledCode<Bytecode>, instruction);
     HashSet<unsigned, WTF::IntHash<unsigned>, WTF::UnsignedWithZeroKeyHashTraits<unsigned>> seen;
     seen.add(targets[0]);

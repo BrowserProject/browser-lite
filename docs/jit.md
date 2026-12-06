@@ -25,9 +25,12 @@ never baked into the code (the GC resets inline caches).
   bytecode generator makes for wider ranges) a compare chain of up to 8 cases or a binary search
   over its values, constants of the `UnlinkedCodeBlock`. Before, a sparse table, NaN and other
   values called `llint_slow_path_switch_imm`, which searched the list linearly, and the site then
-  compared the returned target with each of its targets in turn. Switches on characters and
-  strings still ask C++ for the target, whose block the same search over the targets' offsets
-  finds.
+  compared the returned target with each of its targets in turn. A `switch` on strings whose
+  cases are all atoms (the identifiers of the bytecode generator) takes a value that is no string
+  to the default and an atom to the case of the same pointer, else to the default, by the same
+  search over the atoms' addresses (#686); ropes and strings that are no atoms, and switches on
+  characters, still ask C++ for the target, whose block the same search over the targets'
+  offsets finds.
 - **Install**: the compiler writes a module that imports the engine's memory and function table,
   an immutable global `ctx` and the helper functions it calls from the thread's runtime module
   (below), and the module holds no address of its `CodeBlock` (#669): what
@@ -129,7 +132,10 @@ never baked into the code (the GC resets inline caches).
   object behind a check that the metadata still has that type (and its cache: the epoch of the
   global lexical bindings, the global object's structure, the kind of offset), else the slow
   path. Only unresolved names change their type after their first runs: those keep the module's
-  function, which dispatches on the type. A free variable of a function is such a closure
+  function, which dispatches on the type. The types with var injection checks (a function
+  inside or below a sloppy `eval`, or a script after one) take the same paths while the realm's
+  var injection watchpoint, read at run time from the context, is not invalidated; once an
+  `eval` added a `var` they go to C++ like in the interpreter (#686). A free variable of a function is such a closure
   variable or a global, so an obfuscated VM reads its state and calls its top-level functions this
   way; the call of the module's function for every one was 13 to 15 % of the engine thread in
   Turnstile's challenge (#646). A closure variable is also written inline (with the write
@@ -209,7 +215,23 @@ never baked into the code (the GC resets inline caches).
   and `length`). A getter there, or a proxy or another object that answers by its own lookup on
   the chain, takes the interpreter's slow path, which gives it the string as this. `BL_JIT=2`
   logs why element reads and writes reach C++, by kind of base and key, at every power of two
-  from 1024 counted.
+  from 1024 counted, and counts every entry of compiled code into an out-of-line function or a
+  C++ slow path (the slow path call, an out-of-line function's own C++ call, the C++ of `getById`
+  and `putById`) by opcode, the kinds of its first two operands (int32, double, atom, string,
+  rope, substring, the cell's type and so on) and a detail (the resolve type, the cache's mode,
+  the indexing type, two strings of the same length), with the most common keys of keyed misses
+  (#686): the list says which path pays off next. Its count call makes the out-of-line functions
+  of `BL_JIT=2` about 18 bytes larger. The C++ counters are `NEVER_INLINE` behind a check of the
+  level at their call: inlined into `getByIdFromCompiledCode` and the other slow paths (an early
+  return inside) they made those paths slower also without `BL_JIT=2`, Gameboy 2 % more
+  instructions in the `jsc` shell.
+  A hole or an index past the end of an array of one of the realm's original array structures
+  (int32, double, contiguous and their copy-on-write forms) reads `undefined` in WASM while the
+  realm's watchpoint that its array prototype chain is sane (no indexed property on
+  Array.prototype or Object.prototype) holds and it has no bad time; both are read at run time
+  from the context (#686). Negative indices (names), foreign arrays and everything after an
+  indexed property reached a prototype go to C++. `a["length"]` of a `JSArray` with a butterfly is
+  its public length in WASM.
   Reads and writes with a string key (`o[key]`, which an obfuscated VM's handlers do for every
   property access of its program, so one site sees every key and shape) go through JSC's own
   megamorphic cache of the VM, which this build had but did not use: entries by structure and key
@@ -297,6 +319,13 @@ never baked into the code (the GC resets inline caches).
   constant of up to 16 characters of 8 bits word by word against the constant's characters in
   the code. Only ropes and 16-bit strings of the constant's length and longer constants call the
   out-of-line function. Two operands that are the same cell are strictly equal at the site too.
+  More is decided at the site since #686: against `undefined`, `null` or a boolean only the tag
+  and the payload count, so `x === undefined` never calls the out-of-line function; where the
+  inline compare of two registers does not decide, two tags of which one is no number are
+  unequal and so are two cells whose first is no string or BigInt (symbols, objects), and `==` of
+  the same cell is true (no conversion runs), all before the call and on that side only, so the
+  common case runs no more code.
+  Only numbers of two tags, two different strings or BigInts and ropes call the function.
 - **Unsigned compares** (`below`, `beloweq`, `jbelow`, `jbeloweq`): the bytecode generator emits
   them for `(a >>> b) < (c >>> d)` and the like (asm.js and emscripten output, Octane's zlib),
   whose operands are the raw int32 bits of `>>>`; compiled code compares the payloads with
@@ -1266,6 +1295,32 @@ WASM first from the third closure of its executable (the singleton watchpoint in
 second); as nothing in this build reads that watchpoint, the compile invalidates it, and the free
 list's next interval, which went to C++, is taken in WASM for every allocation.
 
+The remaining out-of-line paths by a reason counter (#686, 2026-12-06; local, against #685).
+`BL_JIT=2` on #685: hash-map entered C++ for `switch_string` (35 % of its slow entries), the
+out-of-line `===` of two atoms (29.5 %), holes of arrays (22.6 %) and `getById` (11 %); Air the
+out-of-line `===` of two symbols (72 %); tagcloud `<` of two atoms in C++ (12.7 %) and scope
+reads with var injection checks; async-fs arithmetic of doubles; Turnstile's phase from `ci` to
+the checkbox `===` of a string and a substring (46 %) and of a string and `undefined` (9.5 %).
+After the change the entries of switches, holes, var injection and symbols are gone; the
+string and substring stay (they compare characters), and typed arrays' `length` by key
+(5.9 % of the challenge's entries) and Gameboy's `get_length` of a Uint8Array (51 % of its
+entries) go through the getter in C++. Engine, both builds at the same time, two series of 4
+rounds: JetStream's subset 1.049 and 1.038 (criterion 1.05), hash-map 1.23 and 1.17 (criterion
+1.10), tagcloud 1.21 and 1.22, Air 1.12 and 0.99 (0.62 to 1.14 per round in the second),
+async-fs 1.00 and 0.99 (criterion two of the three at 1.05), acorn 0.94 and 0.96; Octane 0.99
+and 0.99, NavierStokes 0.94 and 0.95, PdfJS 1.02 and 0.90, Gameboy 0.95 and 1.01; 8 more rounds of five tests: NavierStokes 0.99, PdfJS 0.97 (0.66 to 1.29 per round), Gameboy 1.00, Richards 1.02, Splay 0.97
+(criterion none below 0.97). In the `jsc` shell NavierStokes runs 1.2 % and PdfJS 0.9 % more
+instructions at no slower time. Turnstile at 4x, with a trace buffer of 1 GB that holds the
+whole run (the default held 76 to 83 s, so most runs ended before `ci`), the builds alternating:
+out-of-line `===` plus element and keyed C++ 5.0 and 4.3 % of the phase from `ci` to the checkbox
+in the two runs with 32 and 82 s of it (a third had 7 s) against 4.2, 3.5 and 3.8 % with #685
+(criterion half of 3.5 + 3.2 %, measured earlier with the short trace): no change, as the largest
+`===` there, a string against a substring, still calls the function.
+A shortcut for the typed array `length` getter in C++ (before the call through the callee
+table) changed a loop's instructions in the `jsc` shell by about 2 %, not for the better, and
+was not kept: the cost is the entry into C++ and the lookup, so the path belongs in WASM. Relational compares of
+strings stay in C++.
+
 ## Phases
 
 1. Infrastructure: emitter, install, entry and tier-up hooks, functions without calls (loops,
@@ -1342,7 +1397,13 @@ list's next interval, which went to C++, is taken in WASM for every allocation.
    about 1.02. Closures, the ropes of `+` and template literals of strings and the next interval
    of a free list are made in WASM (#685): a closure per iteration 1.5 to 2.2 times, `s = s + c`
    3.5 times and template literals 3.6 to 4.1 times as fast, Octane 1.02 (Splay 1.12), JetStream's
-   base64 1.33 to 1.40 times. Next: writes that shadow a prototype's property, strict code's
+   base64 1.33 to 1.40 times. `BL_JIT=2` counts the out-of-line and C++ entries of compiled
+   code by opcode and operand kinds, and its largest paths run in WASM (#686): `===` decided at
+   the site but for numbers, strings and BigInts, `switch` on atoms, holes and reads past the end
+   of arrays, scope access with var injection checks; hash-map 1.17 to 1.23 and tagcloud 1.21
+   times, JetStream's subset 1.04 to 1.05, Octane 0.99. Next: typed arrays' `length` by key and
+   by `get_length` in WASM (the getter through C++ is Gameboy's largest slow path), `===` of a
+   string and a substring, relational compares of strings, writes that shadow a prototype's property, strict code's
    arguments objects, interpreted code that compiled code runs once or a few times (module
    factories, handlers of a page's first events: still 15 to 17 % of a route's engine thread,
    which no warm-up reaches), the cost of a call itself (the common case is still about 5 % of

@@ -165,16 +165,18 @@ run jit-ropes-gc --slowPathAllocsBetweenGCs=10 "$here/jit-ropes.js"
 [ "$jit" = 0 ] || run jit-tierup "$here/jit-tierup.js"
 # Calls: many callees at one site, compiled and host callees in WASM
 [ "$jit" = 0 ] || run jit-calls "$here/jit-calls.js"
-# Keyed reads and writes: many keys and shapes at one site through the megamorphic cache
-[ "$jit" = 0 ] || run jit-keyed "$here/jit-keyed.js"
+# Keyed reads and writes: many keys and shapes at one site through the megamorphic cache; reads of
+# holes and beyond the length also with the JIT off
+if [ "$jit" = 0 ]; then run jit-keyed "$here/jit-keyed.js" -- correctness; else run jit-keyed "$here/jit-keyed.js"; fi
 # Array literals without a call into C++, getters without a VM entry
 [ "$jit" = 0 ] || run jit-literal-speed "$here/jit-literal-speed.js"
 # Objects without a call into C++
 [ "$jit" = 0 ] || run jit-object-speed "$here/jit-object-speed.js"
 # A sparse switch, keys that need a new butterfly and long strings against twins without them
 [ "$jit" = 0 ] || run jit-vm-paths-speed "$here/jit-vm-paths-speed.js" -- 1.4 2.5 5
-# Global and closure variables through the inline fast path of their resolve type
-[ "$jit" = 0 ] || run jit-scope "$here/jit-scope.js"
+# Global and closure variables through the inline fast path of their resolve type; the types
+# WithVarInjectionChecks also with the JIT off
+if [ "$jit" = 0 ]; then run jit-scope "$here/jit-scope.js" -- correctness; else run jit-scope "$here/jit-scope.js"; fi
 # Element reads of int32 and contiguous arrays inline where the site's profile saw only those
 [ "$jit" = 0 ] || run jit-elements "$here/jit-elements.js"
 # Math.imul, charCodeAt and DataView getters at sites that read them by name, typed array
@@ -265,11 +267,13 @@ for kind in ifmov:130 xor:90 add:118 prop:137; do
 done
 
 # A tiny function's module: its own code, the helpers it calls imported from the runtime module
+# (about 790 bytes, plus the 18 bytes of the slow entry count that BL_JIT=2 adds to its out of
+# line function)
 tiny="$(sed -n 's/^\[jit\] tiny#.*: \([0-9]*\) bytes.*/\1/p' <<< "$sizes" | head -1)"
-if [ -n "$tiny" ] && [ "$tiny" -le 800 ]; then
+if [ -n "$tiny" ] && [ "$tiny" -le 820 ]; then
     echo "ok    jit-size tiny (jit): $tiny bytes"
 else
-    echo "FAIL  jit-size tiny (jit): '$tiny' bytes (at most 800)"
+    echo "FAIL  jit-size tiny (jit): '$tiny' bytes (at most 820)"
     fail=1
 fi
 

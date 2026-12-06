@@ -63,8 +63,8 @@ for (var copies of [1, 5]) {
         reads(o);
 }
 // A tiny function: its module holds its own code and imports the helpers it calls from the
-// thread's runtime module (here the read by name and the addition beyond int32), at most 800 bytes
-// (1644 to 1813 bytes with a copy of each helper in the module)
+// thread's runtime module (here the read by name and the addition beyond int32), at most 820 bytes
+// with the slow entry count of BL_JIT=2 (1644 to 1813 bytes with a copy of each helper in the module)
 function tiny(o, i) { return o.a + i; }
 var tinyObject = { a: 1 };
 for (var r = 0; r < 40000; r++)

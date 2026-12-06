@@ -2,8 +2,9 @@
 // two tags, the same cell and atoms without C++) and in compiled code (docs/jit.md), for every
 // pair of values of every kind: numbers as int32 and double, NaN, -0, atoms, ropes, strings made at
 // run time and substrings, symbols (also registered ones), BigInts of equal values, objects,
-// functions, booleans, null and undefined. Then `==` and `!=` of symbols against each other and
-// against objects, whose conversion may give the same symbol.
+// functions, booleans, null and undefined; then against undefined, null and booleans as constants.
+// Then `==` and `!=` of symbols against each other and against objects, whose conversion may give
+// the same symbol.
 // The text of two strings by relational comparison, which takes no path of `===`
 function text(a, b) { return !(a < b || a > b); }
 function same(a, b) {
@@ -53,6 +54,27 @@ for (let round = 0; round < 300; round++) {
     }
 }
 
+// Against undefined, null and the booleans as constants, which compiled code decides at the site by
+// tag and payload (a masquerader, where the shell has one, is no undefined to `===`)
+function isUndefined(a) { return a === undefined; }
+function isNull(a) { return a === null; }
+function isTrue(a) { return a === true; }
+function isNotFalse(a) { return a !== false; }
+function jumpUndefined(a) { if (undefined !== a) return 0; return 1; }
+function jumpNull(a) { if (a === null) return 1; return 0; }
+const constants = values.concat([typeof makeMasquerader === "function" ? makeMasquerader() : {}, 0, 1, "", "null"]);
+for (let round = 0; round < 300; round++) {
+    for (let i = 0; i < constants.length; i++) {
+        let a = constants[i];
+        if (round & 1 && text(typeof a, "string"))
+            a = rope(a.length ? a.slice(0, 1) : "") + a.slice(1);
+        if (isUndefined(a) !== same(a, undefined) || jumpUndefined(a) !== +same(a, undefined) || isNull(a) !== same(a, null)
+            || jumpNull(a) !== +same(a, null) || isTrue(a) !== same(a, true) || isNotFalse(a) === same(a, false))
+            throw new Error("wrong result against a constant for " + String(i) + " in round " + round);
+        ++checked;
+    }
+}
+
 // Loose equality of symbols: by identity against each other, against an object through the
 // object's conversion to a primitive (called every time), never equal to other primitives
 function looseEq(a, b) { return a == b; }
@@ -79,4 +101,16 @@ for (let round = 0; round < 3000; round++) {
 }
 if (conversions !== expectedConversions)
     throw new Error("conversions: " + conversions + " instead of " + expectedConversions);
+// A cell is loosely equal to itself without a conversion; NaN is no cell and unequal to itself
+const selves = [obj, fn, made, rope("ab") + "c", sym, 2n ** 70n, converts, NaN, 1.5];
+for (let round = 0; round < 3000; round++) {
+    for (const a of selves) {
+        const expected = !Number.isNaN(a);
+        if (looseEq(a, a) !== expected || looseNeq(a, a) === expected || looseJump(a, a) !== +expected)
+            throw new Error("wrong loose result of a value with itself in round " + round);
+        ++checked;
+    }
+}
+if (conversions !== expectedConversions)
+    throw new Error("a value compared with itself was converted");
 print("OK " + checked + " comparisons");

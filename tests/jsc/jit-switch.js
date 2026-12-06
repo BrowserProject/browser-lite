@@ -1,8 +1,9 @@
 // Switches in compiled code (docs/jit.md, Control flow; run.sh runs it with and without the JIT):
 // a switch on numbers is all in WASM, a dense table through a br_table, a sparse one (a list of
 // value and offset pairs, which the bytecode generator makes for a range above 1000) through a
-// compare chain of up to 8 cases or a binary search; switches on characters and strings ask C++
-// for the target and find its block by a search over the targets. Every case value and its
+// compare chain of up to 8 cases or a binary search; switches on characters ask C++ for the target
+// and find its block by a search over the targets, switches on strings decide values that are no
+// strings and atoms in WASM, other strings in C++. Every case value and its
 // neighbours, negative and large values, -0, NaN, doubles of an int32's value and of none, and
 // values that are no numbers (whose valueOf must not run) must give the interpreter's case. The
 // expected case is computed without a switch: the first case whose value is === the scrutinee.
@@ -167,6 +168,41 @@ for (let round = 0; round < rounds; round++) {
         check("sparseCharacter", sparseCharacter(c), sparseLetters.indexOf(c)), checked++;
     for (const w of words.concat(madeWords, others))
         check("word", word(w), words.indexOf(w)), checked++;
+}
+
+// Strings in every form against the same table: compiled code takes a value that is no string to
+// the default and an atom to its case by identity, without C++; a rope, a substring or a string
+// made at run time (no atom) asks C++, also one that became an atom after the compile (a key of a
+// read). Twenty words of three letters (a binary search over the atoms) and one switch whose
+// cases repeat a word (the first one counts).
+const threes = ["abc", "abd", "abe", "bcd", "bce", "cde", "cdf", "def", "deg", "efg", "fgh", "ghi", "hij", "ijk", "jkl", "klm", "lmn", "mno", "nop", "opq"];
+const three = new Function("w", "switch (w) {\n" + threes.map((w, i) => "case \"" + w + "\": return " + i + ";\n").join("") + "case \"abc\": return 99;\ndefault: return -1;\n}");
+const forms = (list) => [
+    list,
+    Object.keys(Object.fromEntries(list.map((w) => [w, 0]))),
+    list.map((w) => [...w].join("")),
+    list.map((w) => w.slice(0, 1) + w.slice(1)),
+    list.map((w) => (w + "!").substring(0, w.length)),
+    list.map((w) => String.fromCharCode(...[...w].map((c) => c.charCodeAt(0)))),
+];
+const strangers = ["", "ab", "abcd", "xyz", "pus", "pushh", "PUSH", "\u0101bc", 3, 3.5, null, undefined, true, tricky, Symbol("abc"), 1n, ["abc"], new String("abc")];
+for (let round = 0; round < rounds; round++) {
+    for (const list of forms(threes))
+        list.forEach((w, i) => { check("three(" + w + ")", three(w), i); checked++; });
+    for (const list of forms(words))
+        list.forEach((w, i) => { check("word form(" + w + ")", word(w), i); checked++; });
+    for (const w of strangers) {
+        check("three stranger", three(w), -1);
+        check("word stranger", word(w), -1);
+        checked += 2;
+    }
+    if (round === rounds >> 1) {
+        // Strings made at run time that become atoms (the key of a read) after the compile
+        const made = threes.map((w) => [...w].join(""));
+        const o = {};
+        made.forEach((w) => o[w]);
+        made.forEach((w, i) => check("three atomized", three(w), i));
+    }
 }
 check("toString calls", valueOfCalls, 0);
 print("OK " + checked + " switches");
