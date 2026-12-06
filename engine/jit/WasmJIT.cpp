@@ -107,8 +107,8 @@ int environmentNumber(const char* name, int fallback)
 }
 
 // On by default: BL_JIT=0 turns it off, 2 also logs what it compiles, 3 also writes the modules
-// to files (node), 4 logs like 2 without the register cache (Compiler::loadTag), for A/B runs
-// and bisects
+// to files (node), 4 logs like 2 without the register cache (Compiler::loadTag), 6 like 2
+// without inlining (Compiler::emitInlinedCall), for A/B runs and bisects
 int level()
 {
     static const int value = environmentNumber("BL_JIT", 1);
@@ -128,6 +128,11 @@ bool logsCompiles()
 bool usesRegisterCache()
 {
     return level() != 4;
+}
+
+bool inlinesCalls()
+{
+    return level() != 6;
 }
 
 using OffsetMap = HashMap<unsigned, unsigned, WTF::IntHash<unsigned>, WTF::UnsignedWithZeroKeyHashTraits<unsigned>>;
@@ -318,13 +323,27 @@ struct CallSiteCache {
     uint32_t isConstruct { 0 };
 };
 
+struct Context;
+
+// A callee inlined at a call site of compiled code (Compiler::emitInlinedCall): the site runs the
+// inlined code while the callee is a function of this executable whose CodeBlock is this one, with
+// this context (the callee's own, from its compile). When that CodeBlock goes away, wasmJITForget
+// clears all three, so the guard fails and the site makes the call (no stale context, no other
+// CodeBlock at the same address).
+struct InlinedCallee {
+    FunctionExecutable* executable { nullptr };
+    CodeBlock* codeBlock { nullptr };
+    Context* context { nullptr };
+};
+
 // What compiled code reads of its own CodeBlock, addressed from the module's imported global
 // `ctx`: the module holds no address of the CodeBlock, so CodeBlocks of the same code (the same
 // script in another frame or realm, the CodeBlock that replaces one thrown away) whose compiles
 // write the same bytes share one WebAssembly.Module, each with its own instance and context
-// (wasmJITInstall). Fields, then the call sites and the sites of reads by name, which the code
-// reads and writes at their offsets. Holds no strong references: the CodeBlock owns its metadata
-// and constants and keeps its global object, and the context goes with it (wasmJITForget).
+// (wasmJITInstall). Fields, then the call sites, the sites of reads by name and of closures,
+// which the code reads and writes at their offsets, and the callees inlined into it. Holds no
+// strong references: the CodeBlock owns its metadata and constants and keeps its global object,
+// and the context goes with it (wasmJITForget).
 struct Context {
     CodeBlock* codeBlock { nullptr };
     // The start of the CodeBlock's MetadataTable and of its constant registers
@@ -357,30 +376,34 @@ struct Context {
     uint32_t callSiteCount { 0 };
     uint32_t getByIdSiteCount { 0 };
     uint32_t functionSiteCount { 0 };
+    uint32_t inlinedCount { 0 };
 
     static constexpr size_t callSitesOffset() { return roundUpToMultipleOf<alignof(GetByIdSite)>(sizeof(Context)); }
     size_t getByIdSitesOffset() const { return roundUpToMultipleOf<alignof(GetByIdSite)>(callSitesOffset() + callSiteCount * sizeof(CallSiteCache)); }
     size_t functionSitesOffset() const { return getByIdSitesOffset() + getByIdSiteCount * sizeof(GetByIdSite); }
-    size_t size() const { return functionSitesOffset() + functionSiteCount * sizeof(FunctionSite); }
+    size_t inlinedOffset() const { return roundUpToMultipleOf<alignof(InlinedCallee)>(functionSitesOffset() + functionSiteCount * sizeof(FunctionSite)); }
+    size_t size() const { return inlinedOffset() + inlinedCount * sizeof(InlinedCallee); }
     CallSiteCache* callSites() { return reinterpret_cast<CallSiteCache*>(reinterpret_cast<uint8_t*>(this) + callSitesOffset()); }
     GetByIdSite* getByIdSites() { return reinterpret_cast<GetByIdSite*>(reinterpret_cast<uint8_t*>(this) + getByIdSitesOffset()); }
     FunctionSite* functionSites() { return reinterpret_cast<FunctionSite*>(reinterpret_cast<uint8_t*>(this) + functionSitesOffset()); }
+    InlinedCallee* inlined() { return reinterpret_cast<InlinedCallee*>(reinterpret_cast<uint8_t*>(this) + inlinedOffset()); }
 
     struct Deleter {
         void operator()(Context* context) const { fastFree(context); }
     };
     using Pointer = std::unique_ptr<Context, Deleter>;
-    static Pointer create(CodeBlock*, unsigned callSiteCount, unsigned getByIdSiteCount, unsigned functionSiteCount);
+    static Pointer create(CodeBlock*, unsigned callSiteCount, unsigned getByIdSiteCount, unsigned functionSiteCount, unsigned inlinedCount);
 };
-static_assert(std::is_trivially_destructible_v<CallSiteCache> && std::is_trivially_destructible_v<GetByIdSite> && std::is_trivially_destructible_v<FunctionSite>);
+static_assert(std::is_trivially_destructible_v<CallSiteCache> && std::is_trivially_destructible_v<GetByIdSite> && std::is_trivially_destructible_v<FunctionSite> && std::is_trivially_destructible_v<InlinedCallee>);
 static_assert(!(sizeof(GetByIdSite) % alignof(FunctionSite)));
 
-Context::Pointer Context::create(CodeBlock* codeBlock, unsigned callSiteCount, unsigned getByIdSiteCount, unsigned functionSiteCount)
+Context::Pointer Context::create(CodeBlock* codeBlock, unsigned callSiteCount, unsigned getByIdSiteCount, unsigned functionSiteCount, unsigned inlinedCount)
 {
     Context header;
     header.callSiteCount = callSiteCount;
     header.getByIdSiteCount = getByIdSiteCount;
     header.functionSiteCount = functionSiteCount;
+    header.inlinedCount = inlinedCount;
     Pointer context { new (NotNull, fastMalloc(header.size())) Context(header) };
     for (unsigned i = 0; i < callSiteCount; ++i)
         new (NotNull, context->callSites() + i) CallSiteCache();
@@ -388,6 +411,8 @@ Context::Pointer Context::create(CodeBlock* codeBlock, unsigned callSiteCount, u
         new (NotNull, context->getByIdSites() + i) GetByIdSite();
     for (unsigned i = 0; i < functionSiteCount; ++i)
         new (NotNull, context->functionSites() + i) FunctionSite();
+    for (unsigned i = 0; i < inlinedCount; ++i)
+        new (NotNull, context->inlined() + i) InlinedCallee();
     auto* globalObject = codeBlock->globalObject();
     context->codeBlock = codeBlock;
     context->metadata = reinterpret_cast<uint8_t*>(codeBlock->metadataTable());
@@ -424,6 +449,14 @@ struct Compiled {
 HashMap<CodeBlock*, Compiled>& compiledCode()
 {
     static thread_local HashMap<CodeBlock*, Compiled> map;
+    return map;
+}
+
+// The callees inlined into compiled code of this thread, by the callee's CodeBlock, whose
+// wasmJITForget clears them
+HashMap<CodeBlock*, Vector<InlinedCallee*>>& inlinedCallees()
+{
+    static thread_local HashMap<CodeBlock*, Vector<InlinedCallee*>> map;
     return map;
 }
 
@@ -2736,6 +2769,11 @@ public:
     OpcodeID unsupported() const { return m_unsupported; }
     bool tooLarge() const { return m_tooLarge; }
     size_t branchHints() const { return m_module.hintCount(); }
+    // Call sites with an inlined callee (emitInlinedCall)
+    size_t inlinedCalls() const { return m_inlinedCallees.size(); }
+    // The callee of a call instruction that its compiled caller would inline once the callee
+    // compiled, with its executable; else null
+    static std::pair<FunctionExecutable*, CodeBlock*> inlinableCallee(VM&, CodeBlock* caller, const JSInstructionStream::Ref&);
     // Blocks after loop hints, by bytecode offset
     OffsetMap takeLoops() { return WTF::move(m_loops); }
     // The context of the compiled code, filled by the compile
@@ -2753,9 +2791,10 @@ private:
     // The work of a call at callEntry, in front of block 0
     void emitCallEntry();
 
-    unsigned targetOf(const JSInstructionStream::Ref& instruction, int label)
+    unsigned targetOf(const JSInstructionStream::Ref& instruction, int label) { return targetOf(codeBlock(), instruction, label); }
+    static unsigned targetOf(CodeBlock* codeBlock, const JSInstructionStream::Ref& instruction, int label)
     {
-        return instruction.offset() + (label ? label : codeBlock()->outOfLineJumpOffset(instruction));
+        return instruction.offset() + (label ? label : codeBlock->outOfLineJumpOffset(instruction));
     }
     // Bytecode offsets a switch can go to, its default first
     Vector<unsigned> switchTargets(const JSInstructionStream::Ref&);
@@ -2976,16 +3015,16 @@ private:
     // every compiled module imports the ones it calls from, except the small ones that a module
     // calling them holds a copy of (inModule). OutOfLine is one function per opcode, StringAdd that
     // of op_add with the ropes of two strings (sites whose profile saw an operand that is no number).
-    enum class Helper : uint8_t { CompiledCall, KeyedLoad, KeyedStore, SlowPathCall, GetById, GetByVal, PutByVal, ResolveScope, GetFromScope, PutToScope, OutOfLine, ToBoolean, NewArray, NewArrayBuffer, MegamorphicGetById, InstanceOf, TypeOf, NewObject, CreateThis, NewLexicalEnvironment, PutById, MegamorphicPutById, NewDirectArguments, VarargsFrame, CompiledCallMiss, CompiledTailCalls, NewFunction, NewRope, StringAdd };
-    static constexpr Helper lastHelper = Helper::StringAdd;
+    enum class Helper : uint8_t { CompiledCall, KeyedLoad, KeyedStore, SlowPathCall, GetById, GetByVal, PutByVal, ResolveScope, GetFromScope, PutToScope, OutOfLine, ToBoolean, NewArray, NewArrayBuffer, MegamorphicGetById, InstanceOf, TypeOf, NewObject, CreateThis, NewLexicalEnvironment, PutById, MegamorphicPutById, NewDirectArguments, VarargsFrame, CompiledCallMiss, CompiledTailCalls, NewFunction, NewRope, StringAdd, InlinedFrame, InlinedLeave };
+    static constexpr Helper lastHelper = Helper::InlinedLeave;
     // The functions of calls in the runtime module: compiledCall, its miss path and tail calls
     void emitCompiledCallFunction(Helper);
     // The helpers that stay in each module that calls them: the out-of-line functions of
-    // arithmetic, bitwise operators and relational comparisons, ToBoolean and the slow path call,
-    // 17 to 200 bytes each. V8 inlines a function of the same module of at most 500 bytes into a
-    // hot caller, never one of another instance: imported from the runtime module, the double
-    // arithmetic of Octane's NavierStokes took twice the cycles. None of the runtime's helpers calls
-    // them.
+    // arithmetic, bitwise operators and relational comparisons, ToBoolean, the slow path call and
+    // the ends of inlined calls, 17 to 200 bytes each. V8 inlines a function of the same module of
+    // at most 500 bytes into a hot caller, never one of another instance: imported from the runtime
+    // module, the double arithmetic of Octane's NavierStokes took twice the cycles (and an inlined
+    // call's frame half its gain). None of the runtime's helpers calls them.
     static bool inModule(Helper, OpcodeID);
     // The helpers of the runtime module, in the order of its functions
     static const Vector<std::pair<Helper, OpcodeID>>& runtimeHelpers();
@@ -3010,6 +3049,9 @@ private:
     void addScratchLocals();
     // (frame, instruction, slow path) -> the slow path's result: the call through the table once
     void emitSlowPathCallFunction();
+    // The two ends of an inlined call (emitInlinedCall), one copy per module
+    void emitInlinedFrameFunction();
+    void emitInlinedLeaveFunction();
     void emitGetByIdFunction();
     void emitMegamorphicGetByIdFunction();
     void emitGetByValFunction();
@@ -3322,13 +3364,47 @@ private:
         // again, and the names of its get_by_id destinations (calleeIntrinsic)
         Vector<RegisterReuse> registerReuse;
         Vector<std::pair<int, Identifier>> calleeNames;
-        // An inlined callee's: the depth of the block an exception leaves to (exceptionOut)
+        // An inlined callee's: the depth of the block an exception leaves to (exceptionOut), of
+        // the block op_ret leaves to and the locals op_ret puts the result in
         std::optional<uint32_t> exceptionDepth;
+        std::optional<uint32_t> returnDepth;
+        uint32_t resultTag { 0 };
+        uint32_t resultPayload { 0 };
     };
     Frame m_outermostFrame;
     Frame* m_frame { &m_outermostFrame };
     // Pushes the current frame's call frame
     void pushFrame() { m_body->localGet(inCompiledFunction() ? m_frame->frameLocal : cfr); }
+
+    // Small functions inlined at monomorphic call sites (emitInlinedCall). The callee that scan
+    // chose at a call site, if any: one JSFunction its interpreter call link saw, compiled, of the
+    // same global object, that inlinable takes with this many arguments (with `this`)
+    std::optional<InlinedCallee> inlineCandidate(const JSInstructionStream::Ref&);
+    static bool inlinable(CodeBlock* callee, unsigned argumentCountIncludingThis);
+    // An inlined call writes 0.2 to 1.4 KB of WASM at its site: callees of up to 256 bytes grew
+    // the modules of Octane by 7.6 %, those of up to 72 by 4.8 %
+    static constexpr unsigned maximumInlinedInstructions = 64;
+    static constexpr unsigned maximumInlinedBytes = 72;
+    // The callee's code at the call site in a frame of its own, or false when the site has none
+    bool emitInlinedCall(const JSInstructionStream::Ref&, VirtualRegister callee, unsigned argc, unsigned argv, VirtualRegister dst);
+    // The basic blocks of an inlined callee (no loops, no handlers, no switches)
+    void findBlocks(Frame&);
+    // The candidate sites by bytecode offset: the index of their InlinedCallee in the context
+    OffsetMap m_inlineSites;
+    Vector<InlinedCallee> m_inlinedCallees;
+    // The locals of inlined frames, added at the first inlined call (one at a time is open)
+    struct InlineLocals {
+        uint32_t frame { 0 };
+        uint32_t base { 0 };
+        uint32_t context { 0 };
+        uint32_t metadata { 0 };
+        uint32_t savedStackPointer { 0 };
+        uint32_t resultTag { 0 };
+        uint32_t resultPayload { 0 };
+    };
+    std::optional<InlineLocals> m_inlineLocals;
+    // The undefined value of the variables a call entry sets
+    uint32_t m_undefinedLocal { noLocal };
     // The next site of each kind of the current frame's context
     CallSiteCache* nextCallSite()
     {
@@ -3973,7 +4049,18 @@ void Compiler::emitCall(const JSInstructionStream::Ref& instruction)
         VirtualRegister dst;
         if constexpr (requires { bytecode.m_dst; })
             dst = bytecode.m_dst;
+        bool inlined = false;
+        if constexpr (std::is_same_v<Bytecode, OpCall> || std::is_same_v<Bytecode, OpCallIgnoreResult>)
+            inlined = emitInlinedCall(instruction, bytecode.m_callee, bytecode.m_argc, bytecode.m_argv, dst);
+        if (inlined) {
+            // The callee is no longer the inlined one: the call
+            m_body->localGet(m_next);
+            m_body->op(Op::I32Eqz);
+            m_body->ifThen(Hint::Unlikely);
+        }
         emitCompiledCall(instruction, bytecode.m_callee, bytecode.m_argc, bytecode.m_argv, dst, isConstruct);
+        if (inlined)
+            m_body->end();
         endFastPaths(callFromCompiledCode<Bytecode>, instruction);
     }
     if (intrinsic)
@@ -3985,6 +4072,7 @@ void Compiler::emitCall(const JSInstructionStream::Ref& instruction)
 // call also in pendingTailCall
 void Compiler::emitTailCallExit(const JSInstructionStream::Ref& instruction)
 {
+    RELEASE_ASSERT(m_frame == &m_outermostFrame);
     auto store = [&](uint32_t* address) {
         m_body->i32Const(reinterpret_cast<uintptr_t>(address));
         m_body->localGet(m_a);
@@ -4055,6 +4143,281 @@ void Compiler::emitCompiledCall(const JSInstructionStream::Ref& instruction, Vir
     }
     fastPathDone();
     m_body->end();
+}
+
+std::optional<InlinedCallee> Compiler::inlineCandidate(const JSInstructionStream::Ref& instruction)
+{
+    if (!inlinesCalls())
+        return std::nullopt;
+    auto [executable, calleeCodeBlock] = inlinableCallee(m_vm, codeBlock(), instruction);
+    if (!calleeCodeBlock)
+        return std::nullopt;
+    auto compiled = compiledCode().find(calleeCodeBlock);
+    if (compiled == compiledCode().end() || !compiled->value.function || !compiled->value.context)
+        return std::nullopt;
+    return InlinedCallee { executable, calleeCodeBlock, compiled->value.context.get() };
+}
+
+// The call site's only callee as the interpreter's call link saw it, when it is a leaf of the
+// caller's realm (inlinable), compiled or not
+std::pair<FunctionExecutable*, CodeBlock*> Compiler::inlinableCallee(VM& vm, CodeBlock* caller, const JSInstructionStream::Ref& instruction)
+{
+    auto site = [&](auto bytecode) {
+        return std::tuple { &bytecode.metadata(caller).m_callLinkInfo, bytecode.m_callee, bytecode.m_argc };
+    };
+    auto [callLinkInfo, calleeRegister, argc] = instruction->is<OpCall>() ? site(instruction->as<OpCall>()) : site(instruction->as<OpCallIgnoreResult>());
+    if (calleeRegister.isConstant() || callLinkInfo->mode() != CallLinkInfo::Mode::Monomorphic)
+        return { };
+    // Not a bound function (a host function's executable), Function.prototype.call or another
+    // builtin
+    auto* callee = dynamicDowncast<JSFunction>(callLinkInfo->callee());
+    auto* executable = callee ? dynamicDowncast<FunctionExecutable>(callee->executable()) : nullptr;
+    if (!executable || executable->isBuiltinFunction() || isFunctionPrototypeCall(vm, executable))
+        return { };
+    CodeBlock* calleeCodeBlock = executable->codeBlockForCall();
+    if (!calleeCodeBlock || calleeCodeBlock == caller || calleeCodeBlock->couldBeTainted())
+        return { };
+    // The incumbent realm: the caller's
+    if (calleeCodeBlock->globalObject() != caller->globalObject() || !inlinable(calleeCodeBlock, argc))
+        return { };
+    return { executable, calleeCodeBlock };
+}
+
+// A leaf: at most 64 instructions in 72 bytes of bytecode, every parameter passed, no loops,
+// handlers, switches or calls (but of the host functions emitHostIntrinsic does at their site), no
+// arguments object, rest parameter, closure, eval, `with`, generator, async function or tail call.
+// Only instructions whose emission reads nothing but the frame it emits for (Frame).
+bool Compiler::inlinable(CodeBlock* callee, unsigned argumentCountIncludingThis)
+{
+    auto& instructions = callee->instructions();
+    if (instructions.size() > maximumInlinedBytes || callee->numParameters() > argumentCountIncludingThis || callee->numberOfExceptionHandlers()
+        || callee->codeType() != FunctionCode || isGeneratorOrAsyncFunctionBodyParseMode(callee->unlinkedCodeBlock()->parseMode()))
+        return false;
+    auto first = instructions.begin();
+    if (first == instructions.end() || (*first)->opcodeID() != op_enter)
+        return false;
+    // Jumps only forward, and their targets (where calleeIntrinsic forgets the names)
+    HashSet<unsigned, WTF::IntHash<unsigned>, WTF::UnsignedWithZeroKeyHashTraits<unsigned>> targets;
+    unsigned count = 0;
+    for (auto it = ++instructions.begin(); it != instructions.end(); ++it) {
+        auto& instruction = *it;
+        if (++count > maximumInlinedInstructions)
+            return false;
+        if (auto label = jumpLabel(instruction)) {
+            unsigned target = targetOf(callee, instruction, *label);
+            if (target <= instruction.offset())
+                return false;
+            targets.add(target);
+        }
+    }
+    Vector<std::pair<int, Identifier>> names;
+    for (auto it = ++instructions.begin(); it != instructions.end(); ++it) {
+        auto& instruction = *it;
+        if (targets.contains(instruction.offset()))
+            names.clear();
+        auto opcode = instruction->opcodeID();
+        switch (opcode) {
+        case op_mov: case op_nop: case op_add: case op_sub: case op_mul: case op_div: case op_mod: case op_inc: case op_dec:
+        case op_negate: case op_less: case op_lesseq: case op_greater: case op_greatereq: case op_eq: case op_neq:
+        case op_stricteq: case op_nstricteq: case op_bitand: case op_bitor: case op_bitxor: case op_lshift: case op_rshift:
+        case op_urshift: case op_bitnot: case op_not: case op_unsigned: case op_below: case op_beloweq: case op_to_number:
+        case op_to_numeric: case op_get_by_id_direct: case op_get_length: case op_put_by_id: case op_get_by_val:
+        case op_put_by_val: case op_get_from_scope: case op_put_to_scope: case op_resolve_scope: case op_get_scope:
+        case op_typeof: case op_typeof_is_undefined: case op_is_empty: case op_is_undefined_or_null: case op_is_boolean:
+        case op_is_number: case op_is_cell_with_type: case op_is_object: case op_eq_null: case op_neq_null:
+        case op_instanceof: case op_check_tdz: case op_to_this: case op_new_object: case op_new_array:
+        case op_new_array_buffer: case op_argument_count: case op_get_argument: case op_ret:
+            break;
+        case op_get_by_id: {
+            auto bytecode = instruction->as<OpGetById>();
+            names.removeFirstMatching([&](auto& entry) { return entry.first == bytecode.m_dst.offset(); });
+            names.append({ bytecode.m_dst.offset(), callee->identifier(bytecode.m_property) });
+            break;
+        }
+        case op_call: case op_call_ignore_result: {
+            // Only of a host function done at the site (calleeIntrinsic)
+            auto [calleeRegister, argc] = opcode == op_call ? std::pair { instruction->as<OpCall>().m_callee, instruction->as<OpCall>().m_argc }
+                : std::pair { instruction->as<OpCallIgnoreResult>().m_callee, instruction->as<OpCallIgnoreResult>().m_argc };
+            auto name = names.findIf([&](auto& entry) { return entry.first == calleeRegister.offset(); });
+            if (name == notFound)
+                return false;
+            auto intrinsic = hostIntrinsicNamed(names[name].second, argc);
+            if (!intrinsic || !hostIntrinsicFunction(callee->globalObject(), *intrinsic))
+                return false;
+            break;
+        }
+        default:
+            if (!jumpLabel(instruction))
+                return false;
+            break;
+        }
+        // The next instruction starts a block
+        if (jumpLabel(instruction) || opcode == op_ret)
+            names.clear();
+    }
+    return true;
+}
+
+void Compiler::findBlocks(Frame& frame)
+{
+    auto& instructions = frame.codeBlock->instructions();
+    auto it = instructions.begin();
+    HashSet<unsigned, WTF::IntHash<unsigned>, WTF::UnsignedWithZeroKeyHashTraits<unsigned>> starts;
+    starts.add((*it).offset() + (*it)->size());
+    for (++it; it != instructions.end(); ++it) {
+        auto& instruction = *it;
+        unsigned next = instruction.offset() + instruction->size();
+        if (auto label = jumpLabel(instruction)) {
+            starts.add(targetOf(frame.codeBlock, instruction, *label));
+            starts.add(next);
+        } else if (instruction->opcodeID() == op_ret)
+            starts.add(next);
+    }
+    for (auto start : starts) {
+        if (start < instructions.size())
+            frame.starts.append(start);
+    }
+    std::sort(frame.starts.begin(), frame.starts.end());
+    for (unsigned i = 0; i < frame.starts.size(); ++i)
+        frame.blockAt.add(frame.starts[i], i);
+    frame.blockCount = frame.starts.size();
+}
+
+// The callee that scan chose for the call site, inlined: while the callee is a function of its
+// executable with its CodeBlock (the caller's context's InlinedCallee, cleared when that CodeBlock
+// goes away), the site writes the callee's frame exactly as compiledCall and the callee's call
+// entry write it (the header, the caller's bytecode offset and the C loop's stack pointer below the
+// callee's registers after the room check in the module's inlinedFrame, then the CodeBlock with its
+// write barrier, the variables, the scope), checks traps like a compiled entry and runs the
+// callee's instructions in that frame, with the callee's own context (its metadata, constants and
+// sites). The register cache starts empty at both edges, so the frame is the truth at every
+// safepoint and the slow paths inside see the callee's frame on top, as with a call. op_ret puts
+// the result into the caller's destination; an exception leaves like a compiledCall that returned
+// 1: to the call's handler or out. Sets m_next when the inlined code made the call; else (another
+// callee, no room in the JS stack) the site makes the call as before.
+bool Compiler::emitInlinedCall(const JSInstructionStream::Ref& instruction, VirtualRegister callee, unsigned argc, unsigned argv, VirtualRegister dst)
+{
+    if (m_frame != &m_outermostFrame)
+        return false;
+    auto site = m_inlineSites.find(instruction.offset());
+    if (site == m_inlineSites.end())
+        return false;
+    InlinedCallee* inlined = &m_context->inlined()[site->value];
+    CodeBlock* calleeCodeBlock = inlined->codeBlock;
+    if (!m_inlineLocals) {
+        m_inlineLocals = InlineLocals { };
+        for (auto* local : { &m_inlineLocals->frame, &m_inlineLocals->base, &m_inlineLocals->context, &m_inlineLocals->metadata, &m_inlineLocals->savedStackPointer, &m_inlineLocals->resultTag, &m_inlineLocals->resultPayload })
+            *local = m_body->addLocal(ValueType::I32);
+    }
+    auto& locals = *m_inlineLocals;
+    auto inlinedField = [&](const void* field) {
+        contextField(reinterpret_cast<const uint8_t*>(field) - reinterpret_cast<const uint8_t*>(m_context.get()));
+    };
+    uint32_t localsBytes = calleeCodeBlock->numCalleeLocals() * sizeof(Register);
+
+    beginFastPaths();
+    m_body->block();
+    uint32_t notInlined = m_body->depth();
+    m_body->i32Const(reinterpret_cast<uintptr_t>(cloopStackPointerAddress(m_vm)));
+    m_body->i32Load(0);
+    m_body->localSet(locals.savedStackPointer);
+    pushFrame();
+    loadTag(callee);
+    loadPayload(callee);
+    inlinedField(&inlined->executable);
+    inlinedField(&inlined->codeBlock);
+    m_body->i32Const(argv * sizeof(Register) + localsBytes);
+    m_body->i32Const(argv * sizeof(Register));
+    m_body->i32Const(argc);
+    m_body->i32Const(CallSiteIndex(BytecodeIndex(instruction.offset())).bits());
+    callHelper(Helper::InlinedFrame);
+    m_body->localTee(locals.frame);
+    m_body->op(Op::I32Eqz);
+    m_body->brIf(m_body->depth() - notInlined, Hint::Unlikely);
+
+    // The callee's frame for its instructions
+    Frame frame;
+    frame.codeBlock = calleeCodeBlock;
+    frame.context = inlined->context;
+    frame.contextLocal = locals.context;
+    frame.metadataLocal = locals.metadata;
+    frame.frameLocal = locals.frame;
+    frame.base = locals.base;
+    frame.baseBias = (calleeCodeBlock->numCalleeLocals() + 16) * sizeof(Register);
+    frame.resultTag = locals.resultTag;
+    frame.resultPayload = locals.resultPayload;
+    findBlocks(frame);
+    m_body->localGet(locals.frame);
+    m_body->i32Const(frame.baseBias);
+    m_body->op(Op::I32Sub);
+    m_body->localSet(locals.base);
+    inlinedField(&inlined->context);
+    m_body->localTee(locals.context);
+    m_body->i32Load(OBJECT_OFFSETOF(Context, metadata));
+    m_body->localSet(locals.metadata);
+
+    // The caller's state of its current instruction, which the callee's instructions set
+    auto instructionIndex = m_instructionIndex;
+    auto instructionStart = m_instructionStart;
+    auto instructionScope = m_instructionScope;
+    auto instructionCalls = m_instructionCalls;
+    auto instructionLoops = m_instructionLoops;
+    auto instructionClock = m_instructionClock;
+    auto clobbers = m_clobbers;
+    auto clobbersBelow = m_clobbersBelow;
+    auto clobbersAll = m_clobbersAll;
+    bool registerCacheOn = m_registerCacheOn;
+    invalidateRegisterCache();
+
+    m_body->block();
+    frame.exceptionDepth = m_body->depth();
+    m_body->block();
+    frame.returnDepth = m_body->depth();
+    Frame* caller = m_frame;
+    m_frame = &frame;
+    emitCallEntry();
+    emitTrapCheck(calleeCodeBlock->instructions().at(frame.starts[0]));
+    // Only jumps forward: the code of block i after the end of the i-th of the blocks around it
+    for (unsigned i = 0; i + 1 < frame.blockCount; ++i)
+        m_body->block();
+    for (unsigned block = 0; block < frame.blockCount; ++block) {
+        if (block)
+            m_body->end();
+        emitBlock(block);
+    }
+    m_body->unreachable();
+    m_frame = caller;
+    m_instructionIndex = instructionIndex;
+    m_instructionStart = instructionStart;
+    m_instructionScope = instructionScope;
+    m_instructionCalls = instructionCalls;
+    m_instructionLoops = instructionLoops;
+    m_instructionClock = instructionClock;
+    m_clobbers = WTF::move(clobbers);
+    m_clobbersBelow = clobbersBelow;
+    m_clobbersAll = clobbersAll;
+    m_registerCacheOn = registerCacheOn;
+    invalidateRegisterCache();
+    m_body->end();
+
+    // Back in the caller's frame, like compiledCall after the call: its stack pointer and top frame
+    auto leave = [&] {
+        m_body->localGet(locals.savedStackPointer);
+        pushFrame();
+        callHelper(Helper::InlinedLeave);
+    };
+    // op_ret
+    leave();
+    if (dst.isValid())
+        storeTagAndPayload(dst, locals.resultTag, locals.resultPayload);
+    fastPathDone();
+    m_body->br(m_body->depth() - notInlined);
+    m_body->end();
+    // An exception
+    leave();
+    exceptionExit(instruction);
+    m_body->end();
+    return true;
 }
 
 // The functions of emitCompiledCall in the runtime module. compiledCall: (cfr, the site's
@@ -4993,6 +5356,8 @@ bool Compiler::inModule(Helper kind, OpcodeID opcode)
     case Helper::SlowPathCall:
     case Helper::ToBoolean:
     case Helper::StringAdd:
+    case Helper::InlinedFrame:
+    case Helper::InlinedLeave:
         return true;
     case Helper::OutOfLine:
         // Not equality, whose functions (cells, strings, other types) are 550 to 700 bytes
@@ -5038,7 +5403,7 @@ size_t Compiler::runtimeHelperIndex(Helper kind, OpcodeID opcode)
 std::string Compiler::helperName(Helper kind, OpcodeID opcode)
 {
     // Profiles show the helpers by name (wasm-function[n] otherwise)
-    static constexpr const char* names[] = { "compiledCall", "keyedLoad", "keyedStore", "slowPathCall", "getById", "getByVal", "putByVal", "resolveScope", "getFromScope", "putToScope", "outOfLine ", "toBoolean", "newArray", "newArrayBuffer", "megamorphicGetById", "instanceOf", "typeOf", "newObject", "createThis", "newLexicalEnvironment", "putById", "megamorphicPutById", "newDirectArguments", "varargsFrame", "compiledCallMiss", "compiledTailCalls", "newFunction", "newRope", "outOfLine op_add with strings" };
+    static constexpr const char* names[] = { "compiledCall", "keyedLoad", "keyedStore", "slowPathCall", "getById", "getByVal", "putByVal", "resolveScope", "getFromScope", "putToScope", "outOfLine ", "toBoolean", "newArray", "newArrayBuffer", "megamorphicGetById", "instanceOf", "typeOf", "newObject", "createThis", "newLexicalEnvironment", "putById", "megamorphicPutById", "newDirectArguments", "varargsFrame", "compiledCallMiss", "compiledTailCalls", "newFunction", "newRope", "outOfLine op_add with strings", "inlinedFrame", "inlinedLeave" };
     static_assert(std::size(names) == static_cast<size_t>(lastHelper) + 1);
     std::string name = names[static_cast<size_t>(kind)];
     if (kind == Helper::OutOfLine)
@@ -5111,6 +5476,8 @@ void Compiler::emitHelper(Helper kind, OpcodeID opcode)
     case Helper::NewFunction: emitNewFunctionFunction(); break;
     case Helper::NewRope: emitNewRopeFunction(); break;
     case Helper::StringAdd: emitOutOfLineFunction(op_add, true); break;
+    case Helper::InlinedFrame: emitInlinedFrameFunction(); break;
+    case Helper::InlinedLeave: emitInlinedLeaveFunction(); break;
     }
     m_helperContext = noLocal;
     // One function per helper
@@ -5175,6 +5542,108 @@ void Compiler::emitSlowPathCallFunction()
     instructionAddressAt(1);
     m_body->localGet(2);
     m_body->callIndirect(slowPathType());
+    m_body = main;
+}
+
+// (frame, callee tag, callee payload, executable, CodeBlock, bytes of the callee's frame and
+// registers below the caller's frame, bytes of its arguments and header, argument count, the
+// caller's call site bits) -> the callee's frame, or 0 when the callee is not a JSFunction of the
+// executable whose CodeBlock for calls is the inlined one, or the JS stack has no room for it.
+// Writes the header like compiledCall (caller, return pc, callee, argument count), the caller's
+// bytecode offset and the C loop's stack pointer below the callee's registers.
+void Compiler::emitInlinedFrameFunction()
+{
+    const ValueType parameters[] = { ValueType::I32, ValueType::I32, ValueType::I32, ValueType::I32, ValueType::I32, ValueType::I32, ValueType::I32, ValueType::I32, ValueType::I32 };
+    const ValueType result[] = { ValueType::I32 };
+    auto* main = m_body;
+    m_body = &m_module.addFunction(m_module.addType(parameters, result), std::size(parameters));
+    constexpr uint32_t frame = 0, calleeTag = 1, callee = 2, executable = 3, calleeCodeBlock = 4, extent = 5, argumentBytes = 6, argc = 7, callSiteBits = 8;
+    uint32_t value = m_body->addLocal(ValueType::I32);
+    uint32_t newFrame = m_body->addLocal(ValueType::I32);
+    auto notInlinedIf = [&] {
+        m_body->ifThen(Hint::Unlikely);
+        m_body->i32Const(0);
+        m_body->returnValue();
+        m_body->end();
+    };
+    auto header = [](CallFrameSlot slot, int32_t part) { return static_cast<uint32_t>(static_cast<int>(slot) * sizeof(Register) + part); };
+    m_body->localGet(calleeTag);
+    m_body->i32Const(cellTag);
+    m_body->op(Op::I32Ne);
+    notInlinedIf();
+    cellType(callee);
+    m_body->i32Const(JSFunctionType);
+    m_body->op(Op::I32Ne);
+    notInlinedIf();
+    m_body->localGet(callee);
+    m_body->i32Load(JSFunction::offsetOfExecutableOrRareData());
+    m_body->localTee(value);
+    m_body->i32Const(JSFunction::rareDataTag);
+    m_body->op(Op::I32And);
+    m_body->ifThen();
+    m_body->localGet(value);
+    m_body->i32Load(FunctionRareData::offsetOfExecutable() - JSFunction::rareDataTag);
+    m_body->localSet(value);
+    m_body->end();
+    m_body->localGet(value);
+    m_body->localGet(executable);
+    m_body->op(Op::I32Ne);
+    notInlinedIf();
+    m_body->localGet(value);
+    m_body->i32Load(FunctionExecutable::offsetOfCodeBlockForCall());
+    m_body->localGet(calleeCodeBlock);
+    m_body->op(Op::I32Ne);
+    notInlinedIf();
+    // Room in the JS stack for the callee's registers, like compiledCall
+    m_body->localGet(frame);
+    m_body->localGet(extent);
+    m_body->op(Op::I32Sub);
+    m_body->localTee(value);
+    m_body->i32Const(reinterpret_cast<uintptr_t>(cloopStackLimitAddress(m_vm)));
+    m_body->i32Load(0);
+    m_body->op(Op::I32LtU);
+    notInlinedIf();
+    m_body->localGet(frame);
+    m_body->localGet(argumentBytes);
+    m_body->op(Op::I32Sub);
+    m_body->localTee(newFrame);
+    m_body->localGet(frame);
+    m_body->i32Store(static_cast<uint32_t>(CallFrame::callerFrameOffset()));
+    m_body->localGet(newFrame);
+    m_body->i32Const(0);
+    m_body->i32Store(static_cast<uint32_t>(CallFrame::returnPCOffset()));
+    m_body->localGet(newFrame);
+    m_body->i32Const(cellTag);
+    m_body->i32Store(header(CallFrameSlot::callee, TagOffset));
+    m_body->localGet(newFrame);
+    m_body->localGet(callee);
+    m_body->i32Store(header(CallFrameSlot::callee, PayloadOffset));
+    m_body->localGet(newFrame);
+    m_body->localGet(argc);
+    m_body->i32Store(header(CallFrameSlot::argumentCountIncludingThis, PayloadOffset));
+    m_body->localGet(frame);
+    m_body->localGet(callSiteBits);
+    m_body->i32Store(header(CallFrameSlot::argumentCountIncludingThis, TagOffset));
+    m_body->i32Const(reinterpret_cast<uintptr_t>(cloopStackPointerAddress(m_vm)));
+    m_body->localGet(value);
+    m_body->i32Store(0);
+    m_body->localGet(newFrame);
+    m_body = main;
+}
+
+// (the caller's C loop stack pointer, the caller's frame): back in the caller's frame, like
+// compiledCall after its call, its stack pointer and top frame
+void Compiler::emitInlinedLeaveFunction()
+{
+    const ValueType parameters[] = { ValueType::I32, ValueType::I32 };
+    auto* main = m_body;
+    m_body = &m_module.addFunction(m_module.addType(parameters, { }), std::size(parameters));
+    m_body->i32Const(reinterpret_cast<uintptr_t>(cloopStackPointerAddress(m_vm)));
+    m_body->localGet(0);
+    m_body->i32Store(0);
+    m_body->i32Const(reinterpret_cast<uintptr_t>(&m_vm.topCallFrame));
+    m_body->localGet(1);
+    m_body->i32Store(0);
     m_body = main;
 }
 
@@ -5799,6 +6268,8 @@ void Compiler::jumpTo(unsigned targetOffset, unsigned fromBlock)
         m_body->br(m_body->depth() - m_frame->blockDepth + target - fromBlock - 1);
         return;
     }
+    // Back through the dispatch loop, which only the outermost frame has
+    RELEASE_ASSERT(m_frame == &m_outermostFrame);
     m_body->i32Const(target);
     m_body->localSet(m_block);
     m_body->br(m_body->depth() - m_frame->blockDepth + m_frame->blockCount - 1 - fromBlock);
@@ -11410,6 +11881,12 @@ bool Compiler::scan()
         auto opcode = instruction->opcodeID();
         if (opcode == op_call || opcode == op_call_ignore_result || opcode == op_construct || opcode == op_super_construct || opcode == op_call_varargs)
             ++m_callSiteCount;
+        if (opcode == op_call || opcode == op_call_ignore_result) {
+            if (auto inlined = inlineCandidate(instruction)) {
+                m_inlineSites.add(instruction.offset(), m_inlinedCallees.size());
+                m_inlinedCallees.append(*inlined);
+            }
+        }
         if (opcode == op_get_by_id || opcode == op_get_length || opcode == op_put_by_id)
             ++m_getByIdSiteCount;
         if (opcode == op_new_func || opcode == op_new_func_exp)
@@ -11478,8 +11955,10 @@ bool Compiler::scan()
     for (unsigned i = 0; i < m_frame->starts.size(); ++i)
         m_frame->blockAt.add(m_frame->starts[i], i);
     m_frame->blockCount = m_frame->starts.size();
-    m_context = Context::create(codeBlock(), m_callSiteCount, m_getByIdSiteCount, m_functionSiteCount);
+    m_context = Context::create(codeBlock(), m_callSiteCount, m_getByIdSiteCount, m_functionSiteCount, m_inlinedCallees.size());
     m_outermostFrame.context = m_context.get();
+    for (size_t i = 0; i < m_inlinedCallees.size(); ++i)
+        m_context->inlined()[i] = m_inlinedCallees[i];
     for (auto start : loopStarts) {
         if (start < end)
             m_loops.add(start, m_frame->blockAt.get(start));
@@ -11527,7 +12006,9 @@ void Compiler::emitCallEntry()
     int last = static_cast<int>(codeBlock()->numVars()) - 1;
     if (last >= first) {
         constexpr unsigned unrolled = 16;
-        uint32_t undefined = m_body->addLocal(ValueType::I64);
+        if (m_undefinedLocal == noLocal)
+            m_undefinedLocal = m_body->addLocal(ValueType::I64);
+        uint32_t undefined = m_undefinedLocal;
         m_body->i64Const(static_cast<int64_t>(static_cast<uint64_t>(static_cast<uint32_t>(JSValue::UndefinedTag)) << 32));
         m_body->localSet(undefined);
         static_assert(PayloadOffset == 0 && TagOffset == 4);
@@ -11631,6 +12112,7 @@ void Compiler::emitInstruction(const JSInstructionStream::Ref& instruction, unsi
     case op_loop_hint: {
         // Every loopIterationsPerCall iterations out to runCompiled, which calls the function again
         // from the block after this (where a loop entered from the interpreter starts too)
+        RELEASE_ASSERT(m_frame == &m_outermostFrame);
         m_body->localGet(m_iterations);
         m_body->i32Const(1);
         m_body->op(Op::I32Sub);
@@ -12032,6 +12514,12 @@ void Compiler::emitInstruction(const JSInstructionStream::Ref& instruction, unsi
         return;
     case op_ret: {
         auto bytecode = instruction->as<OpRet>();
+        if (m_frame->returnDepth) {
+            // An inlined callee: the result to its call site (emitInlinedCall)
+            load(bytecode.m_value, m_frame->resultTag, m_frame->resultPayload);
+            m_body->br(m_body->depth() - *m_frame->returnDepth);
+            return;
+        }
         load(bytecode.m_value, m_a, m_b);
         storeTagAndPayload(virtualRegisterForArgumentIncludingThis(0), m_a, m_b);
         m_body->i32Const(0);
@@ -12254,6 +12742,83 @@ static bool heapHasRoomToCompile(CodeBlock* codeBlock)
 
 namespace {
 
+void compileWarm(CodeBlock*, unsigned fired, Seconds interpreted);
+
+// The leaves that the warm caller's call sites would inline (Compiler::inlinableCallee) but that
+// did not compile yet, compiled first, so that the caller inlines them: a callee called only from
+// its caller warms up no earlier than the caller and would else stay a call until the caller
+// compiles again
+void compileInlinableCallees(CodeBlock* caller)
+{
+    if (!inlinesCalls())
+        return;
+    for (auto& instruction : caller->instructions()) {
+        if (!instruction->is<OpCall>() && !instruction->is<OpCallIgnoreResult>())
+            continue;
+        auto [executable, callee] = Compiler::inlinableCallee(caller->vm(), caller, instruction);
+        if (callee && !compiledCode().contains(callee)) {
+            auto& entry = warmUpOf(callee);
+            compileWarm(callee, entry.fires, entry.interpreted);
+        }
+    }
+}
+
+// Compiles the warm CodeBlock and installs its code, if it can (else records that it did not)
+void compileWarm(CodeBlock* codeBlock, unsigned fired, Seconds interpreted)
+{
+    if (codeBlock->codeType() == FunctionCode)
+        compileInlinableCallees(codeBlock);
+    auto& table = threadCallTargets();
+    if (!heapHasRoomToCompile(codeBlock))
+        return;
+    if (!table)
+        table = makeUnique<CallTargets>(codeBlock->vm());
+    if (!ensureRuntime(codeBlock->vm())) {
+        if (!table->compiledCodeBlocks)
+            table = nullptr;
+        return;
+    }
+    Compiled compiled;
+    CompileCost cost;
+    MonotonicTime start = logsCompiles() ? MonotonicTime::now() : MonotonicTime();
+    Compiler compiler(codeBlock);
+    auto bytes = compiler.compile();
+    if (logsCompiles())
+        cost.compiler = MonotonicTime::now() - start;
+    size_t size = bytes ? bytes->size() : 0;
+    bool reused = false;
+    if (bytes) {
+        compiled.context = compiler.takeContext();
+        std::tie(compiled.function, compiled.module, reused) = installCompiledCode(WTF::move(*bytes), compiled.context.get(), logsCompiles() ? &cost : nullptr);
+        if (compiled.function) {
+            auto& compiledKeys = warmUps().compiled;
+            if (compiledKeys.size() >= maximumCompiledCodeKeys)
+                compiledKeys.clear();
+            compiledKeys.add(compiledCodeKey(codeBlock));
+            ++table->compiledCodeBlocks;
+            for (unsigned i = 0; i < compiled.context->inlinedCount; ++i) {
+                auto* inlined = compiled.context->inlined() + i;
+                inlinedCallees().add(inlined->codeBlock, Vector<InlinedCallee*> { }).iterator->value.append(inlined);
+            }
+            Locker locker { compiledCodeBlocksLock };
+            compiledCodeBlocks().add(codeBlock);
+        } else
+            compiled.context = nullptr;
+        compiled.loops = compiler.takeLoops();
+    }
+    if (logsCompiles()) {
+        if (bytes) {
+            auto us = [](double milliseconds) { return static_cast<int>(milliseconds * 1000); };
+            auto inlined = compiler.inlinedCalls() ? makeString(", "_s, compiler.inlinedCalls(), " inlined calls"_s) : String();
+            dataLogLn("[jit] ", *codeBlock, ": ", size, " bytes, ", compiler.branchHints(), " branch hints, function ", compiled.function, reused ? ", module reused" : "", inlined, ", warm after ", fired, " fires, ", genericCallsBeforeCompile(codeBlock), " general calls from compiled code and ", static_cast<int>(interpreted.milliseconds()), " ms interpreted, cost in us: compiler ", us(cost.compiler.milliseconds()), ", share ", us(cost.share.milliseconds()), ", module ", us(cost.hostMilliseconds[0]), ", instance ", us(cost.hostMilliseconds[1]));
+        } else
+            dataLogLn("[jit] ", *codeBlock, ": not compiled (", compiler.tooLarge() ? "too large" : opcodeNames[compiler.unsupported()], ")");
+    }
+    compiledCode().add(codeBlock, WTF::move(compiled));
+    if (!table->compiledCodeBlocks)
+        table = nullptr;
+}
+
 // A fire of the CodeBlock's warm-up: the interpreter's counter (wasmJITTierUp) or calls from
 // compiled code (creditCompiledCaller). Compiles the CodeBlock once it is warm, if the JIT is on
 // and it can.
@@ -12280,49 +12845,7 @@ void fireWarmUp(CodeBlock* codeBlock)
             // Warm by its time: the next CodeBlock of this code compiles at its first fire too
             entry.fires = fires;
         }
-        if (!heapHasRoomToCompile(codeBlock))
-            return;
-        if (!table)
-            table = makeUnique<CallTargets>(codeBlock->vm());
-        if (!ensureRuntime(codeBlock->vm())) {
-            if (!table->compiledCodeBlocks)
-                table = nullptr;
-            return;
-        }
-        Compiled compiled;
-        CompileCost cost;
-        MonotonicTime start = logsCompiles() ? MonotonicTime::now() : MonotonicTime();
-        Compiler compiler(codeBlock);
-        auto bytes = compiler.compile();
-        if (logsCompiles())
-            cost.compiler = MonotonicTime::now() - start;
-        size_t size = bytes ? bytes->size() : 0;
-        bool reused = false;
-        if (bytes) {
-            compiled.context = compiler.takeContext();
-            std::tie(compiled.function, compiled.module, reused) = installCompiledCode(WTF::move(*bytes), compiled.context.get(), logsCompiles() ? &cost : nullptr);
-            if (compiled.function) {
-                auto& compiledKeys = warmUps().compiled;
-                if (compiledKeys.size() >= maximumCompiledCodeKeys)
-                    compiledKeys.clear();
-                compiledKeys.add(compiledCodeKey(codeBlock));
-                ++table->compiledCodeBlocks;
-                Locker locker { compiledCodeBlocksLock };
-                compiledCodeBlocks().add(codeBlock);
-            } else
-                compiled.context = nullptr;
-            compiled.loops = compiler.takeLoops();
-        }
-        if (logsCompiles()) {
-            if (bytes) {
-                auto us = [](double milliseconds) { return static_cast<int>(milliseconds * 1000); };
-                dataLogLn("[jit] ", *codeBlock, ": ", size, " bytes, ", compiler.branchHints(), " branch hints, function ", compiled.function, reused ? ", module reused" : "", ", warm after ", fired, " fires, ", genericCallsBeforeCompile(codeBlock), " general calls from compiled code and ", static_cast<int>(interpreted.milliseconds()), " ms interpreted, cost in us: compiler ", us(cost.compiler.milliseconds()), ", share ", us(cost.share.milliseconds()), ", module ", us(cost.hostMilliseconds[0]), ", instance ", us(cost.hostMilliseconds[1]));
-            } else
-                dataLogLn("[jit] ", *codeBlock, ": not compiled (", compiler.tooLarge() ? "too large" : opcodeNames[compiler.unsupported()], ")");
-        }
-        compiledCode().add(codeBlock, WTF::move(compiled));
-        if (!table->compiledCodeBlocks)
-            table = nullptr;
+        compileWarm(codeBlock, fired, interpreted);
     }
 }
 
@@ -12376,6 +12899,23 @@ void wasmJITForget(CodeBlock* codeBlock)
     auto it = compiledCode().find(codeBlock);
     if (it == compiledCode().end())
         return;
+    // As a callee: the sites that inlined it call it from now on
+    for (auto* inlined : inlinedCallees().take(codeBlock))
+        *inlined = { };
+    // As a caller: its context goes
+    if (auto* context = it->value.context.get()) {
+        for (unsigned i = 0; i < context->inlinedCount; ++i) {
+            auto* inlined = context->inlined() + i;
+            if (!inlined->codeBlock)
+                continue;
+            auto entry = inlinedCallees().find(inlined->codeBlock);
+            if (entry == inlinedCallees().end())
+                continue;
+            entry->value.removeFirst(inlined);
+            if (entry->value.isEmpty())
+                inlinedCallees().remove(entry);
+        }
+    }
     if (it->value.function) {
         // Its table slot serves another function next
         auto& table = callTargets(codeBlock->vm());

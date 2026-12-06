@@ -586,6 +586,31 @@ never baked into the code (the GC resets inline caches).
   compiled and host callees from compiled code, a strict recursion of 100 levels 7 to 9 times
   faster (it nested before), a compiled function with a tail call called from interpreted code
   about 120 ns slower per call (the interpreter's tail call and entry instead of a call in WASM).
+- **Inlining** (#687): a call (`op_call`, `op_call_ignore_result`) whose interpreter call link
+  saw one `JSFunction` runs a small leaf callee's instructions inside the caller's function. A
+  leaf has at most 64 instructions in 72 bytes of bytecode, jumps only forward, calls only the
+  host functions computed at their site (`charCodeAt`, `Math.imul`, the DataView getters), and has
+  no handler, arguments object, rest parameter, closure, eval, `with`, generator, async body or
+  tail call; the call passes every parameter and the callee has the caller's global object (the
+  incumbent realm). The site first checks that the callee is a `JSFunction` of the expected
+  executable whose `codeBlockForCall` is the inlined `CodeBlock` (both in the caller's context),
+  else it makes its call as before. Then it writes the callee's frame exactly as `compiledCall`
+  and the call entry write it: the room check, the header, the caller's bytecode offset, the C
+  loop's stack pointer below the callee's registers, the `CodeBlock` with its write barrier, the
+  variables, the scope, and the trap check. The check of the callee, the room check, the header
+  and the stack pointer are one function of the module (`inlinedFrame`, like the way back,
+  `inlinedLeave`): about 45 bytes at each site instead of 185, for about 1.5 ns more per call
+  (V8 does not inline it); from the runtime module the call cost half the gain. So stack walks
+  (`Error.stack`, `Function.caller`, the incumbent realm), the GC and exceptions see a call. The register cache starts empty at both
+  edges. `op_ret` puts the result into the caller's destination, an exception leaves like a
+  `compiledCall` that returned 1 (to the call's handler or out). The compiler emits the callee's
+  instructions for a frame context of the callee (its `CodeBlock`, its own context with metadata,
+  constants and sites, its frame and base locals, its blocks), so the callee must have compiled;
+  a leaf that a warm caller would inline but that has not compiled yet compiles right before the
+  caller, as a callee called only from there warms up no sooner. The caller's context lists its
+  inlined callees, a map of the thread finds them by the callee's `CodeBlock`, and when that goes
+  away (`wasmJITForget`) its entries are cleared, so the check fails and the site calls.
+  `BL_JIT=6` logs like 2 without inlining.
 - **Exceptions**: an instruction within a `try` goes to its handler (known by its bytecode offset),
   whose `op_catch` takes the exception like the interpreter's; otherwise the compiled function
   returns a status and the interpreter unwinds.
@@ -1320,6 +1345,13 @@ A shortcut for the typed array `length` getter in C++ (before the call through t
 table) changed a loop's instructions in the `jsc` shell by about 2 %, not for the better, and
 was not kept: the cost is the entry into C++ and the lookup, so the path belongs in WASM. Relational compares of
 strings stay in C++.
+
+Small leaf callees inlined (#687, 2026-12-06; local, against #686). Octane in the engine, both
+builds at the same time, 5 rounds: Richards 1.13, DeltaBlue 1.27, RayTrace 0.98 (its hot callees
+construct objects), all tests 1.04, none below 0.98; bytes of functions compiled in both builds
+4.8 % more, DeltaBlue 29 %. With callees up to 256 bytes Richards 1.16 and DeltaBlue 1.11, but
+7.6 % more bytes, and JetStream's cdjs 1.10 and ai-astar 1.20. The frame's check and header from
+the runtime module instead of a function of the module cost half the gain.
 
 ## Phases
 

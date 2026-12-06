@@ -22,7 +22,8 @@ const target = { a: 0, b: 0 };
 function writes(n) { const o = target; for (let i = 0; i < n; i++) { o.a = i; o.b = 2; } sink = o; }
 function E() { }
 function constructs(n) { let o = null; for (let i = 0; i < n; i++) o = new E(); sink = o; }
-function f() { return 1; }
+// (its try keeps it from being inlined into `calls`, so it stays a call like the construct)
+function f() { try { return 1; } catch { return 0; } }
 function calls(n) { let o = null; for (let i = 0; i < n; i++) o = f(); sink = o; }
 // Compiled before timing
 for (let i = 0; i < 300; i++) { empties(100); writes(100); constructs(100); calls(100); }

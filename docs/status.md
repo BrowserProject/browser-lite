@@ -1293,6 +1293,9 @@ browser (Safari keeps Cmd+L, T and W for itself).
    to 1.05, Octane 0.99 (NavierStokes 0.94 to 0.99, PdfJS 0.90 to 1.02, by series); in Turnstile's phase from `ci`
    to the checkbox out-of-line `===` and element and keyed C++ stayed 4.3 to 5.0 % against 3.5 to
    4.2 % (its largest `===` is a string against a substring, which still calls the function).
+   Small leaf callees run inside their caller at call sites that saw one function (#687): their
+   frame written like a call's, Octane in the engine 1.04 (Richards 1.13, DeltaBlue 1.27), 4.8 %
+   more bytes.
    Open: `===` of a string and a substring, typed arrays' `length` by key and `get_length`
    through the getter in C++, relational compares of strings.
    A/B runs through `tests/lib` with `E2E_SITE_DIR` take the engine of that site's `engine/` link.

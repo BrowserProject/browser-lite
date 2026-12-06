@@ -159,6 +159,14 @@ run jit-closures-gc-continuous --collectContinuously=1 "$here/jit-closures.js"
 # also with the GC every few allocations
 run jit-ropes "$here/jit-ropes.js"
 run jit-ropes-gc --slowPathAllocsBetweenGCs=10 "$here/jit-ropes.js"
+# Calls of small functions inlined into their compiled caller: results, exceptions, Error.stack and
+# Function.caller, getters and host functions, allocations, callees that change or whose CodeBlock
+# goes away, stack overflow, `this`, too few arguments, other realms, also with the GC every few
+# allocations, collecting continuously and throwing old CodeBlocks away
+run jit-inline "$here/jit-inline.js"
+run jit-inline-gc --slowPathAllocsBetweenGCs=10 "$here/jit-inline.js"
+run jit-inline-gc-continuous --collectContinuously=1 "$here/jit-inline.js"
+run jit-inline-jettison --forceCodeBlockToJettisonDueToOldAge=true "$here/jit-inline.js"
 # Speed of the JIT's fast paths for hashing code against their int32 twins
 [ "$jit" = 0 ] || run jit-hash "$here/jit-hash.js"
 # A loop entered once gets V8's optimized code too
@@ -205,6 +213,29 @@ if [ -z "$mismatch" ]; then
     echo "ok    jit-dead-stores digest (jit): $interpreted"
 else
     echo "FAIL  jit-dead-stores digest (jit): other results than BL_JIT=0 ($interpreted) with$mismatch"
+    fail=1
+fi
+
+# The results of jit-inline.js (its digest) with the JIT on, without inlining (BL_JIT=6), while the
+# GC collects continuously and with old CodeBlocks thrown away are the interpreter's; the JIT
+# inlines calls there (its log), BL_JIT=6 none
+inlineDigest() {
+    # shellcheck disable=SC2086
+    env $1 node "$jsc" "${@:2}" "$here/jit-inline.js" 2>&1 | sed -n 's/^OK jit-inline //p'
+}
+interpreted="$(inlineDigest BL_JIT=0)"
+mismatch=""
+for mode in "BL_JIT=1" "BL_JIT=6"; do
+    [ -n "$interpreted" ] && [ "$(inlineDigest "$mode")" = "$interpreted" ] || mismatch="$mismatch $mode"
+done
+[ "$(inlineDigest BL_JIT=1 --collectContinuously=1)" = "$interpreted" ] || mismatch="$mismatch collectContinuously"
+[ "$(inlineDigest BL_JIT=1 --forceCodeBlockToJettisonDueToOldAge=true)" = "$interpreted" ] || mismatch="$mismatch jettison"
+inlined="$(BL_JIT=2 node "$jsc" "$here/jit-inline.js" 2>&1 | grep -c ' inlined calls, warm after' || true)"
+notInlined="$(BL_JIT=6 node "$jsc" "$here/jit-inline.js" 2>&1 | grep -c ' inlined calls' || true)"
+if [ -z "$mismatch" ] && [ "$inlined" -ge 8 ] && [ "$notInlined" = 0 ]; then
+    echo "ok    jit-inline digest (jit): $interpreted, $inlined functions with inlined calls"
+else
+    echo "FAIL  jit-inline digest (jit): other results than BL_JIT=0 ($interpreted) with$mismatch; $inlined functions with inlined calls (at least 8), $notInlined with BL_JIT=6 (expected 0)"
     fail=1
 fi
 
