@@ -322,22 +322,24 @@ never baked into the code (the GC resets inline caches).
   `slow_path_typeof` (#663).
 - **Array literals** (`new_array`, `new_array_buffer`) without a call into C++, like JSC's JITs
   make them: the array's cell and its butterfly bumped from the free lists of their allocators
-  (within the current interval, else the slow path, never a call between the two), the structure
-  of the indexing type that the site's allocation profile selects (its last array checked like
-  `selectIndexingType`, which updates the profile in C++ when the array changed its type), the
-  elements checked against that type (an int32 array takes only int32 values, a double array
-  numbers but NaN, its hole) and the rest of the vector filled with holes; a literal of constants
-  gets the constant's copy-on-write butterfly. Up to 32 elements and while the global object has
-  no bad time; everything else is the slow path (#646).
+  (from the current interval or the next one of the list, decoded with the list's secret like
+  `FreeList::allocateWithCellSize` and JSC's JITs do, #685; at the list's end the slow path, which
+  sweeps another block; never a call between the two), the structure of the indexing type that the
+  site's allocation profile selects (its last array checked like `selectIndexingType`, which
+  updates the profile in C++ when the array changed its type), the elements checked against that
+  type (an int32 array takes only int32 values, a double array numbers but NaN, its hole) and the
+  rest of the vector filled with holes; a literal of constants gets the constant's copy-on-write
+  butterfly. Up to 32 elements and while the global object has no bad time; everything else is the
+  slow path (#646).
   Objects of `{}` (`new_object`) and the `this` of a constructor (`create_this`) without a call
   into C++ either, like JSC's baseline JIT (#677): a cell from the free list of the allocation
-  profile's allocator (within the current interval, else the slow path, never a call between the
-  two), the header of the profile's structure (its structure ID and the word of indexing type,
-  type, flags and cell state), no butterfly and the inline storage up to the structure's capacity
-  zeroed like `JSFinalObject`'s constructor. The profile is read at run time: a `new_object`'s is
-  the `CodeBlock`'s metadata, a `create_this`'s the `FunctionRareData` of the callee (new.target,
-  a `JSFunction`) when the site's cached callee is that function or the marker of many, and its
-  profile has an allocator. The slow path makes the rare data and the profile, which a write of
+  profile's allocator (as above, never a call between the two), the header of the profile's
+  structure (its structure ID and the word of indexing type, type, flags and cell state), no
+  butterfly and the inline storage up to the structure's capacity zeroed like `JSFinalObject`'s
+  constructor. The profile is read at run time: a `new_object`'s is the `CodeBlock`'s metadata, a
+  `create_this`'s the `FunctionRareData` of the callee (new.target, a `JSFunction`) when the
+  site's cached callee is that function or the marker of many, and its profile has an allocator.
+  The slow path makes the rare data and the profile, which a write of
   `prototype` clears; a poly proto structure has no allocator, nor does a host function's (bound
   functions), and new.target of another kind (a proxy) takes the slow path, which reads its
   `prototype`. A global object's bad time does not matter here: the slow path makes the object of
@@ -357,6 +359,26 @@ never baked into the code (the GC resets inline caches).
   of that size class from the subspace's table at run time like JSC's JITs for cells of a variable
   size; the realm's structure of arguments objects (in the context), the callee, length and
   capacity, no overrides and the frame's arguments copied.
+  Closures (`new_func`, `new_func_exp`) the same way (#685), like the FTL makes them: a cell of
+  JSFunction's allocator, the structure the global object gives functions of the executable's kind
+  (arrow, strict or sloppy, with or without `prototype`, builtin; chosen at the compile and kept
+  with the executable in a `FunctionSite` of the context), no butterfly, the scope operand and the
+  executable. `JSFunction::create` also tells the executable's singleton watchpoint, which records
+  the first closure until a second invalidates it for good, for the DFG and FTL only, which this
+  build does not have: the compile invalidates it, and the site checks at run time that it is
+  invalidated. Class constructors and functions that a `set_function_name` names (computed keys)
+  keep the slow path; generators and async functions have opcodes of their own. Strings of `+` and
+  of template literals (`strcat` of 2 or 3 operands) make their rope in WASM (`newRope`, #685):
+  two or three strings (else the slow path, which runs `toString` with its side effects in order
+  and throws for a symbol), empty ones left out like JSC's `RopeBuilder` (one left is the result
+  itself), a sum beyond `JSString::MaxLength` to the slow path, which throws the RangeError, else
+  a `JSRopeString` from the rope subspace's allocator with its fibers, length and the 8-bit flag
+  of all of them, laid out as on 32 bits (checked by static asserts). `+` takes it after the
+  numbers in a second out-of-line function (`StringAdd`), which only sites whose profile saw an
+  operand that is no number call: the 36 bytes it adds cost V8's inlining of the function at sites
+  of numbers (5.5 % more instructions in NavierStokes). `length` of a string (a site whose cache
+  the strings left empty inline, any other `get_length` and `get_by_id` of `length` in the
+  `getById` helper) reads a rope's length from the rope, where it went to C++.
   Beyond the interpreter, for hashing code (bot checks, fingerprinting, #424): bit operations
   and `~` also on doubles (ToInt32 inline, `i64.trunc_sat` below 2^63, so uint32 values above
   2^31 stay inline), `op_unsigned` (`x >>> 0`) and `>>>` with any result, elements of typed
@@ -389,9 +411,10 @@ never baked into the code (the GC resets inline caches).
   `compiledCallMiss`, `compiledTailCalls` and
   `varargsFrame`, `getById` and `megamorphicGetById`, `putById` and `megamorphicPutById`,
   `getByVal` and `putByVal`, `keyedLoad` and `keyedStore`, the scope functions, `newArray` and
-  `newArrayBuffer`, `newObject`, `createThis`, `newLexicalEnvironment` and `newDirectArguments`,
-  `instanceOf`, `typeOf` and the out-of-line functions of equality) are one module per thread,
-  compiled and instantiated once at the thread's first compile (31 functions, 18 KB), whose
+  `newArrayBuffer`, `newObject`, `createThis`, `newLexicalEnvironment`, `newDirectArguments`,
+  `newFunction` and `newRope`, `instanceOf`, `typeOf` and the out-of-line functions of equality)
+  are one module per thread, compiled and instantiated once at the thread's first compile (33
+  functions, 19.2 KB), whose
   instance every compiled module imports
   the helpers it calls from (namespace `rt`, in the order its sites first need them, so equal code
   still writes equal bytes for the map above). Before, every module carried its own copy of each
@@ -1032,7 +1055,7 @@ thread per benchmark (Octane's marks): the slow paths of `create_this` and `new_
 compiled code fell from 11.5 % of EarleyBoyer, 7.6 % of RayTrace and 7.9 + 1.3 % of Splay to
 0.56, 0.29 and 0.20 + 0.33 %; what remains is mostly the allocator's slow case (a new block swept, which every
 allocation pays) and the C++ trip to the free list's next interval, which JSC's JITs take inline
-and this one leaves to the slow path. `create_lexical_environment` from compiled code fell from
+and this one left to the slow path until #685. `create_lexical_environment` from compiled code fell from
 1.2 % of EarleyBoyer to about 0.1 %. 20min.ch's Back at 4x (2 profiles each): `new_object` from
 compiled code 0.2 and 0.2 % of the engine thread against 0.6 and 0.8 %, `create_this` under 0.1
 against 0.2 and 0.3 %, `create_lexical_environment` 0.2 and 0.1 against 0.6 and 0.4 % (scopes
@@ -1218,6 +1241,31 @@ their C++ fell from 5.4 to 1.4 to 2.4 % of the first phase, but `compiledCallMis
 5.0 %: the forwarded and host calls that went through C++ now run there, and the common case
 stayed at about 5 %.
 
+Closures, ropes and the next interval of a free list in WASM (#685, 2026-12-06; local, against
+#684). The `jsc` shell, fastest of 7, ns per iteration: an arrow per iteration 13 against 28 to 29,
+a function expression 33 against 49 to 51, an arrow over the loop's `let` 24 against 39 to 42
+(criterion 2 times for a closure per iteration), `s = s + c` 18 against 63 to 67 (16-bit 17 against
+64 to 65, criterion 2 times), template literals `${a}-${b}` 26 against 94 to 96 and `x${a}` 20
+against 80 to 86 (criterion 1.5 times). Octane in the engine, both builds at the same time, 6
+rounds: Splay 1.12 (criterion 1.03), all tests 1.02, none below 0.98 (criterion 0.97), and 4 rounds
+of the final build beside a test suite: Splay 1.04, all tests 1.01, none below 0.975; JetStream's
+subset, 4 rounds: base64-SP 1.33 to 1.40 (criterion 1.15), the geomean 1.04 (criterion 1.02). The
+first version made ropes in op_add's own out-of-line function: 36 bytes more, which V8 then inlined
+at fewer sites of numbers, NavierStokes 5.5 % more instructions in the `jsc` shell and 0.95 in the
+engine, Gameboy 0.95; with the ropes in `StringAdd` the instructions are those of #684 again.
+Turnstile at 4x (phone profile, profiled runs; the trace holds about 83 s, so only runs with an
+early `ci` show the phase up to the checkbox): `new_func_exp` from compiled code 0.26 and 0.29 % of
+that phase in the two runs that hold most of it (23 and 32 s busy), 0.72 % in one with 15 s
+(criterion 0.3 %, 2.0 % before), 0.0 to 0.6 % of the first two phases against 0.5 to 2.6 %; what is
+left comes from a few compiled functions of the challenge that make closures the compiled path
+leaves to C++ (computed names, the end of a block's free list, where C++ sweeps the next block).
+20min.ch's Back at 4x: `new_func_exp` from compiled code 0.03 and 0.08 % of the engine thread (0.06
+to 0.22 % with the builds before the free list's next interval) against 0.53 and 0.54 % (criterion
+0.1 %), what is left mostly the allocator's slow case (sweeping a block). A site made closures in
+WASM first from the third closure of its executable (the singleton watchpoint invalidated by the
+second); as nothing in this build reads that watchpoint, the compile invalidates it, and the free
+list's next interval, which went to C++, is taken in WASM for every allocation.
+
 ## Phases
 
 1. Infrastructure: emitter, install, entry and tier-up hooks, functions without calls (loops,
@@ -1291,8 +1339,10 @@ stayed at about 5 %.
    everything else a miss path, where `Function.prototype.call` and bound functions without
    arguments of their own are forwarded in WASM, also to host functions (#684): such calls 1.7 to
    2.2 times as fast, their C++ about a third of what it was in Turnstile's first phase, Octane
-   about 1.02. Next: the next
-   interval of a free list inline, writes that shadow a prototype's property, strict code's
+   about 1.02. Closures, the ropes of `+` and template literals of strings and the next interval
+   of a free list are made in WASM (#685): a closure per iteration 1.5 to 2.2 times, `s = s + c`
+   3.5 times and template literals 3.6 to 4.1 times as fast, Octane 1.02 (Splay 1.12), JetStream's
+   base64 1.33 to 1.40 times. Next: writes that shadow a prototype's property, strict code's
    arguments objects, interpreted code that compiled code runs once or a few times (module
    factories, handlers of a page's first events: still 15 to 17 % of a route's engine thread,
    which no warm-up reaches), the cost of a call itself (the common case is still about 5 % of

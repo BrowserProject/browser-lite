@@ -148,6 +148,17 @@ run jit-literals-gc --collectContinuously=1 "$here/jit-literals.js"
 run jit-objects "$here/jit-objects.js"
 run jit-objects-gc --slowPathAllocsBetweenGCs=10 "$here/jit-objects.js"
 run jit-objects-gc-continuous --collectContinuously=1 "$here/jit-objects.js"
+# Closures from compiled code: captured variables, arrows, strict and sloppy functions, name,
+# length and prototype, methods, the first closures of an executable, class constructors and
+# computed names, try and catch, also with the GC every few allocations and collecting continuously
+run jit-closures "$here/jit-closures.js"
+run jit-closures-gc --slowPathAllocsBetweenGCs=10 "$here/jit-closures.js"
+run jit-closures-gc-continuous --collectContinuously=1 "$here/jit-closures.js"
+# Ropes of + and template literals from compiled code and their lengths: empty strings, 8-bit and
+# 16-bit mixes, the RangeError beyond the maximum length, toString side effects in order, symbols,
+# also with the GC every few allocations
+run jit-ropes "$here/jit-ropes.js"
+run jit-ropes-gc --slowPathAllocsBetweenGCs=10 "$here/jit-ropes.js"
 # Speed of the JIT's fast paths for hashing code against their int32 twins
 [ "$jit" = 0 ] || run jit-hash "$here/jit-hash.js"
 # A loop entered once gets V8's optimized code too

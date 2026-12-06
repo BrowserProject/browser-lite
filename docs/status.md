@@ -1272,6 +1272,16 @@ browser (Safari keeps Cmd+L, T and W for itself).
    1.8 times as fast in the `jsc` shell, a monomorphic call 1.00 to 1.10 times; Octane in the
    engine about 1.02; the C++ call path fell from 5.4 to about 2 % of Turnstile's first phase,
    but the call helpers together only from 11.0 to 10.5 %, as the miss path now does that work.
+   Closures (`new_func`, `new_func_exp`), the ropes of `+` and template literals of strings and
+   the next interval of an allocator's free list are made in WASM (#685): a closure per iteration
+   1.5 to 2.2 times, `s = s + c` 3.5 times and template literals 3.6 to 4.1 times as fast in the
+   `jsc` shell; Octane in the engine about 1.02 (Splay 1.12), JetStream's subset 1.04 (base64
+   1.33 to 1.40). `+` makes ropes only through a second out-of-line function at sites whose
+   profile saw an operand that is no number: in op_add's own function the 36 more bytes cost V8's
+   inlining at sites of numbers (NavierStokes 5.5 % more instructions). `new_func_exp` from
+   compiled code fell from 0.53 to 0.03 to 0.08 % of 20min.ch's Back and from 2.0 to about 0.3 %
+   of Turnstile's phase up to the checkbox (one run 0.7 %); functions with a computed name, class
+   constructors, generators and async functions keep the C++ path.
    A/B runs through `tests/lib` with `E2E_SITE_DIR` take the engine of that site's `engine/` link.
    Octane is still a small part of Chromium's score: doubles in locals and inlining are open
    (phase 4 of [jit.md](jit.md)).
