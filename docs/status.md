@@ -21,7 +21,8 @@ Where the project stands, what was measured, what is open. Numbers like #142 ref
   its `complete` message). Compiled code calls another realm's builtin constructors in that
   realm and keeps a heap that is about full for the interpreter (#672: before, `Object("s")` of
   another frame called from compiled code made a `String` of the caller's realm, and a compile
-  in a full heap ended the engine). A script stopped in a promise reaction or a `FinalizationRegistry`
+  in a full heap ended the engine); `new` of another realm's host function that is no
+  constructor throws that realm's TypeError there too (#692). A script stopped in a promise reaction or a `FinalizationRegistry`
   callback (the user left the page, the watchdog) ends alone (#627: before, leaving hCaptcha's
   demo while its `hsw.js` ran stopped every promise reaction of every view until a restart).
   A timer that came due during a long task runs after the messages of the window, of ports and

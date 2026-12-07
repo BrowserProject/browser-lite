@@ -1484,7 +1484,14 @@ JSValue callInFrame(VM& vm, JSGlobalObject* globalObject, ThrowScope& scope, Cal
     if constexpr (isConstruct) {
         auto constructData = JSC::getConstructData(callee);
         if (constructData.type == CallData::Type::None) {
-            throwException(globalObject, scope, createNotAConstructorError(globalObject, callee));
+            // The interpreter constructs a host function or an InternalFunction through its native
+            // constructor (callHostFunctionAsConstructor), which throws in the callee's realm;
+            // other callees throw in the caller's
+            JSGlobalObject* errorGlobalObject = globalObject;
+            auto* function = dynamicDowncast<JSFunction>(callee);
+            if ((function && function->isHostFunction()) || callee.inherits<InternalFunction>())
+                errorGlobalObject = asObject(callee)->realm();
+            throwException(errorGlobalObject, scope, createNotAConstructorError(errorGlobalObject, callee));
             return JSValue();
         }
         if (!collectArguments())

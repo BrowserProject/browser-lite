@@ -606,7 +606,9 @@ never baked into the code (the GC resets inline caches).
   Everything else goes through C++: `callFromCompiledCode` makes the same calls (what the WASM
   path refused: a nesting or stack its checks refused, more than 4 levels of forwarding), the
   general path fills the table, calls the builtin constructors of another realm in
-  that realm (`InternalFunction`s, whose results take that realm's prototypes, #672) and enters an
+  that realm (`InternalFunction`s, whose results take that realm's prototypes, #672), throws the
+  TypeError of `new` of a host function or `InternalFunction` that is no constructor in the
+  callee's realm like their native constructor in the interpreter (#692) and enters an
   interpreted callee in place (#680): its `ProtoCallFrame` points at `this` and the arguments where
   the caller's bytecode put them, and `vmEntryToJavaScript` runs it after the checks of JSC's
   `executeCall` (the VM entry in the callee's realm, the stack, the entry permission, deferred
