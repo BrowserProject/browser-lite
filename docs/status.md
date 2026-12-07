@@ -1333,7 +1333,9 @@ browser (Safari keeps Cmd+L, T and W for itself).
    (#691): their C++ entries from compiled code 95 to 99 % fewer on Speedometer and 20min's Back,
    for-in over 8 properties reading `o[k]` 2.1 times as fast in the `jsc` shell.
    Open: relational compares of strings, interpreted callees that compiled code enters in place,
-   doubles across blocks.
+   doubles across blocks, `===` of two strings of more than 32 characters or of 16 bits, which
+   since #688 calls `stringEquals` before the out-of-line function (about 1.35 times as long in
+   the `jsc` shell for 100 characters).
    A/B runs through `tests/lib` with `E2E_SITE_DIR` take the engine of that site's `engine/` link.
    Octane is still a small part of Chromium's score: doubles across blocks and more inlining are
    open (phase 4 of [jit.md](jit.md)).

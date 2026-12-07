@@ -6,7 +6,9 @@
 // element writes of #646 a literal is 2.8 to 4.0 times, one of constants 1.8 to 2.3 times. A getter
 // took 4.8 to 5.4 times a method call (now 2.9 to 3.9, also read with a key; 4.3 to 6.3 since the
 // method's read is checked inline, the getter's is not). A CI runner measured 3.0 3.0 3.2 3.3 for
-// the four ratios below. `jit-literals.js` checks their results.
+// the four ratios below. The shell's clock counts whole milliseconds, so every loop runs long
+// enough (the element writes about 15 ms) that one more millisecond does not move a ratio past
+// its limit. `jit-literals.js` checks their results.
 var now = typeof preciseTime === "function" ? () => preciseTime() * 1000 : () => Date.now();
 // The fastest of 7 rounds of each, the functions taking turns, so a busy machine slows both alike
 function fastest(functions, n) {
@@ -33,7 +35,7 @@ const key = "v";
 function keyedGetters(n) { let s = 0; for (let i = 0; i < n; i++) s += box[key]; sink = s; }
 // Compiled before timing
 for (let i = 0; i < 300; i++) { literals(100); writes(100); constants(100); getters(100); methods(100); keyedGetters(100); }
-const n = 300000;
+const n = 1500000;
 const [literal, constant, write] = fastest([literals, constants, writes], n);
 const [getter, keyed, method] = fastest([getters, keyedGetters, methods], n);
 const ratios = [literal / write, constant / write, getter / method, keyed / method];

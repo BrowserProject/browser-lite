@@ -199,7 +199,7 @@ if [ "$jit" = 0 ]; then run jit-keyed "$here/jit-keyed.js" -- correctness; else 
 # Objects without a call into C++
 [ "$jit" = 0 ] || run jit-object-speed "$here/jit-object-speed.js"
 # A sparse switch, keys that need a new butterfly and long strings against twins without them
-[ "$jit" = 0 ] || run jit-vm-paths-speed "$here/jit-vm-paths-speed.js" -- 1.4 2.5 5
+[ "$jit" = 0 ] || run jit-vm-paths-speed "$here/jit-vm-paths-speed.js" -- 1.4 2.5 8
 # Global and closure variables through the inline fast path of their resolve type; the types
 # WithVarInjectionChecks also with the JIT off
 if [ "$jit" = 0 ]; then run jit-scope "$here/jit-scope.js" -- correctness; else run jit-scope "$here/jit-scope.js"; fi

@@ -5,9 +5,13 @@
 // equal 100-character strings made at run time, 8-bit and 16-bit (in WASM) against two different
 // atoms (the same cell is equal inline, without the out-of-line function).
 // Before, the sparse switch, the reallocating transition and the long strings took C++ at every
-// run. The limits are the arguments after `--`, one per pair.
+// run. The limits are the arguments after `--`, one per pair. The shell's clock counts whole
+// milliseconds, so the twins run about 25 ms. Long strings through C++ took 8 and 17 times their
+// twin then (11 and 25 times today's twin, whose atoms #688 compares at the site); in WASM they
+// take 3.5 to 5.3 times since #688, which made the twin faster and gave strings of more than 32
+// characters the call of stringEquals before the out-of-line function.
 const now = typeof preciseTime === "function" ? () => preciseTime() * 1000 : () => Date.now();
-const n = 1000000;
+const n = 3000000;
 const sparseValues = [];
 for (let i = 0; i < 40; i++)
     sparseValues.push(i * 7919 - 100000);
