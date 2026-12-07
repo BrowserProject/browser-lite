@@ -70,6 +70,10 @@ if (!(typeof arguments !== "undefined" && arguments[0] === "correctness")) {
 // structure, an array of another realm another prototype; then Array.prototype and
 // Object.prototype get indexed properties, at last an indexed getter, which makes the realm have a
 // bad time: every read must find what the interpreter finds.
+function check(name, actual, expected) {
+    if (actual !== expected)
+        throw new Error(name + ": " + String(actual) + " instead of " + String(expected));
+}
 Object.prototype["-1"] = "minus";
 function readAt(a, i) { return a[i]; }
 function readContiguous(a, i) { return a[i]; }
@@ -141,4 +145,79 @@ if (lengthOf(typed[0]) !== "replaced" || replacedCalls < 3000)
     throw new Error("the replaced getter ran " + replacedCalls + " times");
 Object.defineProperty(typedArrayPrototype, "length", original);
 expectLengths("getter restored");
+
+// Typed arrays' `length` through JSC's getter in WASM, by key and by name (get_length), while the
+// property found is that getter and the view has a fixed length: views of every kind, which then
+// change (a buffer detached, resizable buffers resized), and every way a page can put another
+// getter or value there. A view of more than 2^31 elements (a double length) needs more than the
+// 4 GB of memory a WASM build has, so it is not tested here.
+function lengthByName(o) { return o.length; }
+// The result or the kind of exception (the getter throws for a receiver that is no typed array)
+function attempt(read, o) {
+    try {
+        return read(o);
+    } catch (error) {
+        return error instanceof TypeError ? "TypeError" : "other " + error;
+    }
+}
+const detachable = new ArrayBuffer(16);
+const resizable = new ArrayBuffer(8, { maxByteLength: 32 });
+const growable = new SharedArrayBuffer(8, { maxByteLength: 32 });
+const kinds = [
+    new Uint8Array(5), new Uint8Array(new ArrayBuffer(16), 4, 8), new Uint8Array(12).subarray(2, 9), new Uint8Array(detachable),
+    new Uint8Array(resizable), new Uint8Array(resizable, 0, 4), new Uint8Array(growable), new Int16Array(growable, 0, 2),
+    new Float16Array(3), new BigUint64Array(2), new Uint8ClampedArray(1), new Float32Array(new SharedArrayBuffer(16)),
+    typeof createGlobalObject === "function" ? createGlobalObject().eval("new Uint8Array(6)") : new Uint8Array(6),
+    Object.create(Uint8Array.prototype), new DataView(new ArrayBuffer(4)), shadowed,
+];
+function expectKinds(phase) {
+    for (let round = 0; round < 3000; round++) {
+        for (let k = 0; k < kinds.length; k++) {
+            const o = kinds[k];
+            const expected = attempt((v) => Reflect.get(v, "length"), o);
+            const byKey = attempt(lengthOf, o), byMadeKey = attempt(lengthByMadeKey, o), byName = attempt(lengthByName, o);
+            if (byKey !== expected || byMadeKey !== expected || byName !== expected)
+                throw new Error(phase + ": view " + k + " length " + String(byKey) + ", " + String(byMadeKey) + ", " + String(byName) + " instead of " + String(expected));
+        }
+    }
+}
+expectKinds("views");
+detachable.transfer();
+resizable.resize(24);
+growable.grow(16);
+expectKinds("detached and resized");
+check("detached", lengthByName(kinds[3]), 0);
+check("tracking", lengthOf(kinds[4]), 24);
+resizable.resize(2);
+expectKinds("out of bounds");
+check("out of bounds", lengthByName(kinds[5]), 0);
+// Another getter on Uint8Array.prototype, which shadows %TypedArray%.prototype's for Uint8Arrays only
+let uint8Calls = 0;
+Object.defineProperty(Uint8Array.prototype, "length", { get() { uint8Calls++; return "uint8"; }, configurable: true });
+expectKinds("Uint8Array.prototype getter");
+check("Uint8Array.prototype getter", lengthByName(kinds[0]), "uint8");
+check("other types", lengthByName(kinds[8]), 3);
+delete Uint8Array.prototype.length;
+expectKinds("Uint8Array.prototype getter deleted");
+// Another host function as the getter: byteLength's
+Object.defineProperty(typedArrayPrototype, "length", { get: Object.getOwnPropertyDescriptor(typedArrayPrototype, "byteLength").get, configurable: true });
+expectKinds("byteLength as length");
+check("byteLength as length", lengthByName(kinds[8]), 6);
+Object.defineProperty(typedArrayPrototype, "length", original);
+expectKinds("restored again");
+// On the instance: the same getter (the same result), another getter, a value
+Object.defineProperty(kinds[0], "length", { get: original.get });
+Object.defineProperty(kinds[1], "length", { get() { return "own getter"; } });
+Object.defineProperty(kinds[2], "length", { value: 77 });
+expectKinds("own properties");
+check("own getter", lengthOf(kinds[1]), "own getter");
+check("own value", lengthByName(kinds[2]), 77);
+check("own original getter", lengthByMadeKey(kinds[0]), 5);
+// The getter on an object that is no typed array throws
+const plain = Object.defineProperty({}, "length", { get: original.get });
+kinds.push(plain);
+expectKinds("plain object");
+check("plain object", attempt(lengthByName, plain), "TypeError");
+if (uint8Calls < 3000)
+    throw new Error("Uint8Array.prototype's getter ran " + uint8Calls + " times");
 print("OK jit-keyed, getter " + getterCalls);

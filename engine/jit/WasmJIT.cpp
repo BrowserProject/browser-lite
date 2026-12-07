@@ -53,6 +53,7 @@
 #include "JSObject.h"
 #include "JSObjectInlines.h"
 #include "JSString.h"
+#include "JSTypedArrayViewPrototypeInternal.h"
 #include "LLIntData.h"
 #include "LLIntSlowPaths.h"
 #include "LLIntThunks.h"
@@ -3015,8 +3016,8 @@ private:
     // every compiled module imports the ones it calls from, except the small ones that a module
     // calling them holds a copy of (inModule). OutOfLine is one function per opcode, StringAdd that
     // of op_add with the ropes of two strings (sites whose profile saw an operand that is no number).
-    enum class Helper : uint8_t { CompiledCall, KeyedLoad, KeyedStore, SlowPathCall, GetById, GetByVal, PutByVal, ResolveScope, GetFromScope, PutToScope, OutOfLine, ToBoolean, NewArray, NewArrayBuffer, MegamorphicGetById, InstanceOf, TypeOf, NewObject, CreateThis, NewLexicalEnvironment, PutById, MegamorphicPutById, NewDirectArguments, VarargsFrame, CompiledCallMiss, CompiledTailCalls, NewFunction, NewRope, StringAdd, InlinedFrame, InlinedLeave };
-    static constexpr Helper lastHelper = Helper::InlinedLeave;
+    enum class Helper : uint8_t { CompiledCall, KeyedLoad, KeyedStore, SlowPathCall, GetById, GetByVal, PutByVal, ResolveScope, GetFromScope, PutToScope, OutOfLine, ToBoolean, NewArray, NewArrayBuffer, MegamorphicGetById, InstanceOf, TypeOf, NewObject, CreateThis, NewLexicalEnvironment, PutById, MegamorphicPutById, NewDirectArguments, VarargsFrame, CompiledCallMiss, CompiledTailCalls, NewFunction, NewRope, StringAdd, InlinedFrame, InlinedLeave, StringEquals };
+    static constexpr Helper lastHelper = Helper::StringEquals;
     // The functions of calls in the runtime module: compiledCall, its miss path and tail calls
     void emitCompiledCallFunction(Helper);
     // The helpers that stay in each module that calls them: the out-of-line functions of
@@ -3125,6 +3126,16 @@ private:
     template<typename Bytecode> void emitCompare(const JSInstructionStream::Ref&, unsigned block, uint8_t i32Op);
     template<typename Bytecode> void emitEquality(const JSInstructionStream::Ref&, unsigned block, bool negate);
     bool strictEqualsAtom(VirtualRegister constant, VirtualRegister other, uint32_t otherTag);
+    void strictEqualsWithoutCall(VirtualRegister lhs, uint32_t lhsTag, VirtualRegister rhs, uint32_t rhsTag);
+    // (string, string) -> 0 unequal, 1 equal, 2 unknown, in each module that calls it (V8 inlines
+    // it): strings and substrings of another length, the same characters, two 8-bit ones of up to
+    // 32 characters in i64 words
+    void emitStringEqualsFunction();
+    // When the GetterSetter in the local holds JSC's typed array `length` getter and the base is a
+    // typed view of a fixed length: emits `found` (which leaves) with the length in the local
+    template<typename Found> void typedArrayLengthGetter(uint32_t getterSetterLocal, uint32_t baseLocal, uint32_t scratchLocal, uint32_t lengthLocal, const Found&);
+    // Stores a length (an int32, or a double above INT32_MAX like jsNumber) at the address in the local
+    void storeLength(uint32_t addressLocal, uint32_t lengthLocal);
     template<typename Bytecode> void emitConditionJump(const JSInstructionStream::Ref&, unsigned block, bool jumpIfTrue);
     // below, beloweq, jbelow, jbeloweq: two uint32 values as their int32 payloads, compared unsigned
     template<typename Bytecode> void emitUnsignedCompare(const JSInstructionStream::Ref&, unsigned block, uint8_t i32Op);
@@ -5358,6 +5369,7 @@ bool Compiler::inModule(Helper kind, OpcodeID opcode)
     case Helper::StringAdd:
     case Helper::InlinedFrame:
     case Helper::InlinedLeave:
+    case Helper::StringEquals:
         return true;
     case Helper::OutOfLine:
         // Not equality, whose functions (cells, strings, other types) are 550 to 700 bytes
@@ -5403,7 +5415,7 @@ size_t Compiler::runtimeHelperIndex(Helper kind, OpcodeID opcode)
 std::string Compiler::helperName(Helper kind, OpcodeID opcode)
 {
     // Profiles show the helpers by name (wasm-function[n] otherwise)
-    static constexpr const char* names[] = { "compiledCall", "keyedLoad", "keyedStore", "slowPathCall", "getById", "getByVal", "putByVal", "resolveScope", "getFromScope", "putToScope", "outOfLine ", "toBoolean", "newArray", "newArrayBuffer", "megamorphicGetById", "instanceOf", "typeOf", "newObject", "createThis", "newLexicalEnvironment", "putById", "megamorphicPutById", "newDirectArguments", "varargsFrame", "compiledCallMiss", "compiledTailCalls", "newFunction", "newRope", "outOfLine op_add with strings", "inlinedFrame", "inlinedLeave" };
+    static constexpr const char* names[] = { "compiledCall", "keyedLoad", "keyedStore", "slowPathCall", "getById", "getByVal", "putByVal", "resolveScope", "getFromScope", "putToScope", "outOfLine ", "toBoolean", "newArray", "newArrayBuffer", "megamorphicGetById", "instanceOf", "typeOf", "newObject", "createThis", "newLexicalEnvironment", "putById", "megamorphicPutById", "newDirectArguments", "varargsFrame", "compiledCallMiss", "compiledTailCalls", "newFunction", "newRope", "outOfLine op_add with strings", "inlinedFrame", "inlinedLeave", "stringEquals" };
     static_assert(std::size(names) == static_cast<size_t>(lastHelper) + 1);
     std::string name = names[static_cast<size_t>(kind)];
     if (kind == Helper::OutOfLine)
@@ -5478,6 +5490,7 @@ void Compiler::emitHelper(Helper kind, OpcodeID opcode)
     case Helper::StringAdd: emitOutOfLineFunction(op_add, true); break;
     case Helper::InlinedFrame: emitInlinedFrameFunction(); break;
     case Helper::InlinedLeave: emitInlinedLeaveFunction(); break;
+    case Helper::StringEquals: emitStringEqualsFunction(); break;
     }
     m_helperContext = noLocal;
     // One function per helper
@@ -5751,6 +5764,86 @@ void Compiler::findMegamorphicEntry(uint32_t structureLocal, uint32_t uidLocal, 
     m_body->localGet(entry);
 }
 
+// The value of a typed array's `length` that keyedLoad found through its getter, at this address,
+// which the runtime of the thread bakes into keyedLoad; its caller reads it right after the return
+thread_local EncodedJSValue typedArrayLengthValue;
+
+// JSC's getter of %TypedArray%.prototype.length returns jsNumber(length()), which is m_length for a
+// view of a fixed length (also a detached one, whose m_length is 0); others, a getter that is not
+// that host function and receivers that are no typed views (it throws) are left to C++. The getter
+// comes from the property the lookup found, so a page that redefines `length` (on a prototype, which
+// moves the megamorphic cache's epoch, or on the instance, another structure) gets its own getter
+// called. No allocation and no call.
+template<typename Found>
+void Compiler::typedArrayLengthGetter(uint32_t getterSetterLocal, uint32_t baseLocal, uint32_t scratchLocal, uint32_t lengthLocal, const Found& found)
+{
+    m_body->block();
+    m_body->localGet(getterSetterLocal);
+    m_body->i32Load(GetterSetter::offsetOfGetter());
+    m_body->localTee(scratchLocal);
+    m_body->i32Load8U(JSCell::typeInfoTypeOffset());
+    m_body->i32Const(JSFunctionType);
+    m_body->op(Op::I32Ne);
+    m_body->brIf(0);
+    m_body->localGet(scratchLocal);
+    m_body->i32Load(JSFunction::offsetOfExecutableOrRareData());
+    m_body->localTee(scratchLocal);
+    m_body->i32Const(JSFunction::rareDataTag);
+    m_body->op(Op::I32And);
+    m_body->ifThen();
+    m_body->localGet(scratchLocal);
+    m_body->i32Load(FunctionRareData::offsetOfExecutable() - JSFunction::rareDataTag);
+    m_body->localSet(scratchLocal);
+    m_body->end();
+    m_body->localGet(scratchLocal);
+    m_body->i32Load8U(JSCell::typeInfoTypeOffset());
+    m_body->i32Const(NativeExecutableType);
+    m_body->op(Op::I32Ne);
+    m_body->brIf(0);
+    m_body->localGet(scratchLocal);
+    m_body->i32Load(NativeExecutable::offsetOfNativeFunctionFor(CodeSpecializationKind::CodeForCall));
+    m_body->i32Const(reinterpret_cast<uintptr_t>(&typedArrayViewProtoGetterFuncLength));
+    m_body->op(Op::I32Ne);
+    m_body->brIf(0);
+    cellType(baseLocal);
+    m_body->i32Const(FirstTypedArrayType);
+    m_body->op(Op::I32Sub);
+    m_body->i32Const(NumberOfTypedArrayTypesExcludingDataView);
+    m_body->op(Op::I32GeU);
+    m_body->brIf(0);
+    m_body->localGet(baseLocal);
+    m_body->i32Load8U(JSArrayBufferView::offsetOfMode());
+    m_body->i32Const(isResizableOrGrowableSharedMode);
+    m_body->op(Op::I32And);
+    m_body->brIf(0);
+    m_body->localGet(baseLocal);
+    m_body->i32Load(JSArrayBufferView::offsetOfLength());
+    m_body->localSet(lengthLocal);
+    found();
+    m_body->end();
+}
+
+void Compiler::storeLength(uint32_t addressLocal, uint32_t lengthLocal)
+{
+    static_assert(sizeof(size_t) == sizeof(uint32_t));
+    m_body->localGet(lengthLocal);
+    m_body->i32Const(0);
+    m_body->op(Op::I32GeS);
+    m_body->ifThen();
+    m_body->localGet(addressLocal);
+    m_body->i32Const(int32Tag);
+    m_body->i32Store(TagOffset);
+    m_body->localGet(addressLocal);
+    m_body->localGet(lengthLocal);
+    m_body->i32Store(PayloadOffset);
+    m_body->elseThen();
+    m_body->localGet(addressLocal);
+    m_body->localGet(lengthLocal);
+    m_body->op(Op::F64ConvertI32U);
+    m_body->f64Store(0);
+    m_body->end();
+}
+
 // (base, key) -> the address of the value for a string key that is no rope, from the VM's
 // megamorphic cache (an own or prototype property, or a constant undefined for an absent one), or
 // 0, also for a getter. The base is a cell: only objects have entries.
@@ -5795,7 +5888,7 @@ void Compiler::emitKeyedLoadFunction()
     m_body->i32Load16U(Entry::offsetOfOffset());
     m_body->localSet(offset);
     propertyAddress(holder, offset, address);
-    // A getter: getByValFromCompiledCode calls it
+    // A getter: a typed array's `length` here, others getByValFromCompiledCode calls
     m_body->i32Load(TagOffset);
     m_body->i32Const(cellTag);
     m_body->op(Op::I32Eq);
@@ -5807,6 +5900,13 @@ void Compiler::emitKeyedLoadFunction()
     m_body->i32Const(GetterSetterType);
     m_body->op(Op::I32Eq);
     m_body->ifThen(Hint::Unlikely);
+    typedArrayLengthGetter(holder, base, entry, offset, [&] {
+        m_body->i32Const(reinterpret_cast<uintptr_t>(&typedArrayLengthValue));
+        m_body->localSet(address);
+        storeLength(address, offset);
+        m_body->localGet(address);
+        m_body->returnValue();
+    });
     m_body->i32Const(0);
     m_body->returnValue();
     m_body->end();
@@ -6721,6 +6821,15 @@ void Compiler::emitMegamorphicGetByIdFunction()
         m_body->i32Const(GetterSetterType);
         m_body->op(Op::I32Eq);
         m_body->ifThen(Hint::Unlikely);
+        // A typed array's `length` (get_length and .length at sites of typed arrays), other getters
+        // in C++
+        typedArrayLengthGetter(m_b, base, m_d, m_c, [&] {
+            m_body->localGet(2);
+            m_body->localSet(m_d);
+            storeLength(m_d, m_c);
+            m_body->i32Const(1);
+            m_body->returnValue();
+        });
         m_body->i32Const(0);
         m_body->returnValue();
         m_body->end();
@@ -8191,6 +8300,136 @@ void Compiler::compareCharacters(uint32_t first, uint32_t firstIs8Bit, uint32_t 
     result(true);
 }
 
+// Up to this many characters of 8 bits stringEquals compares, longer ones the out-of-line function
+constexpr int32_t maxStringEqualsLength = 32;
+
+void Compiler::emitStringEqualsFunction()
+{
+    const ValueType parameters[] = { ValueType::I32, ValueType::I32 };
+    const ValueType result[] = { ValueType::I32 };
+    constexpr uint32_t lhs = 0, rhs = 1;
+    auto* main = m_body;
+    auto locals = std::tuple { m_a, m_b, m_c, m_d, m_e, m_g, m_t1, m_t2, m_next, m_wide, m_x, m_y };
+    m_body = &m_module.addFunction(m_module.addType(parameters, result), std::size(parameters));
+    addScratchLocals();
+    auto returnConstant = [&](int32_t value) {
+        m_body->i32Const(value);
+        m_body->returnValue();
+    };
+    m_body->block();
+    {
+        // Other ropes leave the block: unknown
+        stringCharacters(lhs, m_a, m_d, m_t1);
+        stringCharacters(rhs, m_b, m_e, m_t2);
+        m_body->localGet(m_d);
+        m_body->localGet(m_e);
+        m_body->op(Op::I32Ne);
+        m_body->ifThen();
+        returnConstant(0);
+        m_body->end();
+        m_body->localGet(m_a);
+        m_body->localGet(m_b);
+        m_body->op(Op::I32Eq);
+        m_body->localGet(m_t1);
+        m_body->localGet(m_t2);
+        m_body->op(Op::I32Eq);
+        m_body->op(Op::I32And);
+        m_body->ifThen();
+        returnConstant(1);
+        m_body->end();
+        // Two of 8 bits up to the limit
+        m_body->localGet(m_t1);
+        m_body->localGet(m_t2);
+        m_body->op(Op::I32And);
+        m_body->op(Op::I32Eqz);
+        m_body->localGet(m_d);
+        m_body->i32Const(maxStringEqualsLength);
+        m_body->op(Op::I32GtU);
+        m_body->op(Op::I32Or);
+        m_body->brIf(0);
+        // Words that may overlap: from the end in i64 words for 8 bytes and more (the last at 0),
+        // the first and the last 4 bytes for 4 to 7, 2 bytes for 2 and 3, else the byte
+        auto differAt = [&](uint32_t positionLocal, unsigned size) {
+            for (uint32_t data : { m_a, m_b }) {
+                m_body->localGet(data);
+                if (positionLocal != noLocal) {
+                    m_body->localGet(positionLocal);
+                    m_body->op(Op::I32Add);
+                }
+                switch (size) {
+                case 8: m_body->i64Load(0); break;
+                case 4: m_body->i32Load(0); break;
+                case 2: m_body->i32Load16U(0); break;
+                default: m_body->i32Load8U(0); break;
+                }
+            }
+            m_body->op(size == 8 ? Op::I64Ne : Op::I32Ne);
+        };
+        m_body->localGet(m_d);
+        m_body->i32Const(8);
+        m_body->op(Op::I32GeU);
+        m_body->ifThen();
+        {
+            m_body->loop();
+            m_body->localGet(m_d);
+            m_body->i32Const(8);
+            m_body->op(Op::I32Sub);
+            m_body->i32Const(0);
+            m_body->localGet(m_d);
+            m_body->i32Const(8);
+            m_body->op(Op::I32GtU);
+            m_body->select();
+            m_body->localSet(m_d);
+            differAt(m_d, 8);
+            m_body->ifThen();
+            returnConstant(0);
+            m_body->end();
+            m_body->localGet(m_d);
+            m_body->brIf(0);
+            m_body->end();
+            returnConstant(1);
+        }
+        m_body->end();
+        // Below 8: the words at 0 and at the end (at the length minus the size)
+        auto firstAndLast = [&](int32_t size) {
+            m_body->localGet(m_d);
+            m_body->i32Const(size);
+            m_body->op(Op::I32Sub);
+            m_body->localSet(m_e);
+            differAt(noLocal, size);
+            differAt(m_e, size);
+            m_body->op(Op::I32Or);
+            m_body->op(Op::I32Eqz);
+            m_body->returnValue();
+        };
+        m_body->localGet(m_d);
+        m_body->i32Const(4);
+        m_body->op(Op::I32GeU);
+        m_body->ifThen();
+        firstAndLast(4);
+        m_body->end();
+        m_body->localGet(m_d);
+        m_body->i32Const(2);
+        m_body->op(Op::I32GeU);
+        m_body->ifThen();
+        firstAndLast(2);
+        m_body->end();
+        // One byte or none
+        m_body->localGet(m_d);
+        m_body->op(Op::I32Eqz);
+        m_body->ifThen();
+        returnConstant(1);
+        m_body->end();
+        differAt(noLocal, 1);
+        m_body->op(Op::I32Eqz);
+        m_body->returnValue();
+    }
+    m_body->end();
+    returnConstant(2);
+    m_body = main;
+    std::tie(m_a, m_b, m_c, m_d, m_e, m_g, m_t1, m_t2, m_next, m_wide, m_x, m_y) = locals;
+}
+
 void Compiler::emitOutOfLineFunction(OpcodeID opcode, bool strings)
 {
     RELEASE_ASSERT(!strings || opcode == op_add);
@@ -8803,56 +9042,35 @@ void Compiler::emitEquality(const JSInstructionStream::Ref& instruction, unsigne
         m_body->op(negate ? Op::I32Ne : Op::I32Eq);
     };
     // Where the inline compare does not decide, what the site still knows before the out-of-line
-    // call (on that side only, so the common case runs no more code): for `===` two tags of which
-    // one is no number (a cell, undefined, null, a boolean) are unequal, and so are two cells whose
-    // first is no string or BigInt (an object or a symbol equals only itself); for `==` the same
-    // cell equals itself (no conversion runs). Pushes whether it knows; the result is `!strict`.
+    // call (on that side only, so the common case runs no more code), for `==` the same cell, which
+    // equals itself (no conversion runs). Pushes whether it knows; the result is true.
     auto knownWithoutCall = [&] {
-        if (strict) {
-            auto noNumber = [&](uint32_t tag) {
-                m_body->localGet(tag);
-                m_body->i32Const(-cellTag);
-                m_body->op(Op::I32Add);
-                m_body->i32Const(int32Tag - cellTag);
-                m_body->op(Op::I32LtU);
-            };
-            m_body->localGet(lhsTag);
-            m_body->localGet(rhsTag);
-            m_body->op(Op::I32Ne);
-            m_body->ifThen(ValueType::I32);
-            noNumber(lhsTag);
-            noNumber(rhsTag);
-            m_body->op(Op::I32Or);
-            m_body->elseThen();
-            m_body->localGet(lhsTag);
-            m_body->i32Const(cellTag);
-            m_body->op(Op::I32Eq);
-            m_body->ifThen(ValueType::I32);
-            loadPayload(bytecode.m_lhs);
-            m_body->localSet(m_a);
-            cellType(m_a);
-            m_body->i32Const(LastValueCompareCellType);
-            m_body->op(Op::I32GtU);
-            m_body->elseThen();
-            m_body->i32Const(0);
-            m_body->end();
-            m_body->end();
-        } else {
-            m_body->localGet(lhsTag);
-            m_body->localGet(rhsTag);
-            m_body->op(Op::I32Eq);
-            m_body->localGet(lhsTag);
-            m_body->i32Const(cellTag);
-            m_body->op(Op::I32Eq);
-            m_body->op(Op::I32And);
-            loadPayload(bytecode.m_lhs);
-            loadPayload(bytecode.m_rhs);
-            m_body->op(Op::I32Eq);
-            m_body->op(Op::I32And);
-        }
+        m_body->localGet(lhsTag);
+        m_body->localGet(rhsTag);
+        m_body->op(Op::I32Eq);
+        m_body->localGet(lhsTag);
+        m_body->i32Const(cellTag);
+        m_body->op(Op::I32Eq);
+        m_body->op(Op::I32And);
+        loadPayload(bytecode.m_lhs);
+        loadPayload(bytecode.m_rhs);
+        m_body->op(Op::I32Eq);
+        m_body->op(Op::I32And);
+    };
+    // For `===` into m_c: 0 unequal, 1 equal, 2 unknown (the out-of-line function decides)
+    auto strictWithoutCall = [&] {
+        strictEqualsWithoutCall(bytecode.m_lhs, lhsTag, bytecode.m_rhs, rhsTag);
+        m_body->localGet(m_c);
+        m_body->i32Const(2);
+        m_body->op(Op::I32Eq);
+    };
+    auto knownStrict = [&] {
+        m_body->localGet(m_c);
+        if (negate)
+            m_body->op(Op::I32Eqz);
     };
     auto known = [&] {
-        m_body->i32Const(!strict != negate);
+        m_body->i32Const(!negate);
     };
     if constexpr (isJump) {
         m_body->ifThen(ValueType::I32);
@@ -8860,7 +9078,14 @@ void Compiler::emitEquality(const JSInstructionStream::Ref& instruction, unsigne
         m_body->elseThen();
         if (constantTag)
             callOutOfLine(instruction, bytecode.m_lhs, lhsTag, bytecode.m_rhs, rhsTag, std::nullopt);
-        else {
+        else if (strict) {
+            strictWithoutCall();
+            m_body->ifThen(ValueType::I32);
+            callOutOfLine(instruction, bytecode.m_lhs, lhsTag, bytecode.m_rhs, rhsTag, std::nullopt);
+            m_body->elseThen();
+            knownStrict();
+            m_body->end();
+        } else {
             knownWithoutCall();
             m_body->ifThen(ValueType::I32);
             known();
@@ -8876,7 +9101,14 @@ void Compiler::emitEquality(const JSInstructionStream::Ref& instruction, unsigne
         m_body->elseThen();
         if (constantTag)
             callOutOfLine(instruction, bytecode.m_lhs, lhsTag, bytecode.m_rhs, rhsTag, bytecode.m_dst);
-        else {
+        else if (strict) {
+            strictWithoutCall();
+            m_body->ifThen();
+            callOutOfLine(instruction, bytecode.m_lhs, lhsTag, bytecode.m_rhs, rhsTag, bytecode.m_dst);
+            m_body->elseThen();
+            storeTagWithPayload(bytecode.m_dst, booleanTag, knownStrict);
+            m_body->end();
+        } else {
             knownWithoutCall();
             m_body->ifThen();
             storeTagWithPayload(bytecode.m_dst, booleanTag, known);
@@ -8886,6 +9118,110 @@ void Compiler::emitEquality(const JSInstructionStream::Ref& instruction, unsigne
         }
         m_body->end();
     }
+}
+
+// Strict equality of two registers where the inline compare did not decide (not the same cell, not
+// two values of one tag that is their payload), into m_c: 0 unequal, 1 equal, 2 unknown. Two tags of
+// which one is no number (a cell, undefined, null, a boolean) are unequal, and so are two cells whose
+// first is no string or BigInt (an object or a symbol equals only itself, #686). Two strings whose
+// texts are atoms are equal exactly when they are the same atom, since two atoms never hold the same
+// text (an obfuscated VM compares its keys, which o[key] made atoms); other strings go to the
+// module's stringEquals, which compares strings and substrings of the same length up to 32
+// characters of 8 bits. Only numbers of two tags, BigInts, other ropes and longer or 16-bit strings
+// stay unknown. No call but stringEquals, which allocates nothing.
+void Compiler::strictEqualsWithoutCall(VirtualRegister lhs, uint32_t lhsTag, VirtualRegister rhs, uint32_t rhsTag)
+{
+    auto noNumber = [&](uint32_t tag) {
+        m_body->localGet(tag);
+        m_body->i32Const(-cellTag);
+        m_body->op(Op::I32Add);
+        m_body->i32Const(int32Tag - cellTag);
+        m_body->op(Op::I32LtU);
+    };
+    auto set = [&](int32_t value) {
+        m_body->i32Const(value);
+        m_body->localSet(m_c);
+    };
+    set(2);
+    m_body->localGet(lhsTag);
+    m_body->localGet(rhsTag);
+    m_body->op(Op::I32Ne);
+    m_body->ifThen();
+    {
+        noNumber(lhsTag);
+        noNumber(rhsTag);
+        m_body->op(Op::I32Or);
+        m_body->ifThen();
+        set(0);
+        m_body->end();
+    }
+    m_body->elseThen();
+    {
+        m_body->localGet(lhsTag);
+        m_body->i32Const(cellTag);
+        m_body->op(Op::I32Eq);
+        m_body->ifThen();
+        {
+            loadPayload(lhs);
+            m_body->localTee(m_a);
+            m_body->i32Load8U(JSCell::typeInfoTypeOffset());
+            m_body->localTee(m_e);
+            m_body->i32Const(LastValueCompareCellType);
+            m_body->op(Op::I32GtU);
+            m_body->ifThen();
+            set(0);
+            m_body->elseThen();
+            {
+                m_body->localGet(m_e);
+                m_body->i32Const(StringType);
+                m_body->op(Op::I32Eq);
+                loadPayload(rhs);
+                m_body->localTee(m_b);
+                m_body->i32Load8U(JSCell::typeInfoTypeOffset());
+                m_body->i32Const(StringType);
+                m_body->op(Op::I32Eq);
+                m_body->op(Op::I32And);
+                m_body->ifThen();
+                {
+                    m_body->localGet(m_a);
+                    m_body->i32Load(JSString::offsetOfValue());
+                    m_body->localTee(m_d);
+                    m_body->localGet(m_b);
+                    m_body->i32Load(JSString::offsetOfValue());
+                    m_body->localTee(m_e);
+                    m_body->op(Op::I32Or);
+                    m_body->i32Const(JSString::isRopeInPointer);
+                    m_body->op(Op::I32And);
+                    m_body->ifThen(ValueType::I32);
+                    m_body->i32Const(0);
+                    m_body->elseThen();
+                    m_body->localGet(m_d);
+                    m_body->i32Load(StringImpl::flagsOffset());
+                    m_body->localGet(m_e);
+                    m_body->i32Load(StringImpl::flagsOffset());
+                    m_body->op(Op::I32And);
+                    m_body->i32Const(StringImpl::flagIsAtom());
+                    m_body->op(Op::I32And);
+                    m_body->end();
+                    m_body->ifThen();
+                    m_body->localGet(m_d);
+                    m_body->localGet(m_e);
+                    m_body->op(Op::I32Eq);
+                    m_body->localSet(m_c);
+                    m_body->elseThen();
+                    m_body->localGet(m_a);
+                    m_body->localGet(m_b);
+                    callHelper(Helper::StringEquals);
+                    m_body->localSet(m_c);
+                    m_body->end();
+                }
+                m_body->end();
+            }
+            m_body->end();
+        }
+        m_body->end();
+    }
+    m_body->end();
 }
 
 // Strict equality of a value with a constant string that is an atom (bytecode string constants

@@ -264,6 +264,16 @@ never baked into the code (the GC resets inline caches).
   entry of `GetterSetter::callGetter`. A `get_by_id` or `get_length` whose interpreter cache missed (it takes
   only data properties) caches a getter there after the interpreter's slow path read it, and
   looks it up there first; a site whose misses found no getter 4 times stops looking (#646).
+  A typed array's `length` needs no call (#688): where the entry that `keyedLoad` or
+  `megamorphicGetById` found holds a getter that is a `JSFunction` of JSC's static host function
+  `typedArrayViewProtoGetterFuncLength` and the base is a typed array (no DataView) of a fixed
+  length (no resizable or growable buffer), the value is its `m_length`, an int32 or above
+  INT32_MAX a double, which is what that getter returns (a detached view's is 0). The getter comes
+  from the property the lookup found, so another getter on Uint8Array.prototype or
+  %TypedArray%.prototype (which moves the epoch), another host function there (`byteLength`'s), an
+  own property of the instance (another structure) and a receiver that is no typed array (the
+  getter throws) still take C++. `keyedLoad` returns the address of the value, so the length goes
+  through a slot of the thread that its caller reads right after the return.
   A `get_by_id` whose interpreter cache is full (two own properties, patch 0179, or a prototype's
   property or an absence) and still misses reads through that cache as well: after the
   interpreter's cache the `getById` helper calls `megamorphicGetById`, which looks
@@ -325,7 +335,15 @@ never baked into the code (the GC resets inline caches).
   unequal and so are two cells whose first is no string or BigInt (symbols, objects), and `==` of
   the same cell is true (no conversion runs), all before the call and on that side only, so the
   common case runs no more code.
-  Only numbers of two tags, two different strings or BigInts and ropes call the function.
+  Two strings of two registers are decided there too since #688: two whose texts are atoms (an
+  obfuscated VM's keys, which `o[key]` made atoms) by the pointers of their atoms, other strings
+  and substrings by `stringEquals`, a function in each module that calls it (another length is
+  unequal, the same characters equal, two 8-bit ones of up to 32 characters compare in words that
+  may overlap: i64 words from the end, the first and last 4 or 2 bytes below 8). V8 inlines it
+  only into small callers (it is 392 bytes; the budget of a caller is about a tenth more than its
+  own size), so it costs a call within the module, not one into the runtime's.
+  Only numbers of two tags, BigInts, ropes, 16-bit strings and strings of more than 32 characters
+  call the function.
 - **Unsigned compares** (`below`, `beloweq`, `jbelow`, `jbeloweq`): the bytecode generator emits
   them for `(a >>> b) < (c >>> d)` and the like (asm.js and emscripten output, Octane's zlib),
   whose operands are the raw int32 bits of `>>>`; compiled code compares the payloads with
@@ -1355,6 +1373,14 @@ construct objects), all tests 1.04, none below 0.98; bytes of functions compiled
 7.6 % more bytes, and JetStream's cdjs 1.10 and ai-astar 1.20. The frame's check and header from
 the runtime module instead of a function of the module cost half the gain.
 
+`===` of two strings and typed arrays' `length` in WASM (#688, 2026-12-06; local, the `jsc`
+shell against #687, fastest of 12 alternated rounds): `u8["length"]` from 116 to 122 to 21 ns per
+iteration (5.7 times), `u8.length` 5.2 times; the compare of two cells of the same atom from about
+8 to 3 ns, of a string and a precomputed substring from about 10 to 7.5 ns (1.4 times, criterion
+2); with the substring made in the loop the loop is about as fast as before, as making it costs
+51 to 56 of its 66 to 71 ns. The four `BL_JIT=2` entries targeted (`===` of a string and a
+substring and of two atoms, typed arrays' `length` by key and by `get_length` in C++) are gone.
+
 ## Phases
 
 1. Infrastructure: emitter, install, entry and tier-up hooks, functions without calls (loops,
@@ -1435,9 +1461,11 @@ the runtime module instead of a function of the module cost half the gain.
    code by opcode and operand kinds, and its largest paths run in WASM (#686): `===` decided at
    the site but for numbers, strings and BigInts, `switch` on atoms, holes and reads past the end
    of arrays, scope access with var injection checks; hash-map 1.17 to 1.23 and tagcloud 1.21
-   times, JetStream's subset 1.04 to 1.05, Octane 0.99. Next: typed arrays' `length` by key and
-   by `get_length` in WASM (the getter through C++ is Gameboy's largest slow path), `===` of a
-   string and a substring, relational compares of strings, writes that shadow a prototype's property, strict code's
+   times, JetStream's subset 1.04 to 1.05, Octane 0.99. Small leaf callees run inside their
+   caller (#687): Octane 1.04, DeltaBlue 1.27 times. `===` of two strings is decided in WASM
+   (atoms by pointer, short 8-bit strings and substrings word by word) and typed arrays' `length`
+   by key and by `get_length` read there without the getter (#688): 5.2 to 5.7 times as fast in
+   the `jsc` shell. Next: relational compares of strings, writes that shadow a prototype's property, strict code's
    arguments objects, interpreted code that compiled code runs once or a few times (module
    factories, handlers of a page's first events: still 15 to 17 % of a route's engine thread,
    which no warm-up reaches), the cost of a call itself (the common case is still about 5 % of

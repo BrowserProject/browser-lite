@@ -123,6 +123,9 @@ run jit-arguments-apply "$here/jit-arguments-apply.js"
 run jit-arguments-apply-gc --slowPathAllocsBetweenGCs=10 "$here/jit-arguments-apply.js"
 # Equality of strings that are no ropes in WASM, at every length and of both widths
 run jit-string-equality "$here/jit-string-equality.js"
+# Strict equality of two registers that hold strings: atoms by pointer at the site, strings and
+# substrings in the module's stringEquals, ropes, 16-bit and long strings, symbols and BigInts
+run strings-substring-eq "$here/strings-substring-eq.js"
 # Strict equality against constants inline: atoms, strings made at run time compared word by word,
 # ropes, other cells and primitives, the same cell
 run jit-strict-equal-constants "$here/jit-strict-equal-constants.js"
@@ -174,7 +177,8 @@ run jit-inline-jettison --forceCodeBlockToJettisonDueToOldAge=true "$here/jit-in
 # Calls: many callees at one site, compiled and host callees in WASM
 [ "$jit" = 0 ] || run jit-calls "$here/jit-calls.js"
 # Keyed reads and writes: many keys and shapes at one site through the megamorphic cache; reads of
-# holes and beyond the length also with the JIT off
+# holes and beyond the length, and typed arrays' `length` by key and by name (views of every kind,
+# detached and resized buffers, getters redefined), also with the JIT off
 if [ "$jit" = 0 ]; then run jit-keyed "$here/jit-keyed.js" -- correctness; else run jit-keyed "$here/jit-keyed.js"; fi
 # Array literals without a call into C++, getters without a VM entry
 [ "$jit" = 0 ] || run jit-literal-speed "$here/jit-literal-speed.js"
