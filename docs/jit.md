@@ -143,9 +143,9 @@ never baked into the code (the GC resets inline caches).
   an obfuscated VM's handlers move its program counter in their interpreter's closure for nearly
   every instruction (#655). Arithmetic, bit operations,
   comparisons, equality and conditional jumps keep only their int32 path inline (and `if`, `!` and
-  `&&` that of booleans and int32); doubles, ToInt32, cells and the slow path are one helper per
-  opcode, called with the frame, the instruction and the operands' values, which
-  returns whether the instruction threw or jumped. A constant operand's tag check is left out.
+  `&&` that of booleans and int32) where their profile saw no double (below, #690); doubles,
+  ToInt32, cells and the slow path are one helper per opcode, called with the frame, the
+  instruction and the operands' values, which returns whether the instruction threw or jumped. A constant operand's tag check is left out.
   Inline, `if (s) t = u` was about 260 bytes of WASM, `s = s ^ c` about 230, now about 75 and 90
   (`tests/jsc/jit-size.js` checks both). Reads by name whose site was warm when its function
   compiled check that case inline before they call the helper (below), about 40 bytes
@@ -181,8 +181,12 @@ never baked into the code (the GC resets inline caches).
   a store of an int32, a boolean or a cell (a scope, an object after a type check), a constant
   moved and the result of a comparison (a boolean on every path) record the tag, so later reads
   of it take the constant, arithmetic and `if` leave out the tag check, and bit operations and
-  comparisons of two known int32 need no out-of-line call at all. Doubles are not kept in
-  locals. `BL_JIT=4` compiles without the cache (and logs like 2), for A/B runs and bisects.
+  comparisons of two known int32 need no out-of-line call at all. Known doubles (#690): an
+  instruction whose operands are both known numbers, one of them no int32 (a constant double, a
+  known double), has only its f64 path, and its result stays in an f64 local of a second pool (up
+  to 8, the least recently used one taken for a new value, never one the instruction reads), so
+  later arithmetic, bit operations and comparisons of the block read it from there and compare
+  with `f64.lt` and the like, without a tag check or an out-of-line call. `BL_JIT=4` compiles without the cache (and logs like 2), for A/B runs and bisects.
 - **Branch hints**: the module has a section of branch hints (the custom section
   `metadata.code.branch_hint` of the WebAssembly standard; a browser without them ignores it). The
   slow path after a fast path missed, the exits at an exception, the trap checks and the double
@@ -435,6 +439,17 @@ never baked into the code (the GC resets inline caches).
   of numbers (5.5 % more instructions in NavierStokes). `length` of a string (a site whose cache
   the strings left empty inline, any other `get_length` and `get_by_id` of `length` in the
   `getById` helper) reads a rope's length from the rope, where it went to C++.
+  Numbers by the profile (#690): `+`, `-`, `*`, `/` and the bit operations but `>>>` read their
+  site's `BinaryArithProfile`; where it saw a number that is no int32, an inline path of two
+  numbers follows the int32 one (f64 arithmetic stored as a double, ToInt32 of the bit operations
+  inline), and only other values call the out-of-line function. `/` has no int32 path: where its
+  profile saw numbers on both sides it divides two numbers inline and stores an int32 like the
+  interpreter where both operands are int32 and the quotient is one (0 too, but not -0), else the
+  double (the out-of-line function, which other values still call, had made an int32 of any integral
+  quotient but 0, also of doubles, and a double of 0). Overflow of int32 `+`, `-` and `*` is stored as a double inline at every
+  site (`*` also -0). Other sites keep only their int32 path: `s = s + j` takes 117 bytes instead of 113 (the
+  overflow), `d = d * h` at a site of doubles 155 instead of 131 (`jit-size.js` checks at most 118
+  and 160).
   Beyond the interpreter, for hashing code (bot checks, fingerprinting, #424): bit operations
   and `~` also on doubles (ToInt32 inline, `i64.trunc_sat` below 2^63, so uint32 values above
   2^31 stay inline), `op_unsigned` (`x >>> 0`) and `>>>` with any result, elements of typed
@@ -1425,6 +1440,27 @@ Box2D 0.97, with 6 more rounds 0.98 and 0.99 over all 10). A compiled getter tha
 compiled once saw the number 0 as `this` (a collection test found it): C++ had written its
 frame below the C loop's stack pointer, which an allocation clears.
 
+Doubles in compiled code (#690, 2026-12-07; local, against #689, a machine that other jobs loaded
+between 4 and 44). `BL_JIT=2`, entries of the out-of-line functions: Octane's `+`, `-` and `*` of
+a double and a number from 185.7 to 1.6 million, `/` from 25.9 million to none, bit operations of
+an int32 and a double from 2.6 million to none; Turnstile at 4x (phone profile) `+`, `-` and `*`
+of such mixes from 5.75 million to none and `&`, `|` and `^` from 5.39 to 0.22 million (sites
+compiled before their profile saw a double). In Turnstile's second phase (5 profiled runs per
+build, alternated) the out-of-line functions of arithmetic and bit operations took 0.23 to 0.38 %
+of the phase before and 0.00 to 0.01 % now (criterion half): V8 had inlined them, so the time was
+small. `fo` to `ci` over 10 alternated runs per build is two groups, 20 to 40 s and 59 to 97 s
+(the challenge's own course): medians 51.6 against 36.4 s with 5 against 4 runs in the slow
+group, within the groups 24.7 against 26.9 s and 73.1 against 78.0 s; `fo` to the checkbox 96.0
+against 92.6 s. Engine, both builds at the same time, 10 rounds: Octane 1.025 (rounds 1.00 to
+1.07; criterion 1.03) with NavierStokes 1.29 (every round 1.22 to 1.42, criterion 1.15), Gameboy
+1.06, Box2D 1.05, MandreelLatency 0.96 and SplayLatency 0.97 (criterion none below 0.97);
+JetStream's subset 1.006 (rounds 0.95 to 1.08; criterion 1.02) with async-fs 1.22 (criterion
+1.10) and stanford-crypto-aes 1.08; hash-map 0.95 (rounds 0.71 to 1.27), in the `jsc` shell the
+same or faster. Octane's WASM 0.4 % more bytes (criterion 4 %); `s = s + j` 117 bytes instead
+of 113, `s = s ^ c` 79 instead of 83, `d = d * h` at a site of doubles 155 instead of 131. The
+out-of-line `/` had made an int32 of any integral quotient but 0, also of doubles, and a double
+of 0, unlike the interpreter (`tests/jsc/jit-doubles.js` found it).
+
 ## Phases
 
 1. Infrastructure: emitter, install, entry and tier-up hooks, functions without calls (loops,
@@ -1513,12 +1549,16 @@ frame below the C loop's stack pointer, which an allocation clears.
    also computed at sites whose interpreter call link saw them, and getters that keyed and
    megamorphic reads find are called from WASM (#689): the miss path's share of Turnstile's first
    phase from about 4.3 to 1.5 %, all its call groups about 15 % less, JetStream's subset 1.04.
+   Arithmetic and bit operations whose profile saw doubles take numbers inline, int32 overflow is
+   stored as a double inline, and the results of instructions of known numbers stay in f64 locals
+   (#690): NavierStokes 1.29 and async-fs 1.22 times, Octane 1.025, JetStream's subset 1.006,
+   out-of-line entries of numbers 96 to 100 % fewer.
    Next: interpreted callees entered in place (`callInFrame`, 1 to 4 % of Turnstile's first
    phase), relational compares of strings, writes that shadow a prototype's property, strict code's
    arguments objects, interpreted code that compiled code runs once or a few times (module
    factories, handlers of a page's first events: still 15 to 17 % of a route's engine thread,
    which no warm-up reaches), the cost of a call itself (the common case is still 3 to 5 % of
-   Turnstile's first phase, the miss path and host calls together about 3 %), doubles in f64 locals (a double multiply out of line costs about 3 ns), keyed reads of objects whose string keys miss the
+   Turnstile's first phase, the miss path and host calls together about 3 %), doubles across basic blocks and in the frame's loops (known doubles hold within a block), `&` and `|` of booleans and compares of doubles without known operands (the largest out-of-line entries of Octane left), keyed reads of objects whose string keys miss the
    megamorphic cache and symbol keys (85 and 9.5 % of the element reads that still reach C++ in
    Turnstile's challenge), `===` of ropes, reads by
    name at sites that saw their shapes only after the compile (they call the helper

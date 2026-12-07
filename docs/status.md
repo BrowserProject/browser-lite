@@ -1322,10 +1322,16 @@ browser (Safari keeps Cmd+L, T and W for itself).
    getters that keyed and megamorphic reads find are called from WASM (#689): the miss path's
    share of Turnstile's first phase from about 4.3 to 1.5 %, JetStream's subset 1.04 (ai-astar
    1.20), Octane 1.01.
-   Open: relational compares of strings, interpreted callees that compiled code enters in place.
+   Arithmetic and bit operations whose profile saw doubles take numbers inline, int32 overflow is
+   stored as a double inline, and results of instructions of known numbers stay in f64 locals
+   within a block (#690): NavierStokes 1.29 and async-fs 1.22 times, Octane 1.025, JetStream's
+   subset 1.006, out-of-line entries of numbers in Octane and Turnstile 96 to 100 % fewer; an
+   out-of-line `/` that made int32 results unlike the interpreter is fixed.
+   Open: relational compares of strings, interpreted callees that compiled code enters in place,
+   doubles across blocks.
    A/B runs through `tests/lib` with `E2E_SITE_DIR` take the engine of that site's `engine/` link.
-   Octane is still a small part of Chromium's score: doubles in locals and inlining are open
-   (phase 4 of [jit.md](jit.md)).
+   Octane is still a small part of Chromium's score: doubles across blocks and more inlining are
+   open (phase 4 of [jit.md](jit.md)).
 2. WebGL contexts of page scripts (feature checks, fingerprinting): every synchronous query of the
    shared host context waits for the GPU process, which is slow while it is busy (a live video,
    compositing). A switch between contexts read the whole GL state back (about 100 queries, more

@@ -2946,10 +2946,21 @@ private:
     void load(const Operand&, uint32_t tagLocal, uint32_t payloadLocal);
     void storeTagAndPayload(const Operand&, uint32_t tagLocal, uint32_t payloadLocal);
     void storeTag(const Operand&, int32_t tag, uint32_t payloadLocal);
+    // The local that keeps the current instruction's result payload for later instructions
+    // (beginResult) when the operand is that result, else noLocal: code that computes the payload
+    // into it saves a copy
+    uint32_t resultPayloadLocal(const Operand&);
     void storeInt32(const Operand& operand, uint32_t payloadLocal) { storeTag(operand, int32Tag, payloadLocal); }
     void storeBoolean(const Operand& operand, uint32_t payloadLocal) { storeTag(operand, booleanTag, payloadLocal); }
     void storeCell(const Operand& operand, uint32_t payloadLocal) { storeTag(operand, cellTag, payloadLocal); }
-    void storeDouble(const Operand&, uint32_t doubleLocal);
+    // A double in the register's 8 bytes. `reloaded`: the instruction's code loads its result from
+    // the frame after this store (resultFromMemory), so the register cache keeps it.
+    void storeDouble(const Operand& operand, uint32_t doubleLocal, bool reloaded = false)
+    {
+        storeDoubleOf(operand, [&] { m_body->localGet(doubleLocal); }, reloaded);
+    }
+    // The same with the double that `value` pushes
+    template<typename Value> void storeDoubleOf(const Operand&, const Value&, bool reloaded = false);
     // The tag and the payload that `payload` pushes
     template<typename Payload> void storeTagWithPayload(const Operand& operand, int32_t tag, const Payload& payload)
     {
@@ -2998,6 +3009,19 @@ private:
     // The tag a register has here for sure: a constant's, or that of a store of this block (int32
     // results, booleans, cells after a type check)
     std::optional<int32_t> knownTag(VirtualRegister);
+    // Known doubles: the f64 local that holds a register's double here for sure (it was stored by
+    // the one path of an instruction that makes a double of known numbers). Dropped by the rules of
+    // the other cached values; the frame still has every value.
+    static constexpr unsigned knownDoubleCount = 8;
+    std::optional<uint32_t> knownDouble(VirtualRegister);
+    // A local of the pool for the double the current instruction stores into the register on its
+    // only path: the caller computes into it, stores it and then calls keepDouble
+    std::optional<uint32_t> newDoubleLocal();
+    void keepDouble(VirtualRegister, uint32_t local);
+    // A constant number, a known int32 or a known double
+    bool knownNumber(VirtualRegister reg) { return (reg.isConstant() && codeBlock()->getConstant(reg).isNumber()) || knownTag(reg) == int32Tag || knownDouble(reg); }
+    // A known number that is no int32: a known double or a constant double
+    bool knownNonInt32Number(VirtualRegister reg) { return (reg.isConstant() && codeBlock()->getConstant(reg).isDouble()) || knownDouble(reg); }
     // After the value of a store to the operand is pushed: keeps it for later reads of the block,
     // in a local of the pool or (a constant tag) as a known tag
     void keepStored(const Operand&, bool isTag, std::optional<int32_t> constantTag = std::nullopt);
@@ -3036,6 +3060,8 @@ private:
         for (auto& value : m_registerCache)
             function(value);
         for (auto& value : m_knownTags)
+            function(value);
+        for (auto& value : m_knownDoubles)
             function(value);
     }
     // A slot of the pool for the operand's tag or payload, whose local the caller sets: none that
@@ -3077,6 +3103,7 @@ private:
     CachedValue m_registerCache[registerCacheSize];
     CachedValue m_knownTags[knownTagCount];
     unsigned m_nextKnownTag { 0 };
+    CachedValue m_knownDoubles[knownDoubleCount];
     bool m_registerCacheOn { false };
     uint64_t m_registerCacheClock { 0 };
     uint32_t m_registerCacheCalls { 0 };
@@ -3216,7 +3243,8 @@ private:
     void emitOutOfLineFunction(OpcodeID, bool strings = false);
     // Calls the opcode's out-of-line function (or StringAdd) with the operands (their tags already
     // in the locals) and handles an exception; a jump's status (whether it jumps) stays on the stack
-    void callOutOfLine(const JSInstructionStream::Ref&, VirtualRegister lhs, uint32_t lhsTag, VirtualRegister rhs, uint32_t rhsTag, std::optional<VirtualRegister> dst, Helper = Helper::OutOfLine);
+    // (`reload` false: the caller loads the result from the frame, resultFromMemory)
+    void callOutOfLine(const JSInstructionStream::Ref&, VirtualRegister lhs, uint32_t lhsTag, VirtualRegister rhs, uint32_t rhsTag, std::optional<VirtualRegister> dst, Helper = Helper::OutOfLine, bool reload = true);
     // The tag of an operand into a local (nothing for a constant, whose tag is known), and back:
     // returns the local, the given one or the register cache's
     uint32_t tagInto(VirtualRegister, uint32_t tagLocal);
@@ -3225,10 +3253,29 @@ private:
     // known tag decides it while compiling)
     void bothInt32(VirtualRegister lhs, uint32_t lhsTag, VirtualRegister rhs, uint32_t rhsTag);
     bool knownInt32(VirtualRegister reg) { return knownTag(reg) == int32Tag; }
+    // Whether both operands are int32 as far as the compile knows: true (both known int32), false
+    // (one is known to be something else, a double too), or unknown
+    std::optional<bool> knownBothInt32(VirtualRegister lhs, VirtualRegister rhs);
+    // Pushes whether both operands are numbers (int32 or double), their tags in the locals of
+    // tagInto (known numbers need no check); false when both are known numbers
+    bool bothNumbers(VirtualRegister lhs, uint32_t lhsTag, VirtualRegister rhs, uint32_t rhsTag);
+    // Pushes a number operand as f64: a constant, a known double's local, a known int32's payload
+    // converted, else by its tag (in the local of tagInto) the payload converted or the double
+    void pushNumber(VirtualRegister, uint32_t tagLocal);
+    // Whether the site's profile (BinaryArithProfile, filled by the interpreter before the compile)
+    // saw a number that is no int32 among its operands: such a site gets an inline path for numbers
+    bool profileSawDouble(const JSInstructionStream::Ref&);
+    // add, sub, mul and div of two known numbers of which one is no int32: the double on the one
+    // path, kept as a known double. Returns false (nothing emitted) for other operands.
+    bool emitKnownDoubleArithmetic(VirtualRegister dst, VirtualRegister lhs, VirtualRegister rhs, uint8_t f64Op);
     // Jumps to the target when the value on the stack is not 0
     void jumpIf(unsigned targetOffset, unsigned fromBlock);
     template<typename Bytecode> void emitArithmetic(const JSInstructionStream::Ref&, uint8_t i64Op);
     void emitDivide(const JSInstructionStream::Ref&);
+    // The quotient in the local as the interpreter stores it: of two int32 operands an int32 when it
+    // is one (not -0), else (and of other numbers) the double. `int32Operands` pushes whether the
+    // operands were int32 when `knownInt32Operands` does not tell.
+    template<typename Int32Operands> void storeQuotient(const Operand& dst, uint32_t quotientLocal, std::optional<bool> knownInt32Operands, const Int32Operands&, bool reloaded);
     // ToInt32 of a number register inline: pushes whether it converts, the int32 in `resultLocal`
     void toInt32(const Operand&, uint32_t tagLocal, uint32_t resultLocal, uint32_t doubleLocal);
     template<typename Bytecode> void emitBitOp(const JSInstructionStream::Ref&, uint8_t i32Op);
@@ -3824,6 +3871,67 @@ std::optional<int32_t> Compiler::knownTag(VirtualRegister reg)
     return std::nullopt;
 }
 
+std::optional<uint32_t> Compiler::knownDouble(VirtualRegister reg)
+{
+    if (!isCacheable(reg))
+        return std::nullopt;
+    syncRegisterCache();
+    for (auto& value : m_knownDoubles) {
+        if (value.valid && value.reg == reg.offset()) {
+            if (!m_body->isOpen(value.scope)) {
+                value.valid = false;
+                return std::nullopt;
+            }
+            value.lastUse = ++m_registerCacheClock;
+            return value.local;
+        }
+    }
+    return std::nullopt;
+}
+
+std::optional<uint32_t> Compiler::newDoubleLocal()
+{
+    if (!m_registerCacheOn || m_body->scope().depth != m_instructionScope.depth)
+        return std::nullopt;
+    syncRegisterCache();
+    // A free local, else the least recently used one, but none that the current instruction reads
+    CachedValue* victim = nullptr;
+    for (auto& value : m_knownDoubles) {
+        if (value.valid && !m_body->isOpen(value.scope))
+            value.valid = false;
+        if (value.valid && value.lastUse > m_instructionClock)
+            continue;
+        if (!victim || (victim->valid && (!value.valid || value.lastUse < victim->lastUse)))
+            victim = &value;
+    }
+    if (!victim)
+        return std::nullopt;
+    if (victim->local == noLocal)
+        victim->local = m_body->addLocal(ValueType::F64);
+    victim->valid = false;
+    victim->reserved = true;
+    victim->lastUse = ++m_registerCacheClock;
+    return victim->local;
+}
+
+void Compiler::keepDouble(VirtualRegister reg, uint32_t local)
+{
+    for (auto& value : m_knownDoubles) {
+        if (value.local != local || !value.reserved)
+            continue;
+        value.reserved = false;
+        // Only where the instruction's code is straight, after the store dropped the old values
+        if (!isCacheable(reg) || m_body->scope().depth != m_instructionScope.depth)
+            return;
+        syncRegisterCache();
+        value.reg = reg.offset();
+        value.valid = true;
+        value.scope = m_body->scope();
+        value.lastUse = ++m_registerCacheClock;
+        return;
+    }
+}
+
 void Compiler::keepStored(const Operand& operand, bool isTag, std::optional<int32_t> constantTag)
 {
     if (!isCacheable(operand))
@@ -4026,30 +4134,43 @@ void Compiler::storeTag(const Operand& operand, int32_t tag, uint32_t payloadLoc
     m_body->i32Store(slot(operand) + TagOffset);
     address(operand);
     m_body->localGet(payloadLocal);
-    keepStored(operand, false);
+    // (a payload computed into the result's local, resultPayloadLocal, is there already)
+    if (payloadLocal != resultPayloadLocal(operand))
+        keepStored(operand, false);
     m_body->i32Store(slot(operand) + PayloadOffset);
 }
 
-// A double in the register's 8 bytes, as the interpreter stores them (not made int32)
-void Compiler::storeDouble(const Operand& operand, uint32_t doubleLocal)
+uint32_t Compiler::resultPayloadLocal(const Operand& operand)
 {
-    forgetStored(operand);
     if (m_result && isCacheable(operand) && m_result->reg == operand.reg.offset())
-        m_result->abandoned = true;
+        return m_result->payload->local;
+    return noLocal;
+}
+
+// A double in the register's 8 bytes, as the interpreter stores them (not made int32, the bits of
+// the operation's result as they are)
+template<typename Value>
+void Compiler::storeDoubleOf(const Operand& operand, const Value& value, bool reloaded)
+{
     address(operand);
-    m_body->localGet(doubleLocal);
+    value();
+    // After `value`, which may read the register itself
+    forgetStored(operand);
+    if (!reloaded && m_result && isCacheable(operand) && m_result->reg == operand.reg.offset())
+        m_result->abandoned = true;
     m_body->f64Store(slot(operand));
 }
 
 void Compiler::isNumberTag(uint32_t tagLocal)
 {
+    // An int32's tag or one below the lowest tag: the tag minus the lowest tag (wrapping) is not
+    // below the int32 tag's
+    static_assert(int32Tag == -1 && lowestTag < 0);
     m_body->localGet(tagLocal);
-    m_body->i32Const(int32Tag);
-    m_body->op(Op::I32Eq);
-    m_body->localGet(tagLocal);
-    m_body->i32Const(lowestTag);
-    m_body->op(Op::I32LtU);
-    m_body->op(Op::I32Or);
+    m_body->i32Const(-lowestTag);
+    m_body->op(Op::I32Add);
+    m_body->i32Const(int32Tag - lowestTag);
+    m_body->op(Op::I32GeU);
 }
 
 void Compiler::loadNumber(const Operand& operand, uint32_t tagLocal)
@@ -8616,6 +8737,10 @@ void Compiler::bothInt32(VirtualRegister lhs, uint32_t lhsTag, VirtualRegister r
 {
     // The int32 tag has every bit set
     static_assert(int32Tag == -1);
+    if (knownDouble(lhs) || knownDouble(rhs)) {
+        m_body->i32Const(0);
+        return;
+    }
     unsigned unknown = 0;
     for (auto reg : { lhs, rhs }) {
         auto tag = knownTag(reg);
@@ -8640,6 +8765,84 @@ void Compiler::bothInt32(VirtualRegister lhs, uint32_t lhsTag, VirtualRegister r
     m_body->op(Op::I32Eq);
 }
 
+std::optional<bool> Compiler::knownBothInt32(VirtualRegister lhs, VirtualRegister rhs)
+{
+    bool both = true;
+    for (auto reg : { lhs, rhs }) {
+        auto tag = knownTag(reg);
+        if ((tag && *tag != int32Tag) || knownDouble(reg))
+            return false;
+        both = both && tag;
+    }
+    if (both)
+        return true;
+    return std::nullopt;
+}
+
+bool Compiler::bothNumbers(VirtualRegister lhs, uint32_t lhsTag, VirtualRegister rhs, uint32_t rhsTag)
+{
+    unsigned checks = 0;
+    for (auto [reg, tagLocal] : { std::pair { lhs, lhsTag }, std::pair { rhs, rhsTag } }) {
+        if (knownNumber(reg))
+            continue;
+        if (knownTag(reg))
+            m_body->i32Const(0);
+        else
+            isNumberTag(tagLocal);
+        if (++checks == 2)
+            m_body->op(Op::I32And);
+    }
+    return checks;
+}
+
+void Compiler::pushNumber(VirtualRegister reg, uint32_t tagLocal)
+{
+    if (reg.isConstant()) {
+        JSValue value = codeBlock()->getConstant(reg);
+        if (value.isInt32()) {
+            m_body->i32Const(value.asInt32());
+            m_body->op(Op::F64ConvertI32S);
+        } else
+            m_body->f64Const(value.isNumber() ? value.asNumber() : 0);
+        return;
+    }
+    if (auto local = knownDouble(reg)) {
+        m_body->localGet(*local);
+        return;
+    }
+    if (knownInt32(reg)) {
+        loadPayload(reg);
+        m_body->op(Op::F64ConvertI32S);
+        return;
+    }
+    loadNumber(reg, tagLocal);
+}
+
+bool Compiler::profileSawDouble(const JSInstructionStream::Ref& instruction)
+{
+    auto* profile = codeBlock()->binaryArithProfileForPC(instruction.ptr());
+    return profile && (profile->lhsObservedType().sawNumber() || profile->rhsObservedType().sawNumber());
+}
+
+bool Compiler::emitKnownDoubleArithmetic(VirtualRegister dst, VirtualRegister lhs, VirtualRegister rhs, uint8_t f64Op)
+{
+    if (!knownNumber(lhs) || !knownNumber(rhs) || !(knownNonInt32Number(lhs) || knownNonInt32Number(rhs)))
+        return false;
+    std::optional<uint32_t> local;
+    storeDoubleOf(dst, [&] {
+        pushNumber(lhs, noLocal);
+        pushNumber(rhs, noLocal);
+        m_body->op(f64Op);
+        // After the operands' reads, so the pool gives none of their locals
+        local = newDoubleLocal();
+        if (local)
+            m_body->localTee(*local);
+    });
+    if (local)
+        keepDouble(dst, *local);
+    return true;
+}
+
 void Compiler::jumpIf(unsigned targetOffset, unsigned fromBlock)
 {
     unsigned target = m_frame->blockAt.get(targetOffset);
@@ -8652,7 +8855,7 @@ void Compiler::jumpIf(unsigned targetOffset, unsigned fromBlock)
     m_body->end();
 }
 
-void Compiler::callOutOfLine(const JSInstructionStream::Ref& instruction, VirtualRegister lhs, uint32_t lhsTag, VirtualRegister rhs, uint32_t rhsTag, std::optional<VirtualRegister> dst, Helper helper)
+void Compiler::callOutOfLine(const JSInstructionStream::Ref& instruction, VirtualRegister lhs, uint32_t lhsTag, VirtualRegister rhs, uint32_t rhsTag, std::optional<VirtualRegister> dst, Helper helper, bool reload)
 {
     bool isJump = !dst;
     pushFrame();
@@ -8661,8 +8864,10 @@ void Compiler::callOutOfLine(const JSInstructionStream::Ref& instruction, Virtua
     loadPayload(lhs);
     pushTag(rhs, rhsTag);
     loadPayload(rhs);
-    if (dst)
-        registerAddress(*dst);
+    if (dst) {
+        forgetRegister(*dst);
+        m_body->i32Const(dst->offset());
+    }
     pushContext();
     callHelper(helper, instruction->opcodeID());
     // A value's status is not 0 only after an exception
@@ -8679,7 +8884,7 @@ void Compiler::callOutOfLine(const JSInstructionStream::Ref& instruction, Virtua
         exceptionOutIf();
     if (isJump)
         m_body->localGet(m_next);
-    else
+    else if (reload)
         resultFromMemory();
 }
 
@@ -8988,12 +9193,23 @@ void Compiler::emitOutOfLineFunction(OpcodeID opcode, bool strings)
     case op_nstricteq: kind = Kind::Equality; strict = negate = true; break;
     default: RELEASE_ASSERT_NOT_REACHED();
     }
-    // A value's function has the destination's address after the operands; the context last
+    // A value's function has the destination's register (its offset in registers from the frame,
+    // the address once the function starts) after the operands, the context last (an inlined
+    // callee's is not the module's)
     constexpr uint32_t frame = 0, instructionLocal = 1, lhsTag = 2, lhsPayload = 3, rhsTag = 4, rhsPayload = 5;
     const Operand lhs = Operand::value(lhsTag, lhsPayload), rhs = Operand::value(rhsTag, rhsPayload), dst = Operand::at(6);
     const ValueType parameters[] = { ValueType::I32, ValueType::I32, ValueType::I32, ValueType::I32, ValueType::I32, ValueType::I32, ValueType::I32, ValueType::I32 };
     m_helperContext = isJump ? 6 : 7;
     emitFastPathFunction(std::span(parameters).first(m_helperContext + 1), [&] {
+        if (!isJump) {
+            static_assert(sizeof(Register) == 8);
+            m_body->localGet(dst.address);
+            m_body->i32Const(3);
+            m_body->op(Op::I32Shl);
+            m_body->localGet(frame);
+            m_body->op(Op::I32Add);
+            m_body->localSet(dst.address);
+        }
         if (logsCompiles()) {
             m_body->localGet(frame);
             instructionAddressAt(instructionLocal);
@@ -9052,25 +9268,18 @@ void Compiler::emitOutOfLineFunction(OpcodeID opcode, bool strings)
             }
             break;
         case Kind::Divide:
-            // A result that is an int32 (not -0) as one, like the interpreter
+            // Of two int32 an int32 result (not -0) as one, else the double, like the interpreter
             bothNumbers();
             m_body->ifThen();
             numbers(Op::F64Div);
-            m_body->localTee(m_x);
-            m_body->prefixedOp(Op::I32TruncSatF64S);
-            m_body->localTee(m_c);
-            m_body->op(Op::F64ConvertI32S);
-            m_body->localGet(m_x);
-            m_body->op(Op::F64Eq);
-            m_body->localGet(m_c);
-            m_body->i32Const(0);
-            m_body->op(Op::I32Ne);
-            m_body->op(Op::I32And);
-            m_body->ifThen();
-            storeInt32(dst, m_c);
-            m_body->elseThen();
-            storeDouble(dst, m_x);
-            m_body->end();
+            m_body->localSet(m_x);
+            storeQuotient(dst, m_x, std::nullopt, [&] {
+                m_body->localGet(lhsTag);
+                m_body->localGet(rhsTag);
+                m_body->op(Op::I32And);
+                m_body->i32Const(int32Tag);
+                m_body->op(Op::I32Eq);
+            }, false);
             done();
             m_body->end();
             break;
@@ -9267,20 +9476,61 @@ void Compiler::emitOutOfLineFunction(OpcodeID opcode, bool strings)
     });
 }
 
-// add, sub, mul: two int32 in 64 bit, the result back if it fits (and is no -0 for mul); other
-// numbers (and int32 results that do not fit) as doubles out of line
+// add, sub, mul: two int32 in 64 bit, the result back if it fits (and is no -0 for mul), else the
+// double of the exact result like the interpreter's slow path; where the profile saw doubles, other
+// numbers as doubles inline; the rest (and doubles elsewhere) out of line
 template<typename Bytecode>
 void Compiler::emitArithmetic(const JSInstructionStream::Ref& instruction, uint8_t i64Op)
 {
     auto bytecode = instruction->as<Bytecode>();
     bool isMul = i64Op == Op::I64Mul;
+    uint8_t f64Op = isMul ? Op::F64Mul : i64Op == Op::I64Add ? Op::F64Add : Op::F64Sub;
+    if (emitKnownDoubleArithmetic(bytecode.m_dst, bytecode.m_lhs, bytecode.m_rhs, f64Op))
+        return;
+    // The ropes of strings only where the profile saw an operand that is no number: the bytes they
+    // add to op_add's function cost the inlining of the function at sites of numbers
+    Helper helper = Helper::OutOfLine;
+    if constexpr (std::is_same_v<Bytecode, OpAdd>) {
+        auto* profile = codeBlock()->binaryArithProfileForPC(instruction.ptr());
+        if (profile && (profile->lhsObservedType().sawNonNumber() || profile->rhsObservedType().sawNonNumber()))
+            helper = Helper::StringAdd;
+    }
+    bool numbers = profileSawDouble(instruction) || knownNonInt32Number(bytecode.m_lhs) || knownNonInt32Number(bytecode.m_rhs);
     ResultScope result(*this, bytecode.m_dst);
     uint32_t lhsTag = tagInto(bytecode.m_lhs, m_t1);
     uint32_t rhsTag = tagInto(bytecode.m_rhs, m_t2);
+    // Every path but an int32 result leaves the result in the frame only (resultFromMemory below)
+    auto otherwise = [&] {
+        bool check = numbers && bothNumbers(bytecode.m_lhs, lhsTag, bytecode.m_rhs, rhsTag);
+        if (numbers) {
+            if (check)
+                m_body->ifThen(Hint::Likely);
+            storeDoubleOf(bytecode.m_dst, [&] {
+                pushNumber(bytecode.m_lhs, lhsTag);
+                pushNumber(bytecode.m_rhs, rhsTag);
+                m_body->op(f64Op);
+            }, true);
+            if (!check)
+                return;
+            m_body->elseThen();
+        }
+        callOutOfLine(instruction, bytecode.m_lhs, lhsTag, bytecode.m_rhs, rhsTag, bytecode.m_dst, helper, false);
+        if (check)
+            m_body->end();
+    };
+    auto int32 = knownBothInt32(bytecode.m_lhs, bytecode.m_rhs);
+    // The int32 result right into the local that keeps it, if any
+    uint32_t sum = resultPayloadLocal(bytecode.m_dst);
+    if (sum == noLocal)
+        sum = m_c;
     m_body->block();
-    bothInt32(bytecode.m_lhs, lhsTag, bytecode.m_rhs, rhsTag);
-    m_body->ifThen(Hint::Likely);
-    {
+    if (int32 == false)
+        otherwise();
+    else {
+        if (!int32) {
+            bothInt32(bytecode.m_lhs, lhsTag, bytecode.m_rhs, rhsTag);
+            m_body->ifThen(Hint::Likely);
+        }
         loadPayload(bytecode.m_lhs);
         if (isMul)
             m_body->localTee(m_a);
@@ -9292,14 +9542,14 @@ void Compiler::emitArithmetic(const JSInstructionStream::Ref& instruction, uint8
         m_body->op(i64Op);
         m_body->localTee(m_wide);
         m_body->op(Op::I32WrapI64);
-        m_body->localTee(m_c);
+        m_body->localTee(sum);
         // fits: sign extension of the low 32 bits is the whole result
         m_body->op(Op::I64ExtendI32S);
         m_body->localGet(m_wide);
         m_body->op(Op::I64Eq);
         if (isMul) {
             // and no -0: a zero result from a negative factor
-            m_body->localGet(m_c);
+            m_body->localGet(sum);
             m_body->op(Op::I32Eqz);
             m_body->localGet(m_a);
             m_body->localGet(m_b);
@@ -9311,31 +9561,103 @@ void Compiler::emitArithmetic(const JSInstructionStream::Ref& instruction, uint8
             m_body->op(Op::I32And);
         }
         m_body->ifThen(Hint::Likely);
-        storeInt32(bytecode.m_dst, m_c);
-        // Past the out-of-line call
-        m_body->br(2);
+        storeInt32(bytecode.m_dst, sum);
+        // Past the result from the frame
+        m_body->br(int32 ? 1 : 2);
         m_body->end();
+        // The double of the exact result (no int32, or -0), as the interpreter's slow path makes
+        // it: a sum or difference is exact, a product the f64 product of the two int32
+        storeDoubleOf(bytecode.m_dst, [&] {
+            if (isMul) {
+                m_body->localGet(m_a);
+                m_body->op(Op::F64ConvertI32S);
+                m_body->localGet(m_b);
+                m_body->op(Op::F64ConvertI32S);
+                m_body->op(Op::F64Mul);
+            } else {
+                m_body->localGet(m_wide);
+                m_body->op(Op::F64ConvertI64S);
+            }
+        }, true);
+        if (!int32) {
+            m_body->elseThen();
+            otherwise();
+            m_body->end();
+        }
     }
-    m_body->end();
-    // The ropes of strings only where the profile saw an operand that is no number: the bytes they
-    // add to op_add's function cost the inlining of the function at sites of numbers
-    Helper helper = Helper::OutOfLine;
-    if constexpr (std::is_same_v<Bytecode, OpAdd>) {
-        auto* profile = codeBlock()->binaryArithProfileForPC(instruction.ptr());
-        if (profile && (profile->lhsObservedType().sawNonNumber() || profile->rhsObservedType().sawNonNumber()))
-            helper = Helper::StringAdd;
-    }
-    callOutOfLine(instruction, bytecode.m_lhs, lhsTag, bytecode.m_rhs, rhsTag, bytecode.m_dst, helper);
+    resultFromMemory();
     m_body->end();
 }
 
-// Numbers as doubles, out of line
+// Numbers as doubles, inline where the profile saw numbers (with the interpreter's int32 result of
+// two int32), else and for the rest out of line
 void Compiler::emitDivide(const JSInstructionStream::Ref& instruction)
 {
     auto bytecode = instruction->as<OpDiv>();
+    if (emitKnownDoubleArithmetic(bytecode.m_dst, bytecode.m_lhs, bytecode.m_rhs, Op::F64Div))
+        return;
+    auto* profile = codeBlock()->binaryArithProfileForPC(instruction.ptr());
+    auto sawNumbers = [](ObservedType type) { return type.sawInt32() || type.sawNumber(); };
+    bool numbers = (profile && sawNumbers(profile->lhsObservedType()) && sawNumbers(profile->rhsObservedType()))
+        || knownNonInt32Number(bytecode.m_lhs) || knownNonInt32Number(bytecode.m_rhs);
+    if (!numbers) {
+        uint32_t lhsTag = tagInto(bytecode.m_lhs, m_t1);
+        uint32_t rhsTag = tagInto(bytecode.m_rhs, m_t2);
+        callOutOfLine(instruction, bytecode.m_lhs, lhsTag, bytecode.m_rhs, rhsTag, bytecode.m_dst);
+        return;
+    }
+    ResultScope result(*this, bytecode.m_dst);
     uint32_t lhsTag = tagInto(bytecode.m_lhs, m_t1);
     uint32_t rhsTag = tagInto(bytecode.m_rhs, m_t2);
-    callOutOfLine(instruction, bytecode.m_lhs, lhsTag, bytecode.m_rhs, rhsTag, bytecode.m_dst);
+    bool check = bothNumbers(bytecode.m_lhs, lhsTag, bytecode.m_rhs, rhsTag);
+    if (check)
+        m_body->ifThen(Hint::Likely);
+    pushNumber(bytecode.m_lhs, lhsTag);
+    pushNumber(bytecode.m_rhs, rhsTag);
+    m_body->op(Op::F64Div);
+    m_body->localSet(m_x);
+    storeQuotient(bytecode.m_dst, m_x, knownBothInt32(bytecode.m_lhs, bytecode.m_rhs), [&] {
+        bothInt32(bytecode.m_lhs, lhsTag, bytecode.m_rhs, rhsTag);
+    }, true);
+    if (check) {
+        m_body->elseThen();
+        callOutOfLine(instruction, bytecode.m_lhs, lhsTag, bytecode.m_rhs, rhsTag, bytecode.m_dst, Helper::OutOfLine, false);
+        m_body->end();
+    }
+    resultFromMemory();
+}
+
+template<typename Int32Operands>
+void Compiler::storeQuotient(const Operand& dst, uint32_t quotientLocal, std::optional<bool> knownInt32Operands, const Int32Operands& int32Operands, bool reloaded)
+{
+    if (knownInt32Operands == false) {
+        storeDouble(dst, quotientLocal, reloaded);
+        return;
+    }
+    // Like the interpreter's bcd2i: the same value as an int32, and +0 (no bit set) but not -0
+    m_body->localGet(quotientLocal);
+    m_body->prefixedOp(Op::I32TruncSatF64S);
+    m_body->localTee(m_c);
+    m_body->op(Op::F64ConvertI32S);
+    m_body->localGet(quotientLocal);
+    m_body->op(Op::F64Eq);
+    m_body->localGet(m_c);
+    m_body->i32Const(0);
+    m_body->op(Op::I32Ne);
+    m_body->localGet(quotientLocal);
+    m_body->op(Op::I64ReinterpretF64);
+    m_body->op(Op::I64Eqz);
+    m_body->op(Op::I32Or);
+    m_body->op(Op::I32And);
+    if (!knownInt32Operands) {
+        int32Operands();
+        m_body->op(Op::I32And);
+    }
+    m_body->ifThen();
+    storeInt32(dst, m_c);
+    m_body->elseThen();
+    storeDouble(dst, quotientLocal, reloaded);
+    m_body->end();
 }
 
 // ToInt32 of a number register (its tag in the local): pushes whether it converts inline (an int32,
@@ -9388,11 +9710,63 @@ void Compiler::emitBitOp(const JSInstructionStream::Ref& instruction, uint8_t i3
     ResultScope result(*this, bytecode.m_dst);
     uint32_t lhsTag = tagInto(bytecode.m_lhs, m_t1);
     uint32_t rhsTag = tagInto(bytecode.m_rhs, m_t2);
+    // Where the profile saw doubles (urshift has none), ToInt32 of numbers inline: a double of less
+    // than 2^63 in magnitude (or NaN) by i64.trunc_sat, like the out-of-line function
+    bool numbers = false;
+    if constexpr (!std::is_same_v<Bytecode, OpUrshift>)
+        numbers = profileSawDouble(instruction) || knownDouble(bytecode.m_lhs) || knownDouble(bytecode.m_rhs);
+    auto otherwise = [&] {
+        if (numbers) {
+            auto toInt32Of = [&](VirtualRegister reg, uint32_t tagLocal, uint32_t resultLocal, uint32_t doubleLocal) {
+                if (auto local = knownDouble(reg)) {
+                    // ToInt32 of the double in its local
+                    m_body->localGet(*local);
+                    m_body->localTee(doubleLocal);
+                    m_body->prefixedOp(Op::I64TruncSatF64S);
+                    m_body->op(Op::I32WrapI64);
+                    m_body->localSet(resultLocal);
+                    m_body->localGet(doubleLocal);
+                    m_body->op(Op::F64Abs);
+                    m_body->f64Const(0x1p63);
+                    m_body->op(Op::F64Lt);
+                    return;
+                }
+                if (knownInt32(reg)) {
+                    loadPayload(reg);
+                    m_body->localSet(resultLocal);
+                    m_body->i32Const(1);
+                    return;
+                }
+                if (reg.isConstant() && !codeBlock()->getConstant(reg).isNumber()) {
+                    m_body->i32Const(0);
+                    return;
+                }
+                toInt32(reg, tagLocal, resultLocal, doubleLocal);
+            };
+            toInt32Of(bytecode.m_lhs, lhsTag, m_a, m_x);
+            toInt32Of(bytecode.m_rhs, rhsTag, m_b, m_y);
+            m_body->op(Op::I32And);
+            m_body->ifThen(Hint::Likely);
+            storeTagWithPayload(bytecode.m_dst, int32Tag, [&] {
+                m_body->localGet(m_a);
+                m_body->localGet(m_b);
+                m_body->op(i32Op);
+            });
+            m_body->elseThen();
+        }
+        callOutOfLine(instruction, bytecode.m_lhs, lhsTag, bytecode.m_rhs, rhsTag, bytecode.m_dst);
+        if (numbers)
+            m_body->end();
+    };
+    if (knownBothInt32(bytecode.m_lhs, bytecode.m_rhs) == false) {
+        otherwise();
+        return;
+    }
     bothInt32(bytecode.m_lhs, lhsTag, bytecode.m_rhs, rhsTag);
     m_body->ifThen();
     store();
     m_body->elseThen();
-    callOutOfLine(instruction, bytecode.m_lhs, lhsTag, bytecode.m_rhs, rhsTag, bytecode.m_dst);
+    otherwise();
     m_body->end();
 }
 
@@ -9411,6 +9785,23 @@ void Compiler::emitCompare(const JSInstructionStream::Ref& instruction, unsigned
         if (negate)
             m_body->op(Op::I32Eqz);
     };
+    // Two known numbers of which one is a double (a known double or a constant) compare as doubles
+    // (false with NaN, so the negated jumps jump), no other path
+    if (knownNumber(bytecode.m_lhs) && knownNumber(bytecode.m_rhs) && (knownNonInt32Number(bytecode.m_lhs) || knownNonInt32Number(bytecode.m_rhs))) {
+        auto compareNumbers = [&] {
+            pushNumber(bytecode.m_lhs, noLocal);
+            pushNumber(bytecode.m_rhs, noLocal);
+            m_body->op(i32Op == Op::I32LtS ? Op::F64Lt : i32Op == Op::I32LeS ? Op::F64Le : i32Op == Op::I32GtS ? Op::F64Gt : Op::F64Ge);
+            if (negate)
+                m_body->op(Op::I32Eqz);
+        };
+        if constexpr (isJump) {
+            compareNumbers();
+            jumpIf(targetOf(instruction, bytecode.m_targetLabel.target()), block);
+        } else
+            storeTagWithPayload(bytecode.m_dst, booleanTag, compareNumbers);
+        return;
+    }
     // Two int32 need no other path
     if (knownInt32(bytecode.m_lhs) && knownInt32(bytecode.m_rhs)) {
         if constexpr (isJump) {
@@ -13453,6 +13844,8 @@ std::optional<std::vector<uint8_t>> Compiler::compile()
     m_frame->metadataLocal = m_body->addLocal(ValueType::I32);
     // The register cache's locals come when it needs them: every local costs at each call
     for (auto& value : m_registerCache)
+        value.local = noLocal;
+    for (auto& value : m_knownDoubles)
         value.local = noLocal;
     m_body->localGet(cfr);
     m_body->i32Const(m_frame->baseBias);

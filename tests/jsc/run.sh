@@ -133,6 +133,9 @@ run jit-strict-equal-constants "$here/jit-strict-equal-constants.js"
 # sealed arrays, getters for holes, indices that are doubles, also with the GC every few allocations
 run jit-double-elements "$here/jit-double-elements.js"
 run jit-double-elements-gc --slowPathAllocsBetweenGCs=10 "$here/jit-double-elements.js"
+# Numbers beyond int32: profiled double sites, int32 overflow, ToInt32 inline, known doubles (their
+# digest against the interpreter's below)
+run jit-doubles "$here/jit-doubles.js"
 # Reads of strings by a computed key inline: characters, `length`, String.prototype's names through
 # the megamorphic cache, its getters, changes and other realms
 run jit-string-reads "$here/jit-string-reads.js"
@@ -220,6 +223,26 @@ else
     fail=1
 fi
 
+# The results of jit-doubles.js (its digest: every result's representation, int32 or the bits of
+# the double) with the JIT on, without the register cache (BL_JIT=4) and while the GC collects
+# continuously are the interpreter's
+doublesDigest() {
+    # shellcheck disable=SC2086
+    env $1 node "$jsc" "${@:2}" "$here/jit-doubles.js" 2>&1 | sed -n 's/^OK jit-doubles //p'
+}
+interpreted="$(doublesDigest BL_JIT=0)"
+mismatch=""
+for mode in "BL_JIT=1" "BL_JIT=4"; do
+    [ -n "$interpreted" ] && [ "$(doublesDigest "$mode")" = "$interpreted" ] || mismatch="$mismatch $mode"
+done
+[ "$(doublesDigest BL_JIT=1 --collectContinuously=1)" = "$interpreted" ] || mismatch="$mismatch collectContinuously"
+if [ -z "$mismatch" ]; then
+    echo "ok    jit-doubles digest (jit): $interpreted"
+else
+    echo "FAIL  jit-doubles digest (jit): other results than BL_JIT=0 ($interpreted) with$mismatch"
+    fail=1
+fi
+
 # The results of jit-inline.js (its digest) with the JIT on, without inlining (BL_JIT=6), while the
 # GC collects continuously and with old CodeBlocks thrown away are the interpreter's; the JIT
 # inlines calls there (its log), BL_JIT=6 none
@@ -288,8 +311,9 @@ fi
 # Bytes of WASM per statement (the dispatch with 5 copies of a statement against 1 in its 200
 # cases): at most half of what they were with everything inline (about 260 and 230), `s = s ^ c`
 # and `s = s + j` below the 94 and 123 they took before the register cache; a read by name at
-# most 60 bytes more than the 77 it took without its inline check
-for kind in ifmov:130 xor:90 add:118 prop:137; do
+# most 60 bytes more than the 77 it took without its inline check; a product of doubles whose
+# profile saw them (inline, about 155) at most 30 more than its out-of-line call (131)
+for kind in ifmov:130 xor:90 add:118 dmul:160 prop:137; do
     name="${kind%%:*}"
     limit="${kind#*:}"
     per="$(sed -n "s/^\[jit\] stmt_${name}_\([15]\)#.*: \([0-9]*\) bytes.*/\1 \2/p" <<< "$sizes" | sort | awk '{ size[$1] = $2 } END { if (size[1] && size[5]) printf "%.0f", (size[5] - size[1]) / 800 }')"

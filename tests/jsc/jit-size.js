@@ -29,8 +29,9 @@ var vmDispatch = new Function(source)();
 // Bytes per statement: the same dispatch with 1 and with 5 copies of a statement in each of its 200
 // cases (run.sh reads both modules' sizes). Arithmetic, comparisons and conditions beyond int32 run
 // out of line: inline, `if (s) t = u` was about 260 bytes and `s = s ^ c` about 230. With the
-// register cache `s` and `c` stay in WASM locals from one statement to the next (#666).
-var statements = { ifmov: "if (s) t = u;", xor: "s = s ^ c;", add: "s = s + j;" };
+// register cache `s` and `c` stay in WASM locals from one statement to the next (#666). A product
+// of doubles has its numbers inline where its site's profile saw doubles (`d = d * h`, #690).
+var statements = { ifmov: "if (s) t = u;", xor: "s = s ^ c;", add: "s = s + j;", dmul: "d = d * h;" };
 var statementRuns = [];
 for (var kind in statements) {
     for (var copies of [1, 5]) {
@@ -38,13 +39,13 @@ for (var kind in statements) {
         for (var i = 0; i < 200; i++)
             body.push("case " + i + ": " + Array(copies).fill(statements[kind]).join(" ") + " t = t + " + i + "; break;");
         statementRuns.push(new Function("return function stmt_" + kind + "_" + copies + "(steps) {\n"
-            + "  var s = 1, t = 0, u = 2, c = 5, j = 3, pc = 0;\n"
+            + "  var s = 1, t = 0, u = 2, c = 5, j = 3, pc = 0, d = 1.5, h = 1.0001;\n"
             + "  for (var q = 0; q < steps; q++) {\n"
             + "    pc = (pc * 31 + 7) % 200;\n"
             + "    switch (pc) {\n" + body.join("\n") + "\n    }\n"
             + "    s = s & 1023; t = t & 1023;\n"
             + "  }\n"
-            + "  return s + t;\n"
+            + "  return s + t + (d > 0);\n"
             + "};")());
     }
 }
