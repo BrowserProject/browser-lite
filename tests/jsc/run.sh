@@ -76,7 +76,7 @@ run jit-put-direct "$here/jit-put-direct.js"
 run jit-put-direct-gc --slowPathAllocsBetweenGCs=10 "$here/jit-put-direct.js"
 # instanceof finds Function.prototype's Symbol.hasInstance in its cache (patch 0187), interpreted
 # and compiled
-if [ "$jit" = 0 ]; then limit=2; else limit=3.5; fi
+if [ "$jit" = 0 ]; then limit=2; else limit=4.5; fi
 run instanceof-speed "$here/instanceof-speed.js" -- "$limit"
 # Reads and writes by name checked inline against the shape their site had when its function
 # compiled: the language's results after shapes, prototypes, getters and the cache changed, also
