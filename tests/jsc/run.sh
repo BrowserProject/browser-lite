@@ -63,6 +63,17 @@ run jit-unsigned-compare "$here/jit-unsigned-compare.js"
 run jit-instanceof "$here/jit-instanceof.js"
 run jit-instanceof-gc --slowPathAllocsBetweenGCs=10 "$here/jit-instanceof.js"
 run jit-typeof "$here/jit-typeof.js"
+# for-in, `in` by value, sloppy `this` and own element definitions in WASM helpers against the
+# interpreter's results and Reflect.has, also with the GC every few allocations and collecting
+# continuously
+run jit-forin "$here/jit-forin.js"
+run jit-forin-gc --slowPathAllocsBetweenGCs=10 "$here/jit-forin.js"
+run jit-forin-gc-continuous --collectContinuously=1 "$here/jit-forin.js"
+run jit-in "$here/jit-in.js"
+run jit-in-gc --slowPathAllocsBetweenGCs=10 "$here/jit-in.js"
+run jit-to-this "$here/jit-to-this.js"
+run jit-put-direct "$here/jit-put-direct.js"
+run jit-put-direct-gc --slowPathAllocsBetweenGCs=10 "$here/jit-put-direct.js"
 # instanceof finds Function.prototype's Symbol.hasInstance in its cache (patch 0187), interpreted
 # and compiled
 if [ "$jit" = 0 ]; then limit=2; else limit=3.5; fi

@@ -1327,6 +1327,10 @@ browser (Safari keeps Cmd+L, T and W for itself).
    within a block (#690): NavierStokes 1.29 and async-fs 1.22 times, Octane 1.025, JetStream's
    subset 1.006, out-of-line entries of numbers in Octane and Turnstile 96 to 100 % fewer; an
    out-of-line `/` that made int32 results unlike the interpreter is fixed.
+   The VM operations of for-in, `in`, `typeof` compares, `is_callable`, `this` and own element
+   definitions run in helpers of the runtime module, the interpreter's slow path behind them
+   (#691): their C++ entries from compiled code 95 to 99 % fewer on Speedometer and 20min's Back,
+   for-in over 8 properties reading `o[k]` 2.1 times as fast in the `jsc` shell.
    Open: relational compares of strings, interpreted callees that compiled code enters in place,
    doubles across blocks.
    A/B runs through `tests/lib` with `E2E_SITE_DIR` take the engine of that site's `engine/` link.

@@ -1,6 +1,9 @@
 // `typeof` as a value in compiled code, which gives the VM's type strings of primitives, strings,
 // symbols, BigInts, functions, plain objects and arrays in WASM and leaves every other cell to
-// C++ (docs/jit.md; run.sh runs it with and without the JIT). Every result must be the language's,
+// C++ (docs/jit.md; run.sh runs it with and without the JIT), and its compares with "object" and
+// "function" (typeof_is_object, typeof_is_function) and the builtins' isCallable (is_callable, here
+// through Array.from's check of its map function), which decide primitives, functions and other
+// objects in WASM and the rest in C++. Every result must be the language's,
 // also for callable proxies, class constructors, objects that masquerade as undefined (the shell's
 // makeMasquerader, document.all's kind) and those of other realms, which masquerade only there.
 function check(name, actual, expected) {
@@ -12,6 +15,29 @@ function typeOf(v) { return typeof v; }
 function typeOfStored(v) {
     const t = typeof v;
     return t;
+}
+function isObject(v) { return typeof v === "object"; }
+function isFunction(v) { return typeof v === "function"; }
+function isObjectJump(v) {
+    if (typeof v == "object")
+        return true;
+    return false;
+}
+function isFunctionJump(v) {
+    if (typeof v != "function")
+        return false;
+    return true;
+}
+// Array.from calls its map function only if it is callable, else throws a TypeError
+function isCallable(v) {
+    try {
+        Array.from([], v);
+        return v !== undefined;
+    } catch (e) {
+        if (!(e instanceof TypeError))
+            throw e;
+        return false;
+    }
 }
 const rounds = 4000;
 let checked = 0;
@@ -34,8 +60,10 @@ const cases = [
     [(function () { return arguments; })(), "object"], [generator(), "object"], [Promise.resolve(), "object"],
     [Math, "object"], [JSON, "object"], [globalThis, "object"],
 ];
-if (typeof makeMasquerader === "function")
-    cases.push([makeMasquerader(), "undefined"]);
+// Callable, though its typeof is "undefined"
+const masquerader = typeof makeMasquerader === "function" ? makeMasquerader() : undefined;
+if (masquerader)
+    cases.push([masquerader, "undefined"]);
 if (typeof createGlobalObject === "function") {
     const other = createGlobalObject();
     cases.push([other.Function, "function"], [new other.Function(""), "function"], [new other.Object(), "object"],
@@ -50,7 +78,12 @@ for (let round = 0; round < rounds; round++) {
         const [value, expected] = cases[i];
         check("typeof case " + i, typeOf(value), expected);
         check("stored typeof case " + i, typeOfStored(value), expected);
-        checked += 2;
+        check("is object case " + i, isObject(value), expected === "object");
+        check("is object jump case " + i, isObjectJump(value), expected === "object");
+        check("is function case " + i, isFunction(value), expected === "function");
+        check("is function jump case " + i, isFunctionJump(value), expected === "function");
+        check("is callable case " + i, isCallable(value), expected === "function" || (value === masquerader && value !== undefined));
+        checked += 7;
     }
 }
 // The masquerader's own realm reads it as undefined there
@@ -58,11 +91,16 @@ if (typeof createGlobalObject === "function") {
     const other = createGlobalObject();
     if (typeof other.makeMasquerader === "function") {
         const inOther = other.eval("(function (v) { return typeof v; })");
+        const isObjectInOther = other.eval("(function (v) { return typeof v === 'object'; })");
+        const isFunctionInOther = other.eval("(function (v) { return typeof v === 'function'; })");
         const masquerader = other.makeMasquerader();
         for (let round = 0; round < rounds; round++) {
             check("typeof in the masquerader's realm", inOther(masquerader), "undefined");
             check("typeof of ours in another realm", inOther(makeMasquerader()), "function");
-            checked += 2;
+            check("is object in the masquerader's realm", isObjectInOther(masquerader), false);
+            check("is function in the masquerader's realm", isFunctionInOther(masquerader), false);
+            check("is function of ours in another realm", isFunctionInOther(makeMasquerader()), true);
+            checked += 5;
         }
     }
 }

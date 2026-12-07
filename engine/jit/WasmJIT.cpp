@@ -906,12 +906,12 @@ const JSInstruction* instructionAt(const JSInstruction* pc, int offset)
 // assembly, and some more): compiled code calls the same one
 #define BL_JIT_COMMON_SLOW_PATH_OPS(v) \
     v(create_async_generator) v(create_generator) v(create_promise) v(create_rest) \
-    v(define_accessor_property) v(define_data_property) v(enumerator_has_own_property) v(enumerator_next) \
-    v(get_by_val_with_this) v(get_property_enumerator) v(is_callable) v(is_constructor) \
+    v(define_accessor_property) v(define_data_property) v(enumerator_has_own_property) \
+    v(get_by_val_with_this) v(get_property_enumerator) v(is_constructor) \
     v(new_array_with_species) v(new_array_with_spread) v(new_async_function_generator) v(new_generator) \
     v(new_promise) v(push_with_scope) v(put_by_id_with_this) v(put_by_val_with_this) v(spread) \
-    v(throw_static_error) v(typeof_is_function) v(typeof_is_object) v(get_prototype_of) v(pow) \
-    v(enumerator_get_by_val) v(enumerator_in_by_val) v(enumerator_put_by_val)
+    v(throw_static_error) v(get_prototype_of) v(pow) \
+    v(enumerator_in_by_val) v(enumerator_put_by_val)
 #define BL_JIT_LLINT_SLOW_PATH_OPS(v) \
     v(create_cloned_arguments) \
     v(create_scoped_arguments) v(del_by_id) v(del_by_val) v(get_by_id_with_this) v(has_private_brand) \
@@ -919,7 +919,7 @@ const JSInstruction* instructionAt(const JSInstruction* pc, int offset)
     v(new_async_func_exp) v(new_async_generator_func) v(new_async_generator_func_exp) \
     v(new_generator_func) v(new_generator_func_exp) v(new_reg_exp) v(put_getter_by_id) \
     v(put_getter_by_val) v(put_getter_setter_by_id) v(put_setter_by_id) v(put_setter_by_val) \
-    v(set_function_name) v(throw) v(in_by_id) v(in_by_val) v(put_by_val_direct) \
+    v(set_function_name) v(throw) v(in_by_id) \
     v(get_private_name) v(put_private_name) v(check_private_brand) v(set_private_brand)
 
 // Compiled code nests on the host's machine stack (every JS call is a WASM call), which is much
@@ -2224,6 +2224,12 @@ static NEVER_INLINE void countSlowEntry(SlowEntry entry, CallFrame* callFrame, c
         if (values[0].isString() && values[1].isString())
             extra = 1 + (asString(values[0])->length() == asString(values[1])->length());
         break;
+    case op_enumerator_next:
+        extra = 1 + callFrame->r(pc->as<OpEnumeratorNext>().m_mode).jsValue().asUInt32();
+        break;
+    case op_enumerator_get_by_val:
+        extra = 1 + callFrame->r(pc->as<OpEnumeratorGetByVal>().m_mode).jsValue().asUInt32();
+        break;
     default:
         break;
     }
@@ -2251,6 +2257,8 @@ static NEVER_INLINE void countSlowEntry(SlowEntry entry, CallFrame* callFrame, c
                 line.append(',', String::fromLatin1(resolveTypeName(static_cast<ResolveType>(keyExtra - 1))));
             else if (keyOpcode == op_stricteq || keyOpcode == op_nstricteq || keyOpcode == op_jstricteq || keyOpcode == op_jnstricteq || keyOpcode == op_eq || keyOpcode == op_neq || keyOpcode == op_jeq || keyOpcode == op_jneq)
                 line.append(keyExtra == 2 ? ",same length"_s : ",other length"_s);
+            else if (keyOpcode == op_enumerator_next || keyOpcode == op_enumerator_get_by_val)
+                line.append(",mode "_s, keyExtra - 1);
             else if (keyOpcode == op_get_by_id) {
                 static const char* const modes[] = { "ProtoLoad", "Default", "Unset", "ArrayLength" };
                 line.append(',', String::fromLatin1(modes[(keyExtra - 1) & 3]));
@@ -2556,6 +2564,99 @@ UGPRPair putByValFromCompiledCode(CallFrame* callFrame, const JSInstruction* pc)
         }
     }
     return llint_slow_path_put_by_val(callFrame, pc);
+}
+
+// JSC's megamorphic `in` (inByValMegamorphic of JITOperations.cpp, which needs ENABLE(JIT)): the
+// prototype chain walked like HasProperty, the property's presence or absence cached for the
+// base's structure (HasEntry), where emitInByValFunction finds it; an object with its own lookup
+// (proxies, exotic objects of WebCore) answers itself and nothing is cached. Empty after an
+// exception.
+std::optional<bool> hasMegamorphic(VM& vm, JSGlobalObject* globalObject, JSObject* baseObject, UniquedStringImpl* uid)
+{
+    auto scope = DECLARE_THROW_SCOPE(vm);
+    PropertySlot slot(baseObject, PropertySlot::InternalMethodType::HasProperty);
+    JSObject* object = baseObject;
+    bool cacheable = true;
+    while (true) {
+        if (TypeInfo::overridesGetOwnPropertySlot(object->inlineTypeFlags()) && object->type() != ArrayType && object->type() != JSFunctionType && object != globalObject->arrayPrototype()) [[unlikely]] {
+            bool found = object->getNonIndexPropertySlot(globalObject, uid, slot);
+            RETURN_IF_EXCEPTION(scope, std::nullopt);
+            return found;
+        }
+        Structure* structure = object->structure();
+        bool found = object->getOwnNonIndexPropertySlot(vm, structure, uid, slot);
+        // Static property tables may have transitioned it
+        structure = object->structure();
+        if (!structure->propertyAccessesAreCacheable())
+            cacheable = false;
+        if (found) {
+            if (cacheable && slot.isCacheable() && (slot.slotBase() == baseObject || !baseObject->structure()->isDictionary()))
+                vm.ensureMegamorphicCache().initAsHasHit(baseObject->structureID(), uid);
+            return true;
+        }
+        if (!structure->propertyAccessesAreCacheableForAbsence())
+            cacheable = false;
+        cacheable &= structure->hasMonoProto();
+        JSValue prototype = object->getPrototypeDirect();
+        if (!prototype.isObject()) {
+            if (cacheable && !baseObject->structure()->isDictionary())
+                vm.ensureMegamorphicCache().initAsHasMiss(baseObject->structureID(), uid);
+            return false;
+        }
+        object = asObject(prototype);
+    }
+}
+
+// op_in_by_val after emitInByValFunction did not know: a string key of an object through
+// hasMegamorphic, which caches the answer for the next time (the names JSC's megamorphic `in`
+// takes, canUseMegamorphicInById: no index, `length`, `name`, `prototype` or `__proto__`),
+// everything else the interpreter's slow path
+UGPRPair inByValFromCompiledCode(CallFrame* callFrame, const JSInstruction* pc)
+{
+    auto bytecode = pc->as<OpInByVal>();
+    JSValue base = callFrame->r(bytecode.m_base).jsValue();
+    JSValue subscript = callFrame->r(bytecode.m_property).jsValue();
+    if (!base.isObject() || !subscript.isString())
+        return llint_slow_path_in_by_val(callFrame, pc);
+    CodeBlock* codeBlock = callFrame->codeBlock();
+    VM& vm = codeBlock->vm();
+    JSGlobalObject* globalObject = codeBlock->globalObject();
+    SlowPathFrameTracer tracer(vm, callFrame);
+    callFrame->setCurrentVPC(pc);
+    {
+        auto scope = DECLARE_THROW_SCOPE(vm);
+        Identifier name = asString(subscript)->toIdentifier(globalObject);
+        if (scope.exception()) [[unlikely]]
+            return encodeResult(exceptionInstructions(), callFrame);
+        UniquedStringImpl* uid = name.impl();
+        if (keyedReadIsCacheable(vm, asObject(base), uid) && uid != vm.propertyNames->length.impl()) {
+            auto found = hasMegamorphic(vm, globalObject, asObject(base), uid);
+            if (!found) [[unlikely]]
+                return encodeResult(exceptionInstructions(), callFrame);
+            callFrame->uncheckedR(bytecode.m_dst) = jsBoolean(*found);
+            return encodeResult(pc, callFrame);
+        }
+    }
+    return llint_slow_path_in_by_val(callFrame, pc);
+}
+
+// op_enumerator_next after emitEnumeratorNextFunction did not know: the interpreter's slow path,
+// and an index's name of the VM's numeric strings (the same text), which the next run of the loop
+// finds in WASM
+UGPRPair enumeratorNextFromCompiledCode(CallFrame* callFrame, const JSInstruction* pc)
+{
+    auto result = slow_path_enumerator_next(callFrame, pc);
+    VM& vm = callFrame->codeBlock()->vm();
+    if (vm.exceptionForInspection()) [[unlikely]]
+        return result;
+    auto bytecode = pc->as<OpEnumeratorNext>();
+    JSValue name = callFrame->r(bytecode.m_propertyName).jsValue();
+    uint32_t index = callFrame->r(bytecode.m_index).jsValue().asUInt32();
+    if (callFrame->r(bytecode.m_mode).jsValue().asUInt32() == JSPropertyNameEnumerator::IndexedMode && name != vm.smallStrings.sentinelString() && index < NumericStrings::cacheSize) {
+        SlowPathFrameTracer tracer(vm, callFrame);
+        callFrame->uncheckedR(bytecode.m_propertyName) = vm.numericStrings.addJSString(vm, static_cast<int>(index));
+    }
+    return result;
 }
 
 // op_put_by_id after the interpreter's cache and the megamorphic cache missed (the runtime's
@@ -3150,8 +3251,8 @@ private:
     // every compiled module imports the ones it calls from, except the small ones that a module
     // calling them holds a copy of (inModule). OutOfLine is one function per opcode, StringAdd that
     // of op_add with the ropes of two strings (sites whose profile saw an operand that is no number).
-    enum class Helper : uint8_t { CompiledCall, KeyedLoad, KeyedStore, SlowPathCall, GetById, GetByVal, PutByVal, ResolveScope, GetFromScope, PutToScope, OutOfLine, ToBoolean, NewArray, NewArrayBuffer, MegamorphicGetById, InstanceOf, TypeOf, NewObject, CreateThis, NewLexicalEnvironment, PutById, MegamorphicPutById, NewDirectArguments, VarargsFrame, CompiledCallMiss, CompiledTailCalls, NewFunction, NewRope, StringAdd, InlinedFrame, InlinedLeave, StringEquals, CompiledCallHost, CallGetter };
-    static constexpr Helper lastHelper = Helper::CallGetter;
+    enum class Helper : uint8_t { CompiledCall, KeyedLoad, KeyedStore, SlowPathCall, GetById, GetByVal, PutByVal, ResolveScope, GetFromScope, PutToScope, OutOfLine, ToBoolean, NewArray, NewArrayBuffer, MegamorphicGetById, InstanceOf, TypeOf, NewObject, CreateThis, NewLexicalEnvironment, PutById, MegamorphicPutById, NewDirectArguments, VarargsFrame, CompiledCallMiss, CompiledTailCalls, NewFunction, NewRope, StringAdd, InlinedFrame, InlinedLeave, StringEquals, CompiledCallHost, CallGetter, TypeClass, InByVal, EnumeratorNext, EnumeratorGetByVal, PutByValDirect };
+    static constexpr Helper lastHelper = Helper::PutByValDirect;
     // The functions of calls in the runtime module: compiledCall, its miss path and tail calls
     void emitCompiledCallFunction(Helper);
     // The helpers that stay in each module that calls them: the out-of-line functions of
@@ -3303,6 +3404,23 @@ private:
     // (emitTypeOfFunction), else the slow path
     void emitTypeOf(const JSInstructionStream::Ref&);
     void emitTypeOfFunction();
+    // is_callable, typeof_is_object and typeof_is_function by the class of the value
+    // (emitTypeClassFunction), the rest through their slow paths
+    void emitTypeClassTest(const JSInstructionStream::Ref&, VirtualRegister dst, VirtualRegister operand, SlowPath);
+    void emitTypeClassFunction();
+    // `in` of an int32 index of an array and of an atom through the megamorphic cache's entries
+    // (emitInByValFunction), else inByValFromCompiledCode
+    void emitInByVal(const JSInstructionStream::Ref&);
+    void emitInByValFunction();
+    // for-in's next name and its read of the property (emitEnumeratorNextFunction,
+    // emitEnumeratorGetByValFunction), like JSC's baseline JIT, else their slow paths
+    void emitEnumeratorNext(const JSInstructionStream::Ref&);
+    void emitEnumeratorNextFunction();
+    void emitEnumeratorGetByVal(const JSInstructionStream::Ref&);
+    void emitEnumeratorGetByValFunction();
+    // put_by_val_direct of an int32 index into an array's butterfly (emitPutByValDirectFunction)
+    void emitPutByValDirect(const JSInstructionStream::Ref&);
+    void emitPutByValDirectFunction();
     template<typename Bytecode> void emitIncrement(const JSInstructionStream::Ref&, int32_t delta, SlowPath);
     void emitMod(const JSInstructionStream::Ref&);
     void emitNot(const JSInstructionStream::Ref&);
@@ -5755,6 +5873,7 @@ bool Compiler::inModule(Helper kind, OpcodeID opcode)
     case Helper::InlinedFrame:
     case Helper::InlinedLeave:
     case Helper::StringEquals:
+    case Helper::TypeClass:
         return true;
     case Helper::OutOfLine:
         // Not equality, whose functions (cells, strings, other types) are 550 to 700 bytes
@@ -5800,7 +5919,7 @@ size_t Compiler::runtimeHelperIndex(Helper kind, OpcodeID opcode)
 std::string Compiler::helperName(Helper kind, OpcodeID opcode)
 {
     // Profiles show the helpers by name (wasm-function[n] otherwise)
-    static constexpr const char* names[] = { "compiledCall", "keyedLoad", "keyedStore", "slowPathCall", "getById", "getByVal", "putByVal", "resolveScope", "getFromScope", "putToScope", "outOfLine ", "toBoolean", "newArray", "newArrayBuffer", "megamorphicGetById", "instanceOf", "typeOf", "newObject", "createThis", "newLexicalEnvironment", "putById", "megamorphicPutById", "newDirectArguments", "varargsFrame", "compiledCallMiss", "compiledTailCalls", "newFunction", "newRope", "outOfLine op_add with strings", "inlinedFrame", "inlinedLeave", "stringEquals", "compiledCallHost", "callGetter" };
+    static constexpr const char* names[] = { "compiledCall", "keyedLoad", "keyedStore", "slowPathCall", "getById", "getByVal", "putByVal", "resolveScope", "getFromScope", "putToScope", "outOfLine ", "toBoolean", "newArray", "newArrayBuffer", "megamorphicGetById", "instanceOf", "typeOf", "newObject", "createThis", "newLexicalEnvironment", "putById", "megamorphicPutById", "newDirectArguments", "varargsFrame", "compiledCallMiss", "compiledTailCalls", "newFunction", "newRope", "outOfLine op_add with strings", "inlinedFrame", "inlinedLeave", "stringEquals", "compiledCallHost", "callGetter", "typeClass", "inByVal", "enumeratorNext", "enumeratorGetByVal", "putByValDirect" };
     static_assert(std::size(names) == static_cast<size_t>(lastHelper) + 1);
     std::string name = names[static_cast<size_t>(kind)];
     if (kind == Helper::OutOfLine)
@@ -5878,6 +5997,11 @@ void Compiler::emitHelper(Helper kind, OpcodeID opcode)
     case Helper::InlinedFrame: emitInlinedFrameFunction(); break;
     case Helper::InlinedLeave: emitInlinedLeaveFunction(); break;
     case Helper::StringEquals: emitStringEqualsFunction(); break;
+    case Helper::TypeClass: emitTypeClassFunction(); break;
+    case Helper::InByVal: emitInByValFunction(); break;
+    case Helper::EnumeratorNext: emitEnumeratorNextFunction(); break;
+    case Helper::EnumeratorGetByVal: emitEnumeratorGetByValFunction(); break;
+    case Helper::PutByValDirect: emitPutByValDirectFunction(); break;
     }
     m_helperContext = noLocal;
     // One function per helper
@@ -10709,6 +10833,763 @@ void Compiler::emitTypeOfFunction()
     });
 }
 
+// The class of a value for is_callable, typeof_is_object and typeof_is_function (JSValue::isCallable,
+// jsTypeofIsObject, jsTypeofIsFunction): a primitive but null (strings, symbols and BigInts too, no
+// objects), null, an object that is not callable, a callable one (JSFunction, InternalFunction), or
+// unknown: an object that masquerades as undefined (its answer depends on the realm) or whose class
+// may make it callable (OverridesGetCallData: proxies, callable objects of WebCore), which C++ asks
+enum TypeClass : int32_t { PrimitiveClass, NullClass, ObjectClass, CallableClass, UnknownClass };
+
+template<typename Value>
+static void pushTypeClassTest(FunctionBody& body, OpcodeID opcode, const Value& typeClass)
+{
+    switch (opcode) {
+    case op_typeof_is_object:
+        // NullClass or ObjectClass
+        typeClass();
+        body.i32Const(NullClass);
+        body.op(Op::I32Sub);
+        body.i32Const(ObjectClass - NullClass);
+        body.op(Op::I32LeU);
+        return;
+    case op_is_callable:
+    case op_typeof_is_function:
+        typeClass();
+        body.i32Const(CallableClass);
+        body.op(Op::I32Eq);
+        return;
+    default:
+        RELEASE_ASSERT_NOT_REACHED();
+    }
+}
+
+void Compiler::emitTypeClassTest(const JSInstructionStream::Ref& instruction, VirtualRegister dst, VirtualRegister operand, SlowPath slowPath)
+{
+    ResultScope result(*this, dst, booleanTag);
+    loadTag(operand);
+    loadPayload(operand);
+    callHelper(Helper::TypeClass);
+    m_body->localTee(m_c);
+    m_body->i32Const(UnknownClass);
+    m_body->op(Op::I32Ne);
+    m_body->ifThen(Hint::Likely);
+    storeTagWithPayload(dst, booleanTag, [&] {
+        pushTypeClassTest(*m_body, instruction->opcodeID(), [&] { m_body->localGet(m_c); });
+    });
+    m_body->elseThen();
+    callSlowPath(slowPath, instruction);
+    resultFromMemory();
+    m_body->end();
+}
+
+// (tag, payload) -> its TypeClass, in each module that calls it (V8 inlines it)
+void Compiler::emitTypeClassFunction()
+{
+    const ValueType parameters[] = { ValueType::I32, ValueType::I32 };
+    const ValueType result[] = { ValueType::I32 };
+    auto* main = m_body;
+    m_body = &m_module.addFunction(m_module.addType(parameters, result), std::size(parameters));
+    constexpr uint32_t tag = 0, payload = 1;
+    uint32_t type = m_body->addLocal(ValueType::I32);
+    uint32_t flags = m_body->addLocal(ValueType::I32);
+    auto returnClass = [&](TypeClass typeClass) {
+        m_body->i32Const(typeClass);
+        m_body->returnValue();
+    };
+    m_body->localGet(tag);
+    m_body->i32Const(cellTag);
+    m_body->op(Op::I32Ne);
+    m_body->ifThen();
+    m_body->localGet(tag);
+    m_body->i32Const(static_cast<int32_t>(JSValue::NullTag));
+    m_body->op(Op::I32Eq);
+    m_body->returnValue();
+    m_body->end();
+    static_assert(PrimitiveClass == 0 && NullClass == 1);
+    cellType(payload);
+    m_body->localTee(type);
+    m_body->i32Const(ObjectType);
+    m_body->op(Op::I32LtU);
+    m_body->ifThen();
+    returnClass(PrimitiveClass);
+    m_body->end();
+    m_body->localGet(payload);
+    m_body->i32Load8U(JSCell::typeInfoFlagsOffset());
+    m_body->localTee(flags);
+    m_body->i32Const(MasqueradesAsUndefined);
+    m_body->op(Op::I32And);
+    m_body->ifThen();
+    returnClass(UnknownClass);
+    m_body->end();
+    m_body->localGet(type);
+    m_body->i32Const(JSFunctionType);
+    m_body->op(Op::I32Eq);
+    m_body->localGet(type);
+    m_body->i32Const(InternalFunctionType);
+    m_body->op(Op::I32Eq);
+    m_body->op(Op::I32Or);
+    m_body->ifThen();
+    returnClass(CallableClass);
+    m_body->end();
+    m_body->localGet(flags);
+    m_body->i32Const(OverridesGetCallData);
+    m_body->op(Op::I32And);
+    m_body->ifThen();
+    returnClass(UnknownClass);
+    m_body->end();
+    m_body->i32Const(ObjectClass);
+    m_body = main;
+}
+
+// The result of emitInByValFunction: unknown (C++ decides), false, true
+enum InResult : int32_t { InUnknown, InFalse, InTrue };
+
+void Compiler::emitInByVal(const JSInstructionStream::Ref& instruction)
+{
+    auto bytecode = instruction->as<OpInByVal>();
+    ResultScope result(*this, bytecode.m_dst, booleanTag);
+    loadTag(bytecode.m_base);
+    loadPayload(bytecode.m_base);
+    loadTag(bytecode.m_property);
+    loadPayload(bytecode.m_property);
+    pushContext();
+    callHelper(Helper::InByVal);
+    m_body->localTee(m_c);
+    m_body->ifThen(Hint::Likely);
+    storeTagWithPayload(bytecode.m_dst, booleanTag, [&] {
+        m_body->localGet(m_c);
+        m_body->i32Const(InTrue);
+        m_body->op(Op::I32Eq);
+    });
+    m_body->elseThen();
+    callSlowPath(inByValFromCompiledCode, instruction);
+    resultFromMemory();
+    m_body->end();
+}
+
+// (base tag, base payload, key tag, key payload, context) -> InResult, without a call or an
+// allocation. Of an object only:
+// - an int32 index of an array (or a plain object) with an int32, double or contiguous butterfly
+//   within its public length and no hole: true;
+// - a hole or an index beyond the length of an array of one of the realm's original structures:
+//   false while the realm's array prototype chain is sane and it has no bad time (both in the
+//   context, as for the holes that getByValFastPaths reads), the chain then has no indexed property;
+// - a string key that is no rope: the entry of the VM's megamorphic cache for `in` (HasEntry) of
+//   the base's structure and the key's atom in this epoch, which inByValFromCompiledCode fills by
+//   JSC's rules (no index, no object with its own lookup or proxy in the chain).
+// Everything else is unknown: negative indices (names), doubles, symbols, other objects, primitives
+// as the base (a TypeError).
+void Compiler::emitInByValFunction()
+{
+    using Entry = MegamorphicCache::HasEntry;
+    const ValueType parameters[] = { ValueType::I32, ValueType::I32, ValueType::I32, ValueType::I32, ValueType::I32 };
+    const ValueType result[] = { ValueType::I32 };
+    auto* main = m_body;
+    m_body = &m_module.addFunction(m_module.addType(parameters, result), std::size(parameters));
+    constexpr uint32_t baseTag = 0, base = 1, keyTag = 2, key = 3, context = 4;
+    m_helperContext = context;
+    uint32_t type = m_body->addLocal(ValueType::I32);
+    uint32_t shape = m_body->addLocal(ValueType::I32);
+    uint32_t butterfly = m_body->addLocal(ValueType::I32);
+    uint32_t element = m_body->addLocal(ValueType::I32);
+    uint32_t structure = m_body->addLocal(ValueType::I32);
+    uint32_t uid = m_body->addLocal(ValueType::I32);
+    auto returnResult = [&](InResult inResult) {
+        m_body->i32Const(inResult);
+        m_body->returnValue();
+    };
+    m_body->localGet(baseTag);
+    m_body->i32Const(cellTag);
+    m_body->op(Op::I32Ne);
+    m_body->ifThen();
+    returnResult(InUnknown);
+    m_body->end();
+    cellType(base);
+    m_body->localTee(type);
+    m_body->i32Const(ObjectType);
+    m_body->op(Op::I32LtU);
+    m_body->ifThen();
+    returnResult(InUnknown);
+    m_body->end();
+    m_body->localGet(base);
+    m_body->i32Load(JSCell::structureIDOffset());
+    m_body->localSet(structure);
+
+    m_body->localGet(keyTag);
+    m_body->i32Const(int32Tag);
+    m_body->op(Op::I32Eq);
+    m_body->localGet(key);
+    m_body->i32Const(0);
+    m_body->op(Op::I32GeS);
+    m_body->op(Op::I32And);
+    m_body->ifThen();
+    {
+        m_body->localGet(base);
+        m_body->i32Load8U(JSCell::indexingTypeAndMiscOffset());
+        m_body->i32Const(IndexingShapeMask);
+        m_body->op(Op::I32And);
+        m_body->localTee(shape);
+        // Int32Shape, DoubleShape or ContiguousShape
+        m_body->i32Const(Int32Shape);
+        m_body->op(Op::I32Sub);
+        m_body->i32Const(ContiguousShape - Int32Shape);
+        m_body->op(Op::I32GtU);
+        m_body->ifThen();
+        returnResult(InUnknown);
+        m_body->end();
+        m_body->localGet(base);
+        m_body->i32Load(JSObject::butterflyOffset());
+        m_body->localTee(butterfly);
+        m_body->i32Const(Butterfly::offsetOfPublicLength());
+        m_body->op(Op::I32Add);
+        m_body->i32Load(0);
+        m_body->localGet(key);
+        m_body->op(Op::I32GtU);
+        m_body->ifThen();
+        {
+            // Within the length: an own element unless a hole, of an object without its own lookup
+            m_body->localGet(butterfly);
+            m_body->localGet(key);
+            m_body->i32Const(3);
+            m_body->op(Op::I32Shl);
+            m_body->op(Op::I32Add);
+            m_body->localSet(element);
+            m_body->localGet(shape);
+            m_body->i32Const(DoubleShape);
+            m_body->op(Op::I32Eq);
+            m_body->ifThen(ValueType::I32);
+            m_body->localGet(element);
+            m_body->f64Load(0);
+            m_body->localGet(element);
+            m_body->f64Load(0);
+            m_body->op(Op::F64Eq);
+            m_body->elseThen();
+            m_body->localGet(element);
+            m_body->i32Load(TagOffset);
+            m_body->i32Const(emptyTag);
+            m_body->op(Op::I32Ne);
+            m_body->end();
+            m_body->localGet(type);
+            m_body->i32Const(ArrayType);
+            m_body->op(Op::I32Eq);
+            m_body->localGet(type);
+            m_body->i32Const(DerivedArrayType);
+            m_body->op(Op::I32Eq);
+            m_body->op(Op::I32Or);
+            m_body->localGet(type);
+            m_body->i32Const(FinalObjectType);
+            m_body->op(Op::I32Eq);
+            m_body->op(Op::I32Or);
+            m_body->op(Op::I32And);
+            m_body->ifThen();
+            returnResult(InTrue);
+            m_body->end();
+        }
+        m_body->end();
+        // A hole or beyond the length: false only for the realm's own arrays with a sane chain
+        m_body->i32Const(0);
+        for (IndexingType indexingType : { ArrayWithInt32, ArrayWithDouble, ArrayWithContiguous, CopyOnWriteArrayWithInt32, CopyOnWriteArrayWithDouble, CopyOnWriteArrayWithContiguous }) {
+            m_body->localGet(structure);
+            contextField(OBJECT_OFFSETOF(Context, originalArrayStructures) + arrayIndexFromIndexingType(indexingType) * sizeof(StructureID));
+            m_body->op(Op::I32Eq);
+            m_body->op(Op::I32Or);
+        }
+        for (ptrdiff_t watchpoint : { OBJECT_OFFSETOF(Context, arrayPrototypeChainIsSane), OBJECT_OFFSETOF(Context, havingABadTime) }) {
+            contextField(watchpoint);
+            m_body->i32Load8U(WatchpointSet::offsetOfState());
+            m_body->i32Const(IsInvalidated);
+            m_body->op(Op::I32Ne);
+            m_body->op(Op::I32And);
+        }
+        m_body->ifThen();
+        returnResult(InFalse);
+        m_body->end();
+        returnResult(InUnknown);
+    }
+    m_body->end();
+
+    m_body->localGet(keyTag);
+    m_body->i32Const(cellTag);
+    m_body->op(Op::I32Ne);
+    m_body->ifThen();
+    returnResult(InUnknown);
+    m_body->end();
+    // Returns 0 (InUnknown) for other keys and without an entry
+    static_assert(InUnknown == 0);
+    stringKeyUid(key, uid);
+    findMegamorphicEntry(structure, uid, MegamorphicCache::structureIDHashShift6,
+        MegamorphicCache::hasCachePrimaryMask, MegamorphicCache::offsetOfHasCachePrimaryEntries(),
+        MegamorphicCache::structureIDHashShift7, MegamorphicCache::hasCacheSecondaryMask, MegamorphicCache::offsetOfHasCacheSecondaryEntries(),
+        sizeof(Entry), Entry::offsetOfStructureID(), Entry::offsetOfUid(), Entry::offsetOfEpoch());
+    m_body->i32Load16U(Entry::offsetOfResult());
+    m_body->i32Const(InFalse);
+    m_body->op(Op::I32Add);
+    static_assert(InTrue == InFalse + 1);
+    m_body = main;
+}
+
+void Compiler::emitEnumeratorNext(const JSInstructionStream::Ref& instruction)
+{
+    auto bytecode = instruction->as<OpEnumeratorNext>();
+    loadPayload(bytecode.m_mode);
+    loadPayload(bytecode.m_index);
+    loadTag(bytecode.m_base);
+    loadPayload(bytecode.m_base);
+    loadPayload(bytecode.m_enumerator);
+    metadataAddress(&bytecode.metadata(codeBlock()).m_enumeratorMetadata);
+    registerAddress(bytecode.m_propertyName);
+    registerAddress(bytecode.m_mode);
+    registerAddress(bytecode.m_index);
+    callHelper(Helper::EnumeratorNext);
+    m_body->localSet(m_next);
+    endFastPaths(enumeratorNextFromCompiledCode, instruction);
+}
+
+// (mode, index, base tag, base payload, enumerator, address of the metadata's enumerator flags,
+// addresses of the name, mode and index registers) -> 1 when it stored the next name, mode and
+// index like JSPropertyNameEnumerator::computeNext, for an object base:
+// - IndexedMode (from InitMode at index 0): an index within the enumerator's indexed length that is
+//   an element of the base's int32, double or contiguous butterfly within its public length and no
+//   hole (an own enumerable property of an array or plain object) whose name the VM's numeric
+//   strings hold (NumericStrings::smallIntCache, below 1024, which enumeratorNextFromCompiledCode
+//   fills); past the indexed length the structure's names follow from index 0, or the end;
+// - OwnStructureMode: the next of the structure's names while the base still has the enumerator's
+//   structure (its cached names are then its own enumerable properties);
+// - the end of the names in any mode: the sentinel string.
+// The rest (holes, other objects, a changed structure, GenericMode's checks) is the slow path's.
+void Compiler::emitEnumeratorNextFunction()
+{
+    const ValueType parameters[] = { ValueType::I32, ValueType::I32, ValueType::I32, ValueType::I32, ValueType::I32, ValueType::I32, ValueType::I32, ValueType::I32, ValueType::I32 };
+    constexpr uint32_t modeParameter = 0, indexParameter = 1, baseTag = 2, base = 3, enumerator = 4, flags = 5, nameAddress = 6, modeAddress = 7, indexAddress = 8;
+    emitFastPathFunction(parameters, [&] {
+        uint32_t mode = m_t1, index = m_b, name = m_c, type = m_a;
+        auto fail = [&] {
+            m_body->i32Const(0);
+            m_body->returnValue();
+        };
+        auto enumeratorField = [&](ptrdiff_t offset) {
+            m_body->localGet(enumerator);
+            m_body->i32Load(offset);
+        };
+        auto sentinel = [&] {
+            m_body->i32Const(reinterpret_cast<uintptr_t>(m_vm.smallStrings.sentinelString()));
+            m_body->localSet(name);
+        };
+        m_body->localGet(baseTag);
+        m_body->i32Const(cellTag);
+        m_body->op(Op::I32Ne);
+        m_body->ifThen();
+        fail();
+        m_body->end();
+        cellType(base);
+        m_body->localTee(type);
+        m_body->i32Const(ObjectType);
+        m_body->op(Op::I32LtU);
+        m_body->ifThen();
+        fail();
+        m_body->end();
+        m_body->localGet(modeParameter);
+        m_body->localSet(mode);
+        m_body->localGet(indexParameter);
+        m_body->i32Const(1);
+        m_body->op(Op::I32Add);
+        m_body->localSet(index);
+        m_body->localGet(mode);
+        m_body->i32Const(JSPropertyNameEnumerator::InitMode);
+        m_body->op(Op::I32Eq);
+        m_body->ifThen();
+        m_body->i32Const(JSPropertyNameEnumerator::IndexedMode);
+        m_body->localSet(mode);
+        m_body->i32Const(0);
+        m_body->localSet(index);
+        m_body->end();
+
+        // Branched to with the name, mode and index in their locals
+        m_body->block();
+        uint32_t storeDepth = m_body->depth();
+        m_body->localGet(mode);
+        m_body->i32Const(JSPropertyNameEnumerator::IndexedMode);
+        m_body->op(Op::I32Eq);
+        m_body->ifThen();
+        {
+            m_body->localGet(index);
+            enumeratorField(JSPropertyNameEnumerator::indexedLengthOffset());
+            m_body->op(Op::I32LtU);
+            m_body->ifThen();
+            {
+                // An element of an array or a plain object (no class of its own lookup)
+                m_body->localGet(type);
+                m_body->i32Const(ArrayType);
+                m_body->op(Op::I32Eq);
+                m_body->localGet(type);
+                m_body->i32Const(DerivedArrayType);
+                m_body->op(Op::I32Eq);
+                m_body->op(Op::I32Or);
+                m_body->localGet(type);
+                m_body->i32Const(FinalObjectType);
+                m_body->op(Op::I32Eq);
+                m_body->op(Op::I32Or);
+                m_body->op(Op::I32Eqz);
+                m_body->ifThen();
+                fail();
+                m_body->end();
+                m_body->localGet(base);
+                m_body->i32Load8U(JSCell::indexingTypeAndMiscOffset());
+                m_body->i32Const(IndexingShapeMask);
+                m_body->op(Op::I32And);
+                m_body->localTee(m_d);
+                m_body->i32Const(Int32Shape);
+                m_body->op(Op::I32Sub);
+                m_body->i32Const(ContiguousShape - Int32Shape);
+                m_body->op(Op::I32GtU);
+                m_body->ifThen();
+                fail();
+                m_body->end();
+                m_body->localGet(base);
+                m_body->i32Load(JSObject::butterflyOffset());
+                m_body->localTee(m_e);
+                m_body->i32Const(Butterfly::offsetOfPublicLength());
+                m_body->op(Op::I32Add);
+                m_body->i32Load(0);
+                m_body->localGet(index);
+                m_body->op(Op::I32LeU);
+                m_body->ifThen();
+                fail();
+                m_body->end();
+                m_body->localGet(m_e);
+                m_body->localGet(index);
+                m_body->i32Const(3);
+                m_body->op(Op::I32Shl);
+                m_body->op(Op::I32Add);
+                m_body->localSet(m_e);
+                m_body->localGet(m_d);
+                m_body->i32Const(DoubleShape);
+                m_body->op(Op::I32Eq);
+                m_body->ifThen(ValueType::I32);
+                m_body->localGet(m_e);
+                m_body->f64Load(0);
+                m_body->localGet(m_e);
+                m_body->f64Load(0);
+                m_body->op(Op::F64Ne);
+                m_body->elseThen();
+                m_body->localGet(m_e);
+                m_body->i32Load(TagOffset);
+                m_body->i32Const(emptyTag);
+                m_body->op(Op::I32Eq);
+                m_body->end();
+                m_body->ifThen();
+                fail();
+                m_body->end();
+                // Its name, if the VM made the string already
+                m_body->localGet(index);
+                m_body->i32Const(NumericStrings::cacheSize);
+                m_body->op(Op::I32GeU);
+                m_body->ifThen();
+                fail();
+                m_body->end();
+                m_body->localGet(index);
+                m_body->i32Const(sizeof(NumericStrings::StringWithJSString));
+                m_body->op(Op::I32Mul);
+                m_body->i32Load(reinterpret_cast<uintptr_t>(m_vm.numericStrings.smallIntCache()) + NumericStrings::StringWithJSString::offsetOfJSString());
+                m_body->localTee(name);
+                m_body->op(Op::I32Eqz);
+                m_body->ifThen();
+                fail();
+                m_body->end();
+                m_body->br(m_body->depth() - storeDepth);
+            }
+            m_body->end();
+            // Past the indexes: the end, or the structure's names
+            sentinel();
+            enumeratorField(JSPropertyNameEnumerator::endGenericPropertyIndexOffset());
+            m_body->op(Op::I32Eqz);
+            m_body->brIf(m_body->depth() - storeDepth);
+            m_body->i32Const(JSPropertyNameEnumerator::OwnStructureMode);
+            m_body->localSet(mode);
+            m_body->i32Const(0);
+            m_body->localSet(index);
+        }
+        m_body->end();
+        // The end of the names
+        sentinel();
+        m_body->localGet(index);
+        enumeratorField(JSPropertyNameEnumerator::endGenericPropertyIndexOffset());
+        m_body->op(Op::I32GeU);
+        m_body->localGet(mode);
+        m_body->i32Const(JSPropertyNameEnumerator::OwnStructureMode | JSPropertyNameEnumerator::GenericMode);
+        m_body->op(Op::I32And);
+        m_body->i32Const(0);
+        m_body->op(Op::I32Ne);
+        m_body->op(Op::I32And);
+        m_body->brIf(m_body->depth() - storeDepth);
+        // A name of the structure the base still has
+        m_body->localGet(mode);
+        m_body->i32Const(JSPropertyNameEnumerator::OwnStructureMode);
+        m_body->op(Op::I32Ne);
+        m_body->localGet(index);
+        enumeratorField(JSPropertyNameEnumerator::endStructurePropertyIndexOffset());
+        m_body->op(Op::I32GeU);
+        m_body->op(Op::I32Or);
+        m_body->localGet(base);
+        m_body->i32Load(JSCell::structureIDOffset());
+        enumeratorField(JSPropertyNameEnumerator::cachedStructureIDOffset());
+        m_body->op(Op::I32Ne);
+        m_body->op(Op::I32Or);
+        m_body->ifThen();
+        fail();
+        m_body->end();
+        enumeratorField(JSPropertyNameEnumerator::cachedPropertyNamesVectorOffset());
+        m_body->localGet(index);
+        m_body->i32Const(2);
+        m_body->op(Op::I32Shl);
+        m_body->op(Op::I32Add);
+        m_body->i32Load(0);
+        m_body->localTee(name);
+        m_body->op(Op::I32Eqz);
+        m_body->ifThen();
+        fail();
+        m_body->end();
+        m_body->end();
+
+        storeCell(Operand::at(nameAddress), name);
+        storeInt32(Operand::at(modeAddress), mode);
+        storeInt32(Operand::at(indexAddress), index);
+        m_body->localGet(flags);
+        m_body->localGet(flags);
+        m_body->i32Load8U(0);
+        m_body->localGet(mode);
+        m_body->op(Op::I32Or);
+        m_body->i32Store8(0);
+        fastPathDone();
+    });
+}
+
+void Compiler::emitEnumeratorGetByVal(const JSInstructionStream::Ref& instruction)
+{
+    auto bytecode = instruction->as<OpEnumeratorGetByVal>();
+    loadTag(bytecode.m_base);
+    loadPayload(bytecode.m_base);
+    loadPayload(bytecode.m_mode);
+    loadPayload(bytecode.m_index);
+    loadPayload(bytecode.m_enumerator);
+    metadataAddress(&bytecode.metadata(codeBlock()).m_enumeratorMetadata);
+    registerAddress(bytecode.m_dst);
+    pushContext();
+    callHelper(Helper::EnumeratorGetByVal);
+    m_body->localSet(m_next);
+    endFastPaths(slow_path_enumerator_get_by_val, instruction);
+}
+
+// (base tag, base payload, mode, index, enumerator, address of the metadata's enumerator flags,
+// destination address, context) -> 1 when it stored the property like
+// CommonSlowPaths::opEnumeratorGetByVal: in OwnStructureMode while the base has the enumerator's
+// structure the property at the index's offset (inline storage, then out of line), in IndexedMode
+// the element through the runtime's getByVal (int32, double and contiguous butterflies, holes of
+// sane arrays, typed arrays, characters of strings); else 0. Records the mode in the metadata like
+// the slow path.
+void Compiler::emitEnumeratorGetByValFunction()
+{
+    const ValueType parameters[] = { ValueType::I32, ValueType::I32, ValueType::I32, ValueType::I32, ValueType::I32, ValueType::I32, ValueType::I32, ValueType::I32 };
+    constexpr uint32_t baseTag = 0, base = 1, mode = 2, index = 3, enumerator = 4, flags = 5, dstAddress = 6, context = 7;
+    m_helperContext = context;
+    emitFastPathFunction(parameters, [&] {
+        m_body->localGet(flags);
+        m_body->localGet(flags);
+        m_body->i32Load8U(0);
+        m_body->localGet(mode);
+        m_body->op(Op::I32Or);
+        m_body->i32Store8(0);
+        m_body->localGet(mode);
+        m_body->i32Const(JSPropertyNameEnumerator::IndexedMode);
+        m_body->op(Op::I32Eq);
+        m_body->ifThen();
+        m_body->localGet(baseTag);
+        m_body->localGet(base);
+        m_body->i32Const(int32Tag);
+        m_body->localGet(index);
+        m_body->localGet(dstAddress);
+        m_body->localGet(context);
+        // No frame and call site: an int32 key calls no getter
+        m_body->i32Const(0);
+        m_body->i32Const(0);
+        callHelper(Helper::GetByVal);
+        m_body->returnValue();
+        m_body->end();
+        m_body->localGet(mode);
+        m_body->i32Const(JSPropertyNameEnumerator::OwnStructureMode);
+        m_body->op(Op::I32Eq);
+        m_body->localGet(baseTag);
+        m_body->i32Const(cellTag);
+        m_body->op(Op::I32Eq);
+        m_body->op(Op::I32And);
+        m_body->ifThen();
+        m_body->localGet(base);
+        m_body->i32Load(JSCell::structureIDOffset());
+        m_body->localGet(enumerator);
+        m_body->i32Load(JSPropertyNameEnumerator::cachedStructureIDOffset());
+        m_body->op(Op::I32Eq);
+        m_body->ifThen();
+        {
+            // The offset of the index's property: inline below the cached inline capacity, then
+            // out of line from firstOutOfLineOffset
+            m_body->localGet(index);
+            m_body->localGet(enumerator);
+            m_body->i32Load(JSPropertyNameEnumerator::cachedInlineCapacityOffset());
+            m_body->localTee(m_d);
+            m_body->op(Op::I32GeU);
+            m_body->ifThen(ValueType::I32);
+            m_body->localGet(index);
+            m_body->localGet(m_d);
+            m_body->op(Op::I32Sub);
+            m_body->i32Const(firstOutOfLineOffset);
+            m_body->op(Op::I32Add);
+            m_body->elseThen();
+            m_body->localGet(index);
+            m_body->end();
+            m_body->localSet(m_d);
+            m_body->localGet(base);
+            m_body->localSet(m_e);
+            loadProperty(m_e, m_d);
+            storeTagAndPayload(Operand::at(dstAddress), m_a, m_b);
+            fastPathDone();
+        }
+        m_body->end();
+        m_body->end();
+    });
+}
+
+void Compiler::emitPutByValDirect(const JSInstructionStream::Ref& instruction)
+{
+    auto bytecode = instruction->as<OpPutByValDirect>();
+    pushFrame();
+    loadTag(bytecode.m_base);
+    loadPayload(bytecode.m_base);
+    loadTag(bytecode.m_property);
+    loadPayload(bytecode.m_property);
+    loadTag(bytecode.m_value);
+    loadPayload(bytecode.m_value);
+    callHelper(Helper::PutByValDirect);
+    m_body->localSet(m_next);
+    endFastPaths(llint_slow_path_put_by_val_direct, instruction);
+}
+
+// (frame, base tag and payload, index tag and payload, value tag and payload) -> 1 when it stored the
+// value like the fast path of JSObject::putDirectIndex, which the slow path calls and which never
+// looks at the prototype chain: an int32 index within the vector of an object's writable int32
+// (an int32 value), double (a number but NaN) or contiguous butterfly, a hole or beyond the public
+// length too, which then grows to the index, with the write barrier. Other values (a conversion of
+// the butterfly), copy-on-write and other butterflies (array storage, which frozen, sealed and
+// non-extensible arrays and those of a read-only length have), indices beyond the vector and other
+// keys are the slow path's.
+void Compiler::emitPutByValDirectFunction()
+{
+    const ValueType parameters[] = { ValueType::I32, ValueType::I32, ValueType::I32, ValueType::I32, ValueType::I32, ValueType::I32, ValueType::I32 };
+    constexpr uint32_t baseTag = 1, base = 2, indexTag = 3, index = 4, valueTag = 5, value = 6;
+    static_assert(cfr == 0, "the write barrier's frame");
+    emitFastPathFunction(parameters, [&] {
+        uint32_t shape = m_t1, butterfly = m_t2, element = m_c;
+        auto shapeIs = [&](int32_t expected) {
+            m_body->localGet(shape);
+            m_body->i32Const(expected);
+            m_body->op(Op::I32Eq);
+        };
+        auto fail = [&] {
+            m_body->i32Const(0);
+            m_body->returnValue();
+        };
+        m_body->localGet(baseTag);
+        m_body->i32Const(cellTag);
+        m_body->op(Op::I32Eq);
+        m_body->localGet(indexTag);
+        m_body->i32Const(int32Tag);
+        m_body->op(Op::I32Eq);
+        m_body->op(Op::I32And);
+        m_body->localGet(index);
+        m_body->i32Const(0);
+        m_body->op(Op::I32GeS);
+        m_body->op(Op::I32And);
+        m_body->op(Op::I32Eqz);
+        m_body->ifThen();
+        fail();
+        m_body->end();
+        // The shape with the copy-on-write bit: only writable butterflies match
+        m_body->localGet(base);
+        m_body->i32Load8U(JSCell::indexingTypeAndMiscOffset());
+        m_body->i32Const(IndexingShapeMask | CopyOnWrite);
+        m_body->op(Op::I32And);
+        m_body->localSet(shape);
+        // The value fits the shape: the double into m_x
+        loadNumber(Operand::value(valueTag, value), valueTag);
+        m_body->localSet(m_x);
+        shapeIs(Int32Shape);
+        m_body->localGet(valueTag);
+        m_body->i32Const(int32Tag);
+        m_body->op(Op::I32Eq);
+        m_body->op(Op::I32And);
+        shapeIs(DoubleShape);
+        isNumberTag(valueTag);
+        m_body->op(Op::I32And);
+        m_body->localGet(m_x);
+        m_body->localGet(m_x);
+        m_body->op(Op::F64Eq);
+        m_body->op(Op::I32And);
+        m_body->op(Op::I32Or);
+        shapeIs(ContiguousShape);
+        m_body->op(Op::I32Or);
+        m_body->op(Op::I32Eqz);
+        m_body->ifThen();
+        fail();
+        m_body->end();
+        // Within the vector; beyond the public length it grows to the index
+        m_body->localGet(base);
+        m_body->i32Load(JSObject::butterflyOffset());
+        m_body->localTee(butterfly);
+        m_body->i32Const(Butterfly::offsetOfVectorLength());
+        m_body->op(Op::I32Add);
+        m_body->i32Load(0);
+        m_body->localGet(index);
+        m_body->op(Op::I32LeU);
+        m_body->ifThen();
+        fail();
+        m_body->end();
+        m_body->localGet(butterfly);
+        m_body->i32Const(Butterfly::offsetOfPublicLength());
+        m_body->op(Op::I32Add);
+        m_body->localTee(element);
+        m_body->i32Load(0);
+        m_body->localGet(index);
+        m_body->op(Op::I32LeU);
+        m_body->ifThen();
+        m_body->localGet(element);
+        m_body->localGet(index);
+        m_body->i32Const(1);
+        m_body->op(Op::I32Add);
+        m_body->i32Store(0);
+        m_body->end();
+        m_body->localGet(butterfly);
+        m_body->localGet(index);
+        m_body->i32Const(3);
+        m_body->op(Op::I32Shl);
+        m_body->op(Op::I32Add);
+        m_body->localSet(element);
+        shapeIs(DoubleShape);
+        m_body->ifThen();
+        m_body->localGet(element);
+        m_body->localGet(m_x);
+        m_body->f64Store(0);
+        m_body->elseThen();
+        m_body->localGet(element);
+        m_body->localGet(valueTag);
+        m_body->i32Store(TagOffset);
+        m_body->localGet(element);
+        m_body->localGet(value);
+        m_body->i32Store(PayloadOffset);
+        m_body->end();
+        writeBarrierOnOperands(Operand::value(baseTag, base), Operand::value(valueTag, value));
+        fastPathDone();
+    });
+}
+
 // jtrue, jfalse: booleans and int32 inline, other values out of line, without a slow path
 template<typename Bytecode>
 void Compiler::emitConditionJump(const JSInstructionStream::Ref& instruction, unsigned block, bool jumpIfTrue)
@@ -10870,24 +11751,29 @@ void Compiler::emitIs(VirtualRegister dst, VirtualRegister operand, const Condit
     storeBoolean(dst, m_c);
 }
 
-// Nothing to do for a final object with the cached structure
+// Nothing to do for an object whose toThis is itself, in sloppy and strict code alike
+// (JSValue::toThis: every object but a scope, a global object among them), by its type: plain
+// objects, arrays, functions, iterators, proxies and host objects. Scopes and primitives take the
+// slow path, which also updates the metadata (the cached structure, ToThisConflicted).
 void Compiler::emitToThis(const JSInstructionStream::Ref& instruction)
 {
     auto bytecode = instruction->as<OpToThis>();
-    auto& cache = bytecode.metadata(codeBlock());
     beginFastPaths();
     load(bytecode.m_srcDst, m_t1, m_a);
     m_body->localGet(m_t1);
     m_body->i32Const(cellTag);
     m_body->op(Op::I32Eq);
-    m_body->ifThen();
+    m_body->ifThen(Hint::Likely);
+    // An object that is no scope (JSValue::toThis; JSCast's JSScope is this range of types)
     cellType(m_a);
-    m_body->i32Const(FinalObjectType);
-    m_body->op(Op::I32Eq);
-    m_body->localGet(m_a);
-    m_body->i32Load(JSCell::structureIDOffset());
-    m_body->i32Load(metadataBase(&cache.m_cachedStructureID));
-    m_body->op(Op::I32Eq);
+    m_body->localTee(m_c);
+    m_body->i32Const(ObjectType);
+    m_body->op(Op::I32GeU);
+    m_body->localGet(m_c);
+    m_body->i32Const(FirstScopeType);
+    m_body->op(Op::I32Sub);
+    m_body->i32Const(LastScopeType - FirstScopeType);
+    m_body->op(Op::I32GtU);
     m_body->op(Op::I32And);
     m_body->localSet(m_next);
     m_body->end();
@@ -13160,7 +14046,9 @@ bool Compiler::scan()
         case op_is_object: case op_typeof_is_undefined: case op_catch: case op_bitnot: case op_get_parent_scope:
         case op_get_internal_field: case op_put_internal_field: case op_iterator_open: case op_iterator_next:
         case op_get_from_arguments: case op_put_to_arguments: case op_unsigned: case op_below: case op_beloweq: case op_instanceof:
-        case op_new_func: case op_new_func_exp: case op_strcat:
+        case op_new_func: case op_new_func_exp: case op_strcat: case op_in_by_val: case op_put_by_val_direct:
+        case op_enumerator_next: case op_enumerator_get_by_val: case op_is_callable: case op_typeof_is_object:
+        case op_typeof_is_function:
 #define BL_JIT_CASE(name) case op_##name:
         BL_JIT_COMMON_SLOW_PATH_OPS(BL_JIT_CASE)
         BL_JIT_LLINT_SLOW_PATH_OPS(BL_JIT_CASE)
@@ -13638,6 +14526,25 @@ void Compiler::emitInstruction(const JSInstructionStream::Ref& instruction, unsi
     case op_put_to_scope: emitPutToScope(instruction); return;
     case op_resolve_scope: emitResolveScope(instruction); return;
     case op_typeof: emitTypeOf(instruction); return;
+    case op_is_callable: {
+        auto bytecode = instruction->as<OpIsCallable>();
+        emitTypeClassTest(instruction, bytecode.m_dst, bytecode.m_operand, slow_path_is_callable);
+        return;
+    }
+    case op_typeof_is_object: {
+        auto bytecode = instruction->as<OpTypeofIsObject>();
+        emitTypeClassTest(instruction, bytecode.m_dst, bytecode.m_operand, slow_path_typeof_is_object);
+        return;
+    }
+    case op_typeof_is_function: {
+        auto bytecode = instruction->as<OpTypeofIsFunction>();
+        emitTypeClassTest(instruction, bytecode.m_dst, bytecode.m_operand, slow_path_typeof_is_function);
+        return;
+    }
+    case op_in_by_val: emitInByVal(instruction); return;
+    case op_enumerator_next: emitEnumeratorNext(instruction); return;
+    case op_enumerator_get_by_val: emitEnumeratorGetByVal(instruction); return;
+    case op_put_by_val_direct: emitPutByValDirect(instruction); return;
     case op_instanceof: emitInstanceOf(instruction); return;
     case op_below: emitUnsignedCompare<OpBelow>(instruction, block, Op::I32LtU); return;
     case op_beloweq: emitUnsignedCompare<OpBeloweq>(instruction, block, Op::I32LeU); return;

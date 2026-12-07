@@ -1,0 +1,76 @@
+<!doctype html>
+<title>VM operations of host objects</title>
+<!-- typeof compares, isCallable, sloppy `this`, `in` and for-in of the page's host objects, in the
+     interpreter and in compiled code (whose helpers leave every host object to C++): document.all
+     masquerades as undefined but is callable; `this` of a sloppy function called without one, with
+     the window or through window.method is the window proxy; `in` of the window, its frames by
+     index, the document and a NodeList; for-in over a NodeList, a DOMStringMap, a style declaration
+     and the window gives the names the language gives. Every site runs often enough to compile
+     (about 3000 times). -->
+<body>
+<iframe name="kid" srcdoc="<p>kid</p>"></iframe>
+<div id="a" data-one="1" data-two="2"><span></span><span></span></div>
+<script>
+const ROUNDS = 3000;
+const failures = [];
+const check = (name, ok) => {
+  if (!ok && !failures.includes(name)) failures.push(name);
+};
+const isObject = (v) => typeof v === 'object';
+const isFunction = (v) => typeof v === 'function';
+const isUndefined = (v) => typeof v === 'undefined';
+const isCallable = (v) => {
+  try {
+    Array.from([], v);
+    return v !== undefined;
+  } catch {
+    return false;
+  }
+};
+function sloppyThis() {
+  return this;
+}
+const has = (o, k) => k in o;
+function names(o) {
+  const out = [];
+  for (const k in o) out.push(k);
+  return out.join(',');
+}
+
+const all = document.all;
+const nodes = document.querySelectorAll('span');
+const dataset = document.getElementById('a').dataset;
+const style = document.getElementById('a').style;
+window.method = sloppyThis;
+const expectedNodes = names(nodes);
+const expectedData = Object.keys(dataset).join(',');
+const expectedStyle = names(style);
+for (let i = 0; i < ROUNDS; i++) {
+  check('document.all object', !isObject(all));
+  check('document.all function', !isFunction(all));
+  check('document.all undefined', isUndefined(all));
+  check('document.all callable', isCallable(all));
+  check('document object', isObject(document) && !isFunction(document));
+  check('constructor function', isFunction(HTMLDivElement) && isCallable(HTMLDivElement));
+  check('window object', isObject(window) && !isCallable(window));
+  check('this plain call', sloppyThis() === window);
+  check('this undefined', sloppyThis.call(undefined) === window);
+  check('this window', sloppyThis.call(window) === window);
+  check('this method', window.method() === window);
+  check('this document', sloppyThis.call(document) === document);
+  check('this frame', sloppyThis.call(frames[0]) === frames[0]);
+  check('in window', has(window, 'document') && !has(window, 'nothingHere') && has(window, 'kid'));
+  check('in frames', has(window, 0) && !has(window, 1));
+  check('in document', has(document, 'body') && has(document, 'a') === ('a' in document));
+  check('in nodes', has(nodes, 0) && has(nodes, 1) && !has(nodes, 2) && has(nodes, 'length'));
+  check('in all', has(all, 0) && has(all, 'a'));
+  check('for-in nodes', names(nodes) === expectedNodes);
+  check('for-in dataset', names(dataset) === expectedData);
+  check('for-in style', names(style) === expectedStyle);
+}
+check('nodes names', expectedNodes.startsWith('0,1,') && expectedNodes.includes('item'));
+check('dataset names', expectedData === 'one,two');
+const windowNames = names(window);
+check('for-in window', windowNames.includes('method') && windowNames.includes('0') && !windowNames.includes('HTMLDivElement'));
+console.log(`JITOPS done=${failures.length ? failures.join(',').replace(/\s/g, '_') : 'ok'}`);
+</script>

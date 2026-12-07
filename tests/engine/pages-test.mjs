@@ -78,6 +78,10 @@
 //                  interface objects as data properties, also written and deleted, named frames
 //                  and elements, names defined later, a frame that navigated, a SecurityError for
 //                  a frame of another origin; with the JIT and in the interpreter alone
+//   jit-vm-ops.html  typeof compares, isCallable, sloppy `this`, `in` and for-in of host objects:
+//                  document.all masquerades as undefined but is callable, `this` of sloppy
+//                  functions is the window proxy, `in` and for-in of the window, its frames, the
+//                  document, NodeLists, a dataset and a style; with the JIT and without
 //   canvas-text-fonts.html  text drawn or measured into a 2D canvas waits for its lazy fonts of
 //                  emoji, symbols, CJK and other scripts (patch 0171), also late in a long task
 //                  whose layout already went on without them: the same widths and pixels as once
@@ -207,6 +211,13 @@ const CASES = [
     label: 'window-names (interpreter)',
     wait: 'WINDOWNAMES done',
     env: { RENDER_URL: 'https://example.com/', BL_JIT: '0' },
+  },
+  { name: 'jit-vm-ops', wait: 'JITOPS done' },
+  {
+    name: 'jit-vm-ops',
+    label: 'jit-vm-ops (interpreter)',
+    wait: 'JITOPS done',
+    env: { BL_JIT: '0' },
   },
   { name: 'tail-calls', wait: 'TAILCALLS done' },
   {

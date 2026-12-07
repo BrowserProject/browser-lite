@@ -466,6 +466,32 @@ never baked into the code (the GC resets inline caches).
   its atoms, #646): since #676 at any length, two 8-bit or two 16-bit strings in i64 words, an
   8-bit one against a 16-bit one character by character (before only two 8-bit strings of up to
   64 characters). Ropes go to C++, which resolves them (an allocation).
+  The VM operations of for-in, `in`, `typeof` compares, `this` and own element definitions run in
+  helpers of the runtime module, called with the site's operands, without a call or an allocation
+  (#691), and take the interpreter's slow path for the rest. `enumerator_next` like JSC's baseline
+  JIT: in the enumerator's own structure mode the next of its cached names while the base keeps
+  the enumerator's structure, an index of an int32, double or contiguous butterfly within its
+  public length that is no hole (of an array or a plain object) with its name from the VM's
+  numeric strings (below 1024; the C++ after a miss fills that entry, which a GC empties), the
+  end of the names as the sentinel; `enumerator_get_by_val` the property at the name's offset
+  (inline, then out of line) while the structure matches, an index through the element read's
+  helper. `in` by value: an int32 index of an array or plain object within its public length that
+  is no hole is true, a hole or an index past the end of an array of the realm's original
+  structures false while its array prototype chain is sane and it has no bad time, a string key
+  through the megamorphic cache's entries for `in` (structure, atom, epoch), which
+  `inByValFromCompiledCode` fills by JSC's rules (`hasMegamorphic`: no index, `length`, `name`,
+  `prototype` or `__proto__`, objects with their own lookup and proxies uncached). `is_callable`,
+  `typeof_is_object` and `typeof_is_function` by one type class of the value (`typeClass`):
+  primitives, `null`, objects, functions and internal functions are known, objects that
+  masquerade as undefined (`document.all`) and those with their own call data (callable proxies,
+  host objects) go to C++. `to_this` keeps every object that is no scope (JSC's range of scope
+  types, the global object among them) in sloppy and strict code alike. `put_by_val_direct` (array
+  literals after a hole or a spread, the builtins' `@putByValDirect`, computed keys) like the fast
+  path of `JSObject::putDirectIndex`: an int32 index within the vector of a writable int32
+  (an int32), double (a number but NaN) or contiguous butterfly, holes and indices past the public
+  length too (which then grows), with the write barrier; conversions, copy-on-write butterflies
+  and array storage (frozen, sealed, non-extensible arrays and those of a read-only `length`) go
+  to C++.
 - **Host functions at their call site**: a call whose callee a `get_by_id` of the same basic
   block read by the name of one (`Math.imul(a, b)`, `s.charCodeAt(i)`, `view.getUint16(i, true)`
   and the other DataView getters of numbers) checks that the callee is that host function (its
@@ -1461,6 +1487,25 @@ of 113, `s = s ^ c` 79 instead of 83, `d = d * h` at a site of doubles 155 inste
 out-of-line `/` had made an int32 of any integral quotient but 0, also of doubles, and a double
 of 0, unlike the interpreter (`tests/jsc/jit-doubles.js` found it).
 
+VM operations in helpers (#691, 2026-12-07; local, against #690, a machine that other jobs loaded
+between 7 and 35). `BL_JIT=2`, C++ entries of the 8 operations from compiled code: Speedometer
+(20 suites) 1.02 per other C++ entry before, none of them among the 40 largest entries now (each
+below 0.5 % of its block), at least 95 % fewer; 20min's Back at 4x 1.98 and 2.26 per other entry
+before, 0.016 and 0.010 now (99 % fewer; left: `in` of atoms that miss the megamorphic cache and
+`this` of numbers). The profiled Back (2 runs per build): slow paths of element and keyed
+operations from compiled code plus their C++ 2.27 and 1.94 % of the engine thread before, 0.23
+and 0.20 % now; reads by name that miss to C++ the same in ms (1.12 to 1.92 % of a shorter thread),
+so both together 3.49 and 3.07 against 1.60 and 2.12 %, 1.4 points (criterion 2). Content after
+Back, 3 alternated runs: 85.1, 88.0 and 58.7 s before, 66.2, 77.1 and 46.5 s now. In the `jsc`
+shell for-in over an object of 8 own properties reading `o[k]` 2.1 times as fast (median of 5
+processes, fastest 2.6). Speedometer JIT against `BL_JIT=0`, both at the same time: 1.043, 0.993,
+1.079, 1.009 and 1.026 (median 1.026 over 5 rounds, 1.043 over the first 3; criterion 1.04)
+against 0.995 for #690 over 3 rounds; the build against #690 directly, both with the JIT at the
+same time, 0.983 over 5 rounds (0.96 to 1.04); suites that looked slower in those pairs
+(NewsSite-Next, CodeMirror) 1.04 and 1.06 over 8 alternated rounds one after the other. Bugs that
+the tests found: offsets of a butterfly's length below its pointer given as `i32.load`'s unsigned
+offset (an out-of-bounds read), and a mask of the enumerator's mode used as a boolean.
+
 ## Phases
 
 1. Infrastructure: emitter, install, entry and tier-up hooks, functions without calls (loops,
@@ -1553,7 +1598,12 @@ of 0, unlike the interpreter (`tests/jsc/jit-doubles.js` found it).
    stored as a double inline, and the results of instructions of known numbers stay in f64 locals
    (#690): NavierStokes 1.29 and async-fs 1.22 times, Octane 1.025, JetStream's subset 1.006,
    out-of-line entries of numbers 96 to 100 % fewer.
-   Next: interpreted callees entered in place (`callInFrame`, 1 to 4 % of Turnstile's first
+   The VM operations of for-in, `in`, `typeof` compares, `is_callable`, `this` and own element
+   definitions run in helpers of the runtime module (#691): their C++ entries 95 to 99 % fewer on
+   Speedometer and 20min's Back, for-in over 8 properties 2.1 times as fast.
+   Next: reads by name that miss to C++ (1.1 to 1.9 % of 20min's Back), `get_property_enumerator`
+   and `enumerator_has_own_property` (the largest C++ entries of Speedometer's for-in after #691),
+   `in` of atoms that miss the megamorphic cache, interpreted callees entered in place (`callInFrame`, 1 to 4 % of Turnstile's first
    phase), relational compares of strings, writes that shadow a prototype's property, strict code's
    arguments objects, interpreted code that compiled code runs once or a few times (module
    factories, handlers of a page's first events: still 15 to 17 % of a route's engine thread,
