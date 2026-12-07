@@ -14,6 +14,7 @@
 
 #include "ArrayAllocationProfile.h"
 #include "ArrayProfile.h"
+#include "ArrayPrototypeInlines.h"
 #include "ArrayStorage.h"
 #include "ButterflyInlines.h"
 #include "BuiltinExecutables.h"
@@ -32,6 +33,7 @@
 #include "Fits.h"
 #include "FrameTracers.h"
 #include "FunctionExecutable.h"
+#include "FunctionPrototype.h"
 #include "FunctionRareData.h"
 #include "GetterSetter.h"
 #include "HeapObserver.h"
@@ -64,6 +66,7 @@
 #include "Options.h"
 #include "ProtoCallFrameInlines.h"
 #include "SlowPathCall.h"
+#include "StringConstructorInlines.h"
 #include "StackAlignment.h"
 #include "StringPrototypeInlines.h"
 #include "StructureChain.h"
@@ -285,8 +288,19 @@ struct GetByIdSite {
     int32_t baseOffset { 0 };
     // The destination's offset from the frame in bytes
     int32_t dstOffset { 0 };
+    // Of a read: the call site bits of its instruction and the distance from the frame to the
+    // frame of a getter that megamorphicGetById calls (getterFrameDistance)
+    uint32_t callSiteBits { 0 };
+    uint32_t getterFrameBytes { 0 };
     EncodedJSValue constantBase { };
 };
+
+// The distance in bytes from a frame of the CodeBlock to the frame of a getter that compiled code
+// calls, above all of the frame's registers (callGetterFromCompiledCode)
+uint32_t getterFrameDistance(CodeBlock* codeBlock)
+{
+    return (codeBlock->frameRegisterCount() + WTF::roundUpToMultipleOf(stackAlignmentRegisters(), static_cast<unsigned>(CallFrame::headerSizeInRegisters) + 1)) * sizeof(Register);
+}
 
 // A closure made at a new_func or new_func_exp (emitNewFunction): its FunctionExecutable, the
 // word of the executable's singleton watchpoint (InferredValue's only field) and the structure the
@@ -374,6 +388,8 @@ struct Context {
     // Fires when a sloppy eval or `with` may have added a variable to a scope (the resolve types
     // WithVarInjectionChecks)
     WatchpointSet* varInjection { nullptr };
+    // The distance from its frame to a getter's that keyedLoad calls (getterFrameDistance)
+    uint32_t getterFrameBytes { 0 };
     uint32_t callSiteCount { 0 };
     uint32_t getByIdSiteCount { 0 };
     uint32_t functionSiteCount { 0 };
@@ -416,6 +432,7 @@ Context::Pointer Context::create(CodeBlock* codeBlock, unsigned callSiteCount, u
         new (NotNull, context->inlined() + i) InlinedCallee();
     auto* globalObject = codeBlock->globalObject();
     context->codeBlock = codeBlock;
+    context->getterFrameBytes = getterFrameDistance(codeBlock);
     context->metadata = reinterpret_cast<uint8_t*>(codeBlock->metadataTable());
     context->constants = codeBlock->constantRegisters().span().data();
     context->instructions = codeBlock->instructions().at(0).ptr();
@@ -996,10 +1013,41 @@ int32_t runCompiled(uint32_t function, CallFrame* callFrame, uint32_t block)
 // read by their name (`Math.imul(a, b)`, `s.charCodeAt(i)`, `view.getUint16(i, true)`): hashing
 // code and the decoders and VMs of obfuscated scripts call them for nearly every value, each a
 // call into C++ like the interpreter's.
-enum class HostIntrinsic : uint8_t { IMul, CharCodeAt, GetInt8, GetUint8, GetInt16, GetUint16, GetInt32, GetUint32, GetFloat32, GetFloat64 };
+// The ones after the DataView getters only where the interpreter's call link saw them
+// (linkedHostCall), not by their names.
+enum class HostIntrinsic : uint8_t { IMul, CharCodeAt, GetInt8, GetUint8, GetInt16, GetUint16, GetInt32, GetUint32, GetFloat32, GetFloat64,
+    FromCharCode, Floor, Abs, Min, Max, Push };
 constexpr ASCIILiteral hostIntrinsicNames[] = { "imul"_s, "charCodeAt"_s, "getInt8"_s, "getUint8"_s, "getInt16"_s, "getUint16"_s,
-    "getInt32"_s, "getUint32"_s, "getFloat32"_s, "getFloat64"_s };
+    "getInt32"_s, "getUint32"_s, "getFloat32"_s, "getFloat64"_s, "fromCharCode"_s, "floor"_s, "abs"_s, "min"_s, "max"_s, "push"_s };
 constexpr size_t hostIntrinsicCount = std::size(hostIntrinsicNames);
+constexpr size_t namedHostIntrinsicCount = static_cast<size_t>(HostIntrinsic::FromCharCode);
+
+// A host function that a call site computes: which one, and its NativeExecutable's function, which
+// the site compares with its callee's
+struct HostCall {
+    HostIntrinsic intrinsic;
+    uintptr_t function;
+};
+
+// Whether the call passes the arguments the site computes the function for (with `this`)
+bool hostIntrinsicFits(HostIntrinsic intrinsic, unsigned argumentCountIncludingThis)
+{
+    unsigned arguments = argumentCountIncludingThis - 1;
+    switch (intrinsic) {
+    case HostIntrinsic::IMul:
+    case HostIntrinsic::Min:
+    case HostIntrinsic::Max:
+        return arguments == 2;
+    case HostIntrinsic::CharCodeAt:
+    case HostIntrinsic::FromCharCode:
+    case HostIntrinsic::Floor:
+    case HostIntrinsic::Abs:
+    case HostIntrinsic::Push:
+        return arguments == 1;
+    default:
+        return arguments == 1 || arguments == 2;
+    }
+}
 
 // The DataView getters: bytes read, signed, a float
 struct DataViewRead {
@@ -1023,22 +1071,38 @@ constexpr DataViewRead dataViewRead(HostIntrinsic intrinsic)
 }
 
 // The host function of each, which the site compares with its callee's: static in JSC, so taken
-// once from a Math object, a String prototype and a DataView prototype of the JIT's own (pages
-// may replace the global ones); 0 when one is missing
+// once from a Math object, a String prototype and constructor, an Array prototype and a DataView
+// prototype of the JIT's own (pages may replace the global ones); 0 when one is missing
 uintptr_t hostIntrinsicFunction(JSGlobalObject* globalObject, HostIntrinsic intrinsic)
 {
     static const auto functions = [globalObject] {
         std::array<uintptr_t, hostIntrinsicCount> result { };
         VM& vm = globalObject->vm();
-        // The compiler runs without collections
-        DeferGC deferGC(vm);
+        // The compiler runs without collections, also none when these objects are made (a
+        // collection they bring about waits for the next allocation)
+        DeferGCForAWhile deferGC(vm);
         auto* objectPrototype = globalObject->objectPrototype();
         JSObject* math = MathObject::create(vm, globalObject, MathObject::createStructure(vm, globalObject, objectPrototype));
-        JSObject* string = StringPrototype::create(vm, globalObject, StringPrototype::createStructure(vm, globalObject, objectPrototype));
+        auto* stringPrototype = StringPrototype::create(vm, globalObject, StringPrototype::createStructure(vm, globalObject, objectPrototype));
+        JSObject* stringConstructor = StringConstructor::create(vm, StringConstructor::createStructure(vm, globalObject, JSValue(globalObject->functionPrototype())), stringPrototype);
+        JSObject* array = ArrayPrototype::create(vm, globalObject, ArrayPrototype::createStructure(vm, globalObject, objectPrototype));
         JSObject* dataView = JSDataViewPrototype::create(vm, globalObject, JSDataViewPrototype::createStructure(vm, globalObject, objectPrototype));
         for (size_t i = 0; i < hostIntrinsicCount; ++i) {
             auto intrinsic = static_cast<HostIntrinsic>(i);
-            JSObject* holder = intrinsic == HostIntrinsic::IMul ? math : intrinsic == HostIntrinsic::CharCodeAt ? string : dataView;
+            JSObject* holder = dataView;
+            switch (intrinsic) {
+            case HostIntrinsic::IMul:
+            case HostIntrinsic::Floor:
+            case HostIntrinsic::Abs:
+            case HostIntrinsic::Min:
+            case HostIntrinsic::Max:
+                holder = math;
+                break;
+            case HostIntrinsic::CharCodeAt: holder = stringPrototype; break;
+            case HostIntrinsic::FromCharCode: holder = stringConstructor; break;
+            case HostIntrinsic::Push: holder = array; break;
+            default: break;
+            }
             auto* function = dynamicDowncast<JSFunction>(holder->get(globalObject, Identifier::fromString(vm, hostIntrinsicNames[i])));
             if (function && function->isHostFunction())
                 result[i] = reinterpret_cast<uintptr_t>(uncheckedDowncast<NativeExecutable>(function->executable())->function().taggedPtr());
@@ -1051,15 +1115,46 @@ uintptr_t hostIntrinsicFunction(JSGlobalObject* globalObject, HostIntrinsic intr
 // The intrinsic a property name stands for at a call with this many arguments (with `this`)
 std::optional<HostIntrinsic> hostIntrinsicNamed(const Identifier& name, unsigned argumentCountIncludingThis)
 {
-    for (size_t i = 0; i < hostIntrinsicCount; ++i) {
+    for (size_t i = 0; i < namedHostIntrinsicCount; ++i) {
         if (name.string() != hostIntrinsicNames[i])
             continue;
         auto intrinsic = static_cast<HostIntrinsic>(i);
-        unsigned arguments = argumentCountIncludingThis - 1;
-        bool fits = intrinsic == HostIntrinsic::IMul ? arguments == 2
-            : intrinsic == HostIntrinsic::CharCodeAt ? arguments == 1
-            : arguments == 1 || arguments == 2;
-        return fits ? std::optional { intrinsic } : std::nullopt;
+        return hostIntrinsicFits(intrinsic, argumentCountIncludingThis) ? std::optional { intrinsic } : std::nullopt;
+    }
+    return std::nullopt;
+}
+
+// The interpreter's call link of an op_call, op_call_ignore_result or op_tail_call
+CallLinkInfo* callLinkInfoOf(CodeBlock* codeBlock, const JSInstructionStream::Ref& instruction)
+{
+    switch (instruction->opcodeID()) {
+    case op_call: return &instruction->as<OpCall>().metadata(codeBlock).m_callLinkInfo;
+    case op_call_ignore_result: return &instruction->as<OpCallIgnoreResult>().metadata(codeBlock).m_callLinkInfo;
+    case op_tail_call: return &instruction->as<OpTailCall>().metadata(codeBlock).m_callLinkInfo;
+    default: RELEASE_ASSERT_NOT_REACHED();
+    }
+}
+
+// The host function that a call site's interpreter call link saw as its only callee, when the site
+// computes it (s[k](i) of charCodeAt, push and String.fromCharCode through a variable, Math.floor
+// read by key): the one whose executable runs the same function (the C loop's executables carry
+// no intrinsics). The site compares it with its callee's, which another function a page put in
+// its place fails.
+std::optional<HostCall> linkedHostCall(JSGlobalObject* globalObject, CallLinkInfo& callLinkInfo, VirtualRegister callee, unsigned argumentCountIncludingThis)
+{
+    if (callee.isConstant() || callLinkInfo.mode() != CallLinkInfo::Mode::Monomorphic)
+        return std::nullopt;
+    auto* function = dynamicDowncast<JSFunction>(callLinkInfo.callee());
+    if (!function || !function->isHostFunction() || function->inherits<JSBoundFunction>())
+        return std::nullopt;
+    auto nativeFunction = reinterpret_cast<uintptr_t>(uncheckedDowncast<NativeExecutable>(function->executable())->function().taggedPtr());
+    for (size_t i = 0; i < hostIntrinsicCount; ++i) {
+        auto intrinsic = static_cast<HostIntrinsic>(i);
+        if (hostIntrinsicFunction(globalObject, intrinsic) != nativeFunction)
+            continue;
+        if (!hostIntrinsicFits(intrinsic, argumentCountIncludingThis))
+            return std::nullopt;
+        return HostCall { intrinsic, nativeFunction };
     }
     return std::nullopt;
 }
@@ -1839,10 +1934,13 @@ GetterSetter* asGetterSetter(JSValue value)
 // generic call for each, about 200 ns in the jsc shell.
 JSValue callGetterFromCompiledCode(VM& vm, JSGlobalObject* globalObject, ThrowScope& scope, CallFrame* callFrame, GetterSetter* getterSetter, JSValue thisValue)
 {
-    unsigned frameSize = callFrame->codeBlock()->frameRegisterCount() + WTF::roundUpToMultipleOf(stackAlignmentRegisters(), static_cast<unsigned>(CallFrame::headerSizeInRegisters) + 1);
-    CallFrame* calleeFrame = callFrame - frameSize;
+    CallFrame* calleeFrame = reinterpret_cast<CallFrame*>(reinterpret_cast<uint8_t*>(callFrame) - getterFrameDistance(callFrame->codeBlock()));
     if (!vm.cloopStack().ensureCapacityFor(reinterpret_cast<Register*>(calleeFrame))) [[unlikely]]
         RELEASE_AND_RETURN(scope, getterSetter->callGetter(globalObject, thisValue));
+    // The getter's frame is in use from here on: below the stack pointer, an allocation (also of
+    // the compile that callInFrame may start) would clear `this` (CLoopStack::sanitizeStack)
+    auto* previous = vm.cloopStack().currentStackPointer();
+    vm.cloopStack().setCurrentStackPointer(std::min(previous, static_cast<void*>(calleeFrame)));
     calleeFrame->uncheckedR(virtualRegisterForArgumentIncludingThis(0)) = thisValue;
     // A typed array's `length` that an obfuscated VM reads by key made about 90 % of the calls
     // through callInFrame in Turnstile's challenge
@@ -1850,13 +1948,16 @@ JSValue callGetterFromCompiledCode(VM& vm, JSGlobalObject* globalObject, ThrowSc
     JSValue result;
     switch (callTableTarget(vm, callFrame, calleeFrame, getter, 1, false, result)) {
     case TableCall::Returned:
-        return result;
+        break;
     case TableCall::Threw:
-        return JSValue();
+        result = JSValue();
+        break;
     case TableCall::NotMade:
+        result = callInFrame<false>(vm, globalObject, scope, callFrame, calleeFrame, getter, 1);
         break;
     }
-    RELEASE_AND_RETURN(scope, callInFrame<false>(vm, globalObject, scope, callFrame, calleeFrame, getter, 1));
+    vm.cloopStack().setCurrentStackPointer(previous);
+    return result;
 }
 
 // A read through a current entry of the megamorphic cache: the property's value, its getter's
@@ -2184,6 +2285,9 @@ UGPRPair countOutOfLineEntry(CallFrame* callFrame, const JSInstruction* pc)
 // it finds the entry in WASM), everything else the interpreter's slow path
 UGPRPair getByValFromCompiledCode(CallFrame* callFrame, const JSInstruction* pc)
 {
+    // A getter that keyedLoad called threw
+    if (callFrame->codeBlock()->vm().exceptionForInspection()) [[unlikely]]
+        return encodeResult(exceptionInstructions(), callFrame);
     auto bytecode = pc->as<OpGetByVal>();
     JSValue base = callFrame->r(bytecode.m_base).jsValue();
     JSValue subscript = callFrame->r(bytecode.m_property).jsValue();
@@ -2268,6 +2372,9 @@ UGPRPair getByIdFromCompiledCode(CallFrame* callFrame, const JSInstruction* pc, 
 {
     constexpr bool isGetLength = std::is_same_v<Bytecode, OpGetLength>;
     constexpr SlowPath slowPath = isGetLength ? llint_slow_path_get_length : llint_slow_path_get_by_id;
+    // A getter that megamorphicGetById called threw
+    if (callFrame->codeBlock()->vm().exceptionForInspection()) [[unlikely]]
+        return encodeResult(exceptionInstructions(), callFrame);
     if (logsCompiles()) [[unlikely]]
         countSlowEntry(SlowEntry::GetById, callFrame, pc);
     auto bytecode = pc->as<Bytecode>();
@@ -3003,9 +3110,9 @@ private:
     // A host function in WASM at a call site whose callee a get_by_id read by its name (the
     // names of the current basic block's get_by_id destinations in its frame's calleeNames): sets
     // m_next when the callee was that host function and it did the call
-    void emitHostIntrinsic(HostIntrinsic, VirtualRegister callee, unsigned argv, unsigned argc, VirtualRegister dst);
+    void emitHostIntrinsic(HostCall, VirtualRegister callee, unsigned argv, unsigned argc, VirtualRegister dst);
     void emitDataViewRead(HostIntrinsic, const Operand& view, const Operand& index, std::optional<Operand> littleEndian, VirtualRegister dst);
-    std::optional<HostIntrinsic> calleeIntrinsic(VirtualRegister callee, unsigned argc);
+    std::optional<HostCall> calleeIntrinsic(const JSInstructionStream::Ref&, VirtualRegister callee, unsigned argc);
     void emitCompiledCall(const JSInstructionStream::Ref&, VirtualRegister callee, unsigned argc, unsigned argv, VirtualRegister dst, bool isConstruct);
     void emitTailCallExit(const JSInstructionStream::Ref&);
     static constexpr int32_t compiledCallNotDone = 2;
@@ -3016,8 +3123,8 @@ private:
     // every compiled module imports the ones it calls from, except the small ones that a module
     // calling them holds a copy of (inModule). OutOfLine is one function per opcode, StringAdd that
     // of op_add with the ropes of two strings (sites whose profile saw an operand that is no number).
-    enum class Helper : uint8_t { CompiledCall, KeyedLoad, KeyedStore, SlowPathCall, GetById, GetByVal, PutByVal, ResolveScope, GetFromScope, PutToScope, OutOfLine, ToBoolean, NewArray, NewArrayBuffer, MegamorphicGetById, InstanceOf, TypeOf, NewObject, CreateThis, NewLexicalEnvironment, PutById, MegamorphicPutById, NewDirectArguments, VarargsFrame, CompiledCallMiss, CompiledTailCalls, NewFunction, NewRope, StringAdd, InlinedFrame, InlinedLeave, StringEquals };
-    static constexpr Helper lastHelper = Helper::StringEquals;
+    enum class Helper : uint8_t { CompiledCall, KeyedLoad, KeyedStore, SlowPathCall, GetById, GetByVal, PutByVal, ResolveScope, GetFromScope, PutToScope, OutOfLine, ToBoolean, NewArray, NewArrayBuffer, MegamorphicGetById, InstanceOf, TypeOf, NewObject, CreateThis, NewLexicalEnvironment, PutById, MegamorphicPutById, NewDirectArguments, VarargsFrame, CompiledCallMiss, CompiledTailCalls, NewFunction, NewRope, StringAdd, InlinedFrame, InlinedLeave, StringEquals, CompiledCallHost, CallGetter };
+    static constexpr Helper lastHelper = Helper::CallGetter;
     // The functions of calls in the runtime module: compiledCall, its miss path and tail calls
     void emitCompiledCallFunction(Helper);
     // The helpers that stay in each module that calls them: the out-of-line functions of
@@ -3056,7 +3163,9 @@ private:
     void emitGetByIdFunction();
     void emitMegamorphicGetByIdFunction();
     void emitGetByValFunction();
-    void getByValFastPaths(const Operand& dst, const Operand& base, const Operand& property);
+    // In the runtime's getByVal, with the frame and the call site bits of the instruction in locals
+    // (for getters that keyedLoad calls)
+    void getByValFastPaths(const Operand& dst, const Operand& base, const Operand& property, uint32_t frameLocal, uint32_t bitsLocal);
     void emitPutByValFunction();
     void putByValFastPaths(const Operand& base, const Operand& property, const Operand& value);
     void emitResolveScopeFunction();
@@ -4035,10 +4144,10 @@ void Compiler::emitCall(const JSInstructionStream::Ref& instruction)
 {
     constexpr bool isVarargs = requires(Bytecode bytecode) { bytecode.m_firstVarArg; };
     constexpr bool isTailCall = std::is_same_v<Bytecode, OpTailCall> || std::is_same_v<Bytecode, OpTailCallVarargs>;
-    std::optional<HostIntrinsic> intrinsic;
+    std::optional<HostCall> intrinsic;
     if constexpr (std::is_same_v<Bytecode, OpCall> || std::is_same_v<Bytecode, OpCallIgnoreResult> || std::is_same_v<Bytecode, OpTailCall>) {
         auto bytecode = instruction->as<Bytecode>();
-        intrinsic = calleeIntrinsic(bytecode.m_callee, bytecode.m_argc);
+        intrinsic = calleeIntrinsic(instruction, bytecode.m_callee, bytecode.m_argc);
         if (intrinsic) {
             emitHostIntrinsic(*intrinsic, bytecode.m_callee, bytecode.m_argv, bytecode.m_argc, [&] {
                 if constexpr (requires { bytecode.m_dst; })
@@ -4173,10 +4282,9 @@ std::optional<InlinedCallee> Compiler::inlineCandidate(const JSInstructionStream
 // caller's realm (inlinable), compiled or not
 std::pair<FunctionExecutable*, CodeBlock*> Compiler::inlinableCallee(VM& vm, CodeBlock* caller, const JSInstructionStream::Ref& instruction)
 {
-    auto site = [&](auto bytecode) {
-        return std::tuple { &bytecode.metadata(caller).m_callLinkInfo, bytecode.m_callee, bytecode.m_argc };
-    };
-    auto [callLinkInfo, calleeRegister, argc] = instruction->is<OpCall>() ? site(instruction->as<OpCall>()) : site(instruction->as<OpCallIgnoreResult>());
+    auto [calleeRegister, argc] = instruction->is<OpCall>() ? std::pair { instruction->as<OpCall>().m_callee, instruction->as<OpCall>().m_argc }
+        : std::pair { instruction->as<OpCallIgnoreResult>().m_callee, instruction->as<OpCallIgnoreResult>().m_argc };
+    auto* callLinkInfo = callLinkInfoOf(caller, instruction);
     if (calleeRegister.isConstant() || callLinkInfo->mode() != CallLinkInfo::Mode::Monomorphic)
         return { };
     // Not a bound function (a host function's executable), Function.prototype.call or another
@@ -4246,14 +4354,14 @@ bool Compiler::inlinable(CodeBlock* callee, unsigned argumentCountIncludingThis)
             break;
         }
         case op_call: case op_call_ignore_result: {
-            // Only of a host function done at the site (calleeIntrinsic)
+            // Only of a host function computed at the site (calleeIntrinsic)
             auto [calleeRegister, argc] = opcode == op_call ? std::pair { instruction->as<OpCall>().m_callee, instruction->as<OpCall>().m_argc }
                 : std::pair { instruction->as<OpCallIgnoreResult>().m_callee, instruction->as<OpCallIgnoreResult>().m_argc };
             auto name = names.findIf([&](auto& entry) { return entry.first == calleeRegister.offset(); });
-            if (name == notFound)
-                return false;
-            auto intrinsic = hostIntrinsicNamed(names[name].second, argc);
-            if (!intrinsic || !hostIntrinsicFunction(callee->globalObject(), *intrinsic))
+            auto intrinsic = name == notFound ? std::nullopt : hostIntrinsicNamed(names[name].second, argc);
+            if (intrinsic && hostIntrinsicFunction(callee->globalObject(), *intrinsic))
+                break;
+            if (!linkedHostCall(callee->globalObject(), *callLinkInfoOf(callee, instruction), calleeRegister, argc))
                 return false;
             break;
         }
@@ -4438,26 +4546,38 @@ bool Compiler::emitInlinedCall(const JSInstructionStream::Ref& instruction, Virt
 // site's compiled callee of this epoch with enough arguments, shallow nesting and room in the JS
 // stack. It writes the header of the callee's frame that the call makes (caller, return pc,
 // callee, argument count) and calls the callee at callEntry, which does the rest of op_enter's work
-// with its own constants. compiledCallMiss, with the same parameters and results, takes the rest:
-// the callee table and the site's cache, host functions (called like callFromCompiledCode calls
-// them), too few arguments, and the calls Function.prototype.call and bound functions make.
-// compiledTailCalls: (cfr, the frame of the call, the frame it moved to, its extent) -> status,
-// the tail calls a callee returned at. The site's operands are in its cache, so a site passes two
-// values.
+// with its own constants; a host function of the site's cache or the table goes to
+// compiledCallHost. compiledCallMiss, with the same parameters and results, takes the rest: the
+// site's cache filled at the first callee of an epoch, too few arguments, and the calls
+// Function.prototype.call and bound functions make. compiledTailCalls: (cfr, the frame of the call,
+// the frame it moved to, its extent) -> status, the tail calls a callee returned at. The site's
+// operands are in its cache, so a site passes two values. compiledCallHost: (cfr, the callee's
+// frame, the callee, argument count, host function) -> status, the call of a host function, from
+// compiledCall, compiledCallMiss and callGetter. callGetter: (cfr, the getter's frame, the
+// GetterSetter, `this`, the caller's call site bits) -> status, a getter that keyedLoad or
+// megamorphicGetById found.
 void Compiler::emitCompiledCallFunction(Helper kind)
 {
     VM& vm = m_vm;
     auto& table = callTargets(vm);
     const ValueType callParameters[] = { ValueType::I32, ValueType::I32 };
     const ValueType tailParameters[] = { ValueType::I32, ValueType::I32, ValueType::I32, ValueType::I32 };
+    const ValueType hostParameters[] = { ValueType::I32, ValueType::I32, ValueType::I32, ValueType::I32, ValueType::I32 };
+    const ValueType getterParameters[] = { ValueType::I32, ValueType::I32, ValueType::I32, ValueType::I32, ValueType::I32 };
     const ValueType status[] = { ValueType::I32 };
     std::span<const ValueType> parameters = callParameters;
     if (kind == Helper::CompiledTailCalls)
         parameters = tailParameters;
+    else if (kind == Helper::CompiledCallHost)
+        parameters = hostParameters;
+    else if (kind == Helper::CallGetter)
+        parameters = getterParameters;
     auto* main = m_body;
     m_body = &m_module.addFunction(m_module.addType(parameters, status), parameters.size());
     // The parameters: compiledCall and compiledCallMiss take the site, compiledTailCalls the frames
-    // and the extent
+    // and the extent, compiledCallHost the callee's frame, the callee, the argument count and the
+    // host function, callGetter the getter's frame, the GetterSetter, `this` and the caller's
+    // bytecode offset (its call site bits)
     constexpr uint32_t site = 1;
     uint32_t first = 1;
     uint32_t frame = 2;
@@ -4721,6 +4841,7 @@ void Compiler::emitCompiledCallFunction(Helper kind)
         level = local();
         temporary = local();
         result = local();
+        hostFunction = local();
         auto missIf = [&] {
             m_body->ifThen(Hint::Unlikely);
             m_body->localGet(cfr);
@@ -4769,21 +4890,48 @@ void Compiler::emitCompiledCallFunction(Helper kind)
         entryLocalsBytes();
         m_body->localSet(localsBytes);
         m_body->end();
-        // A compiled function (a host function has function 0) with enough arguments (a varargs
-        // call writes its count into the site), at a nesting without a probe (roomForCompiledCode),
-        // with room in the JS stack
-        m_body->localGet(function);
-        m_body->op(Op::I32Eqz);
+        // A compiled function with enough arguments (a varargs call writes its count into the
+        // site), at a nesting without a probe (roomForCompiledCode); else a host function (function
+        // 0) leaves for compiledCallHost with its function from the table's entry or the site's
+        // cache (entry 0), and the rest for the miss path
         m_body->localGet(numParameters);
         loadSite(OBJECT_OFFSETOF(CallSiteCache, argc));
         m_body->localTee(argc);
         m_body->op(Op::I32GtU);
-        m_body->op(Op::I32Or);
         loadAddress(&depth);
         loadAddress(&trustedDepth);
         m_body->op(Op::I32GeU);
         m_body->op(Op::I32Or);
+        m_body->localGet(function);
+        m_body->op(Op::I32Eqz);
+        m_body->op(Op::I32Or);
+        m_body->ifThen(Hint::Unlikely);
+        m_body->localGet(function);
         missIf();
+        // (with entry 0 the first load reads low memory, which the select drops)
+        m_body->localGet(entry);
+        m_body->i32Load(field(OBJECT_OFFSETOF(CallTarget, hostFunction)));
+        loadSite(OBJECT_OFFSETOF(CallSiteCache, hostFunction));
+        m_body->localGet(entry);
+        m_body->select();
+        m_body->localTee(hostFunction);
+        // Not the entry of a forwarding callee (host function 0), which the miss path takes
+        m_body->op(Op::I32Eqz);
+        missIf();
+        m_body->localGet(cfr);
+        loadSite(OBJECT_OFFSETOF(CallSiteCache, callSiteBits));
+        m_body->i32Store(header(CallFrameSlot::argumentCountIncludingThis, TagOffset));
+        m_body->localGet(cfr);
+        m_body->localGet(cfr);
+        loadSite(OBJECT_OFFSETOF(CallSiteCache, argvBytes));
+        m_body->op(Op::I32Sub);
+        m_body->localGet(callee);
+        m_body->localGet(argc);
+        m_body->localGet(hostFunction);
+        callHelper(Helper::CompiledCallHost);
+        m_body->returnValue();
+        m_body->end();
+        // Room in the JS stack
         m_body->localGet(cfr);
         loadSite(OBJECT_OFFSETOF(CallSiteCache, argvBytes));
         m_body->op(Op::I32Sub);
@@ -4793,6 +4941,148 @@ void Compiler::emitCompiledCallFunction(Helper kind)
         m_body->localGet(cfr);
         loadSite(OBJECT_OFFSETOF(CallSiteCache, callSiteBits));
         m_body->i32Store(header(CallFrameSlot::argumentCountIncludingThis, TagOffset));
+        loadAddress(cloopStackPointerAddress(vm));
+        m_body->localSet(saved);
+        runInFrame();
+        m_body->localGet(result);
+        m_body->i32Const(tailCallStatus);
+        m_body->op(Op::I32Eq);
+        m_body->ifThen(Hint::Unlikely);
+        m_body->localGet(cfr);
+        m_body->localGet(frame);
+        m_body->localGet(frame);
+        m_body->localGet(argc);
+        callHelper(Helper::CompiledTailCalls);
+        m_body->localSet(result);
+        m_body->end();
+        storeAddress(cloopStackPointerAddress(vm), saved);
+        storeAddress(&vm.topCallFrame, cfr);
+        m_body->localGet(result);
+        m_body = main;
+        return;
+    }
+
+    // A host function, like the interpreter calls one: the frame in the JS stack and room in the C
+    // stack (VM::isSafeToRecurseSoft; the machine stack has room at a depth below the trusted one),
+    // the whole frame in use (a host function that enters the VM again puts its entry frame below),
+    // the callee's frame as the top frame during the call, the function with its realm, the global
+    // object of its structure (JSObject::realm). Its result in the `this` slot like a compiled
+    // callee's; an exception is in the VM. The caller's bytecode offset is set.
+    if (kind == Helper::CompiledCallHost) {
+        frame = 1;
+        callee = 2;
+        argc = 3;
+        hostFunction = 4;
+        top = local();
+        saved = local();
+        hostResult = m_body->addLocal(ValueType::I64);
+        loadAddress(&depth);
+        loadAddress(&trustedDepth);
+        m_body->op(Op::I32GeU);
+        notDoneIf();
+        roomIf(frame, [&] { m_body->i32Const(0); }, notDoneIf);
+        m_body->i32Const(reinterpret_cast<uintptr_t>(&emscripten_stack_get_current));
+        m_body->callIndirect(stackPointerType());
+        loadAddress(reinterpret_cast<uint8_t*>(&vm) + VM::offsetOfSoftStackLimit());
+        m_body->op(Op::I32LtU);
+        notDoneIf();
+        storeHeader();
+        m_body->localGet(frame);
+        m_body->i32Const(0);
+        m_body->i32Store(header(CallFrameSlot::codeBlock, 0));
+        loadAddress(cloopStackPointerAddress(vm));
+        m_body->localSet(saved);
+        storeAddress(cloopStackPointerAddress(vm), frame);
+        storeAddress(&vm.topCallFrame, frame);
+        m_body->localGet(callee);
+        m_body->i32Load(JSCell::structureIDOffset());
+        m_body->i32Const(~static_cast<int32_t>(StructureID::nukedStructureIDBit));
+        m_body->op(Op::I32And);
+        m_body->i32Load(Structure::realmOffset());
+        m_body->localGet(frame);
+        m_body->localGet(hostFunction);
+        m_body->callIndirect(slowPathType());
+        m_body->localSet(hostResult);
+        storeAddress(cloopStackPointerAddress(vm), saved);
+        storeAddress(&vm.topCallFrame, cfr);
+        loadAddress(reinterpret_cast<uint8_t*>(&vm) + VM::exceptionOffset());
+        m_body->ifThen(Hint::Unlikely);
+        m_body->i32Const(1);
+        m_body->returnValue();
+        m_body->end();
+        m_body->localGet(frame);
+        m_body->localGet(hostResult);
+        m_body->i64Store(header(CallFrameSlot::thisArgument, 0));
+        m_body->i32Const(0);
+        m_body = main;
+        return;
+    }
+
+    // A getter of a property that keyedLoad or megamorphicGetById found, `this` its only argument,
+    // in a frame above the caller's registers: a compiled getter in the callee table at its call
+    // entry like compiledCall calls it, a host getter in the table through compiledCallHost. Other
+    // getters, too many parameters, deep nesting and a full stack: compiledCallNotDone before
+    // anything changed (but the frame's `this` and the caller's bytecode offset, which C++ writes
+    // again).
+    if (kind == Helper::CallGetter) {
+        frame = 1;
+        uint32_t getterSetter = 2, thisCell = 3, bits = 4;
+        callee = local();
+        argc = local();
+        isConstruct = local();
+        key = local();
+        entry = local();
+        function = local();
+        top = local();
+        saved = local();
+        level = local();
+        temporary = local();
+        result = local();
+        m_body->localGet(getterSetter);
+        m_body->i32Load(GetterSetter::offsetOfGetter());
+        m_body->localTee(callee);
+        m_body->i32Load8U(JSCell::typeInfoTypeOffset());
+        m_body->i32Const(JSFunctionType);
+        m_body->op(Op::I32Ne);
+        notDoneIf();
+        loadExecutable();
+        findEntry(notDoneIf);
+        roomIf(frame, [&] { m_body->i32Const(0); }, notDoneIf);
+        m_body->localGet(frame);
+        m_body->i32Const(cellTag);
+        m_body->i32Store(header(CallFrameSlot::thisArgument, TagOffset));
+        m_body->localGet(frame);
+        m_body->localGet(thisCell);
+        m_body->i32Store(header(CallFrameSlot::thisArgument, PayloadOffset));
+        m_body->i32Const(1);
+        m_body->localSet(argc);
+        m_body->localGet(cfr);
+        m_body->localGet(bits);
+        m_body->i32Store(header(CallFrameSlot::argumentCountIncludingThis, TagOffset));
+        m_body->localGet(entry);
+        m_body->i32Load(field(OBJECT_OFFSETOF(CallTarget, function)));
+        m_body->localTee(function);
+        m_body->op(Op::I32Eqz);
+        m_body->ifThen();
+        m_body->localGet(cfr);
+        m_body->localGet(frame);
+        m_body->localGet(callee);
+        m_body->localGet(argc);
+        m_body->localGet(entry);
+        m_body->i32Load(field(OBJECT_OFFSETOF(CallTarget, hostFunction)));
+        callHelper(Helper::CompiledCallHost);
+        m_body->returnValue();
+        m_body->end();
+        m_body->localGet(entry);
+        m_body->i32Load(field(OBJECT_OFFSETOF(CallTarget, numParameters)));
+        m_body->i32Const(1);
+        m_body->op(Op::I32GtU);
+        loadAddress(&depth);
+        loadAddress(&trustedDepth);
+        m_body->op(Op::I32GeU);
+        m_body->op(Op::I32Or);
+        notDoneIf();
+        roomIf(frame, entryLocalsBytes, notDoneIf);
         loadAddress(cloopStackPointerAddress(vm));
         m_body->localSet(saved);
         runInFrame();
@@ -4960,7 +5250,6 @@ void Compiler::emitCompiledCallFunction(Helper kind)
     shift = local();
     hasOverride = local();
     steps = local();
-    hostResult = m_body->addLocal(ValueType::I64);
     override = m_body->addLocal(ValueType::I64);
     value = m_body->addLocal(ValueType::I64);
     // The callee's numbers from its entry in the table
@@ -5238,11 +5527,8 @@ void Compiler::emitCompiledCallFunction(Helper kind)
     fromEntry();
     m_body->end();
 
-    // A host function, like callFromCompiledCode calls one: the frame in the JS stack and room in
-    // the C stack (VM::isSafeToRecurseSoft; the machine stack has room at this depth), the whole
-    // frame in use (a host function that enters the VM again puts its entry frame below), the
-    // function with its realm, the global object of its structure (JSObject::realm). Its result in
-    // the `this` slot like a compiled callee's; an exception is in the VM.
+    // A host function through compiledCallHost, its stack checks first: after a forwarding, which
+    // changes the frame, they cannot refuse it there (the same checks, the same stacks)
     m_body->localGet(function);
     m_body->op(Op::I32Eqz);
     m_body->ifThen();
@@ -5256,34 +5542,12 @@ void Compiler::emitCompiledCallFunction(Helper kind)
     m_body->localGet(cfr);
     loadSite(OBJECT_OFFSETOF(CallSiteCache, callSiteBits));
     m_body->i32Store(header(CallFrameSlot::argumentCountIncludingThis, TagOffset));
-    storeHeader();
+    m_body->localGet(cfr);
     m_body->localGet(frame);
-    m_body->i32Const(0);
-    m_body->i32Store(header(CallFrameSlot::codeBlock, 0));
-    loadAddress(cloopStackPointerAddress(vm));
-    m_body->localSet(saved);
-    storeAddress(cloopStackPointerAddress(vm), frame);
-    storeAddress(&vm.topCallFrame, frame);
     m_body->localGet(callee);
-    m_body->i32Load(JSCell::structureIDOffset());
-    m_body->i32Const(~static_cast<int32_t>(StructureID::nukedStructureIDBit));
-    m_body->op(Op::I32And);
-    m_body->i32Load(Structure::realmOffset());
-    m_body->localGet(frame);
+    m_body->localGet(argc);
     m_body->localGet(hostFunction);
-    m_body->callIndirect(slowPathType());
-    m_body->localSet(hostResult);
-    storeAddress(cloopStackPointerAddress(vm), saved);
-    storeAddress(&vm.topCallFrame, cfr);
-    loadAddress(reinterpret_cast<uint8_t*>(&vm) + VM::exceptionOffset());
-    m_body->ifThen(Hint::Unlikely);
-    m_body->i32Const(1);
-    m_body->returnValue();
-    m_body->end();
-    m_body->localGet(frame);
-    m_body->localGet(hostResult);
-    m_body->i64Store(header(CallFrameSlot::thisArgument, 0));
-    m_body->i32Const(0);
+    callHelper(Helper::CompiledCallHost);
     m_body->returnValue();
     m_body->end();
 
@@ -5415,7 +5679,7 @@ size_t Compiler::runtimeHelperIndex(Helper kind, OpcodeID opcode)
 std::string Compiler::helperName(Helper kind, OpcodeID opcode)
 {
     // Profiles show the helpers by name (wasm-function[n] otherwise)
-    static constexpr const char* names[] = { "compiledCall", "keyedLoad", "keyedStore", "slowPathCall", "getById", "getByVal", "putByVal", "resolveScope", "getFromScope", "putToScope", "outOfLine ", "toBoolean", "newArray", "newArrayBuffer", "megamorphicGetById", "instanceOf", "typeOf", "newObject", "createThis", "newLexicalEnvironment", "putById", "megamorphicPutById", "newDirectArguments", "varargsFrame", "compiledCallMiss", "compiledTailCalls", "newFunction", "newRope", "outOfLine op_add with strings", "inlinedFrame", "inlinedLeave", "stringEquals" };
+    static constexpr const char* names[] = { "compiledCall", "keyedLoad", "keyedStore", "slowPathCall", "getById", "getByVal", "putByVal", "resolveScope", "getFromScope", "putToScope", "outOfLine ", "toBoolean", "newArray", "newArrayBuffer", "megamorphicGetById", "instanceOf", "typeOf", "newObject", "createThis", "newLexicalEnvironment", "putById", "megamorphicPutById", "newDirectArguments", "varargsFrame", "compiledCallMiss", "compiledTailCalls", "newFunction", "newRope", "outOfLine op_add with strings", "inlinedFrame", "inlinedLeave", "stringEquals", "compiledCallHost", "callGetter" };
     static_assert(std::size(names) == static_cast<size_t>(lastHelper) + 1);
     std::string name = names[static_cast<size_t>(kind)];
     if (kind == Helper::OutOfLine)
@@ -5460,6 +5724,8 @@ void Compiler::emitHelper(Helper kind, OpcodeID opcode)
     case Helper::CompiledCall:
     case Helper::CompiledCallMiss:
     case Helper::CompiledTailCalls:
+    case Helper::CompiledCallHost:
+    case Helper::CallGetter:
         emitCompiledCallFunction(kind);
         break;
     case Helper::KeyedLoad: emitKeyedLoadFunction(); break;
@@ -5844,16 +6110,21 @@ void Compiler::storeLength(uint32_t addressLocal, uint32_t lengthLocal)
     m_body->end();
 }
 
-// (base, key) -> the address of the value for a string key that is no rope, from the VM's
-// megamorphic cache (an own or prototype property, or a constant undefined for an absent one), or
-// 0, also for a getter. The base is a cell: only objects have entries.
+// (base, key, frame, context, call site bits) -> the address of the value for a string key that is
+// no rope, from the VM's megamorphic cache (an own or prototype property, a constant undefined for
+// an absent one, or the result of a getter that callGetter called with the base as `this`, in a
+// frame above the caller's, whose bytecode offset the bits give), or 0. Frame 0 calls no getter.
+// The base is a cell: only objects have entries. A getter's exception is left in the VM, which
+// getByValFromCompiledCode returns.
 void Compiler::emitKeyedLoadFunction()
 {
     using Entry = MegamorphicCache::LoadEntry;
     static const EncodedJSValue undefinedValue = JSValue::encode(jsUndefined());
+    const ValueType parameters[] = { ValueType::I32, ValueType::I32, ValueType::I32, ValueType::I32, ValueType::I32 };
+    const ValueType result[] = { ValueType::I32 };
     auto* main = m_body;
-    m_body = &m_module.addFunction(checkType(), 2);
-    constexpr uint32_t base = 0, key = 1;
+    m_body = &m_module.addFunction(m_module.addType(parameters, result), std::size(parameters));
+    constexpr uint32_t base = 0, key = 1, frame = 2, context = 3, bits = 4;
     uint32_t uid = m_body->addLocal(ValueType::I32);
     uint32_t structure = m_body->addLocal(ValueType::I32);
     uint32_t entry = m_body->addLocal(ValueType::I32);
@@ -5907,6 +6178,27 @@ void Compiler::emitKeyedLoadFunction()
         m_body->localGet(address);
         m_body->returnValue();
     });
+    // The getter's frame above the caller's registers, the result in its `this` slot
+    m_body->localGet(frame);
+    m_body->ifThen();
+    m_body->localGet(frame);
+    m_body->localGet(frame);
+    m_body->localGet(context);
+    m_body->i32Load(OBJECT_OFFSETOF(Context, getterFrameBytes));
+    m_body->op(Op::I32Sub);
+    m_body->localTee(address);
+    m_body->localGet(holder);
+    m_body->localGet(base);
+    m_body->localGet(bits);
+    callHelper(Helper::CallGetter);
+    m_body->op(Op::I32Eqz);
+    m_body->ifThen();
+    m_body->localGet(address);
+    m_body->i32Const(static_cast<int>(CallFrameSlot::thisArgument) * sizeof(Register));
+    m_body->op(Op::I32Add);
+    m_body->returnValue();
+    m_body->end();
+    m_body->end();
     m_body->i32Const(0);
     m_body->returnValue();
     m_body->end();
@@ -5983,24 +6275,30 @@ void Compiler::emitKeyedStoreFunction(bool byUid)
     m_body = main;
 }
 
-std::optional<HostIntrinsic> Compiler::calleeIntrinsic(VirtualRegister callee, unsigned argc)
+// The host function a call computes at its site: one read by name in the same block, else the
+// one its interpreter call link saw
+std::optional<HostCall> Compiler::calleeIntrinsic(const JSInstructionStream::Ref& instruction, VirtualRegister callee, unsigned argc)
 {
     for (auto& [offset, name] : m_frame->calleeNames) {
         if (offset != callee.offset())
             continue;
         auto intrinsic = hostIntrinsicNamed(name, argc);
-        if (intrinsic && hostIntrinsicFunction(codeBlock()->globalObject(), *intrinsic))
-            return intrinsic;
+        if (!intrinsic)
+            break;
+        if (uintptr_t function = hostIntrinsicFunction(codeBlock()->globalObject(), *intrinsic))
+            return HostCall { *intrinsic, function };
         break;
     }
-    return std::nullopt;
+    return linkedHostCall(codeBlock()->globalObject(), *callLinkInfoOf(codeBlock(), instruction), callee, argc);
 }
 
-// Math.imul, String.prototype.charCodeAt and the DataView getters in WASM, with the results of the
-// host functions; anything else (another callee, `this` of another kind, an index beyond the end,
-// arguments that are no numbers or booleans) makes the call
-void Compiler::emitHostIntrinsic(HostIntrinsic intrinsic, VirtualRegister callee, unsigned argv, unsigned argc, VirtualRegister dst)
+// Math.imul, floor, abs, min and max, String.prototype.charCodeAt, String.fromCharCode,
+// Array.prototype.push and the DataView getters in WASM, with the results of the host functions;
+// anything else (another callee, `this` of another kind, an index beyond the end, arguments that are
+// no numbers or booleans, an array without room) makes the call
+void Compiler::emitHostIntrinsic(HostCall hostCall, VirtualRegister callee, unsigned argv, unsigned argc, VirtualRegister dst)
 {
+    HostIntrinsic intrinsic = hostCall.intrinsic;
     auto argument = [&](unsigned index) {
         return Operand(virtualRegisterForArgumentIncludingThis(index, -static_cast<int>(argv)));
     };
@@ -6038,9 +6336,44 @@ void Compiler::emitHostIntrinsic(HostIntrinsic intrinsic, VirtualRegister callee
     m_body->brIf(0);
     m_body->localGet(m_e);
     m_body->i32Load(NativeExecutable::offsetOfNativeFunctionFor(CodeSpecializationKind::CodeForCall));
-    m_body->i32Const(hostIntrinsicFunction(codeBlock()->globalObject(), intrinsic));
+    m_body->i32Const(hostCall.function);
     m_body->op(Op::I32Ne);
     m_body->brIf(0);
+    uint32_t notComputed = m_body->depth();
+    auto failIf = [&] { m_body->brIf(m_body->depth() - notComputed); };
+    // The number in m_x as jsNumber makes it: an int32 when it is one (not -0), else the double
+    // (a NaN of other bits could look like a tag)
+    auto storeNumber = [&] {
+        m_body->localGet(m_x);
+        m_body->prefixedOp(Op::I32TruncSatF64S);
+        m_body->localTee(m_c);
+        m_body->op(Op::F64ConvertI32S);
+        m_body->localGet(m_x);
+        m_body->op(Op::F64Eq);
+        m_body->localGet(m_c);
+        m_body->i32Const(0);
+        m_body->op(Op::I32Ne);
+        m_body->localGet(m_x);
+        m_body->op(Op::I64ReinterpretF64);
+        m_body->i64Const(0);
+        m_body->op(Op::I64GeS);
+        m_body->op(Op::I32Or);
+        m_body->op(Op::I32And);
+        m_body->ifThen();
+        if (dst.isValid())
+            storeInt32(dst, m_c);
+        m_body->elseThen();
+        m_body->localGet(m_x);
+        m_body->f64Const(PNaN);
+        m_body->localGet(m_x);
+        m_body->localGet(m_x);
+        m_body->op(Op::F64Eq);
+        m_body->select();
+        m_body->localSet(m_x);
+        if (dst.isValid())
+            storeDouble(dst, m_x);
+        m_body->end();
+    };
     switch (intrinsic) {
     case HostIntrinsic::IMul: {
         // Numbers through ToInt32, hashes multiply uint32 values above 2^31
@@ -6099,6 +6432,156 @@ void Compiler::emitHostIntrinsic(HostIntrinsic intrinsic, VirtualRegister callee
             storeInt32(dst, m_c);
         fastPathDone();
         break;
+    case HostIntrinsic::FromCharCode:
+        // The VM's string of a character code up to 0xFF (all made when the VM starts), which
+        // jsSingleCharacterString returns for an int32 there
+        failUnlessTag(argument(1), int32Tag);
+        loadPayload(argument(1));
+        m_body->localTee(m_c);
+        m_body->i32Const(maxSingleCharacterString);
+        m_body->op(Op::I32GtU);
+        failIf();
+        m_body->localGet(m_c);
+        m_body->i32Const(2);
+        m_body->op(Op::I32Shl);
+        m_body->i32Load(reinterpret_cast<uintptr_t>(m_vm.smallStrings.singleCharacterStrings()));
+        m_body->localSet(m_c);
+        if (dst.isValid())
+            storeCell(dst, m_c);
+        fastPathDone();
+        break;
+    case HostIntrinsic::Floor:
+    case HostIntrinsic::Abs: {
+        // An int32 (abs of INT32_MIN is a double: the call) or a double through f64.floor or
+        // f64.abs, which round like C's floor and abs
+        auto operand = argument(1);
+        loadTag(operand);
+        m_body->localTee(m_t1);
+        m_body->i32Const(int32Tag);
+        m_body->op(Op::I32Eq);
+        m_body->ifThen();
+        loadPayload(operand);
+        m_body->localSet(m_c);
+        if (intrinsic == HostIntrinsic::Abs) {
+            m_body->localGet(m_c);
+            m_body->i32Const(std::numeric_limits<int32_t>::min());
+            m_body->op(Op::I32Eq);
+            failIf();
+            m_body->i32Const(0);
+            m_body->localGet(m_c);
+            m_body->op(Op::I32Sub);
+            m_body->localGet(m_c);
+            m_body->localGet(m_c);
+            m_body->i32Const(0);
+            m_body->op(Op::I32LtS);
+            m_body->select();
+            m_body->localSet(m_c);
+        }
+        if (dst.isValid())
+            storeInt32(dst, m_c);
+        m_body->elseThen();
+        m_body->localGet(m_t1);
+        m_body->i32Const(lowestTag);
+        m_body->op(Op::I32GeU);
+        failIf();
+        loadNumber(operand, m_t1);
+        m_body->op(intrinsic == HostIntrinsic::Floor ? Op::F64Floor : Op::F64Abs);
+        m_body->localSet(m_x);
+        storeNumber();
+        m_body->end();
+        fastPathDone();
+        break;
+    }
+    case HostIntrinsic::Min:
+    case HostIntrinsic::Max:
+        // Two int32 (doubles need the order of -0 and NaN: the call)
+        failUnlessTag(argument(1), int32Tag);
+        failUnlessTag(argument(2), int32Tag);
+        loadPayload(argument(1));
+        loadPayload(argument(2));
+        loadPayload(argument(1));
+        loadPayload(argument(2));
+        m_body->op(intrinsic == HostIntrinsic::Min ? Op::I32LtS : Op::I32GtS);
+        m_body->select();
+        m_body->localSet(m_c);
+        if (dst.isValid())
+            storeInt32(dst, m_c);
+        fastPathDone();
+        break;
+    case HostIntrinsic::Push: {
+        // One value onto an array of int32 (an int32) or of values within its vector, like
+        // JSArray::pushInline: its indexing mode is exactly one of these two (not copy on write;
+        // freezing, sealing, preventExtensions, a read only length and indexed accessors on a
+        // prototype make it another), so nothing on its prototype chain is asked; the length after
+        auto array = argument(0), value = argument(1);
+        failUnlessTag(array, cellTag);
+        loadPayload(array);
+        m_body->localTee(m_d);
+        m_body->i32Load8U(JSCell::typeInfoTypeOffset());
+        m_body->i32Const(ArrayType);
+        m_body->op(Op::I32Ne);
+        failIf();
+        m_body->localGet(m_d);
+        m_body->i32Load8U(JSCell::indexingTypeAndMiscOffset());
+        m_body->i32Const(AllArrayTypes);
+        m_body->op(Op::I32And);
+        m_body->localTee(m_t2);
+        m_body->i32Const(ArrayWithContiguous);
+        m_body->op(Op::I32Ne);
+        m_body->ifThen();
+        m_body->localGet(m_t2);
+        m_body->i32Const(ArrayWithInt32);
+        m_body->op(Op::I32Ne);
+        failIf();
+        loadTag(value);
+        m_body->i32Const(int32Tag);
+        m_body->op(Op::I32Ne);
+        failIf();
+        m_body->end();
+        // The butterfly's lengths are below its address
+        m_body->localGet(m_d);
+        m_body->i32Load(JSObject::butterflyOffset());
+        m_body->localTee(m_a);
+        m_body->i32Const(Butterfly::offsetOfPublicLength());
+        m_body->op(Op::I32Add);
+        m_body->localTee(m_e);
+        m_body->i32Load(0);
+        m_body->localTee(m_c);
+        m_body->localGet(m_a);
+        m_body->i32Const(Butterfly::offsetOfVectorLength());
+        m_body->op(Op::I32Add);
+        m_body->i32Load(0);
+        m_body->op(Op::I32GeU);
+        failIf();
+        m_body->localGet(m_a);
+        m_body->localGet(m_c);
+        m_body->i32Const(3);
+        m_body->op(Op::I32Shl);
+        m_body->op(Op::I32Add);
+        m_body->localTee(m_b);
+        loadTag(value);
+        m_body->i32Store(TagOffset);
+        m_body->localGet(m_b);
+        loadPayload(value);
+        m_body->i32Store(PayloadOffset);
+        m_body->localGet(m_e);
+        m_body->localGet(m_c);
+        m_body->i32Const(1);
+        m_body->op(Op::I32Add);
+        m_body->localTee(m_c);
+        m_body->i32Store(0);
+        // A cell stored into an array of values
+        loadTag(value);
+        m_body->i32Const(cellTag);
+        m_body->op(Op::I32Eq);
+        m_body->ifThen();
+        writeBarrier(m_d);
+        m_body->end();
+        if (dst.isValid())
+            storeInt32(dst, m_c);
+        fastPathDone();
+        break;
+    }
     default:
         emitDataViewRead(intrinsic, argument(0), argument(1), argc > 2 ? std::optional { argument(2) } : std::nullopt, dst);
         break;
@@ -6461,6 +6944,8 @@ void Compiler::emitGetById(const JSInstructionStream::Ref& instruction)
     site->uid = reinterpret_cast<uintptr_t>(uid);
     site->pc = reinterpret_cast<uintptr_t>(instruction.ptr());
     site->slowPath = reinterpret_cast<uintptr_t>(&getByIdFromCompiledCode<Bytecode>);
+    site->callSiteBits = CallSiteIndex(BytecodeIndex(instruction.offset())).bits();
+    site->getterFrameBytes = getterFrameDistance(codeBlock());
     if (bytecode.m_base.isConstant()) {
         site->constantBase = JSValue::encode(codeBlock()->getConstant(bytecode.m_base));
         site->baseOffset = reinterpret_cast<uintptr_t>(&site->constantBase);
@@ -6753,6 +7238,8 @@ void Compiler::emitGetByIdFunction()
             m_body->localGet(basePayload);
             m_body->localGet(uid);
             m_body->localGet(dstAddress);
+            m_body->localGet(frame);
+            m_body->localGet(site);
             callHelper(Helper::MegamorphicGetById);
             m_body->localSet(m_next);
             m_body->end();
@@ -6773,14 +7260,15 @@ void Compiler::emitGetByIdFunction()
     std::tie(m_a, m_b, m_c, m_d, m_e, m_g, m_t1, m_t2, m_next, m_wide, m_x, m_y) = locals;
 }
 
-// (base cell, the name's uid, destination address) -> 1 when the VM's megamorphic cache had the
-// structure and name: an own or prototype data property, or an absence. Only objects have
-// entries; a getter is left to C++.
+// (base cell, the name's uid, destination address, frame, the GetByIdSite) -> 1 when the VM's
+// megamorphic cache had the structure and name: an own or prototype data property, an absence,
+// or a getter that callGetter called. Only objects have entries; other getters are left to C++
+// (as is a getter's exception, which getByIdFromCompiledCode returns).
 void Compiler::emitMegamorphicGetByIdFunction()
 {
     using Entry = MegamorphicCache::LoadEntry;
-    const ValueType parameters[] = { ValueType::I32, ValueType::I32, ValueType::I32 };
-    constexpr uint32_t base = 0, uid = 1;
+    const ValueType parameters[] = { ValueType::I32, ValueType::I32, ValueType::I32, ValueType::I32, ValueType::I32 };
+    constexpr uint32_t base = 0, uid = 1, frame = 3, site = 4;
     const Operand dst = Operand::at(2);
     emitFastPathFunction(parameters, [&] {
         m_body->localGet(base);
@@ -6830,6 +7318,27 @@ void Compiler::emitMegamorphicGetByIdFunction()
             m_body->i32Const(1);
             m_body->returnValue();
         });
+        // The getter's frame above the caller's registers, its result from its `this` slot
+        m_body->localGet(frame);
+        m_body->localGet(frame);
+        m_body->localGet(site);
+        m_body->i32Load(OBJECT_OFFSETOF(GetByIdSite, getterFrameBytes));
+        m_body->op(Op::I32Sub);
+        m_body->localTee(m_d);
+        m_body->localGet(m_b);
+        m_body->localGet(base);
+        m_body->localGet(site);
+        m_body->i32Load(OBJECT_OFFSETOF(GetByIdSite, callSiteBits));
+        callHelper(Helper::CallGetter);
+        m_body->op(Op::I32Eqz);
+        m_body->ifThen();
+        m_body->localGet(2);
+        m_body->localGet(m_d);
+        m_body->i64Load(static_cast<int>(CallFrameSlot::thisArgument) * sizeof(Register));
+        m_body->i64Store(0);
+        m_body->i32Const(1);
+        m_body->returnValue();
+        m_body->end();
         m_body->i32Const(0);
         m_body->returnValue();
         m_body->end();
@@ -7276,6 +7785,8 @@ void Compiler::emitGetByVal(const JSInstructionStream::Ref& instruction)
     loadPayload(bytecode.m_property);
     registerAddress(bytecode.m_dst);
     pushContext();
+    pushFrame();
+    m_body->i32Const(CallSiteIndex(BytecodeIndex(instruction.offset())).bits());
     callHelper(Helper::GetByVal);
     m_body->localSet(m_next);
     endFastPaths(getByValFromCompiledCode, instruction, false);
@@ -7289,14 +7800,14 @@ void Compiler::emitGetByVal(const JSInstructionStream::Ref& instruction)
 // when done
 void Compiler::emitGetByValFunction()
 {
-    const ValueType parameters[] = { ValueType::I32, ValueType::I32, ValueType::I32, ValueType::I32, ValueType::I32, ValueType::I32 };
+    const ValueType parameters[] = { ValueType::I32, ValueType::I32, ValueType::I32, ValueType::I32, ValueType::I32, ValueType::I32, ValueType::I32, ValueType::I32 };
     m_helperContext = 5;
     emitFastPathFunction(parameters, [&] {
-        getByValFastPaths(Operand::at(4), Operand::value(0, 1), Operand::value(2, 3));
+        getByValFastPaths(Operand::at(4), Operand::value(0, 1), Operand::value(2, 3), 6, 7);
     });
 }
 
-void Compiler::getByValFastPaths(const Operand& dst, const Operand& base, const Operand& property)
+void Compiler::getByValFastPaths(const Operand& dst, const Operand& base, const Operand& property, uint32_t frameLocal, uint32_t bitsLocal)
 {
     auto shapeIs = [&](int32_t shape) {
         m_body->localGet(m_t1);
@@ -7493,9 +8004,16 @@ void Compiler::getByValFastPaths(const Operand& dst, const Operand& base, const 
     m_body->end();
 
     // A string key: the VM's megamorphic cache (emitKeyedLoadFunction) for the object in m_d
-    auto keyedLoad = [&] {
+    // A getter gets the object in m_d as `this` (never the String.prototype of a primitive)
+    auto keyedLoad = [&](bool callsGetters) {
         m_body->localGet(m_d);
         loadPayload(property);
+        if (callsGetters)
+            m_body->localGet(frameLocal);
+        else
+            m_body->i32Const(0);
+        pushContext();
+        m_body->localGet(bitsLocal);
         callHelper(Helper::KeyedLoad);
         m_body->localTee(m_c);
         m_body->ifThen();
@@ -7559,7 +8077,7 @@ void Compiler::getByValFastPaths(const Operand& dst, const Operand& base, const 
         m_body->elseThen();
         contextField(OBJECT_OFFSETOF(Context, stringPrototype));
         m_body->localSet(m_d);
-        keyedLoad();
+        keyedLoad(false);
         m_body->end();
     }
     m_body->elseThen();
@@ -7605,7 +8123,7 @@ void Compiler::getByValFastPaths(const Operand& dst, const Operand& base, const 
         m_body->localGet(m_next);
         m_body->op(Op::I32Eqz);
         m_body->ifThen();
-        keyedLoad();
+        keyedLoad(true);
         m_body->end();
     }
     m_body->end();

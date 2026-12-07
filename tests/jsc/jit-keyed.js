@@ -220,4 +220,97 @@ expectKinds("plain object");
 check("plain object", attempt(lengthByName, plain), "TypeError");
 if (uint8Calls < 3000)
     throw new Error("Uint8Array.prototype's getter ran " + uint8Calls + " times");
+
+// Getters that keyed reads (keyedLoad) and reads by name at sites of many shapes
+// (megamorphicGetById) find in the VM's megamorphic cache: compiled getters called in WASM, host
+// getters through compiledCallHost. Getters that throw, recurse (also until the stack overflows),
+// read their arguments, run a GC, make a tail call, are replaced while the loop runs, and
+// Error.stack through one: the same as interpreted.
+function readKey(o, k) { return o[k]; }
+function readValue(o) { return o.value; }
+function catchRead(read, o, k) {
+    try {
+        return read(o, k);
+    } catch (error) {
+        return error.constructor.name + ": " + error.message;
+    }
+}
+function tailTarget(x) { "use strict"; return "tail " + x; }
+const getterProto = {
+    get value() { return this.base * 2; },
+    get boom() { throw new RangeError("boom " + this.base); },
+    get args() { return arguments.length + ":" + typeof arguments[0]; },
+    get collect() { if (typeof gc === "function" && this.base % 64 === 0) gc(); return { base: this.base }; },
+    get tail() { "use strict"; return tailTarget(this.base); },
+    get sum() { return this.next ? this.base + this.next[sumKey] : this.base; },
+    get forever() { return this[foreverKey]; },
+    get stack() { return new Error("here").stack.split("\n").slice(0, 3).join(";"); },
+};
+const sumKey = "sum", foreverKey = "forever";
+// Objects of 8 shapes, the getters on their prototype and on some of them (Array.from: the
+// prototypes have indexed getters by now)
+const shaped = Array.from({ length: 8 }, (_, k) => {
+    const o = Object.create(getterProto);
+    for (let p = 0; p < k; p++)
+        o["p" + p] = p;
+    o.base = k;
+    if (k % 3 === 0)
+        Object.defineProperty(o, "value", { get() { return "own " + this.base; } });
+    return o;
+});
+// A list of 40 for the recursion: each one's sum is its base plus the next one's
+let list = null;
+for (let k = 0; k < 40; k++) {
+    const node = Object.create(getterProto);
+    node["r" + (k % 6)] = k;
+    node.base = k;
+    node.next = list;
+    list = node;
+}
+const listSum = 40 * 39 / 2;
+const hostGetters = [new Map([[1, 2], [3, 4]]), new Set([1]), new Uint8Array(4).buffer];
+const hostKeys = ["size", "size", "byteLength"];
+const firstStack = catchRead(readKey, shaped[1], "stack");
+function expectGetters(phase) {
+    for (let round = 0; round < 3000; round++) {
+        const o = shaped[round & 7];
+        const expectedValue = o.base % 3 === 0 ? "own " + o.base : o.base * 2;
+        check(phase + " keyed value", readKey(o, "value"), expectedValue);
+        check(phase + " named value", readValue(o), expectedValue);
+        check(phase + " throws", catchRead(readKey, o, "boom"), "RangeError: boom " + o.base);
+        check(phase + " arguments", readKey(o, "args"), "0:undefined");
+        check(phase + " gc", readKey(o, "collect").base, o.base);
+        check(phase + " tail call", readKey(o, "tail"), "tail " + o.base);
+        check(phase + " recursion", readKey(list, sumKey), listSum);
+        check(phase + " stack", catchRead(readKey, shaped[1], "stack"), firstStack);
+        const h = round % 3;
+        check(phase + " host getter", readKey(hostGetters[h], hostKeys[h]), [2, 1, 4][h]);
+    }
+}
+expectGetters("getters");
+check("stack names the reader", /readKey/.test(firstStack), true);
+// Recursion until the stack overflows: a RangeError, and the reads go on after it
+for (let k = 0; k < 4; k++) {
+    check("overflow", catchRead(readKey, shaped[k], foreverKey).startsWith("RangeError"), true);
+    check("after the overflow", readKey(shaped[1], "value"), 2);
+}
+// The getter replaced on the prototype while the loop runs, then on one object, then back
+const valueGetter = Object.getOwnPropertyDescriptor(getterProto, "value");
+function readAllWhileReplacing() {
+    let result = "";
+    for (let round = 0; round < 3000; round++) {
+        if (round === 1000)
+            Object.defineProperty(getterProto, "value", { get() { return "replaced " + this.base; }, configurable: true });
+        if (round === 2000)
+            Object.defineProperty(shaped[1], "value", { value: "data", configurable: true });
+        const v = readKey(shaped[1], "value");
+        if (round === 999 || round === 1000 || round === 1999 || round === 2000)
+            result += v + "|";
+    }
+    return result;
+}
+check("replaced mid-loop", readAllWhileReplacing(), "2|replaced 1|replaced 1|data|");
+Object.defineProperty(getterProto, "value", valueGetter);
+delete shaped[1].value;
+expectGetters("restored");
 print("OK jit-keyed, getter " + getterCalls);

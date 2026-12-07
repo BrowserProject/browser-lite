@@ -126,9 +126,53 @@ function callBound() {
 }
 if (keyedCall() !== expectedOf((i) => (i + 1) | 0) || callBound() !== callOne())
     throw new Error("wrong result of a forwarded call");
+// Host functions whose callee is no read by name (by key, from a variable), which the site
+// computes by its call link, and a compiled getter that a keyed read calls
+const charCodeAtKey = "charCodeAt", pushKey = "push", valueKey = "value";
+const fromCharCodeOf = String.fromCharCode;
+function keyedCharCodeAt() {
+    let s = 0;
+    const text = "abcdefgh";
+    for (let i = 0; i < calls; i++)
+        s = (s + text[charCodeAtKey](i & 7)) | 0;
+    return s;
+}
+function variableFromCharCode() {
+    let s = "";
+    for (let i = 0; i < calls; i++)
+        s = fromCharCodeOf(i & 127);
+    return s;
+}
+function keyedPush() {
+    let a = [];
+    for (let i = 0; i < calls; i++) {
+        if ((i & 1023) === 0)
+            a = [];
+        a[pushKey](i);
+    }
+    return a.length;
+}
+const withGetter = [];
+for (let k = 0; k < 4; k++) {
+    const o = { get value() { return this.base + 1; } };
+    o["pad" + k] = k;
+    o.base = k;
+    withGetter.push(o);
+}
+function keyedGetter() {
+    let s = 0;
+    for (let i = 0; i < calls; i++)
+        s = (s + withGetter[i & 3][valueKey]) | 0;
+    return s;
+}
+if (keyedCharCodeAt() !== expectedOf((i) => 97 + (i & 7)) || variableFromCharCode() !== String.fromCharCode((calls - 1) & 127)
+    || keyedPush() !== ((calls - 1) & 1023) + 1 || keyedGetter() !== expectedOf((i) => (i & 3) + 1))
+    throw new Error("wrong result of a host function by key or a getter");
 for (const [name, f] of [["one callee", callOne], ["16 callees at one site", callSixteen], ["a VM of 8 handlers", dispatch],
     ["Math.max(a, b)", callMax], ["String.fromCharCode(x)", callFromCharCode], ["array.push(x)", callPush],
-    ["f[\"call\"](t, x)", keyedCall], ["charCodeAt[\"call\"](s, i)", keyedCallHost], ["a bound function", callBound]]) {
+    ["f[\"call\"](t, x)", keyedCall], ["charCodeAt[\"call\"](s, i)", keyedCallHost], ["a bound function", callBound],
+    ["s[k](i) of charCodeAt", keyedCharCodeAt], ["fromCharCode(x) from a variable", variableFromCharCode], ["a[k](x) of push", keyedPush],
+    ["o[k] of a compiled getter", keyedGetter]]) {
     let fastest = Infinity;
     for (let round = 0; round < 7; round++) {
         const start = now();

@@ -261,7 +261,16 @@ never baked into the code (the GC resets inline caches).
   WASM lookup leaves them to C++, which calls the getter in a frame above the caller's registers
   like a call of compiled code (a compiled or host getter such as a typed array's `length` through
   the callee table like `compiledCall`, #680, the rest through `callInFrame`) instead of the VM
-  entry of `GetterSetter::callGetter`. A `get_by_id` or `get_length` whose interpreter cache missed (it takes
+  entry of `GetterSetter::callGetter`. Since #689 the WASM lookup (`keyedLoad`,
+  `megamorphicGetById`) calls them itself through the runtime's `callGetter`: a compiled getter in
+  the callee table at its call entry in that frame (`this` its only argument, the caller's
+  bytecode offset in the caller's frame, at most one parameter, shallow nesting, room in the C
+  loop's stack), a host getter through `compiledCallHost`; other getters and anything refused
+  still go to C++, which writes the frame again. The getter's frame lies below the caller's stack
+  pointer, so C++ moves the pointer below it before anything that may allocate: an allocation
+  clears the C loop's stack below the pointer (`CLoopStack::sanitizeStack`), which had cleared
+  `this` of a getter that the call compiled while the compile allocated (the JIT's own Math or
+  String objects), and that getter saw the number 0 as `this`. A `get_by_id` or `get_length` whose interpreter cache missed (it takes
   only data properties) caches a getter there after the interpreter's slow path read it, and
   looks it up there first; a site whose misses found no getter 4 times stops looking (#646).
   A typed array's `length` needs no call (#688): where the entry that `keyedLoad` or
@@ -454,6 +463,19 @@ never baked into the code (the GC resets inline caches).
   buffer, arguments of other types) makes the call, so the host function throws or converts.
   Other sites emit nothing; before, every call with two arguments called a function of the module
   that looked for `Math.imul` (#655).
+  Since #689 also where no name gives the callee (`charCodeAt`, `push` or `String.fromCharCode`
+  through a key or a variable): a site whose interpreter call link saw one of these host functions
+  as its only callee computes it the same way, with the same check at run time. More functions
+  are computed there: `String.fromCharCode` of an int32 up to 0xFF (the VM's single character
+  strings), `Math.floor` and `abs` of an int32 (but `abs` of INT32_MIN) and of a double
+  (`f64.floor`, `f64.abs`, the result an int32 where it is one), `min` and `max` of two int32, and
+  `Array.prototype.push` of one value onto an array whose indexing mode is exactly int32 (an
+  int32 value) or contiguous, with room in its vector: copy on write, frozen, sealed and
+  non-extensible arrays, a read-only length and array storage have other modes and make the call;
+  the length grows by one, a cell gets the write barrier, the result is the new length. The C
+  loop's executables carry no intrinsics, so the link's callee is known by its native function,
+  compared with those of the JIT's own objects (now also an Array prototype and a String
+  constructor), which are made with collections deferred to the next allocation.
 - **Runtime module** (#673): the larger helper functions of compiled code (`compiledCall`,
   `compiledCallMiss`, `compiledTailCalls` and
   `varargsFrame`, `getById` and `megamorphicGetById`, `putById` and `megamorphicPutById`,
@@ -509,7 +531,9 @@ never baked into the code (the GC resets inline caches).
   function that enters the VM again, the callee's frame as the top frame during the call and the
   caller's after it, the function called with `call_indirect` and its realm (the global object of
   its structure, `JSObject::realm`), its result in the `this` slot like a compiled callee's and an
-  exception in the VM's exception field. A constant callee (the link time constants that builtins
+  exception in the VM's exception field. Since #689 a site's cache keeps a host callee too, and
+  `compiledCall` takes it to `compiledCallHost` (behind an unlikely branch), which `compiledCallMiss`
+  and `callGetter` call as well; before, every host call went through the miss path. A constant callee (the link time constants that builtins
   and object spread call, like `@copyDataProperties` or Map iteration's helpers, most of them host
   functions) goes the same way: its site first stores it in the callee slot of the callee's frame,
   which the call writes anyway, and `compiledCall` reads it there (#675); such sites called C++
@@ -1381,6 +1405,26 @@ iteration (5.7 times), `u8.length` 5.2 times; the compare of two cells of the sa
 51 to 56 of its 66 to 71 ns. The four `BL_JIT=2` entries targeted (`===` of a string and a
 substring and of two atoms, typed arrays' `length` by key and by `get_length` in C++) are gone.
 
+Calls of host functions and getters without the miss path or C++ (#689, 2026-12-07; local,
+against #688). The `jsc` shell, fastest of alternated rounds: `charCodeAt` called through `s[k]`
+2.08 times, `String.fromCharCode` through a variable 3.53 times, `push` through a key 1.79 times,
+a keyed read of a compiled getter 1.60 times (criteria 2, 1.5, 1.5, 1.5); `Math.max`,
+`String.fromCharCode` and `array.push` by name 3.0 to 3.6 times; `f["call"]` and
+`charCodeAt["call"]` 0.93 and 0.91 times (the forwarding now passes the host check first), a VM
+of 8 handlers 1.02. Turnstile at 4x (phone profile, 4 profiled runs per build, alternated): in
+the first phase the miss path fell from 4.1 to 4.6 % of the phase to 0.9 to 2.8 % (median 1.1,
+criterion 2.0) and `compiledCallHost` took 0.8 to 2.0 %; all call groups together 11.7 to 14.5 %
+against 13.2 to 16.0 % (about 15 % less, criterion 25 %); `callInFrame` stayed at 1.2 to 3.8
+against 1.9 to 5.2 % (criterion half): it is mostly interpreted callees that compiled code
+enters in place (`CLoop::execute` under it), not getters or host functions. In the second phase
+all call groups 7.4 to 12.9 against 9.8 to 12.9 %, no change; `fo` to the checkbox 91.6 to 103.5
+against 97.7 to 110.3 s. Engine, both builds at the same time, 4 rounds: JetStream's subset 1.037
+(rounds 1.025 to 1.093; ai-astar 1.20, async-fs 1.11, base64 1.09, cdjs 1.06, acorn-wtb 0.91,
+which 6 more rounds put at 0.98), Octane 1.011 (PdfJS 1.10, MandreelLatency 1.07; Splay 0.96 and
+Box2D 0.97, with 6 more rounds 0.98 and 0.99 over all 10). A compiled getter that the call
+compiled once saw the number 0 as `this` (a collection test found it): C++ had written its
+frame below the C loop's stack pointer, which an allocation clears.
+
 ## Phases
 
 1. Infrastructure: emitter, install, entry and tier-up hooks, functions without calls (loops,
@@ -1465,11 +1509,16 @@ substring and of two atoms, typed arrays' `length` by key and by `get_length` in
    caller (#687): Octane 1.04, DeltaBlue 1.27 times. `===` of two strings is decided in WASM
    (atoms by pointer, short 8-bit strings and substrings word by word) and typed arrays' `length`
    by key and by `get_length` read there without the getter (#688): 5.2 to 5.7 times as fast in
-   the `jsc` shell. Next: relational compares of strings, writes that shadow a prototype's property, strict code's
+   the `jsc` shell. Host functions are called from a call site's cache in WASM, the common ones
+   also computed at sites whose interpreter call link saw them, and getters that keyed and
+   megamorphic reads find are called from WASM (#689): the miss path's share of Turnstile's first
+   phase from about 4.3 to 1.5 %, all its call groups about 15 % less, JetStream's subset 1.04.
+   Next: interpreted callees entered in place (`callInFrame`, 1 to 4 % of Turnstile's first
+   phase), relational compares of strings, writes that shadow a prototype's property, strict code's
    arguments objects, interpreted code that compiled code runs once or a few times (module
    factories, handlers of a page's first events: still 15 to 17 % of a route's engine thread,
-   which no warm-up reaches), the cost of a call itself (the common case is still about 5 % of
-   Turnstile's first phase, the miss path with its forwarding 3 to 5 %), doubles in f64 locals (a double multiply out of line costs about 3 ns), keyed reads of objects whose string keys miss the
+   which no warm-up reaches), the cost of a call itself (the common case is still 3 to 5 % of
+   Turnstile's first phase, the miss path and host calls together about 3 %), doubles in f64 locals (a double multiply out of line costs about 3 ns), keyed reads of objects whose string keys miss the
    megamorphic cache and symbol keys (85 and 9.5 % of the element reads that still reach C++ in
    Turnstile's challenge), `===` of ropes, reads by
    name at sites that saw their shapes only after the compile (they call the helper

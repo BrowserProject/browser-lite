@@ -1316,7 +1316,13 @@ browser (Safari keeps Cmd+L, T and W for itself).
    `===` of two strings is decided in WASM, atoms by pointer and short 8-bit strings and
    substrings word by word, and typed arrays' `length` by key and by `get_length` is read there
    without the getter (#688): `u8["length"]` 5.7 times as fast in the `jsc` shell.
-   Open: relational compares of strings.
+   Host functions are called from a call site's cache without the miss path, `charCodeAt`,
+   `String.fromCharCode`, `Math.imul`, `floor`, `abs`, `min`, `max` and one value's `push` are
+   computed where the interpreter's call link saw them (also through keys and variables), and
+   getters that keyed and megamorphic reads find are called from WASM (#689): the miss path's
+   share of Turnstile's first phase from about 4.3 to 1.5 %, JetStream's subset 1.04 (ai-astar
+   1.20), Octane 1.01.
+   Open: relational compares of strings, interpreted callees that compiled code enters in place.
    A/B runs through `tests/lib` with `E2E_SITE_DIR` take the engine of that site's `engine/` link.
    Octane is still a small part of Chromium's score: doubles in locals and inlining are open
    (phase 4 of [jit.md](jit.md)).

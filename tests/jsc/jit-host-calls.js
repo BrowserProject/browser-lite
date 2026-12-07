@@ -409,4 +409,212 @@ for (const recurse of [recurseThroughCall, recurseThroughBound]) {
 round("tail call through call", (i) => check("tail", tailThroughCall(i % 20), "done"));
 check("deep tail call through call", tailThroughCall(100000), "done");
 
+// Host functions computed at their site where the interpreter's call link saw them (docs/jit.md,
+// Host functions at their call site): a callee read by key (s[k](i), a[k](x)) or held in a variable,
+// whose results must be the host function's for every argument, and a call wherever they do not
+// apply (other arguments, `this` of another kind, an array without room, a method replaced)
+const charCodeAtKey = "charCodeAt";
+const pushKey = "push";
+let fromCharCode = String.fromCharCode;
+const floor = Math.floor, abs = Math.abs, min = Math.min, max = Math.max, imul = Math.imul;
+function linkedCharCode(s, i) { return s[charCodeAtKey](i); }
+function linkedFromCharCode(c) { return fromCharCode(c); }
+function linkedFloor(x) { return floor(x); }
+function linkedAbs(x) { return abs(x); }
+function linkedMin(a, b) { return min(a, b); }
+function linkedMax(a, b) { return max(a, b); }
+function linkedImul(a, b) { return imul(a, b); }
+function linkedPush(a, x) { return a[pushKey](x); }
+function linkedPushIgnored(a, x) { a[pushKey](x); return a.length; }
+// The same, its result compared bit for bit (-0, NaN)
+function same(name, actual, expected) {
+    if (!Object.is(actual, expected))
+        throw new Error(name + ": " + String(Object.is(actual, -0) ? "-0" : actual) + " instead of " + String(Object.is(expected, -0) ? "-0" : expected));
+}
+const rope = "abc".repeat(3) + String(Math.random()).slice(0, 2);
+const wide = "\u0101\u2603x";
+const strings = ["hello", "", wide, rope, "abc".substring(1), new String("boxed")];
+const numbers = [0, -0, 1, -1, 2.5, -2.5, 0.5, -0.5, 2 ** 31, -(2 ** 31), 2 ** 31 - 1, 2 ** 31 + 0.5, -(2 ** 31) - 0.5, 2 ** 53, NaN, Infinity, -Infinity, 1e-300, -1e-300, "3.7", "-0", true, null, undefined];
+const codes = [0, 65, 127, 128, 255, 256, 0x2603, 0xFFFF, 0x10041, -1, -65, 65.7, -0, NaN, "66", null, 1e10];
+// Each round takes one string, code and number of each list, so each runs interpreted and compiled
+round("host functions by call link", (i) => {
+    const s = strings[i % strings.length];
+    for (const index of [0, 1, 2, 9, -1, 1.5, i % 4, "1", 1e10]) {
+        const expected = String.prototype.charCodeAt.call(s, index);
+        same("charCodeAt of " + s + " at " + index, linkedCharCode(s, index), expected);
+    }
+    for (const c of [codes[i % codes.length], i & 255, i])
+        same("fromCharCode " + c, linkedFromCharCode(c), String.fromCharCode(c));
+    {
+        const x = numbers[i % numbers.length];
+        same("floor " + x, linkedFloor(x), Math.floor(x));
+        same("abs " + x, linkedAbs(x), Math.abs(x));
+        for (const y of [0, -0, 1, -1, 2.5, NaN, i])
+            same("min " + x + " " + y, linkedMin(x, y), Math.min(x, y));
+        same("max " + x, linkedMax(x, -0), Math.max(x, -0));
+        same("max int " + x, linkedMax(x, i), Math.max(x, i));
+        same("imul " + x, linkedImul(x, i + 3), Math.imul(x, i + 3));
+    }
+    same("floor int", linkedFloor(i), i);
+    same("abs int", linkedAbs(-i), i);
+    same("abs INT32_MIN", linkedAbs(-(2 ** 31) | 0), 2 ** 31);
+    same("min ints", linkedMin(i, 7), Math.min(i, 7));
+    same("max ints", linkedMax(-i, -7), Math.max(-i, -7));
+});
+let valueOfCalls = 0;
+const counted = { valueOf() { ++valueOfCalls; return 4.5; } };
+round("host functions by call link: conversions", (i) => {
+    same("floor valueOf", linkedFloor(counted), 4);
+    same("min valueOf", linkedMin(counted, i), Math.min(4.5, i));
+    same("fromCharCode valueOf", linkedFromCharCode(counted), "\u0004");
+});
+check("valueOf calls", valueOfCalls, rounds * 3);
+
+// push of one value: int32 arrays, arrays of values, doubles, holes, at and beyond the capacity,
+// copy on write literals, frozen, sealed and non extensible arrays, a read only length, arrays of
+// another realm, array likes and subclasses
+function literal() { return [1, 2, 3]; }
+function objectLiteral() { return [{}, "b"]; }
+class Sub extends Array {}
+round("push by call link", (i) => {
+    const ints = [];
+    for (let k = 0; k < 20; k++)
+        check("ints length", linkedPush(ints, k), k + 1);
+    check("ints", ints.join(), "0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19");
+    check("int then double", linkedPush(ints, 0.5), 21);
+    check("int then string", linkedPush(ints, "s"), 22);
+    check("mixed", ints.slice(19).join(), "19,0.5,s");
+    const values = [{}, "x"];
+    const object = { i };
+    check("values", linkedPush(values, object), 3);
+    check("value pushed", values[2], object);
+    check("ignored result", linkedPushIgnored(values, i), 4);
+    const doubles = [1.5];
+    check("doubles", linkedPush(doubles, 2.5), 2);
+    check("double then int", linkedPush(doubles, i), 3);
+    const holes = [1, , 3];
+    check("holes", linkedPush(holes, 4), 4);
+    check("hole kept", 1 in holes, false);
+    const copied = literal();
+    check("copy on write", linkedPush(copied, i), 4);
+    check("literal intact", literal().length, 3);
+    const copiedObjects = objectLiteral();
+    check("copy on write values", linkedPush(copiedObjects, i), 3);
+    const frozen = Object.freeze([1, 2]);
+    check("frozen", caught(() => linkedPush(frozen, 3)).startsWith("TypeError"), true);
+    check("frozen intact", frozen.length, 2);
+    const sealed = Object.seal([1]);
+    check("sealed", caught(() => linkedPush(sealed, 3)).startsWith("TypeError"), true);
+    const closed = Object.preventExtensions([1]);
+    check("non extensible", caught(() => linkedPush(closed, 3)).startsWith("TypeError"), true);
+    const fixedLength = [1, 2];
+    Object.defineProperty(fixedLength, "length", { writable: false });
+    check("read only length", caught(() => linkedPush(fixedLength, 3)).startsWith("TypeError"), true);
+    check("read only length intact", fixedLength.length, 2);
+    const sub = new Sub();
+    check("subclass", linkedPush(sub, i), 1);
+    check("array like", Array.prototype.push.call({ length: 2 }, i), 3);
+    const big = new Array(1000);
+    check("sparse", linkedPush(big, i), 1001);
+    if ((i & 255) === 0 && typeof gc === "function")
+        gc();
+});
+// Arrays of a realm whose Array.prototype has an indexed setter (it has a bad time): the setter
+// sees the pushes
+const setterRealm = createGlobalObject();
+const setterLog = [];
+setterRealm.Object.defineProperty(setterRealm.Array.prototype, "2", { set(v) { setterLog.push(v); }, configurable: true });
+round("push onto an array with a setter on its prototype", (i) => {
+    const a = new setterRealm.Array();
+    check("first", linkedPush(a, i), 1);
+    check("second", linkedPush(a, i + 1), 2);
+    check("third through the setter", linkedPush(a, i + 2), 3);
+    check("hole at the setter", a.hasOwnProperty(2), false);
+});
+check("setter calls", setterLog.length, rounds);
+check("setter value", setterLog[rounds - 1], rounds + 1);
+
+// The method replaced while the sites run, and back: a function of the page and another host
+// function in its place
+const originalCharCodeAt = String.prototype.charCodeAt;
+const originalPush = Array.prototype.push;
+round("host functions replaced", (i) => {
+    const phase = i % 3;
+    if (phase === 1) {
+        String.prototype.charCodeAt = function (k) { return "page " + k; };
+        Array.prototype.push = function (x) { return "pushed " + x; };
+        fromCharCode = String.fromCodePoint;
+    } else if (phase === 2) {
+        String.prototype.charCodeAt = String.prototype.codePointAt;
+        Array.prototype.push = Array.prototype.unshift;
+        fromCharCode = function (c) { return "page " + c; };
+    }
+    const s = "\u{1F600}a";
+    const a = [1];
+    if (phase === 0) {
+        check("original charCodeAt", linkedCharCode(s, 0), 0xD83D);
+        check("original push", linkedPush(a, 2), 2);
+        check("original order", a.join(), "1,2");
+        check("original fromCharCode", linkedFromCharCode(0x1F600), "");
+    } else if (phase === 1) {
+        check("page charCodeAt", linkedCharCode(s, 0), "page 0");
+        check("page push", linkedPush(a, 2), "pushed 2");
+        check("fromCodePoint", linkedFromCharCode(0x1F600), "\u{1F600}");
+    } else {
+        check("codePointAt", linkedCharCode(s, 0), 0x1F600);
+        check("unshift", linkedPush(a, 2), 2);
+        check("unshift order", a.join(), "2,1");
+        check("page fromCharCode", linkedFromCharCode(65), "page 65");
+    }
+    String.prototype.charCodeAt = originalCharCodeAt;
+    Array.prototype.push = originalPush;
+    fromCharCode = String.fromCharCode;
+});
+
+// Host callees through the site's cache and the callee table (compiledCallHost): exceptions they
+// throw caught in the caller and through it, their realm, and a stack overflow in one
+function viaCache(f, a) { return f(a); }
+const otherRealmHosts = createGlobalObject();
+const otherRealmKeys = otherRealmHosts.Object.keys;
+const otherRealmParse = otherRealmHosts.JSON.parse;
+function overflowThroughHost(n) { return viaCache(Array.prototype.map.bind([n]), () => overflowThroughHost(n + 1)); }
+round("host callees through the cache", (i) => {
+    check("keys", viaCache(Object.keys, { a: i }).join(), "a");
+    check("other realm's keys realm", Object.getPrototypeOf(viaCache(otherRealmKeys, { a: i })) === otherRealmHosts.Array.prototype, true);
+    check("other realm's TypeError", caught(() => viaCache(otherRealmKeys, null)).startsWith("TypeError"), true);
+    let thrown;
+    try {
+        viaCache(otherRealmParse, "{" + i);
+    } catch (e) {
+        thrown = e;
+    }
+    check("other realm's SyntaxError", thrown instanceof otherRealmHosts.SyntaxError, true);
+    check("throws through", caught(() => viaCache(JSON.parse, "]")).startsWith("SyntaxError"), true);
+    check("returns after a throw", viaCache(JSON.parse, "" + i), i);
+});
+for (let k = 0; k < 4; k++) {
+    let error;
+    try {
+        overflowThroughHost(0);
+    } catch (e) {
+        error = e;
+    }
+    check("stack overflow in a host callee", error instanceof RangeError, true);
+    check("after the overflow", viaCache(Math.abs, -k), k);
+    ++checks;
+}
+
+// At last an indexed setter on this realm's Array.prototype (a bad time): pushes onto arrays of
+// this realm reach it
+let ownSetterCalls = 0, ownSetterValue;
+Object.defineProperty(Array.prototype, "1", { set(v) { ++ownSetterCalls; ownSetterValue = v; }, configurable: true });
+round("push with a setter on Array.prototype", (i) => {
+    const a = [i];
+    check("through the setter", linkedPush(a, i + 1), 2);
+    check("not own", a.hasOwnProperty(1), false);
+});
+check("own setter calls", ownSetterCalls, rounds);
+check("own setter value", ownSetterValue, rounds);
+delete Array.prototype[1];
+
 print("OK " + checks + " checks of calls from compiled code");
