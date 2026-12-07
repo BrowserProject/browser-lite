@@ -3,12 +3,15 @@
 // property access of its program (o[key]), costs a few times an array element's access through the
 // VM's megamorphic cache (in the engine 1.1 to 1.2 times; before it every access took the
 // interpreter's slow path, 2.3 to 2.9 times). Since an element read of a site that saw only int32
-// and contiguous arrays is inline (#646) the elements take less: 1.6 to 1.8 times.
+// and contiguous arrays is inline (#646) the elements take less: 1.6 to 1.8 times, and with the
+// faster element code since 2.2 to 2.6 times in the jsc shell (keyed 67 to 77 ms, elements 30 ms
+// against 35); the slow path would be about 5 times. The loops run long enough for the shell's
+// clock of whole milliseconds.
 // Results with every kind of key: jit.js.
 const now = typeof preciseTime === "function" ? () => preciseTime() * 1000 : () => Date.now();
 // The speed part, which run.sh leaves out with the JIT off (argument "correctness")
 if (!(typeof arguments !== "undefined" && arguments[0] === "correctness")) {
-    const n = 400000;
+    const n = 1200000;
     const names = [];
     for (let k = 0; k < 16; k++)
         names.push("key" + k);
@@ -59,8 +62,8 @@ if (!(typeof arguments !== "undefined" && arguments[0] === "correctness")) {
         throw new Error("wrong result " + objects[3].key5 + " " + elements[45]);
     const ratio = Math.max(fastest, 0.1) / Math.max(twinFastest, 0.1);
     print("keyed reads and writes: " + ratio.toFixed(2) + " times element reads and writes");
-    if (ratio > 2.5)
-        throw new Error("keyed reads and writes take " + ratio.toFixed(2) + " times the time of element ones (at most 2.5)");
+    if (ratio > 3.5)
+        throw new Error("keyed reads and writes take " + ratio.toFixed(2) + " times the time of element ones (at most 3.5)");
 }
 
 // Then the reads of holes and of indices beyond the length: compiled code gives undefined without
