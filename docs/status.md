@@ -1931,6 +1931,12 @@ browser (Safari keeps Cmd+L, T and W for itself).
 
 ## Open: tests and operations
 
+- `jsc` shell (2026-12-07): WebKit's `JSTests/stress/intl-datetimeformat-language-change-mid-construction.js`
+  aborts in about one of ten runs without the JIT and one of three with it (#692): a GC that the
+  heap's collector thread conducts while a `$.agent` thread runs calls `Thread::suspend` in
+  `MachineThreads::tryCopyOtherThreadStacks`, which aborts in WASM (patch 0002). Not analysed
+  further: which thread is in the heap's thread group, and whether the engine's workers can get
+  there.
 - Firefox (Playwright, xvfb, 2026-11-11 local): in `tests/core/close-while-painting-test.mjs`
   every new view of its page (12 layers of 2400 px with blurred shadows that repaint every 50 ms)
   takes about 33 s, closed or not, the same before and after #514: its first request and the
