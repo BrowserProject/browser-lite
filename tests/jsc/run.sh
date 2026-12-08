@@ -184,6 +184,14 @@ run jit-inline "$here/jit-inline.js"
 run jit-inline-gc --slowPathAllocsBetweenGCs=10 "$here/jit-inline.js"
 run jit-inline-gc-continuous --collectContinuously=1 "$here/jit-inline.js"
 run jit-inline-jettison --forceCodeBlockToJettisonDueToOldAge=true "$here/jit-inline.js"
+# The one-entry cache of keyed sites, ScopedArguments elements, reads by name of primitives,
+# Array.prototype methods' new arrays, + of strings and int32 values and compares of int32 values
+# and doubles in WASM: the language's results after every change, also with the GC every few
+# allocations
+for test in jit-keyed-site jit-scoped-arguments jit-primitive-get jit-species jit-string-add jit-mixed-compare; do
+    run "$test" "$here/$test.js"
+    run "$test-gc" --slowPathAllocsBetweenGCs=10 "$here/$test.js"
+done
 # Speed of the JIT's fast paths for hashing code against their int32 twins
 [ "$jit" = 0 ] || run jit-hash "$here/jit-hash.js"
 # A loop entered once gets V8's optimized code too

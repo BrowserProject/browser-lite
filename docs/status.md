@@ -1341,6 +1341,13 @@ browser (Safari keeps Cmd+L, T and W for itself).
    definitions run in helpers of the runtime module, the interpreter's slow path behind them
    (#691): their C++ entries from compiled code 95 to 99 % fewer on Speedometer and 20min's Back,
    for-in over 8 properties reading `o[k]` 2.1 times as fast in the `jsc` shell.
+   Keyed sites keep a one-entry cache of their last own data property, keys made at run time,
+   ropes and symbols find their atom or uid without C++, and ScopedArguments elements, reads by
+   name of numbers, arrays of `map` and `filter`, `+` of a string and an int32, jumps of an int32
+   and a double and for-in's cached enumerator run in WASM (#695): the keyed share of TikTok's VM
+   step from about 19 to 5 %, its longest step at 1x 22 % shorter, those C++ entries gone from
+   20min's Back; Turnstile's first phase and 20min's longest steps unchanged, a keyed site of many
+   objects 10 to 20 % slower in the `jsc` shell.
    Open: relational compares of strings, interpreted callees that compiled code enters in place,
    doubles across blocks, `===` of two strings of more than 32 characters or of 16 bits, which
    since #688 calls `stringEquals` before the out-of-line function (about 1.35 times as long in

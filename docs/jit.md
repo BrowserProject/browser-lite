@@ -492,6 +492,41 @@ never baked into the code (the GC resets inline caches).
   length too (which then grows), with the write barrier; conversions, copy-on-write butterflies
   and array storage (frozen, sealed, non-extensible arrays and those of a read-only `length`) go
   to C++.
+  A keyed site whose array profile saw objects without indexed properties (an obfuscated VM's
+  `A[e[1511]]`: one site, one object, one key) keeps the last own data property that `keyedLoad`
+  found or `keyedStore` replaced through the megamorphic cache (#695): the structure ID, the
+  key's uid, the property's place (from the cell or below the butterfly) and the callee table's
+  epoch, which every GC moves (only after one can a structure ID or a uid be another's). The site
+  checks the base's structure, then the key's string or symbol against it inline and reads or
+  writes the value without a call (a write with the barrier); anything else calls the helper,
+  which fills the site, at most 16 times per epoch (a site of many objects or keys then pays only
+  the structure check). The megamorphic cache's own epoch also moves with changes of prototype
+  chains, which an own data property does not depend on: a structure that gains, loses or
+  changes a property is another structure, and uncacheable dictionaries, which change in place,
+  never enter the megamorphic cache. A key that is a string made at run time takes the atom of
+  its text where one exists (`AtomStringImpl::lookUp`, no allocation; none means no property has
+  that name: C++), a rope (`"pre" + name`) the same through `toExistingAtomString` up to 2048
+  characters (resolved in a buffer on the stack, the rope then holds the atom), a symbol its uid.
+  An element of a ScopedArguments (sloppy `arguments` whose
+  parameters a closure captured) at an int32 index below its length, while it overrode nothing,
+  comes from the scope's variable that its table names or from its overflow storage, like JSC's
+  `IndexedScopedArgumentsLoad`, its `length` is the number of arguments; deleted or redefined
+  elements (an invalid table entry, an empty storage slot) and indices beyond take C++. `n.x` and
+  `b.x` of numbers and booleans read the realm's Number and Boolean prototypes like `s[name]`
+  reads String.prototype: a data property or an absence from the megamorphic cache, which
+  `getByIdFromCompiledCode` fills; getters stay with C++, which gives them the primitive.
+  `new_array_with_species` (the result of `map`, `filter`, `slice`, `splice`, `concat` and
+  `flatMap`) is made like an array literal when the source has one of the realm's original
+  array structures (Array.prototype, no own `constructor`), the realm's species watchpoint is
+  watched (Array.prototype.constructor and Array[Symbol.species] the original ones) and the
+  length is an int32 up to 128 (the butterflies' allocators and vector lengths by length in a
+  table of the thread), else C++ with the species. `+` of a string and an int32 takes the int32's
+  string from the VM's numeric strings, made there by a call into C++ without a collection when
+  missing, into the rope of #685; doubles keep the slow path. Jumps of `<`, `<=`, `>`, `>=` and
+  their negations compare other numbers (an int32 and a double) as doubles inline instead of the
+  out-of-line function. `get_property_enumerator` returns the enumerator that its structure's rare
+  data caches, like the LLInt's fast path: a cell without indexed properties, an enumerator that
+  is valid without a walk of the prototype chain.
 - **Host functions at their call site**: a call whose callee a `get_by_id` of the same basic
   block read by the name of one (`Math.imul(a, b)`, `s.charCodeAt(i)`, `view.getUint16(i, true)`
   and the other DataView getters of numbers) checks that the callee is that host function (its
@@ -1508,6 +1543,38 @@ same time, 0.983 over 5 rounds (0.96 to 1.04); suites that looked slower in thos
 the tests found: offsets of a butterfly's length below its pointer given as `i32.load`'s unsigned
 offset (an out-of-bounds read), and a mask of the enumerator's mode used as a boolean.
 
+Data access of the long steps (#695, 2026-12-08; local, against #694, alternated runs, a machine
+that other jobs loaded between 3 and 20). `BL_JIT=2` on tiktok.com (2 profiled runs per build, 45
+s): in the longest step, which runs its bot defence's VM, the self time of `getByVal`, `keyedLoad`,
+`putByVal` and `keyedStore` 19.6 and 18.0 % before, 5.1 and 4.6 % now (the step 5.2 and 4.6 s
+against 4.2 and 3.5 s with the profiler); keyed C++ entries with a rope as key 765 and 464
+thousand before, none now; reads by name of numbers 75 and 38 thousand, none;
+`new_array_with_species` 39 and 18 thousand, 10 and 8 thousand (larger arrays);
+`get_property_enumerator` 21 and 11 thousand, 10 and 9 thousand (objects with indexed properties,
+which have no cached enumerator). 20min's Back at 4x (2 profiled runs per build): ScopedArguments
+elements and `length` 479 thousand, reads by name of numbers 323 and 413 thousand,
+`new_array_with_species` 705 and 676 thousand, jumps of an int32 and a double 324 and 422
+thousand, `get_property_enumerator` 298 and 262 thousand before, none of them now. `+` of a string
+and an int32 reached C++ on neither page (in the `jsc` shell it no longer does from compiled
+code). The deepmerge of 20min's bundle (`4094-*.js`, line 22) stays at 6.4 to 7.9 % of the
+profiled Back (4.2 to 5.0 s): its time is `in`, keyed reads and writes of atoms at sites of many
+objects through the megamorphic cache, `Object.keys`, `concat`, `getOwnPropertySymbols` and the
+waits of allocation, none of them an entry this step removes. Long steps: tiktok.com at 1x, 6
+alternated rounds, median longest step 3.70 s before, 2.89 s now (22 % less). Turnstile at 4x
+(slowd, phone, 5 runs each): the longest step of the first phase (from `fo` to `pat`, the VM step
+of the challenge) median 9.9 against 10.2 s, the phase 16.4 against 16.3 s: its VM's keys are
+atoms that the megamorphic cache already served. 20min's Back at 4x, 3 rounds of each way: the
+longest step of the slow CDN way 24.8 s (median of 5 runs) against 24.6 s (4), of the fast way
+22.5 against 22.6 s (a navigation). Octane in the engine, 4 alternated rounds on a quiet machine:
+the build against #694 1.20, 1.01, 1.01 and 1.25, no test slower; Speedometer's subset 1.03 in
+each of 3 rounds. In the `jsc` shell (quiet machine, median of 3): ScopedArguments elements 585
+against 254 ms, `n.toFixed` of numbers 238 against 98 ms, a keyed read and write at a site of one
+object 57 against 39 ms; a site of many objects pays the check: 20 shapes and one key 37 against
+41 to 44 ms, 8 shapes and 16 keys (`jit-keyed.js`) 66 against 79 ms, 2.4 against 2.9 times an
+element's access (its guard allows 3.5). The differential check of #692 (852 programs, 2000 of
+JSTests): no difference but the times of the speed tests and the GC abort of the shell with agent
+threads, which the build before shows as well.
+
 ## Phases
 
 1. Infrastructure: emitter, install, entry and tier-up hooks, functions without calls (loops,
@@ -1603,15 +1670,22 @@ offset (an out-of-bounds read), and a mask of the enumerator's mode used as a bo
    The VM operations of for-in, `in`, `typeof` compares, `is_callable`, `this` and own element
    definitions run in helpers of the runtime module (#691): their C++ entries 95 to 99 % fewer on
    Speedometer and 20min's Back, for-in over 8 properties 2.1 times as fast.
-   Next: reads by name that miss to C++ (1.1 to 1.9 % of 20min's Back), `get_property_enumerator`
-   and `enumerator_has_own_property` (the largest C++ entries of Speedometer's for-in after #691),
+   Keyed sites keep a one-entry cache of their last own data property, keys made at run time,
+   ropes and symbols find their atom or uid without C++, and ScopedArguments elements, reads by
+   name of numbers, arrays of `map` and `filter`, `+` of a string and an int32, jumps of an int32
+   and a double and the cached enumerator of for-in run in WASM (#695): the keyed share of
+   TikTok's VM step from about 19 to 5 %, its longest step at 1x 22 % shorter, those C++ entries
+   gone from 20min's Back; Turnstile's first phase and 20min's longest steps unchanged.
+   Next: reads by name that miss to C++ (1.1 to 1.9 % of 20min's Back),
+   `enumerator_has_own_property` (the largest C++ entry of Speedometer's for-in after #691), the check of a keyed site at sites of
+   many objects (#695: 10 to 20 % on such sites), keyed writes that add a property and keyed
+   accesses of `window` (the largest keyed C++ entries left on 20min's Back and TikTok),
    `in` of atoms that miss the megamorphic cache, interpreted callees entered in place (`callInFrame`, 1 to 4 % of Turnstile's first
    phase), relational compares of strings, writes that shadow a prototype's property, strict code's
    arguments objects, interpreted code that compiled code runs once or a few times (module
    factories, handlers of a page's first events: still 15 to 17 % of a route's engine thread,
    which no warm-up reaches), the cost of a call itself (the common case is still 3 to 5 % of
-   Turnstile's first phase, the miss path and host calls together about 3 %), doubles across basic blocks and in the frame's loops (known doubles hold within a block), `&` and `|` of booleans and compares of doubles without known operands (the largest out-of-line entries of Octane left), keyed reads of objects whose string keys miss the
-   megamorphic cache and symbol keys (85 and 9.5 % of the element reads that still reach C++ in
-   Turnstile's challenge), `===` of ropes, reads by
+   Turnstile's first phase, the miss path and host calls together about 3 %), doubles across basic blocks and in the frame's loops (known doubles hold within a block), `&` and `|` of booleans and compares of doubles without known operands (the largest out-of-line entries of Octane left), keyed reads of atoms that miss the megamorphic cache
+   (in Turnstile's challenge), `===` of ropes, reads by
    name at sites that saw their shapes only after the compile (they call the helper
    until the function compiles again), and the third phase of the challenge (from `ci` to the checkbox, 15 to 25 s of mostly compiled code).
