@@ -271,8 +271,6 @@ static void runWithGCAfterwards(Work&& work)
         clearStackBelow();
     } // a deferred GC runs here
     s_workSince.store(0, std::memory_order_relaxed);
-    for (auto& next : std::exchange(topLevelWork(), { }))
-        next();
     if (debugEnabled()) {
         // heap.size() walks every block: only after a GC worth logging, not around every work
         // item (with the debug log that was about 5 % of the engine thread and made every work
@@ -281,6 +279,8 @@ static void runWithGCAfterwards(Work&& work)
         if (duration > 5)
             debugLog("GC %.0f ms, Heap %zu kB after", duration, vm->heap.size() / 1024);
     }
+    for (auto& next : std::exchange(topLevelWork(), { }))
+        next();
     checkMemory();
 }
 
@@ -753,6 +753,11 @@ void runNestedEventLoop(const Function<bool()>& done, const Function<bool()>& on
     if (!localTasks().isEmpty() || !priorityTasks().isEmpty())
         scheduleLocalDrain();
     armTimerForNextScheduledTask();
+}
+
+bool inNestedEventLoop()
+{
+    return s_nestedEventLoops;
 }
 
 // WTF RunLoop (patch 0072) and WebCore's loops (patch 0074): return between two of their items

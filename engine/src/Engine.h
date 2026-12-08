@@ -69,6 +69,9 @@ void requestSafepointAfter(WTF::Seconds delay);
 // until done() returns true, only the urgent work while onlyUrgent() returns
 // true; the views of the waiting page's group hold back (WebView.h)
 void runNestedEventLoop(const Function<bool()>& done, const Function<bool()>& onlyUrgent = nullptr);
+// On the engine thread: inside runNestedEventLoop, where the script of a dialog or a paused frame
+// waits below
+bool inNestedEventLoop();
 
 // navigator.permissions.query() (Permissions.cpp)
 void installPermissionController();

@@ -17,8 +17,10 @@
 // paused (WebCore runs no event listener and no script of a paused frame, as in the debugger),
 // and the rendering update leaves out the steps that run their script (patch 0152).
 //
-// While input keeps coming, the script runs a slice of 100 ms after every 500 ms paused, so the
-// frame's script and loads go on (#628).
+// A pause ends once the urgent work is done and its frame shown (after a grace of 50 ms for more
+// input, at most 500 ms), then the script runs a slice as long as the pause, 100 to 500 ms, so
+// under steady input the frame's script and loads go on with about half of the engine thread
+// (#628, #694).
 //
 // Input of the user waits for the paused script when it would reach a paused frame (the focus is
 // in one, it lands in one, the pointer leaves one or the finger of a touch went down in one; only
@@ -33,6 +35,7 @@
 #include "HiddenViews.h"
 #include "WebView.h"
 
+#include <algorithm>
 #include <JavaScriptCore/CodeBlock.h>
 #include <JavaScriptCore/JSCJSValueInlines.h>
 #include <JavaScriptCore/StackVisitor.h>
@@ -90,16 +93,26 @@ struct HeldInput {
 
 } // namespace
 
-// While the user keeps working, a pause ends after this long once the urgent work is done, and the
-// script runs a slice: input every few hundred ms (a person tapping, scrolling or typing through a
-// page load) kept a frame paused for as long, Stripe's frame on edition.cnn.com for a minute, with
-// its loads deferred and so the page's load event.
+// A pause ends once the urgent work is done and the frame that shows its answer is shown, after a
+// grace for more input (the next key of a series, the release of a tap): it lasted while input kept
+// coming within 1 s (userJustWorked), so a tap every second (Turnstile on a phone, #694) left the
+// frame a sixth of the engine thread and its challenge never finished. Without a frame due it
+// waits the grace, for the frame at most pauseFrameWait.
+static constexpr Seconds pauseGrace = 50_ms;
+static constexpr Seconds pauseFrameWait = 250_ms;
+
+// While input keeps coming, a pause ends after this long anyway: input every few hundred ms (a
+// person tapping, scrolling or typing through a page load) kept a frame paused for as long,
+// Stripe's frame on edition.cnn.com for a minute, with its loads deferred and so the page's load
+// event.
 static constexpr Seconds pauseWhileUserWorks = 500_ms;
 
-// The slice: the script runs without pausing for a fifth of the time while the user works. Like
-// the interval of the script watchdog: input that comes meanwhile waits no longer than input
-// early in a long task (scriptRunsLong).
-static constexpr Seconds sliceTime = 100_ms;
+// After every pause the script runs a slice without pausing, as long as the pause (#628): under
+// steady input the frame gets about half of the engine thread, and input that comes meanwhile
+// waits at most one slice. At least the interval of the script watchdog, like input early in a
+// long task (scriptRunsLong).
+static constexpr Seconds shortestSlice = 100_ms;
+static constexpr Seconds longestSlice = 500_ms;
 
 static PausedAgent* s_paused;
 static MonotonicTime s_sliceEnd;
@@ -231,31 +244,43 @@ bool pauseFrameScriptForUser()
     }
     auto start = MonotonicTime::now();
     s_paused = &agent;
-    // Without a hold only what the user waits for runs meanwhile, during one everything else.
-    // Until the last input is a moment ago: the hold of hidden views lasts up to 10 s after
-    // typing, a challenge in a frame of the form the user fills in would wait as long. While input
-    // keeps coming, until pauseWhileUserWorks. Input that waits for the script ends it once the
-    // urgent work is done (a call of the host still runs).
-    bool slice = false;
+    // Without a hold only what the user waits for runs meanwhile, during one everything else (the
+    // hold of hidden views lasts up to 10 s after typing, a challenge in a frame of the form the
+    // user fills in would wait as long). Until the urgent work is done and its frame shown, at
+    // most pauseWhileUserWorks. Input that waits for the script ends it once the urgent work is
+    // done, and so does a call of the host without input.
+    auto drained = MonotonicTime::nan();
+    unsigned updatesAtDrain = 0;
     runNestedEventLoop([&] {
         if (!document->frame())
             return true;
-        if (userWorkWaiting())
+        auto now = MonotonicTime::now();
+        if (now - start >= pauseWhileUserWorks)
+            return true;
+        if (userWorkWaiting()) {
+            drained = MonotonicTime::nan();
             return false;
+        }
         if (hasHeldInput(agent.viewIds) || !userJustWorked())
             return true;
-        slice = MonotonicTime::now() - start >= pauseWhileUserWorks;
-        return slice;
+        if (drained.isNaN()) {
+            drained = now;
+            updatesAtDrain = WebView::renderingUpdateCount();
+        }
+        auto quiet = now - drained;
+        return quiet >= pauseFrameWait || (quiet >= pauseGrace && WebView::frameShownSince(updatesAtDrain));
     }, [] {
         return !hiddenViewsWaitForUser();
     });
     s_paused = nullptr;
-    // The input that comes during the slice pauses the script at its end
-    if (slice) {
-        s_sliceEnd = MonotonicTime::now() + sliceTime;
-        requestSafepointAfter(sliceTime);
-    }
     bool left = !document->frame();
+    auto pausedFor = MonotonicTime::now() - start;
+    // The input that comes during the slice pauses the script at its end
+    if (!left) {
+        auto slice = std::clamp(pausedFor, shortestSlice, longestSlice);
+        s_sliceEnd = MonotonicTime::now() + slice;
+        requestSafepointAfter(slice);
+    }
     for (auto& paused : agent.frames) {
         paused.frame->script().setPaused(false);
         // A document that went away stays as it is
@@ -274,7 +299,7 @@ bool pauseFrameScriptForUser()
         if (framePage && framePage->lastRenderingUpdateTimestamp() >= start)
             framePage->scheduleRenderingUpdate(allRenderingUpdateSteps);
     }
-    debugLog("Frame script of %s paused %.0f ms for the user%s", document->url().host().utf8().data(), (MonotonicTime::now() - start).milliseconds(), left ? ", its document went away: stopped" : slice ? ", runs a slice" : "");
+    debugLog("Frame script of %s paused %.0f ms for the user%s", document->url().host().utf8().data(), pausedFor.milliseconds(), left ? ", its document went away: stopped" : "");
     if (left)
         vm.notifyNeedTermination();
     scheduleHeldInput();

@@ -99,7 +99,8 @@ ran before the messages of ports and workers posted before its deadline) comes a
     on hosts with 8 GB or more, the pages' compiled JS and the page left last in the
     back/forward cache only when memory is short (patch 0088), JSC's code cache at every release
     and when a view leaves its page (patch 0102), a full GC soon after views closed, a release
-    due within 3 s of input waits until the user paused, finds the memory limit where it can be
+    is a task of its own after the next frame (`memory release` in the step log), one due within
+    3 s of input waits until the user paused, only when memory is short it runs at once, finds the memory limit where it can be
     reached (`BL_MEMORY_RESERVE`), memory pressure
     `moderate` above the budget and `critical` when memory is still short after the release of the JS code),
     `HostRegExp.cpp` (expensive regular expressions in the host's RegExp)
@@ -127,8 +128,8 @@ ran before the messages of ports and workers posted before its deadline) comes a
     switched to and until a page a visible one loads fired its load event; their style, layout and load events wait too, and a script of theirs that runs
     when input comes pauses at its next safepoint, patch 0149), `FramePause.cpp` (a long script
     of a cross-site frame, 100 ms and more, pauses there too while the user works in its page; input that reaches the
-    frame (a touch: where a finger goes down, or the frame it went down in) waits for the script, patch 0152 keeps its rendering steps for later; while input keeps coming it runs a
-    slice of 100 ms after every 500 ms paused)
+    frame (a touch: where a finger goes down, or the frame it went down in) waits for the script, patch 0152 keeps its rendering steps for later; a pause ends once the input is
+    answered and shown, at most after 500 ms, and a slice as long as the pause follows, 100 to 500 ms)
   - Graphics: `GpuRaster.cpp` (Skia over WebGL 2), `LayerTreeHostWasm.cpp` and `Compositor.cpp`
     (layers on the compositor thread, which also shows the frames painted on the CPU without
     WebGL 2, the stall log's state; a closing view's host waits for its

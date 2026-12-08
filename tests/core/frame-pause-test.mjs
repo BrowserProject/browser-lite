@@ -6,9 +6,11 @@
 // observer wait for its task instead of running inside it or being dropped; the frame's script
 // is stopped when the page removes the frame meanwhile; a frame of the same site (one event loop
 // with the page) does not pause, its keys wait as before. Only a long task pauses: a frame that
-// runs a little script per animation frame keeps running while the user types next to it. While
-// the user keeps typing, a paused task still runs a slice every 500 ms. A finger that went down in
-// the frame lifts during a later task: its release waits for that task too, without a hit test.
+// runs a little script per animation frame keeps running while the user types next to it. A pause
+// ends once the input is answered and its frame shown, and the task then runs a slice as long as
+// the pause: while the user keeps typing or tapping the frame's task still gets about half of the
+// engine thread, and every input waits at most about one slice. A finger that went down in the
+// frame lifts during a later task: its release waits for that task too, without a hit test.
 //
 //   node tests/core/frame-pause-test.mjs [engine-dir]
 import {
@@ -39,6 +41,11 @@ const mainPage = (frame) => `<!doctype html><title>main</title><body style="marg
 let frames = 0;
 const tick = () => { frames++; requestAnimationFrame(tick); };
 requestAnimationFrame(tick);
+// Taps on the page next to the frame report their number and time
+let taps = 0;
+document.addEventListener('mousedown', (e) => {
+  if (!e.target.closest('input')) console.log('RESULT tap=' + ++taps + ':' + Date.now());
+});
 document.querySelector('input').onkeydown = (e) => {
   const stack = new Error().stack.includes('frameTaskStep') ? 'frame' : 'own';
   console.log('RESULT keydown=' + e.key + ':' + Date.now() + ':' + stack + ':' + frames);
@@ -50,11 +57,11 @@ console.log('RESULT loaded=main');
 
 // Tasks of TASK_MS back to back, each calling functions five levels deep that check their
 // argument and local after their calls. Each task reports its number, start, end, the longest gap
-// between two of its steps and the broken locals; a mousedown and the resize observer report
-// whether a task was running.
+// between two of its steps, the broken locals and how many steps it made; a mousedown
+// and the resize observer report whether a task was running.
 const framePage = `<!doctype html><title>frame</title><body style="margin:0;background:#ddd">frame<script>
-let end = 0, last = 0, gap = 0, broken = 0, running = false, task = 0;
-function frameTaskStep() { const now = Date.now(); gap = Math.max(gap, now - last); last = now; return now < end; }
+let end = 0, last = 0, gap = 0, broken = 0, running = false, task = 0, steps = 0;
+function frameTaskStep() { const now = Date.now(); steps++; gap = Math.max(gap, now - last); last = now; return now < end; }
 const level = (next) => (a) => {
   if (!frameTaskStep()) return a;
   const k = a * 3 + 1;
@@ -67,11 +74,11 @@ for (let i = 0; i < 5; i++) calls = level(calls);
 const channel = new MessageChannel();
 channel.port1.onmessage = () => {
   const start = Date.now();
-  end = start + ${TASK_MS}; last = start; gap = 0; broken = 0; running = true; task++;
+  end = start + ${TASK_MS}; last = start; gap = 0; broken = 0; steps = 0; running = true; task++;
   console.log('RESULT taskstart=' + task + ':' + start);
   while (Date.now() < end) calls(1);
   running = false;
-  console.log('RESULT task=' + task + ':' + start + ':' + Date.now() + ':' + gap + ':' + broken);
+  console.log('RESULT task=' + task + ':' + start + ':' + Date.now() + ':' + gap + ':' + broken + ':' + steps);
   channel.port2.postMessage(0);
 };
 document.onmousedown = () => console.log('RESULT framedown=' + running + ':' + Date.now());
@@ -143,13 +150,13 @@ async function inFrameTask(results) {
   return null;
 }
 
-// The task's report: { start, end, gap, broken }, after it ended
+// The task's report: { start, end, gap, broken, steps }, after it ended
 async function taskReport(results, number) {
   for (const end = Date.now() + 20000; Date.now() < end; await sleep(100)) {
     const found = all(results, 'task').find((value) => Number(value.split(':')[0]) === number);
     if (found) {
-      const [, start, stop, gap, broken] = found.split(':').map(Number);
-      return { start, end: stop, gap, broken };
+      const [, start, stop, gap, broken, steps] = found.split(':').map(Number);
+      return { start, end: stop, gap, broken, steps };
     }
   }
   return null;
@@ -206,11 +213,11 @@ async function typeDuringTask(page, keys, interval = 150) {
   const report = await taskReport(page.results, typed.task);
   check(
     'cross-site frame: its task paused while the user typed and went on with intact locals',
-    report && report.gap >= 400 && report.broken === 0,
+    report && report.gap >= 40 && report.broken === 0,
     JSON.stringify(report),
   );
 
-  // The user keeps typing through a task: it pauses at most 500 ms at a time and then runs a slice
+  // The user keeps typing through a task: it pauses at most 500 ms at a time and runs slices
   const steady = await typeDuringTask(page, [...'ghijklmnop'], 250);
   const steadyReport = await taskReport(page.results, steady.task);
   check(
@@ -270,6 +277,53 @@ async function typeDuringTask(page, keys, interval = 150) {
     'cross-site frame: removed during its task, its script stops and the page answers',
     !removedReport && latency < 500,
     `report of the task ${removedReport}, next key ${latency} ms`,
+  );
+  await page.tab.close();
+}
+
+// Taps on the page every 250 ms through a whole task of the frame (Turnstile while the user taps
+// the page): the frame keeps at least 40 % of its progress without input, as each pause ends once
+// the tap is answered and shown and a slice as long follows; every tap is answered, in order, within
+// 600 ms. Before, a pause lasted while input kept coming within 1 s, up to 500 ms, followed by a
+// slice of 100 ms.
+{
+  const page = await openPage(crossSiteFrame);
+  const quietTask = await inFrameTask(page.results);
+  const quiet = await taskReport(page.results, quietTask);
+  let tapping = true;
+  const sent = [];
+  const tapper = (async () => {
+    while (tapping) {
+      sent.push(Date.now());
+      await page.tab.mouse.click(page.origin.x + 600, page.origin.y + 400);
+      await sleep(250);
+    }
+  })();
+  // The task after the next one runs from start to end while the page is tapped
+  const busy = await taskReport(page.results, quietTask + 2);
+  tapping = false;
+  await tapper;
+  for (
+    const end = Date.now() + 20000;
+    Date.now() < end && all(page.results, 'tap').length < sent.length;
+  )
+    await sleep(100);
+  const taps = all(page.results, 'tap').map((value) => value.split(':').map(Number));
+  const waits = taps.map(([, time], i) => time - sent[i]);
+  check(
+    'taps next to the frame: its task keeps at least 40 % of its progress',
+    quiet && busy && busy.start > sent[0] && busy.steps >= quiet.steps * 0.4,
+    `${busy?.steps} steps while tapped, ${quiet?.steps} without input`,
+  );
+  check(
+    'taps next to the frame: every tap is answered in order',
+    taps.length === sent.length && taps.every(([number], i) => number === i + 1),
+    `${taps.length} of ${sent.length} taps: ${taps.map(([number]) => number).join(',')}`,
+  );
+  check(
+    'taps next to the frame: no tap waits more than 600 ms',
+    waits.length > 10 && Math.max(...waits) <= 600,
+    `waits ${waits.join(', ')} ms`,
   );
   await page.tab.close();
 }

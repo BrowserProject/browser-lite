@@ -121,6 +121,12 @@ public:
         m_pixelsInFlight = { };
     }
     bool frameInFlight() const { return m_frameInFlight; }
+    // Rendering updates of all views so far
+    static unsigned renderingUpdateCount();
+    // Whether the visible views (not below a dialog) showed a frame whose rendering update began
+    // after renderingUpdateCount() was `since`, or have none due: work that may wait for the
+    // frame of what came before (a memory release, a paused frame's script) goes after it
+    static bool frameShownSince(unsigned since);
     void presentIfNeeded();
     // The host gave the canvas to the engine worker: show everything again
     void canvasAttached();

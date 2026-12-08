@@ -141,6 +141,9 @@ WebView* WebView::fromID(int id)
 
 // Open views. The host opens and closes them, popups (window.open,
 // target=_blank) are opened by the engine itself.
+// Rendering updates of all views (renderingUpdateCount)
+static unsigned s_renderingUpdateCount;
+
 static HashMap<int, Ref<WebView>>& openViews()
 {
     static NeverDestroyed<HashMap<int, Ref<WebView>>> views;
@@ -885,6 +888,7 @@ bool WebView::renderCompositedFrame(IntRect*)
     auto start = MonotonicTime::now();
     m_renderingUpdateRequested = false;
     ++m_renderingUpdates;
+    ++s_renderingUpdateCount;
     {
         SetForScope inRenderingUpdate(m_inRenderingUpdate, true);
         m_page->updateRendering();
@@ -950,6 +954,7 @@ bool WebView::renderFrame(IntRect* dirtyOut)
     });
     if (renderingUpdated) {
         ++m_renderingUpdates;
+        ++s_renderingUpdateCount;
         // requestAnimationFrame callbacks, animations, style, layout, ...
         m_page->updateRendering();
         m_page->finalizeRenderingUpdate({ });
@@ -1700,6 +1705,26 @@ void WebView::forEach(const Function<void(WebView&)>& function)
 {
     for (auto& view : copyToVector(openViews().values()))
         function(view.get());
+}
+
+unsigned WebView::renderingUpdateCount()
+{
+    return s_renderingUpdateCount;
+}
+
+bool WebView::frameShownSince(unsigned since)
+{
+    bool due = false;
+    bool inFlight = false;
+    for (auto& view : openViews().values()) {
+        if (!view->m_visible || view->m_dialogBlocks)
+            continue;
+        bool shownLater = view->m_frameInFlight || (view->m_compositing && view->m_layerTreeHost && view->m_layerTreeHost->isWaitingForCompositor());
+        inFlight = inFlight || shownLater;
+        due = due || shownLater || view->m_frameRequested;
+    }
+    // An animation makes the next frame due right after each one: a frame begun since and shown
+    return !due || (s_renderingUpdateCount != since && !inFlight);
 }
 
 void WebView::setDarkAppearance(bool dark)

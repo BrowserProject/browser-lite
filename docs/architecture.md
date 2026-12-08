@@ -293,10 +293,14 @@ script of a paused frame, as in its debugger), the rendering update leaves out t
 their script until it goes on (patch 0152). The page answers and renders meanwhile; input that
 would reach the frame (focus, pointer in it or leaving it, a finger that went down in it) ends the pause and runs right after the
 script, in order with later input of its view. A frame removed or left meanwhile stops its script
-when it goes on. The pause lasts until no input came for 1 s, but while input keeps coming at most
-500 ms: then the script runs a slice of 100 ms (a safepoint request ends it) before it may pause
-again, so the frame's script, its loads and with them the page's load event go on while the user
-taps or types through a load (#628). The compositor's answer for a frame is urgent too, but no
+when it goes on. The pause ends once the urgent work is done and the frame that shows its answer is
+shown, after a grace of 50 ms for more input (the frame waited for at most 250 ms), and lasts at
+most 500 ms while input keeps coming; then the script runs a slice as long as the pause, 100 to
+500 ms (a safepoint request ends it), before it may pause again. So under steady input the frame
+keeps about half of the engine thread and its loads and the page's load event go on (#628), and
+input waits at most about one slice. Before (#694) a pause lasted while input came within 1 s, up
+to 500 ms, followed by 100 ms: a tap every second left the frame a sixth of the thread, and
+Cloudflare's Turnstile on an emulated phone never showed its checkbox. The compositor's answer for a frame is urgent too, but no
 work of the user: no frame's script pauses for it (#635; without layers every animation frame
 brings one, and Cloudflare's challenge paused at each and never finished).
 
@@ -1044,10 +1048,14 @@ was closed or left, its worker ended) is kept only by references, no longer by i
 listeners, as nothing can abort it any more (patch 0128, like Chrome): a timeout, an
 `AbortSignal.any` or a Request's signal with a listener whose closure held its controller or
 document kept that whole page for good (`tests/core/abort-signal-gc-test.mjs`). A release is a
-full GC that blocks the engine thread (0.3 to 0.6 s on a phone), so one that falls due within 3 s
-of input to a visible view or of a navigation of the host waits until no input came for 3 s (at
-most 10 s, not when memory is short): it no longer lands in the page's answer to a tap or Back
-(#651). Once the malloc area ends above 384 MB it grows the memory ahead so that 128 MB stay free
+full GC that blocks the engine thread (0.3 to 0.6 s on a phone), so it runs as a task of its own
+("memory release" in the debug log's steps, #693): the task that made it due ends first, the
+release is queued behind the urgent work, waits for the next frame of the visible views (at most
+0.5 s) and, when it falls due within 3 s of input to a visible view or of a navigation of the host,
+until no input came for 3 s (at most 10 s). Before, it ran at the end of the task that made it due
+and lengthened that step, the Back of 20min.ch by 1.2 to 1.8 s at a fourth of the CPU, and one due
+right after input landed in the page's answer to a tap or Back (#651). Only when memory is short
+(near the limit, or the area full above the budget) it still runs at once at the end of the task. Once the malloc area ends above 384 MB it grows the memory ahead so that 128 MB stay free
 above it; when that fails, the current size is the limit. Only where that limit can exist: a
 memory that reserved its full 4 GB in a 64 bit address space (`engine/js/engine-memory.js` probes
 a 3 GB resizable `ArrayBuffer`) never fails a growth before the host runs out, so there

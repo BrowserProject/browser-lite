@@ -411,7 +411,12 @@ Where the project stands, what was measured, what is open. Numbers like #142 ref
   deviceMemory 4, 2 interleaved runs) 586 and 589 instead of 765 and 765 MB on 20min.ch, 517
   and 535 instead of 760 and 788 MB on blick.ch. No release over 200 ms within 3 s of a tap or
   Back in any run; a release the input made due came 3 s after it (one after Back waited 717 ms).
-  The releases themselves still take 0.3 to 0.55 s on the phone, now while the user reads.
+  The releases themselves still take 0.3 to 0.55 s on the phone, now while the user reads. Since
+  #693 a release is a step of its own after the next frame instead of the end of the task that
+  made it due (unless memory is short): 20min.ch's Back at a fourth of the CPU ended with one of
+  1.1 to 1.5 s in nearly every run; its longest step went from 17.0 to 15.6 s on the CDN's slow
+  way and from 17.1 to 16.2 s on the fast way (2026-12-08, 12 alternated runs each; the runs of a
+  way spread from 14.5 to 21.2 s with both engines).
   Closing tabs whose tiles still paint no longer crashes the
   engine (#514, patch 0113): their painting jobs ran after the view's layer tree host was freed
   and called into it ("table index is out of bounds", "function signature mismatch" or "null
@@ -955,7 +960,11 @@ browser (Safari keeps Cmd+L, T and W for itself).
    paused frame runs a slice of 100 ms after every 500 ms (#628): a touch every 250 ms through
    edition.cnn.com's load (2026-11-19, local, 1x) kept its Stripe frame paused for 69 to 78 s and
    the load event away in 3 of 4 runs; now the longest pause is 0.7 to 0.9 s and the load event
-   comes after 18 to 20 s (14.6 to 21.6 s without touches). Friendly Captcha's playground
+   comes after 18 to 20 s (14.6 to 21.6 s without touches). That still left the frame a sixth of
+   the engine thread under a tap every second: Cloudflare's Turnstile at a fourth of the CPU never
+   showed its checkbox then. Since #694 a pause ends once the input is answered and shown and a
+   slice as long follows: the checkbox comes after 68 to 80 s with a touch every second (3 of 3
+   runs, 73 to 89 s without input), touches answered in 13 to 16 ms (median), at most 1.07 s. Friendly Captcha's playground
    (developer.friendlycaptcha.com, emulated phone at a fourth of the CPU) gives its token in 5 of
    5 runs, 13 to 17 s after a tap on the widget, but its agent frame logs "Root signals request
    timed out" once at its start in every run, also before #628 and without any input: it waits

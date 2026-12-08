@@ -6,11 +6,12 @@
 //   (caches, decoded images, back/forward cache) above BL_MEMORY_RELEASE_MB
 //   (192 MB, from the core 512 MB on hosts with 8 GB of memory or more; above
 //   BL_MEMORY_PRESSURE_MB when that is lower) at every growth of malloc by
-//   32 MB, so free space is reused first. Within 3 s of input it waits (unless
-//   memory is short), so it does not block the page's answer to a tap or back.
-//   The
-//   compiled JS of the pages (bytecode and JIT code) and the page left last
-//   (kept in the back/forward cache) go too only once memory is short (see
+//   32 MB, so free space is reused first. It runs as a task of its own after
+//   the next frame and waits until 3 s after the last input, so it neither
+//   lengthens the task that made it due nor blocks the page's answer to a tap
+//   or back; only when memory is short it runs at once. The compiled JS of
+//   the pages (bytecode and JIT code) and the page left last (kept in the
+//   back/forward cache) go too only once memory is short (see
 //   limitIsNear): rebuilding the code blocked the pages for seconds, the GC
 //   already ages out the code that does not run, and a page loaded again on
 //   back shows its top until the load is complete.
@@ -45,6 +46,7 @@
 #include "EngineConfig.h"
 #include "HiddenViews.h"
 #include "Host.h"
+#include "WebView.h"
 
 #include <algorithm>
 #include <atomic>
@@ -190,18 +192,35 @@ static void keepReserve()
     debugLog("Memory limit %llu MB (malloc area %llu MB)", mb(s_limit), mb(malloc_footprint()));
 }
 
-// A release blocks the engine thread for its full collection (0.1 to 0.6 s on a phone). Due right
-// after input it would land in the page's answer to it (a tap that opens an article, back), so it
-// waits until no input came for this long, unless memory is short. The page's answer to the input
-// mostly frees and takes memory again before the release would have freed it.
+// A release blocks the engine thread for its full collection (0.1 to 0.6 s on a phone, 1.2 to 1.8 s
+// on 20min.ch's Back at 4x). It runs as a task of its own, behind the urgent work and after the
+// next frame, so it does not lengthen the task that made it due (#693): before, it ran at the end
+// of that task's step, the Back of 20min.ch was a step of 19 s of which 1.4 s were the release.
+// Only when memory is short it runs right there (the safety path). Due right after input it would
+// land in the page's answer to it (a tap that opens an article, back), so it also waits until no
+// input came for this long. The page's answer to the input mostly frees and takes memory again
+// before the release would have freed it.
 static constexpr Seconds releaseQuietTime = 3_s;
 // Under steady input (a long scroll) a release waits no longer than this
 static constexpr Seconds releaseLongestWait = 10_s;
+// It waits at most this long for the next frame (an animation makes one due all the time, a host
+// tab in the background never shows it), and looks again this often
+static constexpr Seconds releaseFrameWait = 500_ms;
+static constexpr Seconds releaseFrameCheck = 16_ms;
 
 static MonotonicTime s_releaseWaitsSince = MonotonicTime::nan();
+// The release task is queued or waits (for a frame or the user) since this time, NaN when not
+static MonotonicTime s_releaseQueuedAt = MonotonicTime::nan();
+// The rendering updates of the views then (WebView::renderingUpdateCount)
+static unsigned s_releaseQueuedAtUpdate;
 
-// Its work item ends with checkMemory, which releases then
-static void releaseTimerFired() { }
+static void runQueuedRelease();
+
+// Its own task, behind the urgent work, so the release is its own step
+static void releaseTimerFired()
+{
+    runOnEngineThread(runQueuedRelease);
+}
 
 static RunLoop::Timer& releaseTimer()
 {
@@ -221,9 +240,70 @@ static bool releaseWaitsForUser()
         s_releaseWaitsSince = MonotonicTime::nan();
         return false;
     }
-    if (!releaseTimer().isActive())
-        releaseTimer().startOneShot(quiet);
+    releaseTimer().startOneShot(quiet);
     return true;
+}
+
+// Releases the caches; with the area still full above the budget the JS code and the page left
+// last go too. Returns whether the area stays full then.
+static bool releaseNow(uint64_t footprint, bool budgetExceeded)
+{
+    s_footprintAtRelease = footprint;
+    s_releaseWaitsSince = MonotonicTime::nan();
+    bool limitNear = limitIsNear();
+    releaseCaches(footprint, limitNear);
+    if (limitNear || !budgetExceeded || !areaIsFull())
+        return false;
+    releaseCaches(footprint, true);
+    return areaIsFull();
+}
+
+static void reportPressure(uint64_t footprint, bool critical)
+{
+    uint64_t limit = s_limit ? s_limit : emscripten_get_heap_max();
+    auto level = critical ? "critical"_s : "moderate"_s;
+    debugLog("Memory pressure (%s): malloc area %llu MB, limit %llu MB", level.characters(), mb(footprint), mb(limit));
+    notifyHost(0, "memory-pressure", makeString("{\"footprint\":"_s, footprint, ",\"limit\":"_s, limit, ",\"level\":\""_s, level, "\"}"_s));
+}
+
+static void queueRelease()
+{
+    if (!s_releaseQueuedAt.isNaN())
+        return;
+    s_releaseQueuedAt = MonotonicTime::now();
+    s_releaseQueuedAtUpdate = WebView::renderingUpdateCount();
+    runOnEngineThread(runQueuedRelease);
+}
+
+// The task of the release: rechecks that it is due, waits for the next frame and the user, then
+// releases at the top level of its step (after its GC, where the collection runs right away)
+static void runQueuedRelease()
+{
+    if (s_releaseQueuedAt.isNaN() || releaseTimer().isActive())
+        return;
+    // A dialog's or a paused frame's script waits below: the next check at the top level queues
+    // it again
+    if (inNestedEventLoop() || !releaseIsDue(malloc_footprint())) {
+        s_releaseQueuedAt = MonotonicTime::nan();
+        s_releaseWaitsSince = MonotonicTime::nan();
+        return;
+    }
+    if (MonotonicTime::now() - s_releaseQueuedAt < releaseFrameWait && !WebView::frameShownSince(s_releaseQueuedAtUpdate)) {
+        releaseTimer().startOneShot(releaseFrameCheck);
+        return;
+    }
+    if (releaseWaitsForUser())
+        return;
+    s_releaseQueuedAt = MonotonicTime::nan();
+    runAtTopLevel([] {
+        uint64_t footprint = malloc_footprint();
+        if (!releaseIsDue(footprint))
+            return;
+        nameEngineStep("memory release");
+        bool budgetExceeded = overBudget(footprint);
+        if (releaseNow(footprint, budgetExceeded))
+            reportPressure(footprint, true);
+    });
 }
 
 void checkMemory(ReleaseCaches release)
@@ -234,37 +314,22 @@ void checkMemory(ReleaseCaches release)
     if (!releaseDue && !checkDue)
         return;
     bool budgetExceeded = overBudget(footprint);
-    // Memory is short there, or may be (the area full above the budget is measured after a release)
-    if (releaseDue && !budgetExceeded && !limitIsNear() && releaseWaitsForUser()) {
-        releaseDue = false;
-        if (!checkDue)
-            return;
-    }
-    // Full above the budget, measured after the release that keeps the JS code
-    // and the page left last; then they go too, and memory is short only if
-    // the area is still full without them
-    bool areaFull = false;
+    // Full above the budget: memory is short, or may be (measured again after the release). Not
+    // after every task while the release waits, mallinfo() walks the whole heap.
+    bool areaFull = budgetExceeded && (checkDue || s_releaseQueuedAt.isNaN()) && areaIsFull();
     if (releaseDue) {
-        s_footprintAtRelease = footprint;
-        bool limitNear = limitIsNear();
-        releaseCaches(footprint, limitNear);
-        if (!limitNear && budgetExceeded && areaIsFull()) {
-            releaseCaches(footprint, true);
-            areaFull = areaIsFull();
-        }
-    } else
-        areaFull = checkDue && budgetExceeded && areaIsFull();
+        if (limitIsNear() || areaFull)
+            areaFull = releaseNow(footprint, budgetExceeded);
+        else
+            queueRelease();
+    }
     if (!checkDue)
         return;
     s_footprintAtCheck = footprint;
     keepReserve();
     bool critical = areaFull || limitIsNear();
-    if (!critical && !budgetExceeded)
-        return;
-    uint64_t limit = s_limit ? s_limit : emscripten_get_heap_max();
-    auto level = critical ? "critical"_s : "moderate"_s;
-    debugLog("Memory pressure (%s): malloc area %llu MB, limit %llu MB", level.characters(), mb(footprint), mb(limit));
-    notifyHost(0, "memory-pressure", makeString("{\"footprint\":"_s, footprint, ",\"limit\":"_s, limit, ",\"level\":\""_s, level, "\"}"_s));
+    if (critical || budgetExceeded)
+        reportPressure(footprint, critical);
 }
 
 void pageLeft()
