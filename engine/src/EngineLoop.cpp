@@ -14,6 +14,7 @@
 #include "config.h"
 #include "Engine.h"
 #include "EngineConfig.h"
+#include "ForcedUpdates.h"
 #include "FramePause.h"
 #include "HiddenViews.h"
 #include "MemoryWatch.h"
@@ -180,8 +181,10 @@ public:
         if (m_outer)
             return;
         auto duration = (WTF::MonotonicTime::now() - m_start - m_nested).milliseconds();
-        if (duration <= 50)
+        if (duration <= 50) {
+            forcedUpdatesStepEnded(false);
             return;
+        }
         char nested[64] = "";
         if (m_nested)
             snprintf(nested, sizeof(nested), ", %.0f ms in a nested event loop", m_nested.milliseconds());
@@ -189,6 +192,7 @@ public:
             debugLog("RunLoop step took %.0f ms%s", duration, nested);
         else
             debugLog("RunLoop step took %.0f ms (%s)%s", duration, m_kind, nested);
+        forcedUpdatesStepEnded(true);
     }
 
     // Names the outermost running step

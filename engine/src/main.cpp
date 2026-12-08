@@ -11,6 +11,7 @@
 #include "EngineConfig.h"
 #include "FontArrival.h"
 #include "FontPrefetch.h"
+#include "ForcedUpdates.h"
 #include "Gamepad.h"
 #include "Host.h"
 #include "LazyFiles.h"
@@ -220,6 +221,8 @@ int main(int, char**)
     WebCore::commonVM();
     installPlatformStrategies();
     installPermissionController();
+    // With the debug log and BL_FORCED_UPDATES=1: what script forces of style and layout
+    installForcedUpdateLog();
     // Without these features WebCore keeps its empty implementations
     if (featureEnabled(Feature::Gamepad))
         installGamepadProvider();

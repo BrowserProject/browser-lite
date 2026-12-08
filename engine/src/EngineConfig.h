@@ -29,6 +29,9 @@ enum class Feature : uint32_t {
 struct EngineConfig {
     bool debug { false }; // BL_DEBUG
     bool testHooks { false }; // BL_TEST_HOOKS
+    // BL_FORCED_UPDATES, only with the debug log: a line per logged step on the style and layout
+    // updates that script forced (engine/src/ForcedUpdates.cpp)
+    bool forcedUpdates { false };
     // BL_OPFS_WRITE_DELAY_MS, only with test hooks: every write to the OPFS takes this long more,
     // like a slow disk (engine/js/wasmfs-opfs.js)
     double opfsWriteDelayMs { 0 };

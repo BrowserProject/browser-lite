@@ -53,6 +53,12 @@ run jit-megamorphic-gc --collectContinuously=1 "$here/jit-megamorphic.js"
 # also with the GC every few allocations
 run keyed-access "$here/keyed-access.js"
 run keyed-access-gc --slowPathAllocsBetweenGCs=10 "$here/keyed-access.js"
+# JSON.parse of a string parsed before, from the cache of patch 0189: new objects equal to a parse's,
+# other realms, prototype setters, a realm having a bad time, deep nesting; with the GC every few
+# allocations and between all of them
+run json-parse-cache "$here/json-parse-cache.js"
+run json-parse-cache-gc --slowPathAllocsBetweenGCs=10 "$here/json-parse-cache.js" -- 0.001
+run json-parse-cache-collect-continuously --collectContinuously=1 "$here/json-parse-cache.js" -- 0.001
 # Strict equality of every kind of value, and its speed for two tags and atoms (patch 0185)
 run strict-equality "$here/strict-equality.js"
 if [ "$jit" = 0 ]; then limit=1.3; else limit=3; fi

@@ -362,7 +362,10 @@ back to it, is in the debug log as `RunLoop step took N ms`, with its kind when 
 cycle: `(navigation)` (a navigation of the host such as Back), `(priority task)` (another call
 of the host or a compositor's answer), `(task)` (#639). The steps of a nested event loop inside a
 step (a dialog, a frame's script paused for the user) are steps of their own and not part of its
-time: the line names them apart, `, N ms in a nested event loop` (#648). Work runs in the order
+time: the line names them apart, `, N ms in a nested event loop` (#648). With
+`BL_FORCED_UPDATES=1` a logged step also gets a line on the style and layout updates that script
+forced in it (patch 0190, `ForcedUpdates.cpp`, #698): their number and time, full style rebuilds,
+the invalidations that dirtied them and the layout roots. Work runs in the order
 it was queued (patch 0184, #652): a RunLoop cycle runs the functions that wait at its start before
 the timers due then, a function carries the time it was dispatched (the next step of delivering a
 message, dispatched by a function, that function's), and a task of the page's event loop the time
@@ -1090,6 +1093,14 @@ string's `length` without the slow path (patch 0179, #648) and leave mini
 mode off (#122). Scripts are compiled to bytecode on every visit: a persistent bytecode cache
 brought no measurable gain and was removed (#215). A JIT to WebAssembly compiles hot functions
 (on by default, [jit.md](jit.md)).
+`JSON.parse` of a string it parsed before (20min.ch parses the same 27 KB config about 1300 times
+in a route change) builds its result from a template of the first result instead of parsing again
+(patch 0189, #696): up to 16 templates per VM for strings of 256 bytes to 1 MB, made at a
+string's second parse, hold the structures the parse produced, the array shapes and the leaf
+values; leaf strings are shared, every object and array is new. Parses with a reviver, results
+with dictionary structures, indexed properties or `__proto__`, and realms having a bad time are
+not cached. The GC marks the templates and drops them at every full collection, memory releases
+included.
 Regular expressions have no JIT here: the Yarr interpreter measures each pattern and hands those
 that cost much per character of their input to a RegExp of the host's worker (patch 0073,
 `HostRegExp.cpp`, `BL_HOST_REGEXP`, #348). The measured cost belongs to the pattern's source and

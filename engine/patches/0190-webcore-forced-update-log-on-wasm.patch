@@ -1,0 +1,235 @@
+diff --git a/Source/WebCore/dom/Document.cpp b/Source/WebCore/dom/Document.cpp
+index 75fde815bc..f6067d15b4 100644
+--- a/Source/WebCore/dom/Document.cpp
++++ b/Source/WebCore/dom/Document.cpp
+@@ -59,6 +59,9 @@
+ #include "Comment.h"
+ #include "CommonAtomStrings.h"
+ #include "CommonVM.h"
++#if PLATFORM(WASM)
++#include "ForcedUpdateHook.h"
++#endif
+ #include "ComposedTreeAncestorIterator.h"
+ #include "ComposedTreeIterator.h"
+ #include "CompositionEvent.h"
+@@ -3065,9 +3068,61 @@ bool Document::needsStyleRecalc() const
+     return false;
+ }
+ 
++#if PLATFORM(WASM)
++void (*forcedUpdateHook)(const ForcedUpdate&) = nullptr;
++
++namespace {
++
++// browser-lite: records the outermost style or layout update that runs while script is on the
++// stack and reports it if it did work (ForcedUpdateHook.h); nested updates add to it
++class ForcedUpdateScope {
++public:
++    ForcedUpdateScope(Document& document, bool layout)
++    {
++        if (!forcedUpdateHook || s_current) [[likely]]
++            return;
++        auto* vm = commonVMOrNull();
++        if (!vm || !vm->entryScope)
++            return;
++        m_update.emplace();
++        m_update->document = &document;
++        m_update->layout = layout;
++        if (RefPtr view = document.view())
++            m_update->layoutDirtyBeforeStyle = view->layoutContext().needsLayout();
++        m_start = MonotonicTime::now();
++        s_current = &*m_update;
++    }
++
++    ~ForcedUpdateScope()
++    {
++        if (!m_update)
++            return;
++        s_current = nullptr;
++        m_update->total = MonotonicTime::now() - m_start;
++        if (m_update->styleRan || m_update->layoutRan)
++            forcedUpdateHook(*m_update);
++    }
++
++    static ForcedUpdate* current() { return s_current; }
++
++private:
++    static ForcedUpdate* s_current;
++    std::optional<ForcedUpdate> m_update;
++    MonotonicTime m_start;
++};
++
++ForcedUpdate* ForcedUpdateScope::s_current = nullptr;
++
++} // namespace
++#endif
++
+ bool Document::updateStyleIfNeeded()
+ {
+     ScriptDisallowedScope::InMainThread scriptDisallowedScope;
++#if PLATFORM(WASM)
++    ForcedUpdateScope forcedUpdateScope(*this, false);
++    bool hadPendingStyleSheetUpdate = ForcedUpdateScope::current() && styleScope().hasPendingUpdate();
++#endif
+ 
+     if (isInStyleInterleavedLayoutForSelfOrAncestor())
+         return false;
+@@ -3088,8 +3143,28 @@ bool Document::updateStyleIfNeeded()
+ 
+ #if ENABLE(CONTENT_CHANGE_OBSERVER)
+     ContentChangeObserver::StyleRecalcScope observingScope(*this);
++#endif
++#if PLATFORM(WASM)
++    auto* forcedUpdate = ForcedUpdateScope::current();
++    auto styleStart = forcedUpdate ? MonotonicTime::now() : MonotonicTime();
++    bool fullStyleRebuild = m_needsFullStyleRebuild;
++    if (forcedUpdate) {
++        forcedUpdate->styleRan = true;
++        forcedUpdate->styleSheetUpdate |= hadPendingStyleSheetUpdate;
++    }
+ #endif
+     resolveStyle();
++#if PLATFORM(WASM)
++    if (forcedUpdate) {
++        auto styleTime = MonotonicTime::now() - styleStart;
++        forcedUpdate->style += styleTime;
++        if (!forcedUpdate->styleDocument || styleTime > forcedUpdate->longestStyle) {
++            forcedUpdate->styleDocument = this;
++            forcedUpdate->longestStyle = styleTime;
++            forcedUpdate->fullStyleRebuild = fullStyleRebuild;
++        }
++    }
++#endif
+     return true;
+ }
+ 
+@@ -3131,6 +3206,9 @@ static RenderElement* rootForSkippedLayout(RenderElement& rootCandidate)
+ 
+ auto Document::updateLayout(OptionSet<LayoutOptions> layoutOptions, const Element* context) -> UpdateLayoutResult
+ {
++#if PLATFORM(WASM)
++    ForcedUpdateScope forcedUpdateScope(*this, true);
++#endif
+     bool oldIgnore = m_ignorePendingStylesheets;
+ 
+     if (layoutOptions.contains(LayoutOptions::IgnorePendingStylesheets)) {
+@@ -3236,6 +3314,15 @@ auto Document::updateLayout(OptionSet<LayoutOptions> layoutOptions, const Elemen
+                 return true;
+             };
+ 
++#if PLATFORM(WASM)
++            if (auto* forcedUpdate = ForcedUpdateScope::current(); forcedUpdate && !forcedUpdate->layoutRan && layoutContext->needsLayout(layoutOptions)) {
++                forcedUpdate->layoutRan = true;
++                if (CheckedPtr root = layoutContext->subtreeLayoutRoot()) {
++                    forcedUpdate->layoutRoot = root->element();
++                    forcedUpdate->layoutRootRenderer = root->renderName().characters();
++                }
++            }
++#endif
+             auto didRunLayout = runForcedLayoutOnSkippedContentIfNeeded();
+             if (!didRunLayout && layoutContext->needsLayout(layoutOptions)) {
+                 layoutContext->layout(layoutOptions.contains(LayoutOptions::CanDeferUpdateLayerPositions));
+@@ -3306,6 +3393,9 @@ std::unique_ptr<Style::ComputedStyle> Document::styleForElementIgnoringPendingSt
+ bool Document::updateLayoutIfDimensionsOutOfDate(Element& element, OptionSet<DimensionsCheck> dimensionsCheck, OptionSet<LayoutOptions> layoutOptions)
+ {
+     ASSERT(isMainThread());
++#if PLATFORM(WASM)
++    ForcedUpdateScope forcedUpdateScope(*this, true);
++#endif
+ 
+     // If the stylesheets haven't loaded, just give up and do a full layout ignoring pending stylesheets.
+     if (!haveStylesheetsLoaded()) {
+diff --git a/Source/WebCore/dom/ForcedUpdateHook.h b/Source/WebCore/dom/ForcedUpdateHook.h
+new file mode 100644
+index 0000000000..9f52beb5d3
+--- /dev/null
++++ b/Source/WebCore/dom/ForcedUpdateHook.h
+@@ -0,0 +1,51 @@
++/*
++ * browser-lite: what script forces of style and layout, for the embedder's debug log
++ * (engine/src/ForcedUpdates.cpp of browser-lite).
++ */
++#pragma once
++
++#if PLATFORM(WASM)
++
++#include <wtf/Seconds.h>
++
++namespace WebCore {
++
++class Document;
++class Element;
++class Node;
++
++namespace Style {
++enum class Validity : uint8_t;
++enum class InvalidationMode : uint8_t;
++}
++
++// browser-lite: a style and layout update that script forced (Document::updateLayout or
++// updateStyleIfNeeded with script on the stack, for a geometry or computed style read), for the
++// embedder's debug log. Only updates that did work are reported.
++struct ForcedUpdate {
++    Document* document { nullptr };
++    bool layout { false }; // updateLayout, else updateStyleIfNeeded
++    bool styleRan { false };
++    // The document whose style took longest (a frame's update also updates the documents of
++    // the frames around it) and whether that was a full style rebuild
++    Document* styleDocument { nullptr };
++    Seconds longestStyle;
++    bool fullStyleRebuild { false };
++    bool styleSheetUpdate { false };
++    bool layoutDirtyBeforeStyle { false };
++    bool layoutRan { false };
++    Element* layoutRoot { nullptr }; // the element of a subtree layout root, null for the whole view
++    const char* layoutRootRenderer { nullptr };
++    Seconds style;
++    Seconds total;
++};
++
++WEBCORE_EXPORT extern void (*forcedUpdateHook)(const ForcedUpdate&);
++
++// Every style invalidation of a node in a rendered document (Node::invalidateStyle), so that the
++// log can name what dirtied the style a forced update resolved
++WEBCORE_EXPORT extern void (*styleInvalidationHook)(const Node&, Style::Validity, Style::InvalidationMode);
++
++} // namespace WebCore
++
++#endif // PLATFORM(WASM)
+diff --git a/Source/WebCore/dom/Node.cpp b/Source/WebCore/dom/Node.cpp
+index ec87f45132..ebb07bb77a 100644
+--- a/Source/WebCore/dom/Node.cpp
++++ b/Source/WebCore/dom/Node.cpp
+@@ -46,6 +46,9 @@
+ #include "EventHandler.h"
+ #include "EventNames.h"
+ #include "FrameInlines.h"
++#if PLATFORM(WASM)
++#include "ForcedUpdateHook.h"
++#endif
+ #include "HTMLAreaElement.h"
+ #include "HTMLBodyElement.h"
+ #include "HTMLDialogElement.h"
+@@ -1004,6 +1007,10 @@ void Node::markAncestorsForInvalidatedStyle()
+     }
+ }
+ 
++#if PLATFORM(WASM)
++void (*styleInvalidationHook)(const Node&, Style::Validity, Style::InvalidationMode) = nullptr;
++#endif
++
+ void Node::invalidateStyle(Style::Validity validity, Style::InvalidationMode mode)
+ {
+     if (!inRenderedDocument())
+@@ -1016,6 +1023,11 @@ void Node::invalidateStyle(Style::Validity validity, Style::InvalidationMode mod
+     if (validity != Style::Validity::Valid)
+         setStateFlag(StateFlag::IsComputedStyleInvalidFlag);
+ 
++#if PLATFORM(WASM)
++    if (styleInvalidationHook) [[unlikely]]
++        styleInvalidationHook(*this, validity, mode);
++#endif
++
+     bool markAncestors = styleValidity() == Style::Validity::Valid || mode == Style::InvalidationMode::InsertedIntoAncestor;
+ 
+     adjustStyleValidity(validity, mode);

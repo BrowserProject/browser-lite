@@ -1,0 +1,418 @@
+diff --git a/Source/JavaScriptCore/runtime/JSONObject.cpp b/Source/JavaScriptCore/runtime/JSONObject.cpp
+index 5c749db2db..229f3ce5e3 100644
+--- a/Source/JavaScriptCore/runtime/JSONObject.cpp
++++ b/Source/JavaScriptCore/runtime/JSONObject.cpp
+@@ -39,6 +39,15 @@
+ #include "ObjectConstructorInlines.h"
+ #include "PropertyNameArray.h"
+ #include "VMInlines.h"
++#if OS(EMSCRIPTEN)
++#include "AbstractSlotVisitorInlines.h"
++#include "DeferGC.h"
++#include "MarkingConstraint.h"
++#include "ObjectInitializationScope.h"
++#include "SlotVisitorInlines.h"
++#include <wtf/NeverDestroyed.h>
++#include <wtf/TZoneMallocInlines.h>
++#endif
+ #include <charconv>
+ #include <wtf/SetForScope.h>
+ #include <wtf/dragonbox/dragonbox_to_chars.h>
+@@ -2082,6 +2091,356 @@ static NEVER_INLINE JSValue jsonParseSlow(JSGlobalObject* globalObject, JSString
+     return walker.walk(unfiltered);
+ }
+ 
++#if OS(EMSCRIPTEN)
++// browser-lite: JSON.parse of a string it parsed before (a site's config parsed for every
++// component, 1300 times in one route change of 20min.ch) builds the result from a template of
++// the first result instead of parsing again: the Structures that the parse produced (the same
++// for every parse in the realm), the array shapes and the leaf values. Leaf strings are shared,
++// they are immutable; every object and array is new. The template is made at the second parse of
++// a string, so strings parsed once cost only a sampled hash. The cache belongs to the VM and is
++// dropped at the start of every full collection (memory releases are full collections), so it
++// keeps only what is used again between two of them.
++namespace {
++
++constexpr unsigned jsonParseCacheMinimumLength = 256;
++constexpr unsigned jsonParseCacheMaximumLength = 1024 * 1024;
++constexpr unsigned jsonParseCacheEntries = 16;
++constexpr unsigned jsonParseCacheSeenEntries = 32;
++constexpr size_t jsonParseCacheBudget = 4 * 1024 * 1024;
++
++struct JSONParseTemplate {
++    WTF_DEPRECATED_MAKE_STRUCT_FAST_ALLOCATED(JSONParseTemplate);
++
++    // A node is an object or an array; its children come after it, so building the nodes from
++    // the last to the first makes every child before its parent
++    struct Node {
++        Structure* structure;
++        unsigned firstSlot;
++        unsigned slotCount;
++        bool isArray;
++    };
++    // A property (offset) or an element (in order) of a node: a value, or the node `child`
++    struct Slot {
++        JSValue value;
++        int child;
++        PropertyOffset offset;
++    };
++
++    String source;
++    JSGlobalObject* globalObject { nullptr };
++    Structure* objectStructure { nullptr };
++    Structure* undecidedArrayStructure { nullptr };
++    unsigned hash { 0 };
++    unsigned lastUse { 0 };
++    Vector<Node> nodes;
++    Vector<Slot> slots;
++
++    size_t cost() const { return source.sizeInBytes() + nodes.size() * sizeof(Node) + slots.size() * sizeof(Slot); }
++};
++
++struct JSONParseSeen {
++    JSGlobalObject* globalObject { nullptr };
++    unsigned hash { 0 };
++    unsigned length { 0 };
++    bool rejected { false };
++};
++
++class JSONParseCache final : public MarkingConstraint {
++    WTF_MAKE_TZONE_ALLOCATED(JSONParseCache);
++public:
++    static JSONParseCache* find(VM&);
++    static JSONParseCache& ensure(VM&);
++
++    JSValue tryHit(JSGlobalObject*, StringView, unsigned hash);
++    void didParse(JSGlobalObject*, JSString*, StringView, unsigned hash, JSValue result);
++
++    ~JSONParseCache() final;
++
++private:
++    JSONParseCache(VM& vm)
++        : MarkingConstraint("JPc", "JSON.parse cache", ConstraintVolatility::GreyedByExecution, ConstraintConcurrency::Sequential)
++        , m_vm(vm)
++    {
++    }
++
++    template<typename Visitor> void visit(Visitor&);
++    void executeImpl(AbstractSlotVisitor& visitor) final { visit(visitor); }
++    void executeImpl(SlotVisitor&) final;
++
++    std::unique_ptr<JSONParseTemplate> build(JSGlobalObject*, JSString*, StringView, unsigned hash, JSValue result);
++    void insert(std::unique_ptr<JSONParseTemplate>);
++
++    VM& m_vm;
++    Vector<std::unique_ptr<JSONParseTemplate>> m_entries;
++    std::array<JSONParseSeen, jsonParseCacheSeenEntries> m_seen;
++    unsigned m_nextSeen { 0 };
++    unsigned m_clock { 0 };
++};
++
++WTF_MAKE_TZONE_ALLOCATED_IMPL(JSONParseCache);
++
++static Lock jsonParseCachesLock;
++
++static HashMap<VM*, JSONParseCache*>& jsonParseCaches() WTF_REQUIRES_LOCK(jsonParseCachesLock)
++{
++    static NeverDestroyed<HashMap<VM*, JSONParseCache*>> caches;
++    return caches;
++}
++
++JSONParseCache* JSONParseCache::find(VM& vm)
++{
++    Locker locker { jsonParseCachesLock };
++    return jsonParseCaches().get(&vm);
++}
++
++JSONParseCache& JSONParseCache::ensure(VM& vm)
++{
++    if (auto* cache = find(vm))
++        return *cache;
++    // The heap owns the cache as one of its marking constraints and destroys it with the VM
++    auto cache = std::unique_ptr<JSONParseCache>(new JSONParseCache(vm));
++    auto* result = cache.get();
++    {
++        Locker locker { jsonParseCachesLock };
++        jsonParseCaches().add(&vm, result);
++    }
++    vm.heap.addMarkingConstraint(WTF::move(cache));
++    return *result;
++}
++
++JSONParseCache::~JSONParseCache()
++{
++    Locker locker { jsonParseCachesLock };
++    jsonParseCaches().remove(&m_vm);
++}
++
++template<typename Visitor>
++void JSONParseCache::visit(Visitor& visitor)
++{
++    for (auto& entry : m_entries) {
++        visitor.appendUnbarriered(entry->globalObject);
++        visitor.appendUnbarriered(entry->objectStructure);
++        visitor.appendUnbarriered(entry->undecidedArrayStructure);
++        for (auto& node : entry->nodes)
++            visitor.appendUnbarriered(node.structure);
++        for (auto& slot : entry->slots) {
++            if (slot.child < 0)
++                visitor.appendUnbarriered(slot.value);
++        }
++    }
++}
++
++void JSONParseCache::executeImpl(SlotVisitor& visitor)
++{
++    // A full collection drops the templates before anything is marked: what they kept alive can
++    // go now, and the next parses of a string make its template again
++    if (visitor.heap()->collectionScope() == CollectionScope::Full) {
++        m_entries.clear();
++        m_seen.fill({ });
++        return;
++    }
++    visit(visitor);
++}
++
++static unsigned jsonParseCacheHash(StringView view)
++{
++    unsigned length = view.length();
++    unsigned hash = length;
++    unsigned step = std::max(1u, length / 64);
++    for (unsigned i = 0; i < length; i += step)
++        hash = hash * 31 + view[i];
++    for (unsigned i = length > 32 ? length - 32 : 0; i < length; ++i)
++        hash = hash * 31 + view[i];
++    return hash;
++}
++
++static bool jsonParseCacheRealmAllows(JSGlobalObject* globalObject)
++{
++    return !globalObject->isHavingABadTime();
++}
++
++JSValue JSONParseCache::tryHit(JSGlobalObject* globalObject, StringView view, unsigned hash)
++{
++    VM& vm = m_vm;
++    for (size_t i = 0; i < m_entries.size(); ++i) {
++        auto& entry = *m_entries[i];
++        if (entry.globalObject != globalObject || entry.hash != hash || entry.source.length() != view.length())
++            continue;
++        if (StringView(entry.source) != view)
++            continue;
++        // The realm's empty object and array structures are where every parse starts; a realm
++        // that changed them (having a bad time) parses again
++        if (entry.objectStructure != globalObject->objectStructureForObjectConstructor()
++            || entry.undecidedArrayStructure != globalObject->arrayStructureForIndexingTypeDuringAllocation(ArrayWithUndecided)) {
++            m_entries.removeAt(i);
++            return { };
++        }
++        entry.lastUse = ++m_clock;
++
++        DeferGC deferGC(vm);
++        Vector<JSObject*> made(entry.nodes.size());
++        auto valueOf = [&](const JSONParseTemplate::Slot& slot) {
++            return slot.child >= 0 ? JSValue(made[slot.child]) : slot.value;
++        };
++        for (size_t n = entry.nodes.size(); n--;) {
++            auto& node = entry.nodes[n];
++            auto slots = entry.slots.span().subspan(node.firstSlot, node.slotCount);
++            if (node.isArray) {
++                ObjectInitializationScope initializationScope(vm);
++                JSArray* array = JSArray::tryCreateUninitializedRestricted(initializationScope, node.structure, node.slotCount);
++                if (!array) [[unlikely]]
++                    return { };
++                for (unsigned k = 0; k < slots.size(); ++k)
++                    array->initializeIndex(initializationScope, k, valueOf(slots[k]));
++                made[n] = array;
++                continue;
++            }
++            Butterfly* butterfly = nullptr;
++            if (unsigned capacity = node.structure->outOfLineCapacity()) {
++                butterfly = Butterfly::tryCreate(vm, nullptr, 0, capacity, false, IndexingHeader(), 0);
++                if (!butterfly) [[unlikely]]
++                    return { };
++            }
++            JSFinalObject* object = JSFinalObject::createWithButterfly(vm, node.structure, butterfly);
++            for (auto& slot : slots)
++                object->putDirectOffset(vm, slot.offset, valueOf(slot));
++            made[n] = object;
++        }
++        return made[0];
++    }
++    return { };
++}
++
++std::unique_ptr<JSONParseTemplate> JSONParseCache::build(JSGlobalObject* globalObject, JSString* string, StringView view, unsigned hash, JSValue result)
++{
++    VM& vm = m_vm;
++    if (!result.isObject())
++        return nullptr;
++    auto entry = makeUnique<JSONParseTemplate>();
++    entry->globalObject = globalObject;
++    entry->objectStructure = globalObject->objectStructureForObjectConstructor();
++    entry->undecidedArrayStructure = globalObject->arrayStructureForIndexingTypeDuringAllocation(ArrayWithUndecided);
++    entry->hash = hash;
++    Vector<JSObject*> objects;
++
++    // Only what the parser makes from plain JSON in this realm: final objects of non-dictionary
++    // structures with plain data properties and no indexed ones or `__proto__`, and the realm's
++    // original arrays of undecided, int32, double or contiguous elements without holes
++    auto addNode = [&](JSObject* object) -> int {
++        Structure* structure = object->structure();
++        if (structure->isDictionary() || structure->realm() != globalObject)
++            return -1;
++        bool isArray = object->type() == ArrayType;
++        if (isArray) {
++            IndexingType shape = structure->indexingType() & IndexingShapeMask;
++            if (!globalObject->isOriginalArrayStructure(structure)
++                || (shape != UndecidedShape && shape != Int32Shape && shape != DoubleShape && shape != ContiguousShape))
++                return -1;
++        } else if (object->type() != FinalObjectType || hasIndexedProperties(structure->indexingType())
++            || structure->storedPrototype() != JSValue(globalObject->objectPrototype()))
++            return -1;
++        entry->nodes.append({ structure, 0, 0, isArray });
++        objects.append(object);
++        return entry->nodes.size() - 1;
++    };
++    auto addSlot = [&](JSValue value, PropertyOffset offset) {
++        if (!value)
++            return false;
++        int child = -1;
++        if (value.isObject()) {
++            child = addNode(asObject(value));
++            if (child < 0)
++                return false;
++            value = JSValue();
++        } else if (value.isCell() && !value.isString())
++            return false;
++        entry->slots.append({ value, child, offset });
++        return true;
++    };
++
++    if (addNode(asObject(result)) < 0)
++        return nullptr;
++    for (size_t n = 0; n < entry->nodes.size(); ++n) {
++        JSObject* object = objects[n];
++        entry->nodes[n].firstSlot = entry->slots.size();
++        if (entry->nodes[n].isArray) {
++            JSArray* array = asArray(object);
++            unsigned length = array->length();
++            for (unsigned k = 0; k < length; ++k) {
++                if (!array->canGetIndexQuickly(k) || !addSlot(array->getIndexQuickly(k), 0))
++                    return nullptr;
++            }
++        } else {
++            bool ok = true;
++            object->structure()->forEachProperty(vm, [&](const auto& property) {
++                if (property.attributes() || property.key() == vm.propertyNames->underscoreProto.impl())
++                    ok = false;
++                else
++                    ok = addSlot(object->getDirect(property.offset()), property.offset());
++                return ok;
++            });
++            if (!ok)
++                return nullptr;
++        }
++        entry->nodes[n].slotCount = entry->slots.size() - entry->nodes[n].firstSlot;
++    }
++
++    entry->source = String { string->tryGetValue(false) };
++    if (entry->source.isNull() || StringView(entry->source) != view)
++        return nullptr;
++    entry->nodes.shrinkToFit();
++    entry->slots.shrinkToFit();
++    return entry;
++}
++
++void JSONParseCache::insert(std::unique_ptr<JSONParseTemplate> entry)
++{
++    entry->lastUse = ++m_clock;
++    m_entries.append(WTF::move(entry));
++    auto total = [&] {
++        size_t sum = 0;
++        for (auto& e : m_entries)
++            sum += e->cost();
++        return sum;
++    };
++    while (m_entries.size() > 1 && (m_entries.size() > jsonParseCacheEntries || total() > jsonParseCacheBudget)) {
++        size_t oldest = 0;
++        for (size_t i = 1; i < m_entries.size(); ++i) {
++            if (m_entries[i]->lastUse < m_entries[oldest]->lastUse)
++                oldest = i;
++        }
++        m_entries.removeAt(oldest);
++    }
++    if (m_entries.size() == 1 && total() > jsonParseCacheBudget)
++        m_entries.clear();
++}
++
++void JSONParseCache::didParse(JSGlobalObject* globalObject, JSString* string, StringView view, unsigned hash, JSValue result)
++{
++    for (auto& seen : m_seen) {
++        if (seen.globalObject != globalObject || seen.hash != hash || seen.length != view.length())
++            continue;
++        if (seen.rejected)
++            return;
++        if (auto entry = build(globalObject, string, view, hash, result)) {
++            seen = { };
++            insert(WTF::move(entry));
++        } else
++            seen.rejected = true;
++        return;
++    }
++    m_seen[m_nextSeen] = { globalObject, hash, view.length(), false };
++    m_nextSeen = (m_nextSeen + 1) % jsonParseCacheSeenEntries;
++}
++
++static bool jsonParseCacheApplies(JSGlobalObject* globalObject, StringView view)
++{
++    return view.length() >= jsonParseCacheMinimumLength && view.length() <= jsonParseCacheMaximumLength && jsonParseCacheRealmAllows(globalObject);
++}
++
++} // namespace
++#endif
++
+ // ECMA-262 v5 15.12.2
+ JSC_DEFINE_HOST_FUNCTION(jsonProtoFuncParse, (JSGlobalObject* globalObject, CallFrame* callFrame))
+ {
+@@ -2099,6 +2458,24 @@ JSC_DEFINE_HOST_FUNCTION(jsonProtoFuncParse, (JSGlobalObject* globalObject, Call
+             RELEASE_AND_RETURN(scope, JSValue::encode(jsonParseSlow(globalObject, string, view, WTF::move(callData), asObject(function))));
+     }
+ 
++#if OS(EMSCRIPTEN)
++    unsigned cacheHash = 0;
++    bool cacheApplies = jsonParseCacheApplies(globalObject, view);
++    if (cacheApplies) {
++        cacheHash = jsonParseCacheHash(view);
++        if (auto* cache = JSONParseCache::find(vm)) {
++            if (JSValue cached = cache->tryHit(globalObject, view, cacheHash))
++                return JSValue::encode(cached);
++        }
++    }
++    auto remember = [&](JSValue result) {
++        if (cacheApplies)
++            JSONParseCache::ensure(vm).didParse(globalObject, string, view, cacheHash, result);
++    };
++#else
++    auto remember = [](JSValue) { };
++#endif
++
+     if (view->is8Bit()) {
+         LiteralParser<Latin1Character, JSONReviverMode::Disabled> jsonParser(globalObject, view->span8(), StrictJSON);
+         JSValue unfiltered = jsonParser.tryLiteralParse();
+@@ -2107,6 +2484,7 @@ JSC_DEFINE_HOST_FUNCTION(jsonProtoFuncParse, (JSGlobalObject* globalObject, Call
+             RETURN_IF_EXCEPTION(scope, { });
+             return throwVMError(globalObject, scope, createSyntaxError(globalObject, jsonParser.getErrorMessage()));
+         }
++        remember(unfiltered);
+         return JSValue::encode(unfiltered);
+     }
+ 
+@@ -2117,6 +2495,7 @@ JSC_DEFINE_HOST_FUNCTION(jsonProtoFuncParse, (JSGlobalObject* globalObject, Call
+         RETURN_IF_EXCEPTION(scope, { });
+         return throwVMError(globalObject, scope, createSyntaxError(globalObject, jsonParser.getErrorMessage()));
+     }
++    remember(unfiltered);
+     return JSValue::encode(unfiltered);
+ }
+ 

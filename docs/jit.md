@@ -1676,6 +1676,9 @@ threads, which the build before shows as well.
    and a double and the cached enumerator of for-in run in WASM (#695): the keyed share of
    TikTok's VM step from about 19 to 5 %, its longest step at 1x 22 % shorter, those C++ entries
    gone from 20min's Back; Turnstile's first phase and 20min's longest steps unchanged.
+   The interpreter's reads and writes by name get no polymorphic or megamorphic cache (#697):
+   the misses such caches would serve are 2.5 to 3 % of 20min.ch's longest Back step and about
+   3 % of blick.ch's tap, too little to shorten them.
    Next: reads by name that miss to C++ (1.1 to 1.9 % of 20min's Back),
    `enumerator_has_own_property` (the largest C++ entry of Speedometer's for-in after #691), the check of a keyed site at sites of
    many objects (#695: 10 to 20 % on such sites), keyed writes that add a property and keyed

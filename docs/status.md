@@ -841,7 +841,16 @@ browser (Safari keeps Cmd+L, T and W for itself).
    20 s, and the first run of each pair being slower in the series of #683, compared the slow way
    with the fast way. Route A/Bs on 20min.ch therefore log the way of every run (whether Next's
    data cache holds the full `de.json` before Back), compare medians per way, and use one demo
-   build and a fresh profile per run. A touch's
+   build and a fresh profile per run. `JSON.parse` of 20min.ch's config comes from a template of
+   its first result since #696: 270 instead of 2094 ms of the longest Back step (medians of 3
+   profiled runs at a fourth of the CPU); without profiler the longest step 13.6 instead of
+   15.5 s on the slow CDN way and 14.8 instead of 16.4 s on the fast one (medians). A run takes
+   the fast way right after a run that took the slow way, so strictly alternated builds each
+   take only one way; A/Bs order them A A B B. The style and layout that script forces in that
+   step (about 3.2 s with the profiler) are the restyle after Swiper's class changes and
+   19 layouts of the whole view; a targeted restyle for route styles whose media changed or that
+   moved cut them by 4 % and was not taken (#698; the debug log counts them per step with
+   `BL_FORCED_UPDATES=1`). A touch's
    move does not update `:hover` (its hit test is read-only); its press and release do. On edition.cnn.com
    (2026-11-21, local, phone emulation at a fourth of the CPU, a touch probe 4 times a second
    during the load, CPU profiles of 3 interleaved runs each) rules like
