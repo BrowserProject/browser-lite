@@ -1357,6 +1357,10 @@ browser (Safari keeps Cmd+L, T and W for itself).
    step from about 19 to 5 %, its longest step at 1x 22 % shorter, those C++ entries gone from
    20min's Back; Turnstile's first phase and 20min's longest steps unchanged, a keyed site of many
    objects 10 to 20 % slower in the `jsc` shell.
+   Calls of compiled callees written inline at their site, a VM's dispatch through the callee
+   table, were tried and not taken (#699): correct in every test, `compiledCall` and `callInFrame`
+   from 9.9 to 3.8 % of Turnstile's long VM steps, but the steps no shorter (locally and on the
+   Moto G71) and Speedometer's subset 3 to 13 % slower; the call's cost moved into larger code.
    Open: relational compares of strings, interpreted callees that compiled code enters in place,
    doubles across blocks, `===` of two strings of more than 32 characters or of 16 bits, which
    since #688 calls `stringEquals` before the out-of-line function (about 1.35 times as long in

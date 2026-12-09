@@ -1575,6 +1575,34 @@ element's access (its guard allows 3.5). The differential check of #692 (852 pro
 JSTests): no difference but the times of the speed tests and the GC abort of the shell with agent
 threads, which the build before shows as well.
 
+Calls inline at their site (#699, 2026-12-08; local and on the Moto G71, against #696, alternated
+runs, a machine that other jobs loaded between 3 and 60; tried and reverted): a call site whose
+interpreter call link saw one `JSFunction` with at most the site's arguments compared the callee
+with its `CallSiteCache` (cell, epoch, a compiled function, its parameters), a site of several
+callees (a VM's dispatch) looked the callee's executable up in the callee table itself; then the
+room check, the frame header, the stack pointer, the depth and the `call_indirect` of
+`compiledCall` were written at the site, a callee's loop returns and tail calls went on in a new
+runtime helper, everything else called `compiledCall` as before. In functions of 16 KB of
+bytecode or more only sites within a loop; an inline site was about 260 bytes of WASM more than
+the helper's call. Correct in every test (a new test of callees changed at run time, a recompiled
+callee, too few and too many arguments, exceptions, tail calls, loops called again, deep
+recursion, another realm and the GC during the call, with the JIT off and on; the differential
+check over 2000 of JSTests, 853 programs of the round and 260 generated programs of dispatch
+sites whose callees change, also with the GC every 50 allocations: no difference). It moved the
+cost of a call, but did not shorten the steps. `BL_JIT=2` profiles of Turnstile at a fourth of the
+CPU (5 and 3 runs): `compiledCall` and `callInFrame` a median 9.9 against 3.8 % of the steps of at
+least 10 s, all call groups 12.6 against 7.5 %. In the `jsc` shell a call 16 to 20 against 23 to
+25 ns, a dispatch loop of 16 handlers 1.12 to 1.17 times as fast. Turnstile at a fourth of the CPU
+(10 runs each): the longest step 19.1 against 19.5 s, the VM step of the first phase 10.2 against
+10.6 s (criterion 8 % shorter), the first phase within 20 s in 7 and 6 of 10 runs (criterion
+all); the Moto G71 (6 runs each): the longest step 24.5 against 19.6 s, the first phase within
+20 s in 5 and 6 of 6. tiktok.com at 1x (6 rounds): the longest step 2.21 against 2.43 s.
+Speedometer's subset 3 to 13 % slower (median ratios of 12 rounds of 6 tests and of 7 rounds of
+20 tests, single rounds 0.83 to 1.65): in a logged run of its 20 tests the modules 6 % larger,
+our compiler 31 % and V8's module compile 60 % longer, and short-lived code probably runs the
+inline path in Liftoff where it called the optimized helper before. Octane within its spread. What the challenge's steps save in the
+helper they spend in larger compiled code; the cost of a call stays in `compiledCall`.
+
 ## Phases
 
 1. Infrastructure: emitter, install, entry and tier-up hooks, functions without calls (loops,
@@ -1688,7 +1716,8 @@ threads, which the build before shows as well.
    arguments objects, interpreted code that compiled code runs once or a few times (module
    factories, handlers of a page's first events: still 15 to 17 % of a route's engine thread,
    which no warm-up reaches), the cost of a call itself (the common case is still 3 to 5 % of
-   Turnstile's first phase, the miss path and host calls together about 3 %), doubles across basic blocks and in the frame's loops (known doubles hold within a block), `&` and `|` of booleans and compares of doubles without known operands (the largest out-of-line entries of Octane left), keyed reads of atoms that miss the megamorphic cache
+   Turnstile's first phase, the miss path and host calls together about 3 %; calls inline at
+   their site were tried and not taken, #699), doubles across basic blocks and in the frame's loops (known doubles hold within a block), `&` and `|` of booleans and compares of doubles without known operands (the largest out-of-line entries of Octane left), keyed reads of atoms that miss the megamorphic cache
    (in Turnstile's challenge), `===` of ropes, reads by
    name at sites that saw their shapes only after the compile (they call the helper
    until the function compiles again), and the third phase of the challenge (from `ci` to the checkbox, 15 to 25 s of mostly compiled code).
