@@ -15,7 +15,12 @@
 // frames of another site's script below it. Meanwhile the paused documents run nothing: their
 // scheduled tasks and parsers are suspended and their loads deferred, their frames' scripts are
 // paused (WebCore runs no event listener and no script of a paused frame, as in the debugger),
-// and the rendering update leaves out the steps that run their script (patch 0152).
+// and the rendering update leaves out the steps that run their script (patch 0152). Work that
+// comes for them meanwhile waits instead of being dropped: an event of the engine (the load of a
+// frame, focus) and a javascript: URL wait in a task of their event loop (patch 0191), a load that
+// starts in a paused frame is deferred too, and a document the agent gets meanwhile (a frame's
+// srcdoc, a new frame of the site) is suspended with the others. The resume undoes exactly that,
+// per frame also when the frame changed its document.
 //
 // A pause ends once the urgent work is done and its frame shown (after a grace of 50 ms for more
 // input, at most 500 ms), then the script runs a slice as long as the pause, 100 to 500 ms, so
@@ -59,6 +64,7 @@
 #include <WebCore/LocalFrameView.h>
 #include <WebCore/NodeInlines.h>
 #include <WebCore/Page.h>
+#include <WebCore/ResourceLoader.h>
 #include <WebCore/ScriptController.h>
 #include <WebCore/ThreadGlobalData.h>
 #include <WebCore/WindowEventLoop.h>
@@ -78,12 +84,16 @@ struct PausedFrame {
     Ref<Document> document;
     // Whether the pause suspended it: a document a hidden view's hold suspended stays with it
     bool suspended;
+    // Whether the pause deferred the frame's loads (once per frame)
+    bool defersLoads;
 };
 
 struct PausedAgent {
     Ref<WindowEventLoop> eventLoop;
     Vector<PausedFrame> frames;
     HashSet<int> viewIds;
+    // Loads that started in its frames meanwhile, deferred by the pause
+    Vector<Ref<ResourceLoader>> loads;
 };
 
 struct HeldInput {
@@ -154,6 +164,54 @@ static bool onlyAgentOnStack(JSC::VM& vm, WindowEventLoop& eventLoop)
     return only;
 }
 
+// Adds the agent's documents it does not have yet: all at the start, later the documents it got
+// meanwhile. Whether none is top-level (else it must not pause, or the pause ends).
+static bool addDocuments(PausedAgent& agent)
+{
+    bool topLevel = false;
+    WebView::forEach([&](WebView& view) {
+        for (RefPtr<Frame> frame = &view.page().mainFrame(); frame; frame = frame->tree().traverseNext()) {
+            RefPtr localFrame = dynamicDowncast<LocalFrame>(*frame);
+            RefPtr document = localFrame ? localFrame->document() : nullptr;
+            if (!document || &document->windowEventLoop() != agent.eventLoop.ptr())
+                continue;
+            if (localFrame->isMainFrame()) {
+                topLevel = true;
+                continue;
+            }
+            bool known = false, deferred = false;
+            for (auto& paused : agent.frames) {
+                known = known || paused.document.ptr() == document.get();
+                deferred = deferred || (paused.frame.ptr() == localFrame.get() && paused.defersLoads);
+            }
+            if (known)
+                continue;
+            bool suspend = !document->activeDOMObjectsAreSuspended();
+            agent.frames.append({ *localFrame, *document, suspend, suspend && !deferred });
+            agent.viewIds.add(view.id());
+        }
+    });
+    return !topLevel;
+}
+
+// Pauses the frames from index from on
+static void pauseFrames(PausedAgent& agent, size_t from)
+{
+    for (size_t i = from; i < agent.frames.size(); ++i) {
+        auto& paused = agent.frames[i];
+        paused.frame->script().setPaused(true);
+        if (!paused.suspended)
+            continue;
+        // What PageGroupLoadDeferrer does for a page, for one frame. A reason of its own, so a
+        // dialog or a hold that ends meanwhile does not resume these documents.
+        paused.document->suspendScheduledTasks(ReasonForSuspension::JavaScriptDebuggerPaused);
+        if (RefPtr parser = paused.document->parser())
+            parser->suspendScheduledTasks();
+        if (paused.defersLoads)
+            paused.frame->loader().setDefersLoading(true);
+    }
+}
+
 static bool hasHeldInput(const HashSet<int>& viewIds)
 {
     for (auto& [id, inputs] : heldInput()) {
@@ -215,33 +273,10 @@ bool pauseFrameScriptForUser()
     if (!page || !page->arePromptsAllowed() || !document->frame() || document->activeDOMObjectsAreSuspended())
         return false;
     Ref eventLoop = document->windowEventLoop();
-    PausedAgent agent { eventLoop.copyRef(), { }, { } };
-    bool topLevel = false;
-    WebView::forEach([&](WebView& view) {
-        for (RefPtr<Frame> frame = &view.page().mainFrame(); frame; frame = frame->tree().traverseNext()) {
-            RefPtr localFrame = dynamicDowncast<LocalFrame>(*frame);
-            RefPtr frameDocument = localFrame ? localFrame->document() : nullptr;
-            if (!frameDocument || &frameDocument->windowEventLoop() != eventLoop.ptr())
-                continue;
-            topLevel = topLevel || localFrame->isMainFrame();
-            agent.frames.append({ *localFrame, *frameDocument, !frameDocument->activeDOMObjectsAreSuspended() });
-            agent.viewIds.add(view.id());
-        }
-    });
-    if (topLevel || agent.frames.isEmpty() || !onlyAgentOnStack(vm, eventLoop))
+    PausedAgent agent { eventLoop.copyRef(), { }, { }, { } };
+    if (!addDocuments(agent) || agent.frames.isEmpty() || !onlyAgentOnStack(vm, eventLoop))
         return false;
-
-    for (auto& paused : agent.frames) {
-        paused.frame->script().setPaused(true);
-        if (!paused.suspended)
-            continue;
-        // What PageGroupLoadDeferrer does for a page, for one frame. A reason of its own, so a
-        // dialog or a hold that ends meanwhile does not resume these documents.
-        paused.document->suspendScheduledTasks(ReasonForSuspension::JavaScriptDebuggerPaused);
-        if (RefPtr parser = paused.document->parser())
-            parser->suspendScheduledTasks();
-        paused.frame->loader().setDefersLoading(true);
-    }
+    pauseFrames(agent, 0);
     auto start = MonotonicTime::now();
     s_paused = &agent;
     // Without a hold only what the user waits for runs meanwhile, during one everything else (the
@@ -253,6 +288,12 @@ bool pauseFrameScriptForUser()
     unsigned updatesAtDrain = 0;
     runNestedEventLoop([&] {
         if (!document->frame())
+            return true;
+        // A document the agent got in the last task (the srcdoc of a frame came in)
+        auto known = agent.frames.size();
+        bool framesOnly = addDocuments(agent);
+        pauseFrames(agent, known);
+        if (!framesOnly)
             return true;
         auto now = MonotonicTime::now();
         if (now - start >= pauseWhileUserWorks)
@@ -283,12 +324,16 @@ bool pauseFrameScriptForUser()
     }
     for (auto& paused : agent.frames) {
         paused.frame->script().setPaused(false);
-        // A document that went away stays as it is
-        if (!paused.suspended || !paused.document->frame())
+        if (!paused.suspended)
             continue;
         RefPtr framePage = paused.frame->page();
         bool pageWaits = framePage && framePage->defersLoading();
-        paused.frame->loader().setDefersLoading(pageWaits);
+        // Per frame, also when it changed its document meanwhile; a removed frame stays as it is
+        if (paused.defersLoads && framePage)
+            paused.frame->loader().setDefersLoading(pageWaits);
+        // A document that went away stays as it is
+        if (paused.document->frame() != paused.frame.ptr())
+            continue;
         if (RefPtr parser = paused.document->parser())
             parser->resumeScheduledTasks();
         paused.document->resumeScheduledTasks(ReasonForSuspension::JavaScriptDebuggerPaused);
@@ -299,11 +344,28 @@ bool pauseFrameScriptForUser()
         if (framePage && framePage->lastRenderingUpdateTimestamp() >= start)
             framePage->scheduleRenderingUpdate(allRenderingUpdateSteps);
     }
+    for (auto& load : agent.loads) {
+        RefPtr frame = load->frame();
+        RefPtr framePage = frame ? frame->page() : nullptr;
+        if (load->defersLoading() && !(framePage && framePage->defersLoading()))
+            load->setDefersLoading(false);
+    }
     debugLog("Frame script of %s paused %.0f ms for the user%s", document->url().host().utf8().data(), pausedFor.milliseconds(), left ? ", its document went away: stopped" : "");
     if (left)
         vm.notifyNeedTermination();
     scheduleHeldInput();
     return true;
+}
+
+bool deferLoadOfPausedFrame(ResourceLoader& loader)
+{
+    RefPtr frame = loader.frame();
+    RefPtr document = frame ? frame->document() : nullptr;
+    if (!s_paused || !document || loader.defersLoading() || &document->windowEventLoop() != s_paused->eventLoop.ptr())
+        return false;
+    loader.setDefersLoading(true);
+    s_paused->loads.append(loader);
+    return loader.defersLoading();
 }
 
 // Whether the point of the view lands in a paused frame

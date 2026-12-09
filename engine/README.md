@@ -128,7 +128,7 @@ ran before the messages of ports and workers posted before its deadline) comes a
     switched to and until a page a visible one loads fired its load event; their style, layout and load events wait too, and a script of theirs that runs
     when input comes pauses at its next safepoint, patch 0149), `FramePause.cpp` (a long script
     of a cross-site frame, 100 ms and more, pauses there too while the user works in its page; input that reaches the
-    frame (a touch: where a finger goes down, or the frame it went down in) waits for the script, patch 0152 keeps its rendering steps for later; a pause ends once the input is
+    frame (a touch: where a finger goes down, or the frame it went down in) waits for the script, patch 0152 keeps its rendering steps for later, patch 0191 queues the engine's events and `javascript:` URLs for it, loads and documents it gets meanwhile wait with it; a pause ends once the input is
     answered and shown, at most after 500 ms, and a slice as long as the pause follows, 100 to 500 ms)
   - Graphics: `GpuRaster.cpp` (Skia over WebGL 2), `LayerTreeHostWasm.cpp` and `Compositor.cpp`
     (layers on the compositor thread, which also shows the frames painted on the CPU without

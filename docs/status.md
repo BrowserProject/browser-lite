@@ -844,7 +844,8 @@ browser (Safari keeps Cmd+L, T and W for itself).
    build and a fresh profile per run. `JSON.parse` of 20min.ch's config comes from a template of
    its first result since #696: 270 instead of 2094 ms of the longest Back step (medians of 3
    profiled runs at a fourth of the CPU); without profiler the longest step 13.6 instead of
-   15.5 s on the slow CDN way and 14.8 instead of 16.4 s on the fast one (medians). A run takes
+   15.5 s on the slow CDN way and 14.8 instead of 16.4 s on the fast one (medians); a second
+   parse of a substring ended the engine in 2 of 14 runs until #700. A run takes
    the fast way right after a run that took the slow way, so strictly alternated builds each
    take only one way; A/Bs order them A A B B. The style and layout that script forces in that
    step (about 3.2 s with the profiler) are the restyle after Swiper's class changes and
@@ -973,7 +974,16 @@ browser (Safari keeps Cmd+L, T and W for itself).
    the engine thread under a tap every second: Cloudflare's Turnstile at a fourth of the CPU never
    showed its checkbox then. Since #694 a pause ends once the input is answered and shown and a
    slice as long follows: the checkbox comes after 68 to 80 s with a touch every second (3 of 3
-   runs, 73 to 89 s without input), touches answered in 13 to 16 ms (median), at most 1.07 s. Friendly Captcha's playground
+   runs, 73 to 89 s without input), touches answered in 13 to 16 ms (median), at most 1.07 s. Work
+   that came for a paused frame was dropped (its load events, `pagehide`, a `srcdoc` that ran its
+   script) or delivered into it; since #701 it waits for the frame. With a touch every second
+   Turnstile still gets its token in only 2 of 4 runs (2026-12-09, emulated phone at a fourth of
+   the CPU, 174 and 222 s against a median of 129 s without input), every run logs 300031: the
+   widget's script in the page counts ticks of a 900 ms timer and gives up when the frame's heavy
+   phase lasts more than 50 of them. Without input the frame's long tasks keep that timer from
+   ticking; with the page running during the pauses it ticks in real time like beside an
+   out-of-process frame in Chrome, and that phase (7 to 84 s here) has to fit into about 45 s.
+   Friendly Captcha's playground
    (developer.friendlycaptcha.com, emulated phone at a fourth of the CPU) gives its token in 5 of
    5 runs, 13 to 17 s after a tap on the widget, but its agent frame logs "Root signals request
    timed out" once at its start in every run, also before #628 and without any input: it waits
@@ -1384,7 +1394,13 @@ browser (Safari keeps Cmd+L, T and W for itself).
    shim's state tracker knows) 2 %, `readPixels` 1.5 %. The stalls of
    up to 10 s in twitch.tv's first 30 s stay, now mostly JS (the Kasada scripts in the interpreter
    and the JIT, see 1.). On a Motorola Moto G71 (real GPU) a context with a few queries took 89 ms
-   the first time and 28 ms each after (before #449).
+   the first time and 28 ms each after (before #449). Turnstile's challenge steps (2026-12-09,
+   emulated phone at a fourth of the CPU) spend 2 to 4 s of a step in WebGL, mostly waiting in
+   `getError` (around `getInternalformatParameter`), `getProgramiv` or `getIntegerv`: a
+   synchronous query waits for the GPU process to finish the commands before it (a new context,
+   shader compiles and links, draws). Answering the limits, precisions, sample counts and errors
+   from the engine cut a fingerprint's host queries by 60 % but only moved that wait to the next
+   query (median 3.1 against 3.6 s per run, not taken, #702).
 3. Forced flex/grid layout from JS (20min about 6.5 s, #141) and after a resize or rotation
    (#405, #461). WebKit laid out every box with a percentage height again whenever its parent
    or the block its percentage resolves against was laid out, and forced a relayout of every

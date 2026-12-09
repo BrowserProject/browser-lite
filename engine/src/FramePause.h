@@ -7,6 +7,7 @@
 
 namespace WebCore {
 class DoublePoint;
+class ResourceLoader;
 }
 
 namespace BrowserLite {
@@ -19,6 +20,10 @@ class WebView;
 // until the user no longer needs the engine thread, input waits for it or its document goes away.
 // Returns whether it paused.
 bool pauseFrameScriptForUser();
+
+// When a load starts: one in a frame whose script is paused waits like the frame's other loads
+// until the pause ends (a fetch the script started just before it paused). Whether it deferred it.
+bool deferLoadOfPausedFrame(WebCore::ResourceLoader&);
 
 // How a pointer input reaches the frames of the view
 enum class PointerReach : uint8_t {

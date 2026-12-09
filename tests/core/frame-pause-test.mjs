@@ -10,7 +10,9 @@
 // ends once the input is answered and its frame shown, and the task then runs a slice as long as
 // the pause: while the user keeps typing or tapping the frame's task still gets about half of the
 // engine thread, and every input waits at most about one slice. A finger that went down in the
-// frame lifts during a later task: its release waits for that task too, without a hit test.
+// frame lifts during a later task: its release waits for that task too, without a hit test. A
+// frame the task added (srcdoc) that loads during a pause gets its load event after the task, not
+// dropped.
 //
 //   node tests/core/frame-pause-test.mjs [engine-dir]
 import {
@@ -89,6 +91,17 @@ new ResizeObserver(() => { if (observed++) console.log('RESULT resized=' + runni
 channel.port2.postMessage(0);
 </script>`;
 
+// The frame's tasks each add a frame of their own (srcdoc), whose load event reports the task, its
+// time and whether a task was running
+const childPage = framePage.replace(
+  "console.log('RESULT taskstart=' + task + ':' + start);",
+  `console.log('RESULT taskstart=' + task + ':' + start);
+  const child = document.createElement('iframe'), number = task;
+  child.onload = () => console.log('RESULT childload=' + number + ':' + Date.now() + ':' + running);
+  child.srcdoc = '<p>child ' + number;
+  document.body.append(child);`,
+);
+
 // Short tasks: an interval of 16 ms with 6 ms of script each and an animation frame counter,
 // reported every 250 ms (ticks, animation frames, time)
 const tickerPage = `<!doctype html><title>ticker</title><body style="margin:0;background:#cde">ticker<script>
@@ -99,7 +112,7 @@ requestAnimationFrame(frame);
 setInterval(() => console.log('RESULT ticker=' + ticks + ':' + frames + ':' + Date.now()), 250);
 </script>`;
 
-const pages = { '/frame': framePage, '/ticker': tickerPage };
+const pages = { '/frame': framePage, '/child': childPage, '/ticker': tickerPage };
 const handler = (req, res) => {
   const url = new URL(req.url, 'http://x');
   const page =
@@ -277,6 +290,33 @@ async function typeDuringTask(page, keys, interval = 150) {
     'cross-site frame: removed during its task, its script stops and the page answers',
     !removedReport && latency < 500,
     `report of the task ${removedReport}, next key ${latency} ms`,
+  );
+  await page.tab.close();
+}
+
+// The user types while the frame's task added a frame: the added frame loads during a pause, its
+// load event (an event of the engine for the paused frame) comes after the task instead of being
+// skipped; Turnstile's challenge waited for one and failed after a minute (300031)
+{
+  const page = await openPage(`http://localhost:${port}/child`);
+  await page.tab.mouse.click(page.origin.x + 100, page.origin.y + 25);
+  const typed = await typeDuringTask(page, ['a', 'b', 'c', 'd', 'e', 'f']);
+  const report = await taskReport(page.results, typed.task);
+  let load;
+  for (const end = Date.now() + 10000; Date.now() < end && !load; await sleep(100))
+    load = all(page.results, 'childload').find(
+      (value) => Number(value.split(':')[0]) === typed.task,
+    );
+  const [, time, running] = load?.split(':') ?? [];
+  check(
+    'cross-site frame: the load event of a frame its task added comes after the paused task',
+    report && report.gap >= 40 && load && Number(time) >= report.end && running === 'false',
+    `childload ${load}, task ${JSON.stringify(report)}`,
+  );
+  check(
+    'cross-site frame adding a frame: keys to the page wait under 500 ms',
+    typed.latencies.length === 6 && Math.max(...typed.latencies) < 500,
+    `latencies ${typed.latencies.join(', ')} ms`,
   );
   await page.tab.close();
 }

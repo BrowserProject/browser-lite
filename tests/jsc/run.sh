@@ -59,6 +59,10 @@ run keyed-access-gc --slowPathAllocsBetweenGCs=10 "$here/keyed-access.js"
 run json-parse-cache "$here/json-parse-cache.js"
 run json-parse-cache-gc --slowPathAllocsBetweenGCs=10 "$here/json-parse-cache.js" -- 0.001
 run json-parse-cache-collect-continuously --collectContinuously=1 "$here/json-parse-cache.js" -- 0.001
+# Slices, substrings and concatenations parsed again: the cache's template takes its own copy of a
+# substring's text (the engine ended on 20min.ch), also with the GC every few allocations
+run json-parse-cache-ropes "$here/json-parse-cache-ropes.js"
+run json-parse-cache-ropes-gc --slowPathAllocsBetweenGCs=10 "$here/json-parse-cache-ropes.js"
 # Strict equality of every kind of value, and its speed for two tags and atoms (patch 0185)
 run strict-equality "$here/strict-equality.js"
 if [ "$jit" = 0 ]; then limit=1.3; else limit=3; fi

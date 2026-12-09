@@ -1,0 +1,217 @@
+diff --git a/Source/WebCore/dom/EventDispatcher.cpp b/Source/WebCore/dom/EventDispatcher.cpp
+index e1b2636dd8..a100768f81 100644
+--- a/Source/WebCore/dom/EventDispatcher.cpp
++++ b/Source/WebCore/dom/EventDispatcher.cpp
+@@ -27,6 +27,10 @@
+ #include "EventDispatcher.h"
+ 
+ #include "CompositionEvent.h"
++#include "Document.h"
++#include "EventLoop.h"
++#include "ScriptController.h"
++#include "TaskSource.h"
+ #include "DocumentView.h"
+ #include "EventContext.h"
+ #include "EventNames.h"
+@@ -177,12 +181,31 @@ static void resetAfterDispatchInShadowTree(Event& event)
+     // FIXME: We should also clear the event's touch target list.
+ }
+ 
++#if PLATFORM(WASM)
++bool EventDispatcher::queueWhileScriptPaused(ScriptExecutionContext* context, const Event& event, Function<void()>&& dispatch)
++{
++    if (!event.isTrusted())
++        return false;
++    RefPtr document = dynamicDowncast<Document>(context);
++    RefPtr frame = document ? document->frame() : nullptr;
++    if (!frame || !frame->script().isPaused())
++        return false;
++    document->eventLoop().queueTask(TaskSource::DOMManipulation, WTF::move(dispatch));
++    return true;
++}
++#endif
++
+ void EventDispatcher::dispatchEvent(Node& node, Event& event)
+ {
+     ASSERT_WITH_SECURITY_IMPLICATION(ScriptDisallowedScope::InMainThread::isEventDispatchAllowedInSubtree(node));
+ 
+     LOG_WITH_STREAM(Events, stream << "EventDispatcher::dispatchEvent " << event << " on node " << node);
+ 
++#if PLATFORM(WASM)
++    if (queueWhileScriptPaused(&node.document(), event, [node = Ref { node }, event = Ref { event }] { dispatchEvent(node, event); }))
++        return;
++#endif
++
+     Ref protectedNode { node };
+     Ref document = node.document();
+     RefPtr protectedView { document->view() };
+diff --git a/Source/WebCore/dom/EventDispatcher.h b/Source/WebCore/dom/EventDispatcher.h
+index eaac81ba21..ae95dfe420 100644
+--- a/Source/WebCore/dom/EventDispatcher.h
++++ b/Source/WebCore/dom/EventDispatcher.h
+@@ -28,6 +28,7 @@ class Element;
+ class Event;
+ class EventTarget;
+ class Node;
++class ScriptExecutionContext;
+ 
+ namespace EventDispatcher {
+ 
+@@ -36,6 +37,14 @@ void dispatchEvent(std::span<EventTarget* const>, Event&);
+ 
+ void dispatchScopedEvent(Node&, Event&);
+ 
++#if PLATFORM(WASM)
++// browser-lite: an event of the engine for a frame whose script is paused (the embedder pauses a
++// cross-site frame's long task while the user needs the thread) waits in a task of the frame's
++// event loop, which runs once the script goes on, instead of its listeners being skipped.
++// Whether it was queued; a script's own dispatchEvent stays synchronous.
++bool queueWhileScriptPaused(ScriptExecutionContext*, const Event&, Function<void()>&& dispatch);
++#endif
++
+ }
+ 
+ } // namespace WebCore
+diff --git a/Source/WebCore/dom/EventTarget.cpp b/Source/WebCore/dom/EventTarget.cpp
+index 508b64bf39..cfed9132f4 100644
+--- a/Source/WebCore/dom/EventTarget.cpp
++++ b/Source/WebCore/dom/EventTarget.cpp
+@@ -34,6 +34,7 @@
+ 
+ #include "AbortSignal.h"
+ #include "DOMWrapperWorld.h"
++#include "EventDispatcher.h"
+ #include "EventNames.h"
+ #include "EventPath.h"
+ #include "EventTargetConcrete.h"
+@@ -272,6 +273,11 @@ void EventTarget::dispatchEvent(Event& event)
+     ASSERT(event.isInitialized());
+     ASSERT(!event.isBeingDispatched());
+ 
++#if PLATFORM(WASM)
++    if (EventDispatcher::queueWhileScriptPaused(scriptExecutionContext(), event, [target = Ref { *this }, event = Ref { event }] { target->dispatchEvent(event); }))
++        return;
++#endif
++
+     EventPath eventPath { *this };
+     event.setTarget(this);
+     event.setCurrentTarget(this);
+diff --git a/Source/WebCore/loader/DocumentLoader.cpp b/Source/WebCore/loader/DocumentLoader.cpp
+index c6bc13f7ff..ff4a310af1 100644
+--- a/Source/WebCore/loader/DocumentLoader.cpp
++++ b/Source/WebCore/loader/DocumentLoader.cpp
+@@ -877,8 +877,17 @@ bool DocumentLoader::tryLoadingSubstituteData()
+         handleSubstituteDataLoadNow();
+     else {
+         auto loadData = [weakThis = WeakPtr { *this }] {
+-            if (RefPtr protectedThis = weakThis.get())
++            if (RefPtr protectedThis = weakThis.get()) {
++#if PLATFORM(WASM)
++                // browser-lite: waits while the frame defers its loads (a dialog, a paused
++                // script), like the network's data; the srcdoc of a frame came in meanwhile
++                if (protectedThis->m_defersLoading) {
++                    protectedThis->m_substituteDataLoadWaits = true;
++                    return;
++                }
++#endif
+                 protectedThis->handleSubstituteDataLoadNow();
++            }
+         };
+ 
+ #if USE(COCOA_EVENT_LOOP)
+@@ -2025,6 +2034,17 @@ void DocumentLoader::setDefersLoading(bool defers)
+     setAllDefersLoading(m_plugInStreamLoaders, defers);
+     if (!defers)
+         deliverSubstituteResourcesAfterDelay();
++#if PLATFORM(WASM)
++    m_defersLoading = defers;
++    if (!defers && std::exchange(m_substituteDataLoadWaits, false)) {
++        RunLoop::currentSingleton().dispatch([weakThis = WeakPtr { *this }] {
++            if (RefPtr protectedThis = weakThis.get(); protectedThis && !protectedThis->m_defersLoading)
++                protectedThis->handleSubstituteDataLoadNow();
++            else if (protectedThis)
++                protectedThis->m_substituteDataLoadWaits = true;
++        });
++    }
++#endif
+ }
+ 
+ void DocumentLoader::setMainResourceDataBufferingPolicy(DataBufferingPolicy dataBufferingPolicy)
+diff --git a/Source/WebCore/loader/DocumentLoader.h b/Source/WebCore/loader/DocumentLoader.h
+index cab81d5626..d3142124a5 100644
+--- a/Source/WebCore/loader/DocumentLoader.h
++++ b/Source/WebCore/loader/DocumentLoader.h
+@@ -797,6 +797,10 @@ private:
+     bool m_allowsJSHandleCreationInPageWorld : 1 { false };
+ 
+     bool m_deferMainResourceDataLoad { true };
++#if PLATFORM(WASM)
++    bool m_defersLoading { false };
++    bool m_substituteDataLoadWaits { false };
++#endif
+ 
+     bool m_originalSubstituteDataWasValid { false };
+     bool m_committed { false };
+diff --git a/Source/WebCore/loader/FrameLoader.cpp b/Source/WebCore/loader/FrameLoader.cpp
+index 5133a3315c..4a44f748e0 100644
+--- a/Source/WebCore/loader/FrameLoader.cpp
++++ b/Source/WebCore/loader/FrameLoader.cpp
+@@ -70,6 +70,7 @@
+ #include "ElementInlines.h"
+ #include "Event.h"
+ #include "EventHandler.h"
++#include "EventLoop.h"
+ #include "EventNames.h"
+ #include "FloatRect.h"
+ #include "FormState.h"
+@@ -144,6 +145,7 @@
+ #include "StyleTreeResolver.h"
+ #include "SubframeLoader.h"
+ #include "SubresourceLoader.h"
++#include "TaskSource.h"
+ #include "TextResourceDecoder.h"
+ #include "UnloadCountIncrementer.h"
+ #include "UserContentController.h"
+@@ -4156,6 +4158,18 @@ void FrameLoader::executeJavaScriptURL(const URL& url, const NavigationAction& a
+ {
+     ASSERT(url.protocolIsJavaScript());
+ 
++#if PLATFORM(WASM)
++    // browser-lite: in a frame whose script is paused (EventDispatcher::queueWhileScriptPaused) the
++    // URL's script runs in a task of the frame's event loop once the script goes on, instead of
++    // being dropped
++    if (RefPtr document = m_frame->document(); document && m_frame->script().isPaused()) {
++        document->eventLoop().queueTask(TaskSource::DOMManipulation, [frame = Ref { m_frame.get() }, url, action] {
++            frame->loader().executeJavaScriptURL(url, action);
++        });
++        return;
++    }
++#endif
++
+     bool isFirstNavigationInFrame = false;
+     if (!m_stateMachine.committedFirstRealDocumentLoad()) {
+         m_stateMachine.advanceTo(FrameLoaderStateMachine::DisplayingInitialEmptyDocumentPostCommit);
+diff --git a/Source/WebCore/page/LocalDOMWindow.cpp b/Source/WebCore/page/LocalDOMWindow.cpp
+index 3e4731e9a7..f9038195d8 100644
+--- a/Source/WebCore/page/LocalDOMWindow.cpp
++++ b/Source/WebCore/page/LocalDOMWindow.cpp
+@@ -67,6 +67,7 @@
+ #include "DocumentWindow.h"
+ #include "Editor.h"
+ #include "Element.h"
++#include "EventDispatcher.h"
+ #include "EventCounts.h"
+ #include "EventHandler.h"
+ #include "EventListener.h"
+@@ -2472,6 +2473,11 @@ void LocalDOMWindow::dispatchEvent(Event& event, EventTarget* target)
+ 
+     Ref protectedThis { *this };
+ 
++#if PLATFORM(WASM)
++    if (EventDispatcher::queueWhileScriptPaused(document(), event, [window = Ref { *this }, event = Ref { event }, target = RefPtr { target }] { window->dispatchEvent(event, target.get()); }))
++        return;
++#endif
++
+     if (target)
+         event.setTarget(target);
+     else

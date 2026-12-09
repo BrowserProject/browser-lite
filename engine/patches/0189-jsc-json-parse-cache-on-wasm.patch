@@ -1,5 +1,5 @@
 diff --git a/Source/JavaScriptCore/runtime/JSONObject.cpp b/Source/JavaScriptCore/runtime/JSONObject.cpp
-index 5c749db2db..229f3ce5e3 100644
+index 5c749db..092d3c9 100644
 --- a/Source/JavaScriptCore/runtime/JSONObject.cpp
 +++ b/Source/JavaScriptCore/runtime/JSONObject.cpp
 @@ -39,6 +39,15 @@
@@ -18,7 +18,7 @@ index 5c749db2db..229f3ce5e3 100644
  #include <charconv>
  #include <wtf/SetForScope.h>
  #include <wtf/dragonbox/dragonbox_to_chars.h>
-@@ -2082,6 +2091,356 @@ static NEVER_INLINE JSValue jsonParseSlow(JSGlobalObject* globalObject, JSString
+@@ -2082,6 +2091,374 @@ static NEVER_INLINE JSValue jsonParseSlow(JSGlobalObject* globalObject, JSString
      return walker.walk(unfiltered);
  }
  
@@ -242,6 +242,24 @@ index 5c749db2db..229f3ce5e3 100644
 +    return { };
 +}
 +
++// The text of a template. JSString::view() resolves every rope but a substring (slice, substring,
++// substr), whose text stays in its base string: the template gets a copy of it instead of the
++// whole base. Null without the memory for it, then the parse stays uncached.
++static String jsonParseCacheSource(JSString* string, StringView view)
++{
++    if (!string->isRope())
++        return string->tryGetValue(false);
++    auto copy = [&]<typename CharacterType>(std::span<const CharacterType> characters) -> String {
++        std::span<CharacterType> buffer;
++        RefPtr impl = StringImpl::tryCreateUninitialized(characters.size(), buffer);
++        if (!impl)
++            return { };
++        memcpySpan(buffer, characters);
++        return impl.releaseNonNull();
++    };
++    return view.is8Bit() ? copy(view.span8()) : copy(view.span16());
++}
++
 +std::unique_ptr<JSONParseTemplate> JSONParseCache::build(JSGlobalObject* globalObject, JSString* string, StringView view, unsigned hash, JSValue result)
 +{
 +    VM& vm = m_vm;
@@ -316,7 +334,7 @@ index 5c749db2db..229f3ce5e3 100644
 +        entry->nodes[n].slotCount = entry->slots.size() - entry->nodes[n].firstSlot;
 +    }
 +
-+    entry->source = String { string->tryGetValue(false) };
++    entry->source = jsonParseCacheSource(string, view);
 +    if (entry->source.isNull() || StringView(entry->source) != view)
 +        return nullptr;
 +    entry->nodes.shrinkToFit();
@@ -375,7 +393,7 @@ index 5c749db2db..229f3ce5e3 100644
  // ECMA-262 v5 15.12.2
  JSC_DEFINE_HOST_FUNCTION(jsonProtoFuncParse, (JSGlobalObject* globalObject, CallFrame* callFrame))
  {
-@@ -2099,6 +2458,24 @@ JSC_DEFINE_HOST_FUNCTION(jsonProtoFuncParse, (JSGlobalObject* globalObject, Call
+@@ -2099,6 +2476,24 @@ JSC_DEFINE_HOST_FUNCTION(jsonProtoFuncParse, (JSGlobalObject* globalObject, Call
              RELEASE_AND_RETURN(scope, JSValue::encode(jsonParseSlow(globalObject, string, view, WTF::move(callData), asObject(function))));
      }
  
@@ -400,7 +418,7 @@ index 5c749db2db..229f3ce5e3 100644
      if (view->is8Bit()) {
          LiteralParser<Latin1Character, JSONReviverMode::Disabled> jsonParser(globalObject, view->span8(), StrictJSON);
          JSValue unfiltered = jsonParser.tryLiteralParse();
-@@ -2107,6 +2484,7 @@ JSC_DEFINE_HOST_FUNCTION(jsonProtoFuncParse, (JSGlobalObject* globalObject, Call
+@@ -2107,6 +2502,7 @@ JSC_DEFINE_HOST_FUNCTION(jsonProtoFuncParse, (JSGlobalObject* globalObject, Call
              RETURN_IF_EXCEPTION(scope, { });
              return throwVMError(globalObject, scope, createSyntaxError(globalObject, jsonParser.getErrorMessage()));
          }
@@ -408,7 +426,7 @@ index 5c749db2db..229f3ce5e3 100644
          return JSValue::encode(unfiltered);
      }
  
-@@ -2117,6 +2495,7 @@ JSC_DEFINE_HOST_FUNCTION(jsonProtoFuncParse, (JSGlobalObject* globalObject, Call
+@@ -2117,6 +2513,7 @@ JSC_DEFINE_HOST_FUNCTION(jsonProtoFuncParse, (JSGlobalObject* globalObject, Call
          RETURN_IF_EXCEPTION(scope, { });
          return throwVMError(globalObject, scope, createSyntaxError(globalObject, jsonParser.getErrorMessage()));
      }

@@ -13,6 +13,7 @@
 #include "ViewSource.h"
 
 #include "Engine.h"
+#include "FramePause.h"
 #include "Host.h"
 #include "HttpAuth.h"
 #include "HttpCache.h"
@@ -1086,6 +1087,7 @@ private:
                 m_loads.remove(loader);
         });
         m_loads.set(&loader, load.copyRef());
+        deferLoadOfPausedFrame(loader);
         load->start();
         if (RefPtr frame = loader.frame())
             prewarmPageExtensionsSoon(*frame);

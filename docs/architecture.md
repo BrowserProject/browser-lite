@@ -290,7 +290,13 @@ user typed. What pauses is its site's event loop, all documents of
 it, none of which may be a top-level document, with only its frames on the stack. Its documents
 are suspended, their loads deferred and their frames' scripts paused (WebCore runs no listener or
 script of a paused frame, as in its debugger), the rendering update leaves out the steps that run
-their script until it goes on (patch 0152). The page answers and renders meanwhile; input that
+their script until it goes on (patch 0152). Nothing meant for them is dropped meanwhile (#701): an
+event the engine dispatches to a paused frame (the load of a frame it added, focus) and a
+`javascript:` URL become a task of the frame's suspended event loop (patch 0191), a load that
+starts in a paused frame is deferred and a frame's `srcdoc` waits like its network loads, a
+document the agent gets meanwhile is suspended with the others, and the resume undoes exactly
+what the pause did, per frame also when a frame changed its document. The page answers and
+renders meanwhile; input that
 would reach the frame (focus, pointer in it or leaving it, a finger that went down in it) ends the pause and runs right after the
 script, in order with later input of its view. A frame removed or left meanwhile stops its script
 when it goes on. The pause ends once the urgent work is done and the frame that shows its answer is
@@ -1100,7 +1106,8 @@ string's second parse, hold the structures the parse produced, the array shapes 
 values; leaf strings are shared, every object and array is new. Parses with a reviver, results
 with dictionary structures, indexed properties or `__proto__`, and realms having a bad time are
 not cached. The GC marks the templates and drops them at every full collection, memory releases
-included.
+included. A template of a substring (`slice`, `substring`, `substr`, whose text stays in its base
+string) holds its own copy of the text (#700).
 Regular expressions have no JIT here: the Yarr interpreter measures each pattern and hands those
 that cost much per character of their input to a RegExp of the host's worker (patch 0073,
 `HostRegExp.cpp`, `BL_HOST_REGEXP`, #348). The measured cost belongs to the pattern's source and
