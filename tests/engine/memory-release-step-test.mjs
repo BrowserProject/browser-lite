@@ -58,13 +58,21 @@ const check = (name, ok, detail) => {
   if (!ok) failed.push(name);
 };
 const step = (line) => /RunLoop step took (\d+) ms(?: \(([a-z ]+)\))?/.exec(line);
+const time = (line) => Number(/^\[engine (\d+)\]/.exec(line)?.[1]);
 const done = taskDoneAt();
 // The task's step: the first step line after its end
 const taskStep = lines.findIndex((line, i) => i > done && step(line));
 const releasedAt = lines.findIndex((line, i) => i > done && line.includes('Memory released'));
-const releaseStep = lines.findIndex((line, i) => i > releasedAt && step(line));
+const releaseEnd = time(lines[releasedAt]);
+const releaseMs = Number(/ in (\d+) ms/.exec(lines[releasedAt])?.[1]);
+// The logged step that holds the release: it ends after the release's line and starts before it.
+// Steps of 50 ms or less are not logged, so a quick release may have no step line.
+const releaseStep = lines.findIndex((line, i) => {
+  const match = i > releasedAt && step(line);
+  return match && time(line) >= releaseEnd && time(line) - Number(match[1]) <= releaseEnd;
+});
 const context = lines
-  .slice(Math.max(0, done - 2), releaseStep + 2)
+  .slice(Math.max(0, done - 2), releaseStep >= 0 ? releaseStep + 2 : lines.length)
   .filter((line) => /RELEASE-TEST|Memory|RunLoop step/.test(line))
   .join(' | ');
 check(
@@ -75,7 +83,9 @@ check(
 check("no release inside the task's step", taskStep >= 0 && releasedAt > taskStep, context);
 check(
   'the release is a step of its own, named in the log',
-  releaseStep > releasedAt && step(lines[releaseStep])?.[2] === 'memory release',
+  releaseStep > releasedAt
+    ? step(lines[releaseStep])?.[2] === 'memory release'
+    : releasedAt >= 0 && releaseMs <= 50,
   context,
 );
 if (failed.length) {
