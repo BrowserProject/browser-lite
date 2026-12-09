@@ -66,7 +66,7 @@ public:
     static void forEach(const Function<void(WebView&)>&);
     void setDarkAppearance(bool);
 
-    // Host settings for all views (bl_set_preferences), only on the engine thread
+    // Host settings for all views (bl_set_preferences), set on the engine thread, read on any
     enum class Preference : uint8_t {
         NoJavaScript = 1 << 0,
         NoImages = 1 << 1,

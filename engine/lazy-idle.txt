@@ -1,0 +1,22 @@
+# Files of lazy/ that load into memory in idle time once a page loaded (engine/src/LazyIdleLoad.cpp),
+# most widely needed first, so that their first read needs no synchronous request inside a long
+# task. Chosen from the synchronous reads (debug log "[lazy] ... from <caller>") of Cloudflare
+# Turnstile's challenge, 20min.ch, blick.ch and 14 common sites (#703): the emoji slices that canvas
+# fingerprints draw (smileys on 7 of them, people, animals, travel and the flags of the challenge),
+# Thai (canvas probes and language menus) and ICU's names of languages and regions
+# (Intl.DisplayNames). Not here: the Noto faces fontconfig maps the generic families and the
+# common font names to (Arial, Helvetica, Times, Courier, sans-serif, serif, monospace), which are
+# in engine.data; script and CJK fonts and dictionaries only text in those scripts needs (#252).
+# 4.5 MB, about 2.4 MB on the network.
+lazy/fonts/emoji/Noto-COLRv1.000.ttf
+lazy/fonts/scripts/NotoSansThai-Regular.ttf
+lazy/icu/icudt78l/lang/pool.res
+lazy/icu/icudt78l/lang/root.res
+lazy/icu/icudt78l/lang/en.res
+lazy/icu/icudt78l/region/pool.res
+lazy/icu/icudt78l/region/root.res
+lazy/icu/icudt78l/region/en.res
+lazy/fonts/emoji/Noto-COLRv1.008.ttf
+lazy/fonts/emoji/Noto-COLRv1.001.ttf
+lazy/fonts/emoji/Noto-COLRv1.002.ttf
+lazy/fonts/emoji/Noto-COLRv1.004.ttf

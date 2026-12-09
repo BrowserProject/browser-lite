@@ -35,7 +35,7 @@ bool hiddenViewsWaitForUser();
 bool userJustWorked();
 
 // Time since the last input to a visible view, a navigation of the host or a view shown; infinite
-// before the first
+// before the first. On any thread.
 Seconds sinceUserWorked();
 
 // Whether the user waits for the engine thread: urgent work waits (input, a call of the host, the

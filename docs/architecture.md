@@ -866,7 +866,14 @@ others in parallel. Once the engine runs it fetches the files of `engine/lazy-pr
 the ICU groups of the user's languages in the background (#240). Once the first page loaded, ICU's
 collation data (`coll/ucadata.icu`, `coll/root.res` and the user's languages, about 0.96 MB) loads
 into memory in the background (`engine/src/CollationData.cpp`, `preloadLazyFiles`), so the first
-`Intl.Collator` or `localeCompare` waits for no request (#659). The first read the layout waits
+`Intl.Collator` or `localeCompare` waits for no request (#659). After that the files of `engine/lazy-idle.txt` (the emoji
+slices that canvas fingerprints draw, Thai, ICU's names of languages and regions, 4.5 MB) load
+into memory one after the other, each once the pages' loads and the user were quiet for a second,
+not with Save-Data or when memory is short (`engine/src/LazyIdleLoad.cpp`, #703). The chain runs on
+the page main thread and a file's first read takes it from memory on any thread, so a challenge's
+canvas text and `Intl.DisplayNames` in a long task of the engine thread wait for no request. With
+the debug log every synchronous read names the page's API or the library that read (`[lazy] <path>
+... from OffscreenCanvasRenderingContext2D.measureText`). The first read the layout waits
 for scans the rendered text outside Latin-1 and fetches the fonts and dictionaries it needs side
 by side (#252, #485);
 fonts only reached as a fallback for characters (scripts, CJK, emoji) hold up the engine thread at

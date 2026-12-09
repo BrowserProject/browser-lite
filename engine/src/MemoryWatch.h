@@ -13,6 +13,10 @@ namespace BrowserLite {
 enum class ReleaseCaches : bool { No, Yes };
 void checkMemory(ReleaseCaches = ReleaseCaches::Yes);
 
+// On any thread: the memory is near its limit or the malloc area above
+// BL_MEMORY_PRESSURE_MB, so work that only saves time later should not take more
+bool memoryIsShort();
+
 // A view left its page (a new document committed in its main frame) or closed: drops JSC's code
 // cache, so the bytecode and the sources of pages that are gone go with the next GC.
 void pageLeft();

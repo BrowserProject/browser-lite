@@ -72,20 +72,11 @@ EM_JS(void, bl_load_deferred, (unsigned chunk), { blLoadDeferred(chunk); });
 // trip for each
 static void prefetchCommonLazyFiles()
 {
-    FILE* file = fopen("/usr/share/browser-lite/lazy-prefetch.txt", "r");
-    if (!file)
-        return;
     std::string paths;
-    char line[512];
-    while (fgets(line, sizeof(line), file)) {
-        std::string entry(line);
-        while (!entry.empty() && isspace(static_cast<unsigned char>(entry.back())))
-            entry.pop_back();
-        if (!entry.empty() && entry[0] != '#')
-            paths += (paths.empty() ? "" : "\n") + entry;
-    }
-    fclose(file);
-    BrowserLite::prefetchLazyFiles(paths.c_str());
+    for (auto& path : BrowserLite::readLazyFileList("/usr/share/browser-lite/lazy-prefetch.txt"))
+        paths += (paths.empty() ? "" : "\n") + path;
+    if (!paths.empty())
+        BrowserLite::prefetchLazyFiles(paths.c_str());
 }
 
 // The fonts that load on demand (deps/recipes/lazyfonts.sh): files of lazy/fonts at /lazy/fonts,

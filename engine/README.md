@@ -73,6 +73,9 @@ ran before the messages of ports and workers posted before its deadline) comes a
   builds the native WTF tests (`tests/engine/wtf-tests.cpp`, `wtf-tests.js`).
 - `lazy-prefetch.txt`: files of `lazy/` the engine fetches in the background once it runs (data
   package, #240).
+- `lazy-idle.txt`: files of `lazy/` that load into memory in idle time once the first page loaded,
+  so canvas text and `Intl` names inside a long task read them without a request (data package,
+  #703).
 - `hot-functions.txt`: the functions that stay in `engine.wasm` when it is split, written by
   `tools/hot-functions.mjs` ([docs/build.md](../docs/build.md#split-engine)).
 - `js/`: JavaScript parts of the engine
@@ -160,6 +163,8 @@ ran before the messages of ports and workers posted before its deadline) comes a
     `FileSystemStorageWasm.cpp` (OPFS of the pages), `FileAccessCache.cpp`, `LazyFiles.cpp`
     (files of `lazy/` mounted read only at `/lazy`, fetched on first read or into memory ahead of
     it), `CollationData.cpp` (ICU's collation data in memory once the first page loaded, #659),
+    `LazyIdleLoad.cpp` (the files of `lazy-idle.txt` in memory one after the other while the
+    pages' loads and the user are quiet, #703),
     `FontPrefetch.cpp`
     (the fonts and dictionaries the rendered text outside Latin-1 needs, fetched side by side), `FontArrival.cpp`
     (fallback fonts the text went on without arrived: only the text that may take them is laid

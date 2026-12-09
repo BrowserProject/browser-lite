@@ -46,6 +46,7 @@
 #include <WebCore/PageGroup.h>
 #include <WebCore/ThreadGlobalData.h>
 #include <WebCore/WindowEventLoop.h>
+#include <atomic>
 #include <wtf/HashSet.h>
 #include <wtf/MonotonicTime.h>
 #include <wtf/NeverDestroyed.h>
@@ -70,7 +71,8 @@ static constexpr Seconds firstFrameWait = 5_s;
 static constexpr Seconds checkInterval = 250_ms;
 
 static bool s_waiting;
-static MonotonicTime s_lastInput = -MonotonicTime::infinity();
+// Also read on other threads (sinceUserWorked)
+static std::atomic<MonotonicTime> s_lastInput { -MonotonicTime::infinity() };
 // NaN until the first time: no comparison holds
 static MonotonicTime s_lastTyping = MonotonicTime::nan();
 static MonotonicTime s_navigationStart = MonotonicTime::nan();
@@ -130,7 +132,7 @@ static bool visibleViewHolds(MonotonicTime now)
 static void quietTimerFired()
 {
     auto now = MonotonicTime::now();
-    auto left = s_lastInput + quietTime - now;
+    auto left = s_lastInput.load() + quietTime - now;
     if (left > 0_s) {
         quietTimer().startOneShot(left);
         return;
@@ -146,9 +148,10 @@ static void quietTimerFired()
 
 void userWorksInVisibleView(UserInput input)
 {
-    s_lastInput = MonotonicTime::now();
+    auto now = MonotonicTime::now();
+    s_lastInput = now;
     if (input == UserInput::Typing)
-        s_lastTyping = s_lastInput;
+        s_lastTyping = now;
     startWaiting(quietTime);
 }
 
@@ -177,12 +180,12 @@ bool hiddenViewsWaitForUser()
 
 bool userJustWorked()
 {
-    return MonotonicTime::now() < s_lastInput + quietTime;
+    return MonotonicTime::now() < s_lastInput.load() + quietTime;
 }
 
 Seconds sinceUserWorked()
 {
-    return MonotonicTime::now() - s_lastInput;
+    return MonotonicTime::now() - s_lastInput.load();
 }
 
 bool userNeedsEngineThread()

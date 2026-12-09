@@ -16,6 +16,7 @@
 #include "GpuRaster.h"
 #include "HiddenViews.h"
 #include "LayerTreeHostWasm.h"
+#include "LazyIdleLoad.h"
 #include "MemoryWatch.h"
 #include "ScreenGeometry.h"
 #include "ScrollingWasm.h"
@@ -115,6 +116,7 @@
 #include <skia/core/SkImage.h>
 #include <skia/core/SkPaint.h>
 #include <skia/core/SkSurface.h>
+#include <atomic>
 #include <wtf/HashMap.h>
 #include <wtf/JSONValues.h>
 #include <wtf/NeverDestroyed.h>
@@ -150,22 +152,24 @@ static HashMap<int, Ref<WebView>>& openViews()
     return views;
 }
 
-static OptionSet<WebView::Preference> currentPreferences;
+// Also read on other threads (preferences())
+static std::atomic<OptionSet<WebView::Preference>> currentPreferences;
 
 OptionSet<WebView::Preference> WebView::preferences()
 {
-    return currentPreferences;
+    return currentPreferences.load();
 }
 
 static void applyPreferences(Settings& settings)
 {
-    bool script = !currentPreferences.contains(WebView::Preference::NoJavaScript);
+    auto preferences = WebView::preferences();
+    bool script = !preferences.contains(WebView::Preference::NoJavaScript);
     settings.setScriptEnabled(script);
     // Otherwise a registered service worker intercepts navigations and runs its script.
     // Applies from the next navigation on (DocumentLoader::startLoadingMainResource)
     settings.setServiceWorkersEnabled(script);
-    settings.setLoadsImagesAutomatically(!currentPreferences.contains(WebView::Preference::NoImages));
-    settings.setGlobalPrivacyControlEnabled(currentPreferences.contains(WebView::Preference::GlobalPrivacyControl));
+    settings.setLoadsImagesAutomatically(!preferences.contains(WebView::Preference::NoImages));
+    settings.setGlobalPrivacyControlEnabled(preferences.contains(WebView::Preference::GlobalPrivacyControl));
 }
 
 void WebView::setPreferences(OptionSet<Preference> preferences)
@@ -2550,6 +2554,7 @@ void WebView::didFinishLoading()
     notifyHost(m_id, "load");
     updateFavicon(true);
     preloadCollationData();
+    startLazyIdleLoad();
 }
 
 void WebView::didReachLayoutMilestone(OptionSet<LayoutMilestone> milestones)

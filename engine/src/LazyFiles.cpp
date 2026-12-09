@@ -3,8 +3,10 @@
 // directory listing need no request. The first read of a file fetches it whole with a
 // synchronous XMLHttpRequest on the thread that reads (every engine thread is a worker), in node
 // (engine tests) from the file system, unless preloadLazyFiles fetched it into memory before. The
-// host's HTTP cache keeps the files like the other engine files. A WasmFS backend: its classes
-// come from Emscripten's system/lib/wasmfs.
+// host's HTTP cache keeps the files like the other engine files. Every synchronous read is a log
+// line "[lazy] <path> <bytes> bytes in <ms> ms", with the debug log also the thread and, in a build
+// with function names, the API of the page or the library that read (tests count these lines). A
+// WasmFS backend: its classes come from Emscripten's system/lib/wasmfs.
 #include "config.h"
 #include "LazyFiles.h"
 
@@ -13,9 +15,12 @@
 #include <algorithm>
 #include <atomic>
 #include <backend.h>
+#include <cctype>
 #include <cerrno>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <optional>
 #include <map>
 #include <mutex>
 #include <emscripten/emscripten.h>
@@ -88,16 +93,56 @@ static void bl_lazy_fetch_then_report(const char* path, void* file)
     }, strdup(path), file);
 }
 
+// What read a lazy file synchronously, from the stack of the read: the API of the page (the
+// binding, "CanvasRenderingContext2D.fillText", or of Intl, "constructIntlDisplayNames"), else
+// the innermost WebCore function (the layout's font fallback), and the library below it
+// ("ures_openWithType"). Needs the function names of the build (not in engine-dist); null without
+// any. The caller frees the text.
+EM_JS(char*, bl_lazy_caller, (), {
+    var limit = Error.stackTraceLimit;
+    Error.stackTraceLimit = 400;
+    var stack = new Error().stack || "";
+    Error.stackTraceLimit = limit;
+    var frame = new RegExp("^ *at (?:engine[.]wasm[.])?(.+) [(][^ ]*wasm-function");
+    var api = new RegExp("WebCore::js([A-Z][A-Za-z0-9_]*?)(?:PrototypeFunction|InstanceFunction|ConstructorFunction)?_([A-Za-z0-9_]+)[(]|JSC::(Intl[A-Za-z]+)::([A-Za-z0-9_]+)[(]|JSC::((?:construct|call)Intl[A-Za-z]+|intl[A-Za-z]+)[(]");
+    var lib = new RegExp("[ .]((?:Fc|u_|ucol_|ubrk_|ures_|udata_|uprv_)[A-Za-z0-9_]*)[(]");
+    var binding = null;
+    var library = null;
+    var inner = null;
+    for (var line of stack.split("\n")) {
+        var name = frame.exec(line);
+        if (!name)
+            continue;
+        var call = api.exec(name[1]);
+        if (call && !binding)
+            binding = call[1] ? call[1] + "." + call[2] : call[3] ? call[3] + "." + call[4] : call[5];
+        var below = lib.exec(" " + name[1]);
+        if (below && !library)
+            library = below[1];
+        if (!inner && name[1].startsWith("WebCore::"))
+            inner = name[1].split("(")[0];
+    }
+    var caller = [binding || inner, library].filter(Boolean).join(" via ");
+    return caller ? stringToNewUTF8(caller) : 0;
+});
+
 // Fetches a file on the page main thread with low priority into buffer (size bytes) and hands it
-// to the file (bl__lazy_preloaded), whether it worked or not
+// to the file (bl__lazy_preloaded), whether it worked or not; in node from the file system
 static void bl_lazy_preload(const char* path, uint8_t* buffer, size_t size, void* file)
 {
     MAIN_THREAD_ASYNC_EM_ASM({
         var url = locateFile(UTF8ToString($0));
         _free($0);
         var done = (ok) => _bl__lazy_preloaded($3, ok);
-        if (ENVIRONMENT_IS_NODE)
-            return done(0);
+        if (ENVIRONMENT_IS_NODE) {
+            require('fs').readFile(url, (error, data) => {
+                var ok = !error && data.length == $2;
+                if (ok)
+                    HEAPU8.set(data, $1);
+                done(ok);
+            });
+            return;
+        }
         fetch(url, { priority: 'low' }).then((response) => response.ok ? response.arrayBuffer() : null).then((data) => {
             var ok = !!data && data.byteLength == $2;
             if (ok)
@@ -170,31 +215,40 @@ public:
     {
     }
 
-    // Fetches the file into memory in the background unless it is there or on the way (engine
-    // thread)
-    void preload()
+    // Fetches the file into memory in the background unless it is there or on the way (any
+    // thread); its first read takes it from there. done runs on the page main thread once the
+    // fetch ended, or at once when there was nothing to fetch.
+    void preload(Function<void()>&& done = nullptr)
     {
-        uint8_t* buffer;
-        {
-            auto handle = locked();
-            if (!m_data.empty() || !m_size || m_preload)
-                return;
-            m_preload = std::make_unique<std::vector<uint8_t>>(m_size);
-            buffer = m_preload->data();
+        int idle = Preload::None;
+        if (m_loaded || !m_size || !m_preload.compare_exchange_strong(idle, Preload::Fetching)) {
+            if (done)
+                done();
+            return;
         }
-        bl_lazy_preload(m_url.c_str(), buffer, m_size, this);
+        m_preloadBuffer = new std::vector<uint8_t>(m_size);
+        m_preloadDone = WTF::move(done);
+        bl_lazy_preload(m_url.c_str(), m_preloadBuffer->data(), m_size, this);
     }
 
-    // The fetch of preload() finished (engine thread)
+    // The fetch of preload() ended (page main thread)
     void preloaded(bool ok)
     {
-        auto handle = locked();
-        auto data = std::move(m_preload);
-        if (!ok || !m_data.empty())
-            return;
-        m_data = std::move(*data);
-        debugLog("[lazy] %s %lld bytes in memory ahead of its first read", m_url.c_str(), static_cast<long long>(m_size));
+        auto done = std::exchange(m_preloadDone, nullptr);
+        int fetching = Preload::Fetching;
+        if (ok && m_preload.compare_exchange_strong(fetching, Preload::Arrived))
+            debugLog("[lazy] %s %lld bytes in memory ahead of its first read", m_url.c_str(), static_cast<long long>(m_size));
+        else {
+            // Failed, or a read fetched the file meanwhile
+            dropPreloadBuffer();
+            int stillFetching = Preload::Fetching;
+            m_preload.compare_exchange_strong(stillFetching, Preload::None);
+        }
+        if (done)
+            done();
     }
+
+    off_t size() const { return m_size; }
 
     // The fetch of a limited read finished (engine thread)
     void arrived()
@@ -218,6 +272,12 @@ private:
     // WasmFS holds the lock of this file while it reads
     ssize_t read(uint8_t* buffer, size_t length, off_t offset) final
     {
+        int arrived = Preload::Arrived;
+        if (m_data.empty() && m_size && m_preload.compare_exchange_strong(arrived, Preload::Taken)) {
+            m_data = std::move(*m_preloadBuffer);
+            dropPreloadBuffer();
+            m_loaded = true;
+        }
         if (m_data.empty() && m_size) {
             if (m_group)
                 m_group->prefetch();
@@ -237,7 +297,17 @@ private:
                     log("[lazy] %s could not be loaded", m_url.c_str());
                 return -EIO;
             }
-            log("[lazy] %s %lld bytes in %.0f ms", m_url.c_str(), static_cast<long long>(m_size), emscripten_get_now() - start);
+            m_loaded = true;
+            if (m_preload.exchange(Preload::Taken) == Preload::Arrived)
+                dropPreloadBuffer();
+            double wait = emscripten_get_now() - start;
+            if (debugEnabled()) {
+                char* caller = bl_lazy_caller();
+                log("[lazy] %s %lld bytes in %.0f ms on %s, from %s", m_url.c_str(), static_cast<long long>(m_size), wait,
+                    isEngineThread() ? "the engine thread" : "a worker", caller ? caller : "-");
+                free(caller);
+            } else
+                log("[lazy] %s %lld bytes in %.0f ms", m_url.c_str(), static_cast<long long>(m_size), wait);
         }
         if (offset >= m_size)
             return 0;
@@ -270,6 +340,15 @@ private:
         return std::ranges::any_of(m_policy->limitedFolders, [&](auto& prefix) { return !m_url.rfind(prefix, 0); });
     }
 
+    void dropPreloadBuffer()
+    {
+        delete std::exchange(m_preloadBuffer, nullptr);
+    }
+
+    // Where the fetch of preload() is; m_preloadBuffer belongs to whoever moves it out of Fetching
+    // or Arrived
+    enum Preload { None, Fetching, Arrived, Taken };
+
     std::string m_url;
     off_t m_size;
     std::shared_ptr<Group> m_group;
@@ -277,7 +356,10 @@ private:
     bool m_fetching { false };
     bool m_arrived { false };
     std::vector<uint8_t> m_data;
-    std::unique_ptr<std::vector<uint8_t>> m_preload; // the buffer preload() fetches into
+    std::atomic<bool> m_loaded { false }; // m_data holds the file
+    std::atomic<int> m_preload { Preload::None };
+    std::vector<uint8_t>* m_preloadBuffer { nullptr }; // the buffer preload() fetches into
+    Function<void()> m_preloadDone;
 };
 
 // The files of all mounted indexes by path in the engine folder, for preloadLazyFiles
@@ -410,20 +492,53 @@ void prefetchLazyFiles(const char* paths, bool low)
     bl_lazy_prefetch(paths, low);
 }
 
+static std::shared_ptr<LazyFile> lazyFile(const std::string& path)
+{
+    auto& registry = fileRegistry();
+    std::lock_guard lock(registry.lock);
+    auto found = registry.files.find(path);
+    return found == registry.files.end() ? nullptr : found->second;
+}
+
 void preloadLazyFiles(const std::vector<std::string>& paths)
 {
     for (auto& path : paths) {
-        std::shared_ptr<LazyFile> file;
-        {
-            auto& registry = fileRegistry();
-            std::lock_guard lock(registry.lock);
-            auto found = registry.files.find(path);
-            if (found == registry.files.end())
-                continue;
-            file = found->second;
-        }
-        file->preload();
+        if (auto file = lazyFile(path))
+            file->preload();
     }
+}
+
+bool preloadLazyFile(const std::string& path, Function<void()>&& done)
+{
+    auto file = lazyFile(path);
+    if (!file)
+        return false;
+    file->preload(WTF::move(done));
+    return true;
+}
+
+std::optional<size_t> lazyFileSize(const std::string& path)
+{
+    auto file = lazyFile(path);
+    return file ? std::optional<size_t>(file->size()) : std::nullopt;
+}
+
+std::vector<std::string> readLazyFileList(const char* name)
+{
+    std::vector<std::string> paths;
+    FILE* file = fopen(name, "r");
+    if (!file)
+        return paths;
+    char line[512];
+    while (fgets(line, sizeof(line), file)) {
+        std::string entry(line);
+        while (!entry.empty() && isspace(static_cast<unsigned char>(entry.back())))
+            entry.pop_back();
+        if (!entry.empty() && entry[0] != '#')
+            paths.push_back(std::move(entry));
+    }
+    fclose(file);
+    return paths;
 }
 
 bool mountLazyFiles(const char* mountPoint, const char* urlFolder, const char* index)
@@ -465,9 +580,7 @@ unsigned lazyReadsGivenUp(const char* mountPoint)
 
 extern "C" EMSCRIPTEN_KEEPALIVE void bl__lazy_preloaded(void* file, bool ok)
 {
-    runOnEngineThread([file, ok] {
-        static_cast<LazyFile*>(file)->preloaded(ok);
-    });
+    static_cast<LazyFile*>(file)->preloaded(ok);
 }
 
 extern "C" EMSCRIPTEN_KEEPALIVE void bl__lazy_arrived(void* file)

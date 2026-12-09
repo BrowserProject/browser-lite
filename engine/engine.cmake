@@ -65,6 +65,7 @@ add_executable(BrowserLiteEngine
     ${BL_ENGINE_SRC}/HttpAuth.cpp
     ${BL_ENGINE_SRC}/HttpCache.cpp
     ${BL_ENGINE_SRC}/LazyFiles.cpp
+    ${BL_ENGINE_SRC}/LazyIdleLoad.cpp
     ${BL_ENGINE_SRC}/CanvasTextFonts.cpp
     ${BL_ENGINE_SRC}/CollationData.cpp
     ${BL_ENGINE_SRC}/FontArrival.cpp
@@ -326,8 +327,10 @@ if (BROWSER_LITE_RUNTIME_DIR)
         "SHELL:--preload-file ${WEBCORE_DIR}/Resources/textAreaResizeCorner@@2x.png@/usr/share/webkit/images/textAreaResizeCorner@@2x.png"
         # WebAssembly API for the pages, evaluated in JSC
         "SHELL:--preload-file ${BROWSER_LITE_ENGINE_DIR}/js/wasm-guest.js@/usr/share/browser-lite/wasm-guest.js"
-        # Files of lazy/ fetched in the background at the start (main.cpp)
+        # Files of lazy/ fetched in the background at the start (main.cpp) and into memory in idle
+        # time (LazyIdleLoad.cpp)
         "SHELL:--preload-file ${BROWSER_LITE_ENGINE_DIR}/lazy-prefetch.txt@/usr/share/browser-lite/lazy-prefetch.txt"
+        "SHELL:--preload-file ${BROWSER_LITE_ENGINE_DIR}/lazy-idle.txt@/usr/share/browser-lite/lazy-idle.txt"
     )
 endif ()
 
@@ -353,6 +356,7 @@ endif ()
 set_property(TARGET BrowserLiteEngine APPEND PROPERTY LINK_DEPENDS
     ${BROWSER_LITE_ENGINE_DIR}/js/wasm-guest.js
     ${BROWSER_LITE_ENGINE_DIR}/lazy-prefetch.txt
+    ${BROWSER_LITE_ENGINE_DIR}/lazy-idle.txt
 )
 
 # Native tests of the WTF fixes in engine/patches (tests/engine/wtf-tests.cpp), run in

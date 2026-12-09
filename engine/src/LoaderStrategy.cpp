@@ -56,17 +56,33 @@
 #include <WebCore/SharedBuffer.h>
 #include <WebCore/SubresourceLoader.h>
 #include <WebCore/UserAgent.h>
+#include <atomic>
 #include <pal/text/DecodeEscapeSequences.h>
 #include <wtf/Deque.h>
 #include <wtf/Expected.h>
 #include <wtf/FileSystem.h>
 #include <wtf/HashMap.h>
+#include <wtf/MonotonicTime.h>
 #include <wtf/NeverDestroyed.h>
 #include <wtf/text/MakeString.h>
 
 namespace BrowserLite {
 
 using namespace WebCore;
+
+// When a load of the pages last started, got an answer or data, or ended; written on the engine
+// thread, read on any (sinceNetworkActivity)
+static std::atomic<MonotonicTime> s_lastNetworkActivity { -MonotonicTime::infinity() };
+
+static void noteNetworkActivity()
+{
+    s_lastNetworkActivity = MonotonicTime::now();
+}
+
+Seconds sinceNetworkActivity()
+{
+    return MonotonicTime::now() - s_lastNetworkActivity.load();
+}
 
 static void addCookieHeader(ResourceRequest& request)
 {
@@ -241,6 +257,7 @@ public:
 
     void start()
     {
+        noteNetworkActivity();
         debugLog("loading %s", m_loader->request().url().string().utf8().data());
         // Look in the HTTP cache first (HttpCache.cpp)
         m_partition = HttpCache::partition(*m_loader);
@@ -419,6 +436,7 @@ private:
 
     void curlDidReceiveResponse(CurlRequest& request, CurlResponse&& curlResponse) final
     {
+        noteNetworkActivity();
         // The next part of a multipart response: the download takes it as more data
         if (m_download)
             return request.completeDidReceiveResponse();
@@ -527,6 +545,7 @@ private:
 
     void curlDidReceiveData(CurlRequest& request, Ref<SharedBuffer>&& buffer) final
     {
+        noteNetworkActivity();
         if (RefPtr download = m_download)
             return download->curlDidReceiveData(request, WTF::move(buffer));
         deliver([this, protectedThis = Ref { *this }, request = Ref { request }, buffer = WTF::move(buffer)] {
@@ -539,6 +558,7 @@ private:
 
     void curlDidComplete(CurlRequest& request, NetworkLoadMetrics&& metrics) final
     {
+        noteNetworkActivity();
         if (RefPtr download = m_download)
             return download->curlDidComplete(request, WTF::move(metrics));
         deliver([this, protectedThis = Ref { *this }, request = Ref { request }, metrics = WTF::move(metrics)] {
@@ -554,6 +574,7 @@ private:
 
     void curlDidFailWithError(CurlRequest& request, ResourceError&& error, CertificateInfo&& certificate) final
     {
+        noteNetworkActivity();
         if (RefPtr download = m_download)
             return download->curlDidFailWithError(request, WTF::move(error), WTF::move(certificate));
         log("Load failed (%d): %s %s", error.errorCode(), error.failingURL().string().utf8().data(), error.localizedDescription().utf8().data());

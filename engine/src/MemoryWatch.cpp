@@ -93,7 +93,7 @@ static constexpr uint64_t reserveFrom = 384 << 20;
 static uint64_t s_footprintAtRelease;
 static uint64_t s_footprintAtCheck;
 // The memory cannot grow beyond this size, 0 = not reached yet
-static uint64_t s_limit;
+static std::atomic<uint64_t> s_limit; // also read on other threads (memoryIsShort)
 // bl_memory_limit_for_testing, 0 = none; read by every growth
 static std::atomic<uint64_t> s_testLimit;
 
@@ -260,7 +260,7 @@ static bool releaseNow(uint64_t footprint, bool budgetExceeded)
 
 static void reportPressure(uint64_t footprint, bool critical)
 {
-    uint64_t limit = s_limit ? s_limit : emscripten_get_heap_max();
+    uint64_t limit = s_limit ? s_limit.load() : emscripten_get_heap_max();
     auto level = critical ? "critical"_s : "moderate"_s;
     debugLog("Memory pressure (%s): malloc area %llu MB, limit %llu MB", level.characters(), mb(footprint), mb(limit));
     notifyHost(0, "memory-pressure", makeString("{\"footprint\":"_s, footprint, ",\"limit\":"_s, limit, ",\"level\":\""_s, level, "\"}"_s));
@@ -330,6 +330,11 @@ void checkMemory(ReleaseCaches release)
     bool critical = areaFull || limitIsNear();
     if (critical || budgetExceeded)
         reportPressure(footprint, critical);
+}
+
+bool memoryIsShort()
+{
+    return limitIsNear() || overBudget(malloc_footprint());
 }
 
 void pageLeft()

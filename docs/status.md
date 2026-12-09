@@ -446,6 +446,8 @@ Where the project stands, what was measured, what is open. Numbers like #142 ref
   engine downloads (#227), ICU data and fonts beyond the basics load on first use (#228, #229),
   the common ones and the user's languages in the background right after the start (#240),
   ICU's collation data into memory once the first page loaded (#659),
+  the lazy files that canvas fingerprints and `Intl` names reach into memory in idle time after
+  it, so a challenge's long tasks wait for no request (#703),
   data saver (`Save-Data`, #230), the relay traffic spread over 3 WebSockets against packet loss
   (#235), the relay keeps only about two round trips of data on the way, so a small response no
   longer waits seconds behind large downloads (#245), `<link rel=preconnect>` opens the connection ahead (#247), the fonts and line break dictionaries a page's
@@ -1114,6 +1116,15 @@ browser (Safari keeps Cmd+L, T and W for itself).
    between functions are 10 to 13 % of the second phase (`compiledCall`, `slow_path_enter`, the
    VM entry of an interpreted callee). On a Firefox host (headed, load 6 to 13) the checkbox came
    31.4, 40.2 and 45.3 s after `rch` (the engine before: 42.4 and 38.5 s), within 45 s in 2 of 3.
+   The challenge's canvas fingerprint (emoji of 5 Unicode groups, Thai) and `Intl.DisplayNames`
+   read 12 lazy files synchronously, 6.2 to 8.5 s per run on a 4G link (5 Mbit/s, 150 ms), up to
+   4.8 s of them inside the longest step between `pat` and `ci`; since #703 they are in memory
+   13 s after the load and the challenge reads none (2026-12-09, emulated phone at a fourth of the
+   CPU, 9 runs each alternated with the build before): that longest step 2.2 to 47.8 s (median
+   16.6) against 5.0 to 35.7 s (median 19.7), `ci` got 200 in 8 of 9 runs against 6 of 9, the
+   token 69.8 s after `fo` (median) against 78.8 s. On the Moto G71 the files were in memory 1.3
+   to 3.3 s after the load, `ci` got 200 in 5 of 6 runs, the longest step 19.5 to 27.3 s (median
+   20.3).
    Hosts without WebGL 2 (headless
    Firefox, a blocklisted GPU; 2026-11-20, #635): the engine worker owned the view canvases there,
    and every read of one by the browser while page script ran (a screenshot, the measurement's

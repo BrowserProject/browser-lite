@@ -4,6 +4,7 @@
 #include <wtf/CompletionHandler.h>
 #include <wtf/Expected.h>
 #include <wtf/Forward.h>
+#include <wtf/Seconds.h>
 #include <wtf/text/ASCIILiteral.h>
 
 namespace WebCore {
@@ -20,6 +21,10 @@ class ResourceResponse;
 namespace BrowserLite {
 
 WebCore::LoaderStrategy& loaderStrategy();
+
+// On any thread: time since a load of the pages last started, got its answer or data, or
+// ended (infinite before the first); work that would compete with them waits until it is long
+Seconds sinceNetworkActivity();
 
 // Load errors of the engine itself (not from curl); the error page knows these codes
 constexpr auto loadErrorDomain = "BrowserLite"_s;

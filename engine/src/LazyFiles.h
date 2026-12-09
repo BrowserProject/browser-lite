@@ -1,8 +1,10 @@
 // Read-only files of the engine folder that load on first read (LazyFiles.cpp).
 #pragma once
 
+#include <optional>
 #include <string>
 #include <vector>
+#include <wtf/Function.h>
 
 namespace BrowserLite {
 
@@ -34,8 +36,19 @@ unsigned lazyReadsGivenUp(const char* mountPoint);
 
 // Fetches files of the mounted indexes (paths in the engine folder) in the background with low
 // priority and keeps them in memory, so their first reads need no request; files already in
-// memory or on the way and unknown paths are left out. On the engine thread.
+// memory or on the way and unknown paths are left out. On any thread.
 void preloadLazyFiles(const std::vector<std::string>& paths);
+
+// Like preloadLazyFiles for one file; done runs on the page main thread once its fetch ended, or
+// at once when the file is in memory or on the way. False for an unknown path (done never runs).
+bool preloadLazyFile(const std::string& path, Function<void()>&& done);
+
+// The size of a file of the mounted indexes (path in the engine folder), none for an unknown path
+std::optional<size_t> lazyFileSize(const std::string& path);
+
+// The paths of a list file of the data package (one per line, # starts a comment line), like
+// /usr/share/browser-lite/lazy-prefetch.txt; empty when it is missing
+std::vector<std::string> readLazyFileList(const char* file);
 
 // Starts fetching files of the engine folder (paths, one per line) without waiting, so their
 // first reads find them in the HTTP cache. Low: behind the other requests of the host (the
