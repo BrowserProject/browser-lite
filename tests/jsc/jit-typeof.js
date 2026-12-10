@@ -1,11 +1,12 @@
 // `typeof` as a value in compiled code, which gives the VM's type strings of primitives, strings,
-// symbols, BigInts, functions, plain objects and arrays in WASM and leaves every other cell to
-// C++ (docs/jit.md; run.sh runs it with and without the JIT), and its compares with "object" and
-// "function" (typeof_is_object, typeof_is_function) and the builtins' isCallable (is_callable, here
-// through Array.from's check of its map function), which decide primitives, functions and other
-// objects in WASM and the rest in C++. Every result must be the language's,
-// also for callable proxies, class constructors, objects that masquerade as undefined (the shell's
-// makeMasquerader, document.all's kind) and those of other realms, which masquerade only there.
+// symbols, BigInts, functions and objects that cannot be callable in WASM and leaves proxies and
+// objects that masquerade as undefined to C++ (docs/jit.md; run.sh runs it with and without the
+// JIT), and its compares with "object" and "function" (typeof_is_object, typeof_is_function) and
+// the builtins' isCallable (is_callable, here through Array.from's check of its map function),
+// which decide primitives, functions and other objects in WASM and the rest in C++. Every result
+// must be the language's, also for callable proxies, class constructors, objects that masquerade
+// as undefined (the shell's makeMasquerader, document.all's kind) and those of other realms, which
+// masquerade only there.
 function check(name, actual, expected) {
     if (actual !== expected)
         throw new Error(name + ": " + actual + " instead of " + expected);
@@ -59,6 +60,10 @@ const cases = [
     [new Uint8Array(2), "object"], [Object(1), "object"], [Object("s"), "object"], [Object(Symbol()), "object"],
     [(function () { return arguments; })(), "object"], [generator(), "object"], [Promise.resolve(), "object"],
     [Math, "object"], [JSON, "object"], [globalThis, "object"],
+    [new Error("e"), "object"], [new DataView(new ArrayBuffer(1)), "object"], [new ArrayBuffer(1), "object"],
+    [new Set().values(), "object"], [new WeakMap(), "object"], [Object(true), "object"], [Object(1n), "object"],
+    [Promise, "function"], [Error, "function"], [Map, "function"], [Symbol, "function"],
+    [Object.getOwnPropertyDescriptor(Map.prototype, "size").get, "function"],
 ];
 // Callable, though its typeof is "undefined"
 const masquerader = typeof makeMasquerader === "function" ? makeMasquerader() : undefined;

@@ -131,4 +131,52 @@ for (let i = 0; i < 6; i++)
     delete Array.prototype[i];
 delete Object.prototype[7];
 compare("literal after setters", literal, ints);
+// String and symbol keys of objects: a definition adds the property like the VM's megamorphic
+// cache says for a store (the same transition), never calls a setter of the chain, writes past a
+// read-only inherited property, and leaves existing own properties (their attributes) to the slow
+// path, also accessors, non-extensible objects, proxies and keys that are indices
+const names = () => ["alpha", "beta", "gamma"];
+compare("computed names", (x) => ({ [x[0]]: 1, [x[1]]: 2.5, [x[2]]: {} }), names);
+compare("computed names extend", (x) => { const o = { a: 1 }; return { ...o, [x[0]]: o, [x[1]]: x }; }, names);
+compare("computed name twice", (x) => ({ [x[0]]: 1, [x[0]]: 2 }), names);
+compare("computed name over a literal one", (x) => ({ alpha: 1, [x[0]]: 2 }), names);
+compare("computed name over an accessor", (x) => ({ get alpha() { return 1; }, [x[0]]: 2 }), names);
+compare("index-like names", (x) => ({ ["1"]: x[0], ["4294967295"]: x[1], ["-1"]: x[2], ["01"]: 3 }), names);
+compare("symbol names", (x) => ({ [Symbol.toPrimitive]: x[0], [Symbol.for("registered")]: x[1] }), names);
+compare("many computed names", (x) => { const o = {}; for (let i = 0; i < 40; i++) Object.assign(o, { [x[i % 3] + i]: i }); return o; }, names);
+compare("class field names", (x) => new (class { [x[0]] = 1; [x[1]] = 2; })(), names);
+compare("class field names extend", (x) => new (class extends (class { constructor() { this.base = 1; } }) { [x[0]] = 1; ["fixed"] = 2; })(), names);
+class ReadOnlyBase {
+    constructor() { Object.defineProperty(this, "alpha", { value: 0, writable: false, configurable: true }); }
+}
+compare("field over a read-only own property", (x) => new (class extends ReadOnlyBase { [x[0]] = 5; })(), names);
+class FixedBase {
+    constructor() { Object.defineProperty(this, "alpha", { value: 0, writable: false, configurable: false }); }
+}
+compare("field over a fixed own property", (x) => new (class extends FixedBase { [x[0]] = 5; })(), names);
+class AccessorBase {
+    constructor() { Object.defineProperty(this, "alpha", { get() { return 0; }, set(v) { throw new Error("set"); }, configurable: true }); }
+}
+compare("field over an own accessor", (x) => new (class extends AccessorBase { [x[0]] = 5; })(), names);
+compare("field of a non-extensible base", (x) => new (class extends (function () { return Object.preventExtensions({}); }) { [x[0]] = 5; })(), names);
+compare("field of a sealed base", (x) => new (class extends (function () { return Object.seal({ alpha: 1 }); }) { [x[0]] = 5; })(), names);
+let traps = 0;
+compare("field of a proxy", (x) => new (class extends (function () { return new Proxy({}, { defineProperty(t, k, d) { traps++; return Reflect.defineProperty(t, k, d); } }); }) { [x[0]] = 5; })(), names);
+check("proxy traps", traps > rounds, true);
+compare("field of a function", (x) => new (class extends (function () { return function () {}; }) { [x[0]] = 5; })(), names);
+compare("field of an array", (x) => new (class extends Array { [x[0]] = 5; })(), names);
+// Setters and read-only properties on the chain, added after the sites warmed up
+const fields = (x) => new (class { [x[0]] = 1; [x[1]] = 2; })();
+const literalNames = (x) => ({ [x[0]]: 1, [x[1]]: 2 });
+compare("fields before setters", fields, names);
+compare("literal names before setters", literalNames, names);
+let nameSetters = 0;
+Object.defineProperty(Object.prototype, "alpha", { set() { nameSetters++; }, get() { return "inherited"; }, configurable: true });
+Object.defineProperty(Object.prototype, "beta", { value: 0, writable: false, configurable: true });
+compare("fields with setters", fields, names);
+compare("literal names with setters", literalNames, names);
+check("name setters called", nameSetters, 0);
+delete Object.prototype.alpha;
+delete Object.prototype.beta;
+compare("fields after setters", fields, names);
 print("OK " + checked + " put_by_val_direct");

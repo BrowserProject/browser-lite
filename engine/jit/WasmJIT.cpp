@@ -23,6 +23,7 @@
 #include "BytecodeUseDef.h"
 #include "CallData.h"
 #include "CellState.h"
+#include "ClonedArguments.h"
 #include "ConstructData.h"
 #include "CodeBlock.h"
 #include "CodeSpecializationKind.h"
@@ -314,6 +315,17 @@ struct FunctionSite {
     uint32_t singleton { 0 };
     uint32_t executable { 0 };
     uint32_t structure { 0 };
+    // For the set_function_name that names the site's functions (computed keys,
+    // emitSetFunctionName): what the interpreter's slow path did to such a function last, filled
+    // by setFunctionNameFromCompiledCode. The structure that `name` added, the address of its value
+    // from the new butterfly, the allocator and size of that butterfly's property storage, and
+    // the callee table's epoch of the fill: within one epoch no collection ran, so the structure
+    // ID is still that structure.
+    uint32_t namedStructureID { 0 };
+    int32_t nameDisplacement { 0 };
+    uint32_t storageAllocator { 0 };
+    uint32_t storageBytes { 0 };
+    uint32_t namedEpoch { 0 };
 };
 
 // The compiled or host callee of a call site (emitCompiledCallFunction), the first one of the
@@ -404,8 +416,10 @@ struct Context {
     JSObject* stringPrototype { nullptr };
     JSObject* numberPrototype { nullptr };
     JSObject* booleanPrototype { nullptr };
-    // The structure of its arguments objects (create_direct_arguments)
+    // The structures of its arguments objects (create_direct_arguments, create_cloned_arguments;
+    // the cloned ones change when the realm has a bad time, which compiled code checks first)
     Structure* directArgumentsStructure { nullptr };
+    Structure* clonedArgumentsStructure { nullptr };
     // The structures of the arrays its realm makes, by arrayIndexFromIndexingType, and the
     // watchpoint that no prototype of their chain has an indexed property: a hole of such an array
     // or an index beyond its length reads undefined (getByValFastPaths)
@@ -481,6 +495,7 @@ Context::Pointer Context::create(CodeBlock* codeBlock, unsigned callSiteCount, u
     context->numberPrototype = globalObject->numberPrototype();
     context->booleanPrototype = globalObject->booleanPrototype();
     context->directArgumentsStructure = globalObject->directArgumentsStructure();
+    context->clonedArgumentsStructure = globalObject->clonedArgumentsStructure();
     for (IndexingType type : { ArrayWithUndecided, ArrayWithInt32, ArrayWithDouble, ArrayWithContiguous, CopyOnWriteArrayWithInt32, CopyOnWriteArrayWithDouble, CopyOnWriteArrayWithContiguous })
         context->originalArrayStructures[arrayIndexFromIndexingType(type)] = StructureID::encode(globalObject->originalArrayStructureForIndexingType(type));
     context->arrayPrototypeChainIsSane = globalObject->arrayPrototypeChainIsSaneWatchpointSet().inflate();
@@ -950,13 +965,12 @@ const JSInstruction* instructionAt(const JSInstruction* pc, int offset)
     v(throw_static_error) v(get_prototype_of) v(pow) \
     v(enumerator_in_by_val) v(enumerator_put_by_val)
 #define BL_JIT_LLINT_SLOW_PATH_OPS(v) \
-    v(create_cloned_arguments) \
     v(create_scoped_arguments) v(del_by_id) v(del_by_val) v(get_by_id_with_this) v(has_private_brand) \
     v(has_private_name) v(has_structure_with_flags) v(new_array_with_size) v(new_async_func) \
     v(new_async_func_exp) v(new_async_generator_func) v(new_async_generator_func_exp) \
     v(new_generator_func) v(new_generator_func_exp) v(new_reg_exp) v(put_getter_by_id) \
     v(put_getter_by_val) v(put_getter_setter_by_id) v(put_setter_by_id) v(put_setter_by_val) \
-    v(set_function_name) v(throw) v(in_by_id) \
+    v(throw) v(in_by_id) \
     v(get_private_name) v(put_private_name) v(check_private_brand) v(set_private_brand)
 
 // Compiled code nests on the host's machine stack (every JS call is a WASM call), which is much
@@ -2209,6 +2223,19 @@ static String valueKindName(unsigned kind)
     return String::fromLatin1(toCString(static_cast<JSType>(kind - 256)).data());
 }
 
+// Array literals. An obfuscated VM makes one for nearly every instruction it runs (its operands,
+// a call's arguments), each a call into the interpreter's slow path, which went through JSC's
+// generic allocation and initialization of every element: 4 to 6 % of the engine thread in
+// Turnstile's challenge, 50 to 80 ns per array in the jsc shell. Compiled code makes the array
+// like JSC's JITs: both cells from the free lists of their allocators (a bump within the current
+// interval, else the slow path), the structure of the indexing type the site's allocation profile
+// selects, the elements checked against it (an int32 array takes only int32 values, a double array
+// numbers but NaN) and the rest of the vector filled with holes. Sizes beyond the allocators of
+// small cells and a global object having a bad time stay with the slow path.
+constexpr unsigned maximumInlineArrayLiteral = 32;
+
+unsigned newArrayMiss(CallFrame*, const JSInstruction*);
+
 // Every exit of compiled code to an out-of-line function or to C++ (SlowEntry) by opcode and the
 // kinds of its first two operands, and for scope access the resolve type of its metadata, for
 // keyed access the indexing type of an object base, for getById the mode of the interpreter's
@@ -2271,6 +2298,9 @@ static NEVER_INLINE void countSlowEntry(SlowEntry entry, CallFrame* callFrame, c
     case op_enumerator_next:
         extra = 1 + callFrame->r(pc->as<OpEnumeratorNext>().m_mode).jsValue().asUInt32();
         break;
+    case op_new_array:
+        extra = 1 + newArrayMiss(callFrame, pc);
+        break;
     case op_enumerator_get_by_val:
         extra = 1 + callFrame->r(pc->as<OpEnumeratorGetByVal>().m_mode).jsValue().asUInt32();
         break;
@@ -2303,7 +2333,10 @@ static NEVER_INLINE void countSlowEntry(SlowEntry entry, CallFrame* callFrame, c
                 line.append(keyExtra == 2 ? ",same length"_s : ",other length"_s);
             else if (keyOpcode == op_enumerator_next || keyOpcode == op_enumerator_get_by_val)
                 line.append(",mode "_s, keyExtra - 1);
-            else if (keyOpcode == op_get_by_id) {
+            else if (keyOpcode == op_new_array) {
+                static const char* const reasons[] = { "allocator", "elements", "profile changed", "undecided", "other type", "bad time", "too long", "-" };
+                line.append(",profile "_s, hex((keyExtra - 1) & 0xf), ' ', String::fromLatin1(reasons[(keyExtra - 1) >> 4 & 7]));
+            } else if (keyOpcode == op_get_by_id) {
                 static const char* const modes[] = { "ProtoLoad", "Default", "Unset", "ArrayLength" };
                 line.append(',', String::fromLatin1(modes[(keyExtra - 1) & 3]));
             } else
@@ -2630,6 +2663,39 @@ UGPRPair putByValFromCompiledCode(CallFrame* callFrame, const JSInstruction* pc)
     return llint_slow_path_put_by_val(callFrame, pc);
 }
 
+// op_put_by_val_direct after the fast paths missed: the interpreter's slow path, and where it
+// defined a string or symbol key that no object of the base's chain had (so a write of it adds the
+// same property, PlainWrite::Add), the transition into the VM's megamorphic cache, where
+// keyedDefine finds it for the next object of that structure
+UGPRPair putByValDirectFromCompiledCode(CallFrame* callFrame, const JSInstruction* pc)
+{
+    auto bytecode = pc->as<OpPutByValDirect>();
+    JSValue base = callFrame->r(bytecode.m_base).jsValue();
+    JSValue subscript = callFrame->r(bytecode.m_property).jsValue();
+    if (!base.isObject() || !(subscript.isString() || subscript.isSymbol()))
+        return llint_slow_path_put_by_val_direct(callFrame, pc);
+    CodeBlock* codeBlock = callFrame->codeBlock();
+    VM& vm = codeBlock->vm();
+    JSObject* baseObject = asObject(base);
+    Structure* oldStructure = baseObject->structure();
+    Identifier name;
+    auto write = PlainWrite::NotPlain;
+    {
+        SlowPathFrameTracer tracer(vm, callFrame);
+        callFrame->setCurrentVPC(pc);
+        auto scope = DECLARE_THROW_SCOPE(vm);
+        name = subscript.toPropertyKey(codeBlock->globalObject());
+        if (scope.exception()) [[unlikely]]
+            return encodeResult(exceptionInstructions(), callFrame);
+        if (keyedWriteIsCacheable(vm, name.impl()) && !oldStructure->typeInfo().overridesPut())
+            write = plainWrite(vm, baseObject, oldStructure, name.impl());
+    }
+    UGPRPair result = llint_slow_path_put_by_val_direct(callFrame, pc);
+    if (write == PlainWrite::Add && !vm.exceptionForInspection())
+        cacheMegamorphicStore(vm, write, oldStructure, baseObject, name.impl());
+    return result;
+}
+
 // JSC's megamorphic `in` (inByValMegamorphic of JITOperations.cpp, which needs ENABLE(JIT)): the
 // prototype chain walked like HasProperty, the property's presence or absence cached for the
 // base's structure (HasEntry), where emitInByValFunction finds it; an object with its own lookup
@@ -2787,6 +2853,61 @@ int32_t putReallocatingFromCompiledCode(CallFrame* callFrame, JSObject* base, co
     ensureStillAliveHere(oldStructure);
     ensureStillAliveHere(newStructure);
     return 1;
+}
+
+// A FunctionRareData as reifyName leaves a new one: its fields after the cell's header (the
+// executable cleared), copied by setFunctionName in compiled code. Taken from the first such rare
+// data of the thread, which a site's fill (setFunctionNameFromCompiledCode) checks before that.
+static_assert(!(sizeof(FunctionRareData) % sizeof(uint32_t)));
+thread_local std::array<uint32_t, sizeof(FunctionRareData) / sizeof(uint32_t)> functionRareDataTemplate;
+thread_local bool hasFunctionRareDataTemplate;
+
+// set_function_name after its site's path in compiled code missed (emitSetFunctionName): the
+// interpreter's slow path, then, where it named a function as the site's new_func_exp makes it
+// (the site's structure and executable, no rare data, no butterfly) by a transition that added
+// only `name` (ReadOnly, DontEnum) to its out-of-line storage, the site keeps what it did for this
+// epoch, so the next such function is named in WASM.
+UGPRPair setFunctionNameFromCompiledCode(CallFrame* callFrame, const JSInstruction* pc, FunctionSite* site)
+{
+    if (logsCompiles()) [[unlikely]]
+        countSlowEntry(SlowEntry::SlowPath, callFrame, pc);
+    auto bytecode = pc->as<OpSetFunctionName>();
+    CodeBlock* codeBlock = callFrame->codeBlock();
+    VM& vm = codeBlock->vm();
+    JSValue functionValue = callFrame->r(bytecode.m_function).jsValue();
+    JSValue name = callFrame->r(bytecode.m_name).jsValue();
+    auto* function = uncheckedDowncast<JSFunction>(functionValue.asCell());
+    Structure* structure = function->structure();
+    bool asMade = reinterpret_cast<uintptr_t>(structure) == site->structure && !function->butterfly() && !function->rareData()
+        && reinterpret_cast<uintptr_t>(function->executable()) == site->executable && name.isString();
+    UGPRPair result = llint_slow_path_set_function_name(callFrame, pc);
+    if (!asMade || vm.exceptionForInspection())
+        return result;
+    Structure* named = function->structure();
+    FunctionRareData* rareData = function->rareData();
+    unsigned attributes = 0;
+    PropertyOffset offset = named->get(vm, vm.propertyNames->name, attributes);
+    if (named == structure || named->previousID() != structure || named->isDictionary() || !named->propertyAccessesAreCacheable()
+        || !isOutOfLineOffset(offset) || attributes != (PropertyAttribute::ReadOnly | PropertyAttribute::DontEnum)
+        || structure->outOfLineCapacity() || !named->outOfLineCapacity() || named->outOfLineSize() != 1
+        || !function->butterfly() || !rareData || !rareData->hasReifiedName())
+        return result;
+    size_t bytes = named->outOfLineCapacity() * sizeof(EncodedJSValue);
+    auto* allocator = vm.auxiliarySpace().allocatorFor(bytes, AllocatorForMode::EnsureAllocator).localAllocator();
+    if (!allocator)
+        return result;
+    if (!hasFunctionRareDataTemplate) {
+        memcpy(functionRareDataTemplate.data(), static_cast<const void*>(rareData), sizeof(FunctionRareData));
+        functionRareDataTemplate[FunctionRareData::offsetOfExecutable() / sizeof(uint32_t)] = 0;
+        hasFunctionRareDataTemplate = true;
+    }
+    auto* butterfly = reinterpret_cast<uint8_t*>(function->butterfly());
+    site->namedStructureID = StructureID::encode(named).bits();
+    site->nameDisplacement = reinterpret_cast<uint8_t*>(&function->butterfly()->propertyStorage()[offsetInOutOfLineStorage(offset)]) - butterfly;
+    site->storageAllocator = reinterpret_cast<uintptr_t>(allocator);
+    site->storageBytes = bytes;
+    site->namedEpoch = callTargets(vm).epoch;
+    return result;
 }
 
 bool equalsNull(CodeBlock* codeBlock, JSValue value)
@@ -3187,6 +3308,8 @@ private:
     bool knownNumber(VirtualRegister reg) { return (reg.isConstant() && codeBlock()->getConstant(reg).isNumber()) || knownTag(reg) == int32Tag || knownDouble(reg); }
     // A known number that is no int32: a known double or a constant double
     bool knownNonInt32Number(VirtualRegister reg) { return (reg.isConstant() && codeBlock()->getConstant(reg).isDouble()) || knownDouble(reg); }
+    // May hold a cell: no known tag of another kind and no known double
+    bool maybeCell(VirtualRegister reg) { return !knownDouble(reg) && knownTag(reg).value_or(cellTag) == cellTag; }
     // After the value of a store to the operand is pushed: keeps it for later reads of the block,
     // in a local of the pool or (a constant tag) as a known tag
     void keepStored(const Operand&, bool isTag, std::optional<int32_t> constantTag = std::nullopt);
@@ -3310,13 +3433,15 @@ private:
     static constexpr int32_t compiledCallNotDone = 2;
     // Lookups of the VM's megamorphic cache for string keys (keyed reads and writes)
     void emitKeyedLoadFunction();
-    void emitKeyedStoreFunction(bool byUid);
+    // byUid: the key is a uid (megamorphicPutById); define: only transitions, which add the
+    // property as a definition does (put_by_val_direct), no replacement and no keyed site
+    void emitKeyedStoreFunction(bool byUid, bool define = false);
     // The helper functions of compiled code: in the thread's runtime module (compileRuntime), which
     // every compiled module imports the ones it calls from, except the small ones that a module
     // calling them holds a copy of (inModule). OutOfLine is one function per opcode, StringAdd that
     // of op_add with the ropes of two strings (sites whose profile saw an operand that is no number).
-    enum class Helper : uint8_t { CompiledCall, KeyedLoad, KeyedStore, SlowPathCall, GetById, GetByVal, PutByVal, ResolveScope, GetFromScope, PutToScope, OutOfLine, ToBoolean, NewArray, NewArrayBuffer, MegamorphicGetById, InstanceOf, TypeOf, NewObject, CreateThis, NewLexicalEnvironment, PutById, MegamorphicPutById, NewDirectArguments, VarargsFrame, CompiledCallMiss, CompiledTailCalls, NewFunction, NewRope, StringAdd, InlinedFrame, InlinedLeave, StringEquals, CompiledCallHost, CallGetter, TypeClass, InByVal, EnumeratorNext, EnumeratorGetByVal, PutByValDirect, NewArrayWithSpecies };
-    static constexpr Helper lastHelper = Helper::NewArrayWithSpecies;
+    enum class Helper : uint8_t { CompiledCall, KeyedLoad, KeyedStore, SlowPathCall, GetById, GetByVal, PutByVal, ResolveScope, GetFromScope, PutToScope, OutOfLine, ToBoolean, NewArray, NewArrayBuffer, MegamorphicGetById, InstanceOf, TypeOf, NewObject, CreateThis, NewLexicalEnvironment, PutById, MegamorphicPutById, NewDirectArguments, VarargsFrame, CompiledCallMiss, CompiledTailCalls, NewFunction, NewRope, StringAdd, InlinedFrame, InlinedLeave, StringEquals, CompiledCallHost, CallGetter, TypeClass, InByVal, EnumeratorNext, EnumeratorGetByVal, PutByValDirect, NewArrayWithSpecies, KeyedDefine, SetFunctionName, NewClonedArguments };
+    static constexpr Helper lastHelper = Helper::NewClonedArguments;
     // The functions of calls in the runtime module: compiledCall, its miss path and tail calls
     void emitCompiledCallFunction(Helper);
     // The helpers that stay in each module that calls them: the out-of-line functions of
@@ -3586,6 +3711,10 @@ private:
     // watchpoint is invalidated (emitNewFunctionFunction)
     template<typename Bytecode> void emitNewFunction(const JSInstructionStream::Ref&);
     void emitNewFunctionFunction();
+    // The `name` of a function a new_func_exp of the same code block made, from a string (computed
+    // keys), like the interpreter's last such naming at the site (emitSetFunctionNameFunction)
+    void emitSetFunctionName(const JSInstructionStream::Ref&);
+    void emitSetFunctionNameFunction();
     // A rope of two or three strings (op_add of two strings, strcat) without a call into C++
     // (emitNewRopeFunction)
     void emitStrcat(const JSInstructionStream::Ref&);
@@ -3597,6 +3726,10 @@ private:
     // parameters (create_direct_arguments) without a call into C++ (emitNewDirectArgumentsFunction)
     void emitCreateDirectArguments(const JSInstructionStream::Ref&);
     void emitNewDirectArgumentsFunction();
+    // The arguments object of strict code and of functions with default, rest or destructured
+    // parameters (create_cloned_arguments) without a call into C++ (emitNewClonedArgumentsFunction)
+    void emitCreateClonedArguments(const JSInstructionStream::Ref&);
+    void emitNewClonedArgumentsFunction();
     // The frame of a varargs call (call_varargs, tail_call_varargs) with the arguments of an
     // arguments object in WASM (emitVarargsFrameFunction), called like other calls of compiled code
     template<typename Bytecode> void emitVarargsCall(const JSInstructionStream::Ref&);
@@ -3693,9 +3826,10 @@ private:
     unsigned m_getByIdSiteCount { 0 };
     unsigned m_functionSiteCount { 0 };
     unsigned m_keyedSiteCount { 0 };
-    // The new_func_exp instructions whose function a set_function_name names, the last one that
-    // wrote its register before it (computed names keep the slow path)
-    HashSet<unsigned, WTF::IntHash<unsigned>, WTF::UnsignedWithZeroKeyHashTraits<unsigned>> m_namedFunctionSites;
+    // By the offset of a set_function_name, the new_func_exp that last wrote its function's register
+    // before it (scan), and by the offset of a new_func_exp its site (emitNewFunction)
+    HashMap<unsigned, unsigned, WTF::IntHash<unsigned>, WTF::UnsignedWithZeroKeyHashTraits<unsigned>> m_namedFunctions;
+    HashMap<unsigned, FunctionSite*, WTF::IntHash<unsigned>, WTF::UnsignedWithZeroKeyHashTraits<unsigned>> m_functionSitesByOffset;
     // Parameters: the frame and the block to start with
     static constexpr uint32_t cfr = 0;
     static constexpr uint32_t entry = 1;
@@ -6010,7 +6144,7 @@ size_t Compiler::runtimeHelperIndex(Helper kind, OpcodeID opcode)
 std::string Compiler::helperName(Helper kind, OpcodeID opcode)
 {
     // Profiles show the helpers by name (wasm-function[n] otherwise)
-    static constexpr const char* names[] = { "compiledCall", "keyedLoad", "keyedStore", "slowPathCall", "getById", "getByVal", "putByVal", "resolveScope", "getFromScope", "putToScope", "outOfLine ", "toBoolean", "newArray", "newArrayBuffer", "megamorphicGetById", "instanceOf", "typeOf", "newObject", "createThis", "newLexicalEnvironment", "putById", "megamorphicPutById", "newDirectArguments", "varargsFrame", "compiledCallMiss", "compiledTailCalls", "newFunction", "newRope", "outOfLine op_add with strings", "inlinedFrame", "inlinedLeave", "stringEquals", "compiledCallHost", "callGetter", "typeClass", "inByVal", "enumeratorNext", "enumeratorGetByVal", "putByValDirect", "newArrayWithSpecies" };
+    static constexpr const char* names[] = { "compiledCall", "keyedLoad", "keyedStore", "slowPathCall", "getById", "getByVal", "putByVal", "resolveScope", "getFromScope", "putToScope", "outOfLine ", "toBoolean", "newArray", "newArrayBuffer", "megamorphicGetById", "instanceOf", "typeOf", "newObject", "createThis", "newLexicalEnvironment", "putById", "megamorphicPutById", "newDirectArguments", "varargsFrame", "compiledCallMiss", "compiledTailCalls", "newFunction", "newRope", "outOfLine op_add with strings", "inlinedFrame", "inlinedLeave", "stringEquals", "compiledCallHost", "callGetter", "typeClass", "inByVal", "enumeratorNext", "enumeratorGetByVal", "putByValDirect", "newArrayWithSpecies", "keyedDefine", "setFunctionName", "newClonedArguments" };
     static_assert(std::size(names) == static_cast<size_t>(lastHelper) + 1);
     std::string name = names[static_cast<size_t>(kind)];
     if (kind == Helper::OutOfLine)
@@ -6094,6 +6228,9 @@ void Compiler::emitHelper(Helper kind, OpcodeID opcode)
     case Helper::EnumeratorNext: emitEnumeratorNextFunction(); break;
     case Helper::EnumeratorGetByVal: emitEnumeratorGetByValFunction(); break;
     case Helper::PutByValDirect: emitPutByValDirectFunction(); break;
+    case Helper::KeyedDefine: emitKeyedStoreFunction(false, true); break;
+    case Helper::SetFunctionName: emitSetFunctionNameFunction(); break;
+    case Helper::NewClonedArguments: emitNewClonedArgumentsFunction(); break;
     }
     m_helperContext = noLocal;
     // One function per helper
@@ -6616,8 +6753,10 @@ void Compiler::emitKeyedLoadFunction()
 // that is no rope as an entry of the VM's megamorphic cache says (a replacement, a transition, one
 // with a new butterfly through putReallocatingFromCompiledCode), 2 after a transition without a new
 // butterfly (the base needs the write barrier), 0 when not. With `byUid` the key is the uid of a
-// name (a put_by_id's, megamorphicPutById). A replacement goes into the site.
-void Compiler::emitKeyedStoreFunction(bool byUid)
+// name (a put_by_id's, megamorphicPutById). A replacement goes into the site. With `define` (keyedDefine,
+// put_by_val_direct) only a transition stores: its entry adds a property that no object of the
+// chain had, as the definition of a new own data property does.
+void Compiler::emitKeyedStoreFunction(bool byUid, bool define)
 {
     using Entry = MegamorphicCache::StoreEntry;
     const ValueType parameters[] = { ValueType::I32, ValueType::I32, ValueType::I32, ValueType::I32, ValueType::I32, ValueType::I32 };
@@ -6665,7 +6804,13 @@ void Compiler::emitKeyedStoreFunction(bool byUid)
     m_body->localGet(newStructure);
     m_body->i32Store(JSCell::structureIDOffset());
     m_body->elseThen();
-    fillKeyedSite(site, structure, uid, offset);
+    if (define) {
+        // A replacement keeps the property's attributes, which a definition would change (or
+        // reject for a property that cannot be configured): C++
+        m_body->i32Const(0);
+        m_body->returnValue();
+    } else
+        fillKeyedSite(site, structure, uid, offset);
     m_body->end();
     propertyAddress(base, offset, address);
     m_body->localTee(address);
@@ -10247,7 +10392,37 @@ void Compiler::emitArithmetic(const JSInstructionStream::Ref& instruction, uint8
                 return;
             m_body->elseThen();
         }
+        // Two cells: their rope right from the site (newRope, which checks that both are strings
+        // within the maximum length and takes the cell from the free list), so only numbers and
+        // the rest enter the out-of-line function
+        bool ropes = helper == Helper::StringAdd && maybeCell(bytecode.m_lhs) && maybeCell(bytecode.m_rhs);
+        if (ropes) {
+            m_body->block();
+            pushTag(bytecode.m_lhs, lhsTag);
+            m_body->i32Const(cellTag);
+            m_body->op(Op::I32Eq);
+            pushTag(bytecode.m_rhs, rhsTag);
+            m_body->i32Const(cellTag);
+            m_body->op(Op::I32Eq);
+            m_body->op(Op::I32And);
+            m_body->ifThen(Hint::Likely);
+            pushTag(bytecode.m_lhs, lhsTag);
+            loadPayload(bytecode.m_lhs);
+            pushTag(bytecode.m_rhs, rhsTag);
+            loadPayload(bytecode.m_rhs);
+            m_body->i32Const(cellTag);
+            m_body->i32Const(0);
+            callHelper(Helper::NewRope);
+            m_body->localTee(m_a);
+            m_body->ifThen(Hint::Likely);
+            storeTag(bytecode.m_dst, cellTag, m_a);
+            m_body->br(2);
+            m_body->end();
+            m_body->end();
+        }
         callOutOfLine(instruction, bytecode.m_lhs, lhsTag, bytecode.m_rhs, rhsTag, bytecode.m_dst, helper, false);
+        if (ropes)
+            m_body->end();
         if (check)
             m_body->end();
     };
@@ -10443,11 +10618,11 @@ void Compiler::emitBitOp(const JSInstructionStream::Ref& instruction, uint8_t i3
     ResultScope result(*this, bytecode.m_dst);
     uint32_t lhsTag = tagInto(bytecode.m_lhs, m_t1);
     uint32_t rhsTag = tagInto(bytecode.m_rhs, m_t2);
-    // Where the profile saw doubles (urshift has none), ToInt32 of numbers inline: a double of less
-    // than 2^63 in magnitude (or NaN) by i64.trunc_sat, like the out-of-line function
-    bool numbers = false;
-    if constexpr (!std::is_same_v<Bytecode, OpUrshift>)
-        numbers = profileSawDouble(instruction) || knownDouble(bytecode.m_lhs) || knownDouble(bytecode.m_rhs);
+    // Where the profile saw doubles, ToInt32 of numbers inline: a double of less than 2^63 in
+    // magnitude (or NaN) by i64.trunc_sat, like the out-of-line function. urshift has no profile
+    // and takes it at every site: its operands are the uint32 values of hashes, above 2^31 doubles
+    // (ToUint32 has the same bits as ToInt32)
+    bool numbers = std::is_same_v<Bytecode, OpUrshift> || profileSawDouble(instruction) || knownDouble(bytecode.m_lhs) || knownDouble(bytecode.m_rhs);
     auto otherwise = [&] {
         if (numbers) {
             auto toInt32Of = [&](VirtualRegister reg, uint32_t tagLocal, uint32_t resultLocal, uint32_t doubleLocal) {
@@ -11376,9 +11551,9 @@ void Compiler::emitTypeOf(const JSInstructionStream::Ref& instruction)
 }
 
 // (tag, payload, destination address) -> 1 when it stored the VM's type string, like
-// jsTypeStringForValue: of every value but a cell other than a string, symbol, BigInt, function,
-// plain object or array (and those that masquerade as undefined or may be callable), whose
-// answer depends on its class or realm, else 0 and the site calls slow_path_typeof
+// jsTypeStringForValue: of every value but the objects that masquerade as undefined or whose class
+// may make them callable, whose answer depends on the realm or the class, else 0 and the site
+// calls slow_path_typeof
 void Compiler::emitTypeOfFunction()
 {
     const ValueType parameters[] = { ValueType::I32, ValueType::I32, ValueType::I32 };
@@ -11432,17 +11607,19 @@ void Compiler::emitTypeOfFunction()
             m_body->localSet(m_b);
             // Callable without a call into its class (isCallable), unless it masquerades
             typeIs(JSFunctionType);
+            typeIs(InternalFunctionType);
+            m_body->op(Op::I32Or);
             m_body->localGet(m_b);
             m_body->i32Const(MasqueradesAsUndefined);
             m_body->op(Op::I32And);
             m_body->op(Op::I32Eqz);
             m_body->op(Op::I32And);
             storeIf(strings.functionString());
-            typeIs(FinalObjectType);
-            typeIs(ArrayType);
-            m_body->op(Op::I32Or);
-            typeIs(DerivedArrayType);
-            m_body->op(Op::I32Or);
+            // Any other object whose class leaves getCallData alone (masquerading functions have
+            // the flag tested here)
+            m_body->localGet(m_a);
+            m_body->i32Const(ObjectType);
+            m_body->op(Op::I32GeU);
             m_body->localGet(m_b);
             m_body->i32Const(MasqueradesAsUndefined | OverridesGetCallData);
             m_body->op(Op::I32And);
@@ -12147,11 +12324,12 @@ void Compiler::emitPutByValDirect(const JSInstructionStream::Ref& instruction)
     loadPayload(bytecode.m_value);
     callHelper(Helper::PutByValDirect);
     m_body->localSet(m_next);
-    endFastPaths(llint_slow_path_put_by_val_direct, instruction);
+    endFastPaths(putByValDirectFromCompiledCode, instruction);
 }
 
 // (frame, base tag and payload, index tag and payload, value tag and payload) -> 1 when it stored the
-// value like the fast path of JSObject::putDirectIndex, which the slow path calls and which never
+// value: a string or symbol key of an object by a transition of the megamorphic cache (keyedDefine),
+// an index like the fast path of JSObject::putDirectIndex, which the slow path calls and which never
 // looks at the prototype chain: an int32 index within the vector of an object's writable int32
 // (an int32 value), double (a number but NaN) or contiguous butterfly, a hole or beyond the public
 // length too, which then grows to the index, with the write barrier. Other values (a conversion of
@@ -12174,6 +12352,37 @@ void Compiler::emitPutByValDirectFunction()
             m_body->i32Const(0);
             m_body->returnValue();
         };
+        // A string or symbol key of an object (computed keys of literals and classes): a
+        // transition of the VM's megamorphic cache (keyedDefine), with the write barrier
+        m_body->localGet(baseTag);
+        m_body->i32Const(cellTag);
+        m_body->op(Op::I32Eq);
+        m_body->localGet(indexTag);
+        m_body->i32Const(cellTag);
+        m_body->op(Op::I32Eq);
+        m_body->op(Op::I32And);
+        m_body->ifThen();
+        {
+            cellType(base);
+            m_body->i32Const(ObjectType);
+            m_body->op(Op::I32GeU);
+            m_body->ifThen();
+            m_body->localGet(cfr);
+            m_body->localGet(base);
+            m_body->localGet(index);
+            m_body->localGet(valueTag);
+            m_body->localGet(value);
+            m_body->i32Const(0);
+            callHelper(Helper::KeyedDefine);
+            m_body->ifThen();
+            writeBarrier(base);
+            m_body->i32Const(1);
+            m_body->returnValue();
+            m_body->end();
+            m_body->end();
+            fail();
+        }
+        m_body->end();
         m_body->localGet(baseTag);
         m_body->i32Const(cellTag);
         m_body->op(Op::I32Eq);
@@ -12462,16 +12671,6 @@ void Compiler::emitToThis(const JSInstructionStream::Ref& instruction)
 // operations of an obfuscated VM (its strings and state in global variables) were half its
 // instructions: their fast paths, which dispatch on the type in the metadata at run time, are
 // helper functions that the sites call with the metadata (#630).
-// Array literals. An obfuscated VM makes one for nearly every instruction it runs (its operands,
-// a call's arguments), each a call into the interpreter's slow path, which went through JSC's
-// generic allocation and initialization of every element: 4 to 6 % of the engine thread in
-// Turnstile's challenge, 50 to 80 ns per array in the jsc shell. Compiled code makes the array
-// like JSC's JITs: both cells from the free lists of their allocators (a bump within the current
-// interval, else the slow path), the structure of the indexing type the site's allocation profile
-// selects, the elements checked against it (an int32 array takes only int32 values, a double array
-// numbers but NaN) and the rest of the vector filled with holes. Sizes beyond the allocators of
-// small cells and a global object having a bad time stay with the slow path.
-constexpr unsigned maximumInlineArrayLiteral = 32;
 
 // ArrayAllocationProfile keeps the last array and the indexing type in a private CompactPointerTuple,
 // on 32 bits the pointer and then the type (indexing type << 8 | vector length)
@@ -12490,6 +12689,38 @@ bool arrayProfileLayoutMatches()
             && (*reinterpret_cast<const uint16_t*>(bytes + profileTypeOffset) >> 8) == ArrayWithDouble;
     }();
     return matches;
+}
+
+// Why new_array's compiled path missed, for the counter of slow entries (BL_JIT=2): the profile's
+// indexing type (its low four bits) and the reason (above them) in the order emitNewArrayFunction
+// checks, "allocator" when the elements fit and only the free list can have been empty
+unsigned newArrayMiss(CallFrame* callFrame, const JSInstruction* pc)
+{
+    enum Reason : unsigned { Allocator, Elements, ProfileChanged, Undecided, OtherType, BadTime, TooLong };
+    auto bytecode = pc->as<OpNewArray>();
+    auto& profile = bytecode.metadata(callFrame->codeBlock()).m_arrayAllocationProfile;
+    auto* bytes = reinterpret_cast<const uint8_t*>(&profile);
+    auto* lastArray = *reinterpret_cast<JSArray* const*>(bytes + profileLastArrayOffset);
+    IndexingType type = *reinterpret_cast<const uint16_t*>(bytes + profileTypeOffset) >> 8;
+    auto reason = [&] {
+        if (bytecode.m_argc > maximumInlineArrayLiteral)
+            return TooLong;
+        if (callFrame->codeBlock()->globalObject()->isHavingABadTime())
+            return BadTime;
+        if (lastArray && (lastArray->indexingType() & AllWritableArrayTypes) != (type & AllWritableArrayTypes))
+            return ProfileChanged;
+        if (type == ArrayWithUndecided)
+            return bytecode.m_argc ? Undecided : Allocator;
+        if (type != ArrayWithInt32 && type != ArrayWithDouble && type != ArrayWithContiguous)
+            return OtherType;
+        for (unsigned i = 0; i < bytecode.m_argc; ++i) {
+            JSValue value = callFrame->r(VirtualRegister(bytecode.m_argv.offset() - static_cast<int>(i))).jsValue();
+            if ((type == ArrayWithInt32 && !value.isInt32()) || (type == ArrayWithDouble && (!value.isNumber() || std::isnan(value.asNumber()))))
+                return Elements;
+        }
+        return Allocator;
+    }();
+    return (type & 0xf) | reason << 4;
 }
 
 LocalAllocator* arrayCellAllocator(VM& vm)
@@ -13451,7 +13682,7 @@ void Compiler::emitNewFunction(const JSInstructionStream::Ref& instruction)
     auto bytecode = instruction->as<Bytecode>();
     FunctionSite* site = nextFunctionSite();
     FunctionExecutable* executable = isDeclaration ? codeBlock()->functionDecl(bytecode.m_functionDecl) : codeBlock()->functionExpr(bytecode.m_functionDecl);
-    if (executable->isClassConstructorFunction() || m_namedFunctionSites.contains(instruction.offset())) {
+    if (executable->isClassConstructorFunction()) {
         callSlowPath(slowPath, instruction);
         return;
     }
@@ -13464,6 +13695,7 @@ void Compiler::emitNewFunction(const JSInstructionStream::Ref& instruction)
     site->singleton = reinterpret_cast<uintptr_t>(&executable->singleton());
     site->executable = reinterpret_cast<uintptr_t>(executable);
     site->structure = reinterpret_cast<uintptr_t>(JSFunction::selectStructureForNewFuncExp(codeBlock()->globalObject(), executable));
+    m_functionSitesByOffset.set(instruction.offset(), site);
     ResultScope result(*this, bytecode.m_dst, cellTag);
     contextAddress(site);
     loadPayload(bytecode.m_scope);
@@ -13520,6 +13752,189 @@ void Compiler::emitNewFunctionFunction()
     m_body->i32Load(OBJECT_OFFSETOF(FunctionSite, executable));
     m_body->i32Store(JSFunction::offsetOfExecutableOrRareData());
     m_body->localGet(function);
+    m_body = main;
+}
+
+// set_function_name names a function from a computed key: `{ [key]: function () {} }`, class
+// fields and methods with computed keys. Where scan found the new_func_exp that made the function
+// and its site makes it in WASM (no class constructor, getter or setter, whose names differ), a
+// helper of the runtime names a function as that site made it (its structure and executable, no
+// rare data, no butterfly) from a string like the interpreter's last naming there did, else
+// setFunctionNameFromCompiledCode runs the interpreter's slow path and keeps what it did in the
+// site. Symbols (their name is made from the description) and everything else take C++.
+void Compiler::emitSetFunctionName(const JSInstructionStream::Ref& instruction)
+{
+    auto bytecode = instruction->as<OpSetFunctionName>();
+    FunctionSite* site = nullptr;
+    auto named = m_namedFunctions.find(instruction.offset());
+    if (named != m_namedFunctions.end())
+        site = m_functionSitesByOffset.get(named->value);
+    auto* executable = site ? reinterpret_cast<FunctionExecutable*>(site->executable) : nullptr;
+    if (!executable || executable->isGetter() || executable->isSetter() || executable->isClassConstructorFunction()) {
+        callSlowPath(llint_slow_path_set_function_name, instruction);
+        return;
+    }
+    pushFrame();
+    contextAddress(site);
+    loadTag(bytecode.m_function);
+    loadPayload(bytecode.m_function);
+    loadTag(bytecode.m_name);
+    loadPayload(bytecode.m_name);
+    callHelper(Helper::SetFunctionName);
+    m_body->op(Op::I32Eqz);
+    m_body->ifThen(Hint::Unlikely);
+    pushFrame();
+    instructionAddress(instruction.offset());
+    contextAddress(site);
+    m_body->i32Const(reinterpret_cast<uintptr_t>(&setFunctionNameFromCompiledCode));
+    m_body->callIndirect(callType());
+    checkException(instruction);
+    m_body->end();
+}
+
+// (frame, FunctionSite, function tag and payload, name tag and payload) -> 1 when it named the
+// function like reifyName: a FunctionRareData from its allocator (the template's fields, the
+// executable, the name reified), cleared out-of-line storage of the size the site's structure with
+// `name` has, the name's string at its place (the key's own cell when it is no rope: a string's
+// identity is not observable, the interpreter makes a new cell of the same text), then the
+// butterfly, the rare data and that structure into the function, with the write barrier. 0 for
+// anything else, or when an allocator has no free cell in its current interval; nothing between
+// taking the cells and writing them calls out.
+void Compiler::emitSetFunctionNameFunction()
+{
+    static_assert(JSFunction::rareDataTag == 1);
+    const ValueType parameters[] = { ValueType::I32, ValueType::I32, ValueType::I32, ValueType::I32, ValueType::I32, ValueType::I32 };
+    const ValueType result[] = { ValueType::I32 };
+    auto* main = m_body;
+    m_body = &m_module.addFunction(m_module.addType(parameters, result), std::size(parameters));
+    constexpr uint32_t frame = 0, site = 1, functionTag = 2, function = 3, nameTag = 4, name = 5;
+    static_assert(cfr == frame, "the write barrier's frame");
+    uint32_t rareAllocator = m_body->addLocal(ValueType::I32);
+    uint32_t storageAllocator = m_body->addLocal(ValueType::I32);
+    uint32_t rareData = m_body->addLocal(ValueType::I32);
+    uint32_t butterfly = m_body->addLocal(ValueType::I32);
+    uint32_t structure = m_body->addLocal(ValueType::I32);
+    auto returnZeroIf = [&] {
+        m_body->ifThen(Hint::Unlikely);
+        m_body->i32Const(0);
+        m_body->returnValue();
+        m_body->end();
+    };
+    auto siteField = [&](ptrdiff_t offset) {
+        m_body->localGet(site);
+        m_body->i32Load(offset);
+    };
+    // A function and a string
+    m_body->localGet(functionTag);
+    m_body->i32Const(cellTag);
+    m_body->op(Op::I32Ne);
+    m_body->localGet(nameTag);
+    m_body->i32Const(cellTag);
+    m_body->op(Op::I32Ne);
+    m_body->op(Op::I32Or);
+    returnZeroIf();
+    cellType(name);
+    m_body->i32Const(StringType);
+    m_body->op(Op::I32Ne);
+    returnZeroIf();
+    // No rope: the interpreter resolves it first (which can throw for lack of memory)
+    m_body->localGet(name);
+    m_body->i32Load(JSString::offsetOfValue());
+    m_body->i32Const(JSString::isRopeInPointer);
+    m_body->op(Op::I32And);
+    returnZeroIf();
+    // The site's fill of this epoch, and the function as the site made it
+    siteField(OBJECT_OFFSETOF(FunctionSite, namedEpoch));
+    m_body->i32Const(reinterpret_cast<uintptr_t>(&callTargets(m_vm).epoch));
+    m_body->i32Load(0);
+    m_body->op(Op::I32Ne);
+    m_body->localGet(function);
+    m_body->i32Load(JSCell::structureIDOffset());
+    siteField(OBJECT_OFFSETOF(FunctionSite, structure));
+    m_body->op(Op::I32Ne);
+    m_body->op(Op::I32Or);
+    m_body->localGet(function);
+    m_body->i32Load(JSFunction::offsetOfExecutableOrRareData());
+    siteField(OBJECT_OFFSETOF(FunctionSite, executable));
+    m_body->op(Op::I32Ne);
+    m_body->op(Op::I32Or);
+    m_body->localGet(function);
+    m_body->i32Load(JSObject::butterflyOffset());
+    m_body->op(Op::I32Or);
+    returnZeroIf();
+    // Both cells, without a call between them
+    auto* rareDataAllocator = FunctionRareData::subspaceFor<FunctionRareData, SubspaceAccess::OnMainThread>(m_vm)->allocatorFor(sizeof(FunctionRareData), AllocatorForMode::EnsureAllocator).localAllocator();
+    m_body->i32Const(reinterpret_cast<uintptr_t>(rareDataAllocator));
+    m_body->localSet(rareAllocator);
+    siteField(OBJECT_OFFSETOF(FunctionSite, storageAllocator));
+    m_body->localSet(storageAllocator);
+    checkFreeCell(nullptr, rareAllocator);
+    checkFreeCell(nullptr, storageAllocator);
+    allocateCell(nullptr, rareAllocator, rareData);
+    allocateCell(nullptr, storageAllocator, butterfly);
+    m_body->i32Const(reinterpret_cast<uintptr_t>(m_vm.functionRareDataStructure.get()));
+    m_body->localSet(structure);
+    initializeCell(rareData, structure);
+    for (uint32_t offset = sizeof(JSCell); offset < sizeof(FunctionRareData); offset += sizeof(uint32_t)) {
+        m_body->localGet(rareData);
+        if (offset == FunctionRareData::offsetOfExecutable())
+            siteField(OBJECT_OFFSETOF(FunctionSite, executable));
+        else {
+            m_body->i32Const(reinterpret_cast<uintptr_t>(functionRareDataTemplate.data()) + offset);
+            m_body->i32Load(0);
+        }
+        m_body->i32Store(offset);
+    }
+    // The storage cleared like Butterfly::createOrGrowPropertyStorage clears it (the slots
+    // beyond `name` stay empty until a property takes them)
+    m_body->i32Const(0);
+    m_body->localSet(structure);
+    m_body->block();
+    m_body->loop();
+    m_body->localGet(structure);
+    siteField(OBJECT_OFFSETOF(FunctionSite, storageBytes));
+    m_body->op(Op::I32GeU);
+    m_body->brIf(1);
+    m_body->localGet(butterfly);
+    m_body->localGet(structure);
+    m_body->op(Op::I32Add);
+    m_body->i64Const(0);
+    m_body->i64Store(0);
+    m_body->localGet(structure);
+    m_body->i32Const(sizeof(EncodedJSValue));
+    m_body->op(Op::I32Add);
+    m_body->localSet(structure);
+    m_body->br(0);
+    m_body->end();
+    m_body->end();
+    // The butterfly after the storage (Butterfly::fromBase without an indexing header), the name
+    m_body->localGet(butterfly);
+    siteField(OBJECT_OFFSETOF(FunctionSite, storageBytes));
+    m_body->op(Op::I32Add);
+    m_body->i32Const(sizeof(IndexingHeader));
+    m_body->op(Op::I32Add);
+    m_body->localTee(butterfly);
+    siteField(OBJECT_OFFSETOF(FunctionSite, nameDisplacement));
+    m_body->op(Op::I32Add);
+    m_body->localTee(structure);
+    m_body->i32Const(cellTag);
+    m_body->i32Store(TagOffset);
+    m_body->localGet(structure);
+    m_body->localGet(name);
+    m_body->i32Store(PayloadOffset);
+    m_body->localGet(function);
+    m_body->localGet(butterfly);
+    m_body->i32Store(JSObject::butterflyOffset());
+    m_body->localGet(function);
+    m_body->localGet(rareData);
+    m_body->i32Const(JSFunction::rareDataTag);
+    m_body->op(Op::I32Or);
+    m_body->i32Store(JSFunction::offsetOfExecutableOrRareData());
+    m_body->localGet(function);
+    siteField(OBJECT_OFFSETOF(FunctionSite, namedStructureID));
+    m_body->i32Store(JSCell::structureIDOffset());
+    writeBarrier(function);
+    m_body->i32Const(1);
     m_body = main;
 }
 
@@ -13858,6 +14273,171 @@ void Compiler::emitNewDirectArgumentsFunction()
     m_body->br(0);
     m_body->end();
     m_body->end();
+    m_body->localGet(arguments);
+    m_body = main;
+}
+
+// The arguments object of strict code and of functions whose parameters are not simple
+// (create_cloned_arguments), like ClonedArguments::createWithMachineFrame: where the realm's
+// structure of them is the contiguous one with `length` its only property, out of line (no bad
+// time, checked at run time), a runtime helper makes it, else the interpreter's slow path
+void Compiler::emitCreateClonedArguments(const JSInstructionStream::Ref& instruction)
+{
+    auto bytecode = instruction->as<OpCreateClonedArguments>();
+    Structure* structure = codeBlock()->globalObject()->clonedArgumentsStructure();
+    unsigned attributes = 0;
+    if (!hasContiguous(structure->indexingType()) || structure->mayInterceptIndexedAccesses() || structure->storedPrototypeObject()->needsSlowPutIndexing()
+        || structure->outOfLineCapacity() != initialOutOfLineCapacity || structure->outOfLineSize() != 1
+        || structure->get(m_vm, m_vm.propertyNames->length, attributes) != clonedArgumentsLengthPropertyOffset) {
+        callSlowPath(llint_slow_path_create_cloned_arguments, instruction);
+        return;
+    }
+    ResultScope result(*this, bytecode.m_dst, cellTag);
+    pushFrame();
+    pushContext();
+    callHelper(Helper::NewClonedArguments);
+    storeNewObject(instruction, bytecode.m_dst, llint_slow_path_create_cloned_arguments);
+}
+
+// (frame, context) -> the new ClonedArguments, or 0 while the realm has a bad time, for a size
+// beyond the small cells and when an allocator is missing or has no free cell in its current
+// interval. Like ClonedArguments::createEmpty and createWithInlineFrame: the cell from its
+// allocator, a butterfly of the structure's out-of-line capacity (cleared) and a vector of exactly
+// the frame's arguments (copied, `this` not), `length` the argument count at its out-of-line place,
+// the callee. Nothing between taking the cells and writing them calls out.
+void Compiler::emitNewClonedArgumentsFunction()
+{
+    static_assert(sizeof(ClonedArguments) == ClonedArguments::offsetOfCallee() + sizeof(uint32_t));
+    const ValueType parameters[] = { ValueType::I32, ValueType::I32 };
+    const ValueType result[] = { ValueType::I32 };
+    auto* main = m_body;
+    m_body = &m_module.addFunction(m_module.addType(parameters, result), std::size(parameters));
+    constexpr uint32_t frame = 0;
+    m_helperContext = 1;
+    uint32_t length = m_body->addLocal(ValueType::I32);
+    uint32_t size = m_body->addLocal(ValueType::I32);
+    uint32_t cellAllocator = m_body->addLocal(ValueType::I32);
+    uint32_t storageAllocator = m_body->addLocal(ValueType::I32);
+    uint32_t arguments = m_body->addLocal(ValueType::I32);
+    uint32_t butterfly = m_body->addLocal(ValueType::I32);
+    uint32_t structure = m_body->addLocal(ValueType::I32);
+    uint32_t index = m_body->addLocal(ValueType::I32);
+    constexpr uint32_t propertyBytes = initialOutOfLineCapacity * sizeof(EncodedJSValue);
+    auto header = [](CallFrameSlot slot, int32_t part) { return static_cast<uint32_t>(static_cast<int>(slot) * sizeof(Register) + part); };
+    auto returnZeroIf = [&] {
+        m_body->ifThen(Hint::Unlikely);
+        m_body->i32Const(0);
+        m_body->returnValue();
+        m_body->end();
+    };
+    // Having a bad time: the slow put structure
+    contextField(OBJECT_OFFSETOF(Context, havingABadTime));
+    m_body->i32Load8U(WatchpointSet::offsetOfState());
+    m_body->i32Const(IsInvalidated);
+    m_body->op(Op::I32Eq);
+    returnZeroIf();
+    // The butterfly's size: the properties, the indexing header, the arguments
+    m_body->localGet(frame);
+    m_body->i32Load(header(CallFrameSlot::argumentCountIncludingThis, PayloadOffset));
+    m_body->i32Const(1);
+    m_body->op(Op::I32Sub);
+    m_body->localTee(length);
+    m_body->i32Const(3);
+    m_body->op(Op::I32Shl);
+    m_body->i32Const(propertyBytes + sizeof(IndexingHeader));
+    m_body->op(Op::I32Add);
+    m_body->localTee(size);
+    m_body->i32Const(MarkedSpace::largeCutoff);
+    m_body->op(Op::I32GtU);
+    returnZeroIf();
+    // The allocator of the size class (CompleteSubspace::allocatorFor)
+    m_body->localGet(size);
+    m_body->i32Const(MarkedSpace::sizeStep - 1);
+    m_body->op(Op::I32Add);
+    m_body->i32Const(WTF::fastLog2(static_cast<unsigned>(MarkedSpace::sizeStep)));
+    m_body->op(Op::I32ShrU);
+    m_body->i32Const(2);
+    m_body->op(Op::I32Shl);
+    m_body->i32Load(reinterpret_cast<uintptr_t>(&m_vm.heap.auxiliarySpace) + CompleteSubspace::offsetOfAllocatorForSizeStep());
+    m_body->localTee(storageAllocator);
+    m_body->op(Op::I32Eqz);
+    returnZeroIf();
+    auto* localAllocator = ClonedArguments::subspaceFor<ClonedArguments, SubspaceAccess::OnMainThread>(m_vm)->allocatorFor(sizeof(ClonedArguments), AllocatorForMode::EnsureAllocator).localAllocator();
+    m_body->i32Const(reinterpret_cast<uintptr_t>(localAllocator));
+    m_body->localSet(cellAllocator);
+    checkFreeCell(nullptr, cellAllocator);
+    checkFreeCell(nullptr, storageAllocator);
+    allocateCell(nullptr, cellAllocator, arguments);
+    allocateCell(nullptr, storageAllocator, butterfly);
+    contextField(OBJECT_OFFSETOF(Context, clonedArgumentsStructure));
+    m_body->localSet(structure);
+    initializeCell(arguments, structure);
+    // The properties cleared like Butterfly::tryCreate clears them, the indexing header after
+    // them, the butterfly after it (Butterfly::fromBase)
+    for (uint32_t offset = 0; offset < propertyBytes; offset += sizeof(EncodedJSValue)) {
+        m_body->localGet(butterfly);
+        m_body->i64Const(0);
+        m_body->i64Store(offset);
+    }
+    m_body->localGet(butterfly);
+    m_body->i32Const(propertyBytes);
+    m_body->op(Op::I32Add);
+    m_body->localTee(butterfly);
+    m_body->localGet(length);
+    m_body->i32Store(IndexingHeader::offsetOfPublicLength());
+    m_body->localGet(butterfly);
+    m_body->localGet(length);
+    m_body->i32Store(IndexingHeader::offsetOfVectorLength());
+    m_body->localGet(butterfly);
+    m_body->i32Const(sizeof(IndexingHeader));
+    m_body->op(Op::I32Add);
+    m_body->localSet(butterfly);
+    // `length`, an int32
+    constexpr int32_t lengthPlace = -static_cast<int32_t>(sizeof(IndexingHeader)) + static_cast<int32_t>(offsetInOutOfLineStorage(clonedArgumentsLengthPropertyOffset)) * static_cast<int32_t>(sizeof(EncodedJSValue));
+    static_assert(lengthPlace < 0);
+    m_body->localGet(butterfly);
+    m_body->i32Const(lengthPlace);
+    m_body->op(Op::I32Add);
+    m_body->localTee(size);
+    m_body->i32Const(int32Tag);
+    m_body->i32Store(TagOffset);
+    m_body->localGet(size);
+    m_body->localGet(length);
+    m_body->i32Store(PayloadOffset);
+    // The arguments, `this` not
+    m_body->i32Const(0);
+    m_body->localSet(index);
+    m_body->block();
+    m_body->loop();
+    m_body->localGet(index);
+    m_body->localGet(length);
+    m_body->op(Op::I32GeU);
+    m_body->brIf(1);
+    m_body->localGet(butterfly);
+    m_body->localGet(index);
+    m_body->i32Const(3);
+    m_body->op(Op::I32Shl);
+    m_body->localTee(size);
+    m_body->op(Op::I32Add);
+    m_body->localGet(frame);
+    m_body->localGet(size);
+    m_body->op(Op::I32Add);
+    m_body->i64Load(header(CallFrameSlot::thisArgument, 0) + sizeof(Register));
+    m_body->i64Store(0);
+    m_body->localGet(index);
+    m_body->i32Const(1);
+    m_body->op(Op::I32Add);
+    m_body->localSet(index);
+    m_body->br(0);
+    m_body->end();
+    m_body->end();
+    m_body->localGet(arguments);
+    m_body->localGet(butterfly);
+    m_body->i32Store(JSObject::butterflyOffset());
+    m_body->localGet(arguments);
+    m_body->localGet(frame);
+    m_body->i32Load(header(CallFrameSlot::callee, PayloadOffset));
+    m_body->i32Store(ClonedArguments::offsetOfCallee());
     m_body->localGet(arguments);
     m_body = main;
 }
@@ -14908,7 +15488,7 @@ bool Compiler::scan()
         if (opcode == op_set_function_name) {
             auto function = lastFunctionExpression.find(instruction->as<OpSetFunctionName>().m_function.offset());
             if (function != lastFunctionExpression.end())
-                m_namedFunctionSites.add(function->value);
+                m_namedFunctions.add(instruction.offset(), function->value);
         }
         switch (opcode) {
         case op_mov: case op_add: case op_sub: case op_mul: case op_div: case op_mod: case op_inc: case op_dec:
@@ -14929,7 +15509,7 @@ bool Compiler::scan()
         case op_get_from_arguments: case op_put_to_arguments: case op_unsigned: case op_below: case op_beloweq: case op_instanceof:
         case op_new_func: case op_new_func_exp: case op_strcat: case op_in_by_val: case op_put_by_val_direct:
         case op_enumerator_next: case op_enumerator_get_by_val: case op_is_callable: case op_typeof_is_object:
-        case op_typeof_is_function:
+        case op_typeof_is_function: case op_set_function_name: case op_create_cloned_arguments:
 #define BL_JIT_CASE(name) case op_##name:
         BL_JIT_COMMON_SLOW_PATH_OPS(BL_JIT_CASE)
         BL_JIT_LLINT_SLOW_PATH_OPS(BL_JIT_CASE)
@@ -15442,6 +16022,8 @@ void Compiler::emitInstruction(const JSInstructionStream::Ref& instruction, unsi
     case op_new_func: emitNewFunction<OpNewFunc>(instruction); return;
     case op_new_func_exp: emitNewFunction<OpNewFuncExp>(instruction); return;
     case op_strcat: emitStrcat(instruction); return;
+    case op_set_function_name: emitSetFunctionName(instruction); return;
+    case op_create_cloned_arguments: emitCreateClonedArguments(instruction); return;
 #define BL_JIT_COMMON(name) case op_##name: callSlowPath(slow_path_##name, instruction); return;
 #define BL_JIT_LLINT(name) case op_##name: callSlowPath(llint_slow_path_##name, instruction); return;
     BL_JIT_COMMON_SLOW_PATH_OPS(BL_JIT_COMMON)

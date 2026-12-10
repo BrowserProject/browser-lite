@@ -376,10 +376,10 @@ never baked into the code (the GC resets inline caches).
   started with a hit count of 0 and never cached a prototype's property: `Symbol.hasInstance` of
   every function missed, in the interpreter too; patch 0187 links it (#663).
 - **`typeof`** as a value in a helper: the VM's type strings of undefined, null,
-  booleans, numbers, strings, symbols and BigInts, `function` for a `JSFunction` and `object` for
-  a plain object or an array (their classes cannot be callable), neither masquerading as
-  undefined; every other cell (host functions, proxies, objects of WebCore) calls
-  `slow_path_typeof` (#663).
+  booleans, numbers, strings, symbols and BigInts, `function` for a `JSFunction` and an
+  `InternalFunction`, `object` for every object whose class leaves `getCallData` alone (#704; only
+  plain objects and arrays before), none masquerading as undefined; those and classes that may be
+  callable (proxies, a few of WebCore) call `slow_path_typeof` (#663).
 - **Array literals** (`new_array`, `new_array_buffer`) without a call into C++, like JSC's JITs
   make them: the array's cell and its butterfly bumped from the free lists of their allocators
   (from the current interval or the next one of the list, decoded with the list's secret like
@@ -418,7 +418,13 @@ never baked into the code (the GC resets inline caches).
   argument count or the number of parameters, whichever is more, so the helper takes the allocator
   of that size class from the subspace's table at run time like JSC's JITs for cells of a variable
   size; the realm's structure of arguments objects (in the context), the callee, length and
-  capacity, no overrides and the frame's arguments copied.
+  capacity, no overrides and the frame's arguments copied. The unmapped arguments object of strict
+  code and of functions with default, rest or destructured parameters
+  (`create_cloned_arguments`, a `ClonedArguments`) too (#704), like
+  `ClonedArguments::createWithInlineFrame`: the cell, a butterfly of the structure's out-of-line
+  capacity and a contiguous vector of exactly the frame's arguments, `length` at its out-of-line
+  place and the callee (the specials stay unmaterialized); a realm having a bad time (another
+  structure) and sizes beyond the small cells go to C++.
   Closures (`new_func`, `new_func_exp`) the same way (#685), like the FTL makes them: a cell of
   JSFunction's allocator, the structure the global object gives functions of the executable's kind
   (arrow, strict or sloppy, with or without `prototype`, builtin; chosen at the compile and kept
@@ -426,8 +432,18 @@ never baked into the code (the GC resets inline caches).
   executable. `JSFunction::create` also tells the executable's singleton watchpoint, which records
   the first closure until a second invalidates it for good, for the DFG and FTL only, which this
   build does not have: the compile invalidates it, and the site checks at run time that it is
-  invalidated. Class constructors and functions that a `set_function_name` names (computed keys)
-  keep the slow path; generators and async functions have opcodes of their own. Strings of `+` and
+  invalidated. Class constructors keep the slow path; generators and async functions have opcodes
+  of their own. A function that a `set_function_name` names (computed keys of literals and
+  classes) is named in WASM (`setFunctionName`, #704) when it is as its site's `new_func_exp` made
+  it (the site's structure and executable, no rare data, no butterfly) and the name is a string:
+  the interpreter's slow path names the first one, and where that was a single transition adding
+  `name` (ReadOnly, DontEnum) to out-of-line storage, the site keeps the new structure, the
+  storage's allocator and size and the place of `name`, valid for the callee table's epoch (no GC
+  since, so the structure ID is still that structure). The helper then writes a `FunctionRareData`
+  copied from the first one the thread's slow path made (a fresh one: no allocation profile, no
+  watchpoints; its executable set), the storage with the key's string and the new structure, with
+  the write barrier. Symbols, getters, setters and class constructors (whose names differ) take
+  C++. Strings of `+` and
   of template literals (`strcat` of 2 or 3 operands) make their rope in WASM (`newRope`, #685):
   two or three strings (else the slow path, which runs `toString` with its side effects in order
   and throws for a symbol), empty ones left out like JSC's `RopeBuilder` (one left is the result
@@ -436,13 +452,17 @@ never baked into the code (the GC resets inline caches).
   of all of them, laid out as on 32 bits (checked by static asserts). `+` takes it after the
   numbers in a second out-of-line function (`StringAdd`), which only sites whose profile saw an
   operand that is no number call: the 36 bytes it adds cost V8's inlining of the function at sites
-  of numbers (5.5 % more instructions in NavierStokes). `length` of a string (a site whose cache
+  of numbers (5.5 % more instructions in NavierStokes). Such a site calls `newRope` itself for two
+  cells (#704), so the strings of an obfuscated VM's string building skip the out-of-line
+  function. `length` of a string (a site whose cache
   the strings left empty inline, any other `get_length` and `get_by_id` of `length` in the
   `getById` helper) reads a rope's length from the rope, where it went to C++.
   Numbers by the profile (#690): `+`, `-`, `*`, `/` and the bit operations but `>>>` read their
   site's `BinaryArithProfile`; where it saw a number that is no int32, an inline path of two
   numbers follows the int32 one (f64 arithmetic stored as a double, ToInt32 of the bit operations
-  inline), and only other values call the out-of-line function. `/` has no int32 path: where its
+  inline), and only other values call the out-of-line function. `>>>` has no profile and takes the
+  path of two numbers at every site (#704): its operands are the uint32 values of hashes, doubles
+  above 2^31, and ToUint32 has the bits of ToInt32. `/` has no int32 path: where its
   profile saw numbers on both sides it divides two numbers inline and stores an int32 like the
   interpreter where both operands are int32 and the quotient is one (0 too, but not -0), else the
   double (the out-of-line function, which other values still call, had made an int32 of any integral
@@ -491,7 +511,13 @@ never baked into the code (the GC resets inline caches).
   (an int32), double (a number but NaN) or contiguous butterfly, holes and indices past the public
   length too (which then grows), with the write barrier; conversions, copy-on-write butterflies
   and array storage (frozen, sealed, non-extensible arrays and those of a read-only `length`) go
-  to C++.
+  to C++. A string or symbol key of an object (computed keys of literals, class fields) takes a
+  transition entry of the VM's megamorphic cache for writes (`keyedDefine`, #704): such an entry
+  adds a property that no object of the chain had, which a definition adds the same way; a
+  replacement (its attributes stay, which a definition would change or reject) and everything
+  else go to C++, which after the interpreter's slow path enters such a definition's transition
+  like a write's (`putByValDirectFromCompiledCode`: only where a write of the key would add it
+  too, so the entry holds for writes).
   A keyed site whose array profile saw objects without indexed properties (an obfuscated VM's
   `A[e[1511]]`: one site, one object, one key) keeps the last own data property that `keyedLoad`
   found or `keyedStore` replaced through the megamorphic cache (#695): the structure ID, the
@@ -1603,6 +1629,37 @@ our compiler 31 % and V8's module compile 60 % longer, and short-lived code prob
 inline path in Liftoff where it called the optimized helper before. Octane within its spread. What the challenge's steps save in the
 helper they spend in larger compiled code; the cost of a call stays in `compiledCall`.
 
+The challenge VM's remaining C++ entries (#704, 2026-12-10; local, against #703, alternated runs,
+a machine that other jobs loaded between 40 and 115, so steps and benchmarks are compared by the
+CPU time of the engine thread and by instructions). `BL_JIT=2` profiles of Turnstile at a fourth
+of the CPU (4 runs each): the exits of compiled code 2.1 to 8.4 million before, 0.26 to 1.05
+million now. `>>>` of doubles (757 thousand to 2.8 million), ropes of `+` (0.6 to 1.8 million),
+names of functions from computed keys (up to 724 thousand), own properties with computed keys (up
+to 724 thousand) and unmapped arguments objects (98 to 173 thousand) 95 to 100 % fewer, closures
+(3 to 765 thousand) 2 to 24 thousand, array literals 63 to 282 against 28 to 152 thousand, all of
+those left at the end of their allocator's free list, `typeof` 71 to 172 thousand, none among the
+40 largest entries now. Calls that reach C++ (149 to 551 against 142 to 666 thousand) stay: 95 % of
+them are callees that are not compiled yet, the interpreter's warm-up. The C++ slow paths from
+compiled code take 1.0 and 1.1 % of the steps between `pat` and `ci` against 1.0 and 1.9 % (criterion
+under 1 %), the out-of-line functions were part of the compiled code before.
+Unprofiled Turnstile at a fourth of the CPU (6 runs each, alternated): the longest step a median
+20.4 against 25.1 s and 5.1 against 6.2 s of CPU (criterion 6 % shorter; single runs 15.5 to 38.5
+against 21.6 to 29.2 s), the engine thread's CPU from the challenge's start to the token 22.2
+against 22.7 s, `ci` answered with 200 in 4 and 5 of 6 runs: the work is cut into other steps from
+run to run, the saved CPU is about 2 %. Octane (15 tests, 2 to 3 rounds in the engine's `jsc`
+shell) within its spread: 1.004 times the instructions, 1.000 times the cycles.
+Speedometer's subset of 20 tests (8 paired rounds): the engine thread's CPU a median 1.004 times
+(0.96 to 1.07), the times 0.76 to 1.36 per round, which says nothing on this machine. tiktok.com
+at 1x (7 runs each): the longest step 1.30 against 1.45 s of CPU; 12.7 against 11.8 s of wall
+clock, so the criterion of 2.0 s could not be judged. The differential check of #692 found no
+difference to the interpreter: 200 generated programs, half of them with a GC every 50
+allocations, the 1400 programs of JSTests and of the earlier rounds closest to these paths on the
+final code and all 2606 on the code before its last changes, but for the known one of `Intl`
+(status.md).
+In the `jsc` shell (median of 3): a function named by a computed key 370 against 190 ns, three
+computed keys of a literal 267 against 143 ns, an unmapped arguments object 133 against 61 ns, a
+hash with `>>>` 30 against 27 ns.
+
 ## Phases
 
 1. Infrastructure: emitter, install, entry and tier-up hooks, functions without calls (loops,
@@ -1712,12 +1769,16 @@ helper they spend in larger compiled code; the cost of a call stays in `compiled
    many objects (#695: 10 to 20 % on such sites), keyed writes that add a property and keyed
    accesses of `window` (the largest keyed C++ entries left on 20min's Back and TikTok),
    `in` of atoms that miss the megamorphic cache, interpreted callees entered in place (`callInFrame`, 1 to 4 % of Turnstile's first
-   phase), relational compares of strings, writes that shadow a prototype's property, strict code's
-   arguments objects, interpreted code that compiled code runs once or a few times (module
+   phase), relational compares of strings, writes that shadow a prototype's property, interpreted code that compiled code runs once or a few times (module
    factories, handlers of a page's first events: still 15 to 17 % of a route's engine thread,
    which no warm-up reaches), the cost of a call itself (the common case is still 3 to 5 % of
    Turnstile's first phase, the miss path and host calls together about 3 %; calls inline at
    their site were tried and not taken, #699), doubles across basic blocks and in the frame's loops (known doubles hold within a block), `&` and `|` of booleans and compares of doubles without known operands (the largest out-of-line entries of Octane left), keyed reads of atoms that miss the megamorphic cache
    (in Turnstile's challenge), `===` of ropes, reads by
    name at sites that saw their shapes only after the compile (they call the helper
-   until the function compiles again), and the third phase of the challenge (from `ci` to the checkbox, 15 to 25 s of mostly compiled code).
+   until the function compiles again), and the third phase of the challenge (from `ci` to the checkbox, 15 to 25 s of mostly compiled code),
+   the C++ entries left in the challenge after #704: array literals and closures at the end of
+   their allocator's free list (the next interval is taken in WASM, a new block in C++), and calls
+   that reach C++ (callees not compiled yet, host functions after a miss of the callee table,
+   which every collection clears), and `== null` as a value (`eq_null`, `neq_null`), which always
+   calls C++ (99 % of the exits of Richards, 17 million in a fifth of its iterations).

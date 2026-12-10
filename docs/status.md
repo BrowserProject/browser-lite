@@ -1382,7 +1382,13 @@ browser (Safari keeps Cmd+L, T and W for itself).
    table, were tried and not taken (#699): correct in every test, `compiledCall` and `callInFrame`
    from 9.9 to 3.8 % of Turnstile's long VM steps, but the steps no shorter (locally and on the
    Moto G71) and Speedometer's subset 3 to 13 % slower; the call's cost moved into larger code.
-   Open: relational compares of strings, interpreted callees that compiled code enters in place,
+   `>>>` and ropes of `+` at their site, functions and properties named by computed keys, unmapped
+   arguments objects and `typeof` of every object run in WASM (#704): the exits of compiled code in
+   Turnstile's challenge fell to about an eighth, its longest step at a fourth of the CPU from a
+   median 25.1 to 20.4 s (6 runs each, spread 15.5 to 38.5 s); the engine thread's CPU to the token
+   about 2 % less, so the rest of the challenge is its compiled code itself.
+   Open: `== null` as a value, which always calls C++ (99 % of Richards' exits), relational
+   compares of strings, interpreted callees that compiled code enters in place,
    doubles across blocks, `===` of two strings of more than 32 characters or of 16 bits, which
    since #688 calls `stringEquals` before the out-of-line function (about 1.35 times as long in
    the `jsc` shell for 100 characters).

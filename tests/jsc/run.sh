@@ -202,6 +202,13 @@ for test in jit-keyed-site jit-scoped-arguments jit-primitive-get jit-species ji
     run "$test" "$here/$test.js"
     run "$test-gc" --slowPathAllocsBetweenGCs=10 "$here/$test.js"
 done
+# Bit operations of doubles (ToInt32 and ToUint32 inline), names of functions from computed keys,
+# unmapped arguments objects and array literals of undefined values and holes from compiled code:
+# the language's results, also with the GC every few allocations
+for test in jit-urshift-doubles jit-function-names jit-cloned-arguments jit-new-array-holes; do
+    run "$test" "$here/$test.js"
+    run "$test-gc" --slowPathAllocsBetweenGCs=10 "$here/$test.js"
+done
 # Speed of the JIT's fast paths for hashing code against their int32 twins
 [ "$jit" = 0 ] || run jit-hash "$here/jit-hash.js"
 # A loop entered once gets V8's optimized code too
@@ -292,6 +299,18 @@ if [ -z "$mismatch" ] && [ "$inlined" -ge 8 ] && [ "$notInlined" = 0 ]; then
     echo "ok    jit-inline digest (jit): $interpreted, $inlined functions with inlined calls"
 else
     echo "FAIL  jit-inline digest (jit): other results than BL_JIT=0 ($interpreted) with$mismatch; $inlined functions with inlined calls (at least 8), $notInlined with BL_JIT=6 (expected 0)"
+    fail=1
+fi
+
+# The operations of jit-exits.js (about 6 million) stay in WASM: the counter of the exits to
+# out-of-line functions and C++, logged at powers of two, ends far below them
+exits="$(BL_JIT=2 node "$jsc" "$here/jit-exits.js" 2>&1)"
+count="$(sed -n 's/^.*slow entries \([0-9]*\).*$/\1/p' <<< "$exits" | tail -1)"
+if grep -q '^OK jit-exits' <<< "$exits" && [ -n "$count" ] && [ "$count" -le 65536 ]; then
+    echo "ok    jit-exits (jit): at least $count exits"
+else
+    echo "FAIL  jit-exits (jit): at least ${count:-no} exits logged (at most 65536)"
+    grep 'slow entry ' <<< "$exits" | tail -12 | head -6
     fail=1
 fi
 
