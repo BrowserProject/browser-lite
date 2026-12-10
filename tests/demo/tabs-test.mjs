@@ -89,6 +89,11 @@ self.addEventListener('notificationclick', (e) => {
   e.waitUntil(self.clients.matchAll().then((clients) => clients.find((c) => new URL(c.url).pathname === '/notify').focus())
     .then((client) => client.postMessage(new URL(client.url).pathname)));
 });`;
+// The answers /slow holds back until answerSlow; null: it answers after 4 s
+let heldSlow = null;
+const answerSlow = () => {
+  for (const answer of heldSlow.splice(0)) answer();
+};
 const { url: siteURL } = await serve((req, res) => {
   if (req.url === '/icon.svg')
     return res
@@ -101,7 +106,7 @@ const { url: siteURL } = await serve((req, res) => {
   if (req.url === '/slow') {
     const answer = () =>
       res.writeHead(200, { 'Content-Type': 'text/html' }).end('<title>Slow</title>');
-    return void setTimeout(answer, 4000);
+    return void (heldSlow ? heldSlow.push(answer) : setTimeout(answer, 4000));
   }
   if (req.url === '/auth')
     return res
@@ -450,12 +455,21 @@ const backAgain = await page
     () => false,
   );
 check('error page: back button to the address before', backAgain, await address());
-await page
-  .waitForFunction(() => document.getElementById('security').hidden, null, { timeout: 10000 })
-  .catch(() => {});
+// The address shows at once, the indicator goes with the page: read once it is there
 check(
   'error page: address bar without indicator',
-  (await security()).hidden,
+  await page
+    .waitForFunction(
+      () =>
+        document.getElementById('reload').title === 'Reload' &&
+        document.getElementById('security').hidden,
+      null,
+      { timeout: 30000 },
+    )
+    .then(
+      () => true,
+      () => false,
+    ),
   JSON.stringify(await security()),
 );
 
@@ -661,13 +675,15 @@ check(
   (await activeIs('Denied')) && (await address()) === `${siteURL}auth`,
   `${await activeTitle()}, ${await address()}`,
 );
+heldSlow = [];
 await go(`${siteURL}slow`);
 check('slow address again: shown while it loads', await addressIs(`${siteURL}slow`));
 await page.waitForTimeout(500);
 await page.click('#reload');
 const stopped = await addressIs(`${siteURL}auth`);
 // Past the server's answer: the stopped address never commits
-await page.waitForTimeout(4000);
+answerSlow();
+await page.waitForTimeout(1500);
 check(
   'Stop: the address of the page again',
   stopped && (await address()) === `${siteURL}auth` && (await activeTitle()) === 'Denied',
@@ -680,7 +696,8 @@ await addressIs(`${siteURL}slow`);
 await clickPage();
 await page.keyboard.press('Escape');
 const escStopped = await addressIs(`${siteURL}auth`);
-await page.waitForTimeout(4000);
+answerSlow();
+await page.waitForTimeout(1500);
 check(
   'Esc in the page stops loading',
   escStopped &&
@@ -711,6 +728,8 @@ await clickPage();
 await page.keyboard.press('Escape');
 await page.waitForTimeout(1000);
 const escKept = await reloadTitle();
+answerSlow();
+heldSlow = null;
 check(
   'Esc the page takes: the page loads on',
   escKept === 'Stop' && (await activeIs('Slow')),

@@ -71,6 +71,19 @@ const orderIs = (expected) =>
       () => true,
       () => false,
     );
+// The title of a tab can follow its activation: a restored tab loads its page first
+const activeIs = (expected) =>
+  page
+    .waitForFunction(
+      (expected) =>
+        document.querySelector('#tab-list .tab.active .title')?.textContent === expected,
+      expected,
+      { timeout: 10000 },
+    )
+    .then(
+      () => true,
+      () => false,
+    );
 const sessionOrder = () =>
   page.evaluate(() =>
     JSON.parse(localStorage.getItem('bl-session') ?? '{"tabs":[]}')
@@ -110,7 +123,7 @@ const c = await box('C');
 await page.mouse.click(c.x + c.width / 2, c.y + c.height / 2);
 check(
   'click: activates, the order stays',
-  (await activeTitle()) === 'C' && (await order()) === 'ABCD',
+  (await activeIs('C')) && (await order()) === 'ABCD',
   `${await activeTitle()}, ${await order()}`,
 );
 
@@ -118,7 +131,7 @@ check(
 const width = (await box('A')).width;
 await drag('A', width * 2);
 check('drag right over two tabs: it takes their place', await orderIs('BCAD'), await order());
-check('drag: the dragged tab is active', (await activeTitle()) === 'A', await activeTitle());
+check('drag: the dragged tab is active', await activeIs('A'), await activeTitle());
 await page.waitForTimeout(500);
 const settled = await page.evaluate(() =>
   [...document.querySelectorAll('#tab-list .tab')].every(
@@ -154,7 +167,7 @@ check('Ctrl+Shift+PageDown: one place right', await orderIs('BDCA'), await order
 await page.keyboard.press('Control+Shift+PageDown');
 await page.keyboard.press('Control+Shift+PageUp');
 check('Ctrl+Shift+PageUp: one place left', await orderIs('BDCA'), await order());
-check('keyboard: the moved tab stays active', (await activeTitle()) === 'D', await activeTitle());
+check('keyboard: the moved tab stays active', await activeIs('D'), await activeTitle());
 
 // The order survives opening the demo again
 const iconRemembered = await page
@@ -217,21 +230,17 @@ const tabCount = (count) =>
 await page.locator('#tab-list .tab').nth(1).click();
 await page.locator('#tab-list .tab.active .close').click();
 check('close: the order', await orderIs('BCA'), await order());
-check(
-  'close: the right neighbour becomes active',
-  (await activeTitle()) === 'C',
-  await activeTitle(),
-);
+check('close: the right neighbour becomes active', await activeIs('C'), await activeTitle());
 await page.locator('#tab-list .tab').nth(2).click();
 await page.keyboard.press('Control+w');
 check('close the last tab: the order', await orderIs('BC'), await order());
-check('close the last tab: the left neighbour', (await activeTitle()) === 'C', await activeTitle());
+check('close the last tab: the left neighbour', await activeIs('C'), await activeTitle());
 await page.locator('#tab-list .tab').first().click();
 await page.keyboard.press('Control+t');
 await tabCount(3);
 await page.keyboard.press('Control+w');
 await tabCount(2);
-check('Ctrl+T, Ctrl+W: back to the opener', (await activeTitle()) === 'B', await activeTitle());
+check('Ctrl+T, Ctrl+W: back to the opener', await activeIs('B'), await activeTitle());
 await page.keyboard.press('Control+t');
 await tabCount(3);
 await page.locator('#tab-list .tab').nth(1).click();
@@ -240,7 +249,7 @@ await page.keyboard.press('Control+w');
 await tabCount(2);
 check(
   'after switching tabs the opener is forgotten: the left neighbour',
-  (await activeTitle()) === 'C',
+  await activeIs('C'),
   await activeTitle(),
 );
 
@@ -282,21 +291,21 @@ check(
 );
 await ctrlClick(plainLink);
 check('Ctrl+click again: in the order of the clicks', await orderIs('LADAC'), await order());
-check('link tabs open in the background', (await activeTitle()) === 'L', await activeTitle());
+check('link tabs open in the background', await activeIs('L'), await activeTitle());
 await ctrlClick(blankLink);
 check(
   'Ctrl+click on a target=_blank link: in the background too',
-  (await orderIs('LADADC')) && (await activeTitle()) === 'L',
+  (await orderIs('LADADC')) && (await activeIs('L')),
   `${await order()}, ${await activeTitle()}`,
 );
 await page.mouse.click(blankLink.x, blankLink.y);
 check(
   'target=_blank link: in front, directly after the page',
-  (await orderIs('LDADADC')) && (await activeTitle()) === 'D',
+  (await orderIs('LDADADC')) && (await activeIs('D')),
   `${await order()}, ${await activeTitle()}`,
 );
 await page.keyboard.press('Control+w');
-check('closed: back to the page', (await orderIs('LADADC')) && (await activeTitle()) === 'L');
+check('closed: back to the page', (await orderIs('LADADC')) && (await activeIs('L')));
 await typeL();
 await ctrlClick(plainLink);
 check('after a typed address: right after the page again', await orderIs('LAADADC'), await order());
@@ -313,13 +322,13 @@ for (const keys of [['Shift'], ['Control', 'Shift']]) {
   await modifiedClick(keys, plainLink);
   check(
     `${name}+click: in front, directly after the page`,
-    (await orderIs('LAAADADC')) && (await activeTitle()) === 'A',
+    (await orderIs('LAAADADC')) && (await activeIs('A')),
     `${await order()}, ${await activeTitle()}`,
   );
   await page.keyboard.press('Control+w');
   check(
     `${name}+click: the page stays`,
-    (await orderIs('LAADADC')) && (await activeTitle()) === 'L',
+    (await orderIs('LAADADC')) && (await activeIs('L')),
     `${await order()}, ${await activeTitle()}`,
   );
 }
@@ -329,7 +338,7 @@ const last = await box('C');
 await page.mouse.click(last.x + last.width / 3, last.y + last.height / 2, { button: 'middle' });
 check(
   'middle click on a background tab: closes it, the active tab stays',
-  (await orderIs('LAADAD')) && (await activeTitle()) === 'L',
+  (await orderIs('LAADAD')) && (await activeIs('L')),
   `${await order()}, ${await activeTitle()}`,
 );
 
