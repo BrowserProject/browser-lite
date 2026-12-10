@@ -36,18 +36,27 @@ const waitFor = (fn, arg) =>
     () => true,
     () => false,
   );
-// The widths of the tabs no longer change (a new one has grown in)
+// The tabs no longer move (a new one has grown in, the strip has scrolled): the same boxes three
+// times in a row and no animation left, which may start late on a loaded machine
 const settled = async () => {
   let last = '';
-  for (let i = 0; i < 50; i++) {
-    const widths = await page.evaluate(() =>
-      [...document.querySelectorAll('#tab-list .tab')]
-        .map((tab) => tab.getBoundingClientRect().width)
-        .join(),
-    );
-    if (widths === last) return;
-    last = widths;
-    await page.waitForTimeout(100);
+  let same = 0;
+  for (let i = 0; i < 100 && same < 3; i++) {
+    const { boxes, moving } = await page.evaluate(() => {
+      const strip = document.getElementById('tab-list');
+      return {
+        boxes: [...strip.querySelectorAll('.tab')]
+          .map((tab) => tab.getBoundingClientRect())
+          .map(({ left, width }) => `${left} ${width}`)
+          .join(),
+        moving: strip
+          .getAnimations({ subtree: true })
+          .some((animation) => animation.playState === 'running'),
+      };
+    });
+    same = boxes === last && !moving ? same + 1 : 0;
+    last = boxes;
+    await page.waitForTimeout(50);
   }
 };
 /** The tab at index: its box, what shows and what is under its middle. */
