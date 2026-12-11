@@ -103,8 +103,9 @@ addEventListener('load', async () => {
   compare('content goes');
   $('late').classList.add('tag');
   compare('content through a custom property');
-  $('late').animate({ opacity: [0.2, 0.3] }, { duration: 100000, pseudoElement: '::before' });
-  $('late').animate({ opacity: [0.2, 0.3] }, { duration: 100000, pseudoElement: '::after' });
+  // Paused: a running one has another opacity in the next snapshot
+  $('late').animate({ opacity: [0.2, 0.3] }, { duration: 100000, pseudoElement: '::before' }).pause();
+  $('late').animate({ opacity: [0.2, 0.3] }, { duration: 100000, pseudoElement: '::after' }).pause();
   compare('animations of pseudo-elements');
 
   // Removed sheets: their elements only, also through :has(), a sibling and @media

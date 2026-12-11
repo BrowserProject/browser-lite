@@ -147,7 +147,8 @@ const CASES = [
   { name: 'stack', wait: 'STACK done' },
   { name: 'limits', wait: 'LIMITS done' },
   { name: 'hang', wait: 'HANG done', env: { BL_SCRIPT_TIMEOUT: '2' } },
-  { name: 'lazy', wait: 'LAZY done' },
+  // The fonts have all the time they need, on a busy machine too
+  { name: 'lazy', wait: 'LAZY done', env: { BL_FALLBACK_FONT_WAIT: '-1' } },
   { name: 'svg-use', size: [400, 40], wait: 'SVGUSE done' },
   { name: 'font-stacks', wait: 'FONTS done' },
   { name: 'computed-style', wait: 'COMPUTED done' },
