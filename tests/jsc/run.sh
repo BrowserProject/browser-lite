@@ -228,10 +228,9 @@ run jit-deepmerge-gc --slowPathAllocsBetweenGCs=200 "$here/jit-deepmerge.js"
 [ "$jit" = 0 ] || run jit-tierup "$here/jit-tierup.js"
 # Calls: many callees at one site, compiled and host callees in WASM
 [ "$jit" = 0 ] || run jit-calls "$here/jit-calls.js"
-# Keyed reads and writes: many keys and shapes at one site through the megamorphic cache; reads of
-# holes and beyond the length, and typed arrays' `length` by key and by name (views of every kind,
-# detached and resized buffers, getters redefined), also with the JIT off
-if [ "$jit" = 0 ]; then run jit-keyed "$here/jit-keyed.js" -- correctness; else run jit-keyed "$here/jit-keyed.js"; fi
+# Keyed reads of holes and beyond the length, getters found by key, and typed arrays' `length` by key
+# and by name (views of every kind, detached and resized buffers, getters redefined)
+run jit-keyed "$here/jit-keyed.js"
 # Array literals without a call into C++, getters without a VM entry
 [ "$jit" = 0 ] || run jit-literal-speed "$here/jit-literal-speed.js"
 # Objects without a call into C++
@@ -315,7 +314,7 @@ else
     fail=1
 fi
 
-# The operations of jit-exits.js (about 12 million) stay in WASM: the counter of the exits to
+# The operations of jit-exits.js (many millions) stay in WASM: the counter of the exits to
 # out-of-line functions and C++, logged at powers of two, ends far below them
 exits="$(BL_JIT=2 node "$jsc" "$here/jit-exits.js" 2>&1)"
 count="$(sed -n 's/^.*slow entries \([0-9]*\).*$/\1/p' <<< "$exits" | tail -1)"

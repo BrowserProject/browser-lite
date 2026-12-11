@@ -2,8 +2,8 @@
 // function or to C++ (#704): `>>>` of doubles, ropes of `+`, names of functions and properties from
 // computed keys, unmapped arguments objects, array literals, `typeof` of any object; and of code that
 // walks over objects of many shapes (#705): names of elements as keys, `in` by key and by name, reads
-// of names some objects have and others lack, `== null`, deepmerge's host functions. run.sh runs it
-// at BL_JIT=2 and reads the counter of those exits, which stays far below the operations done (the
+// of names some objects have and others lack, `== null`, deepmerge's host functions; and one site that
+// reads and writes many keys of objects of many shapes (#604). run.sh runs it at BL_JIT=2 and reads the counter of those exits, which stays far below the operations done (the
 // warm-up, a new block of an allocator).
 function hash(n) {
     let h = 2166136261;
@@ -73,6 +73,24 @@ function walks(n) {
     }
     return found;
 }
+const keyNames = Array.from({ length: 16 }, (_, k) => "key" + k);
+const keyedObjects = Array.from({ length: 8 }, (_, s) => {
+    const o = {};
+    for (let k = 0; k < s; k++)
+        o["pad" + k] = k;
+    for (const name of keyNames)
+        o[name] = s;
+    return o;
+});
+function keyed(n) {
+    let sum = 0;
+    for (let i = 0; i < n; i++) {
+        const o = keyedObjects[i & 7], k = keyNames[(i >> 3) & 15];
+        o[k] = o[k] + 1;
+        sum += o[k];
+    }
+    return sum;
+}
 const n = 60000;
 // Warm, then measured by the counter: 20 rounds of 60000 each
 for (let round = 0; round < 20; round++) {
@@ -84,7 +102,11 @@ for (let round = 0; round < 20; round++) {
     literals(n);
     types(n);
     walks(n);
+    keyed(n - n % 128);
 }
+// Each object and key once in 128 iterations
+if (keyedObjects[3].key5 !== 3 + 20 * Math.floor(n / 128) || keyed(1) !== 1 + 20 * Math.floor(n / 128))
+    throw new Error("wrong keyed result " + keyedObjects[3].key5);
 if (names(9) !== 9 || defines(3) !== 6 || cloned(2) !== 6 || literals(2) !== 4 || types(6) !== 5 * 6 + 8 || walks(168) !== 168 + 2 * 24 + 8 + 2)
     throw new Error("wrong results");
 print("OK jit-exits");

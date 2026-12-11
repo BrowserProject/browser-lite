@@ -880,15 +880,15 @@ instead of 789 into 12.1 MB. Its tap on an article (`tests/engine/jit-warmup-tes
 the warm-up itself): the click handlers 214 to 309 ms instead of 284 to 357, the data fetch of
 the route starts 0.91 to 1.03 s after the click instead of 1.11 to 1.21 s (4 runs each).
 
-Keyed reads and writes (#604, 2026-11-17, in the engine, `tests/jsc/jit-keyed.js`: 8 shapes and 16
-keys at one site): 23 to 26 ms against 58 to 63 ms before, 1.1 to 1.2 times an array element's
-read and write instead of 2.3 to 2.9 times. tiktok.com (local, Chromium host, load 6 to 9, 45 s,
-3 runs each): its bot defence (`webmssdk.js`, an obfuscated VM) and app bundles spent 14 % of the
-engine thread in the slow paths of `get_by_val` and `put_by_val` from compiled code, 4.4 % now
+Keyed reads and writes (#604, 2026-11-17, in the engine, the loop now in `tests/jsc/jit-exits.js`: 8
+shapes and 16 keys at one site): 23 to 26 ms against 58 to 63 ms before, 1.1 to 1.2 times an array
+element's read and write instead of 2.3 to 2.9 times. tiktok.com (local, Chromium host, load 6 to 9,
+45 s, 3 runs each): its bot defence (`webmssdk.js`, an obfuscated VM) and app bundles spent 14 % of
+the engine thread in the slow paths of `get_by_val` and `put_by_val` from compiled code, 4.4 % now
 (what is left: getters such as a typed array's `length`, ropes without an atom, DOM objects); the
-longest step took 5.5 to 6.7 s instead of 7.5 to 8.2 s. Chromium's longest task on the same page
-is 0.35 to 0.6 s: the rest is compiled code (31 % of the engine thread), the interpreter (15 %) and
-the calls between them.
+longest step took 5.5 to 6.7 s instead of 7.5 to 8.2 s. Chromium's longest task on the same page is
+0.35 to 0.6 s: the rest is compiled code (31 % of the engine thread), the interpreter (15 %) and the
+calls between them.
 
 Calls (#459, jsc shell, 2 million calls each, fastest of 3): one callee 84 against 62 ms, 16
 callees at one site 232 against 116 ms, 2 alternating 219 against 100 ms, a VM of 8 handlers 235
@@ -1638,8 +1638,8 @@ each of 3 rounds. In the `jsc` shell (quiet machine, median of 3): ScopedArgumen
 against 254 ms, `n.toFixed` of numbers 238 against 98 ms, a keyed read and write at a site of one
 object 57 against 39 ms; a site of many objects pays the check: 20 shapes and one key 37 against
 41 to 44 ms, 8 shapes and 16 keys (`jit-keyed.js`) 66 against 79 ms, 2.4 against 2.9 times an
-element's access (its guard allows 3.5). The differential check of #692 (852 programs, 2000 of
-JSTests): no difference but the times of the speed tests and the GC abort of the shell with agent
+element's access (guarded since by the exit count of `jit-exits.js`). The differential check of #692
+(852 programs, 2000 of JSTests): no difference but the times of the speed tests and the GC abort of the shell with agent
 threads, which the build before shows as well.
 
 Calls inline at their site (#699, 2026-12-08; local and on the Moto G71, against #696, alternated
