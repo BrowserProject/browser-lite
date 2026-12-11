@@ -9,7 +9,10 @@ const READ = `async () => {
   let drift = 0;
   for (let batch = 0; batch < 40; batch++) {
     for (let i = 0; i < 500; i++) seen.add(performance.timeOrigin);
-    drift = Math.max(drift, Math.abs(performance.timeOrigin + performance.now() - Date.now()));
+    // Between two reads of the wall clock, so a pause of the thread is not taken for a drift
+    const before = Date.now();
+    const time = performance.timeOrigin + performance.now();
+    drift = Math.max(drift, before - time, time - Date.now());
     await new Promise((resolve) => setTimeout(resolve, 7));
   }
   return { values: [...seen], drift };
