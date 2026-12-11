@@ -1387,8 +1387,13 @@ browser (Safari keeps Cmd+L, T and W for itself).
    Turnstile's challenge fell to about an eighth, its longest step at a fourth of the CPU from a
    median 25.1 to 20.4 s (6 runs each, spread 15.5 to 38.5 s); the engine thread's CPU to the token
    about 2 % less, so the rest of the challenge is its compiled code itself.
-   Open: `== null` as a value, which always calls C++ (99 % of Richards' exits), relational
-   compares of strings, interpreted callees that compiled code enters in place,
+   What code that walks over objects asks for every key (`Object.keys`, `hasOwnProperty`,
+   `propertyIsEnumerable`, `Object.prototype.toString`, `Array.isArray`), names at sites whose
+   cache gave up, DOM attributes, `in` and `== null` as a value run in WASM (#705): those C++
+   entries of 20min.ch 80 to 95 % fewer, deepmerge in its Back 20 to 29 % faster, Back's longest
+   step at a fourth of the CPU a median 21.0 to 15.1 s on the slow CDN way and unchanged on the fast
+   one (15.2 and 15.8 s), blick.ch's tap unchanged.
+   Open: relational compares of strings, interpreted callees that compiled code enters in place,
    doubles across blocks, `===` of two strings of more than 32 characters or of 16 bits, which
    since #688 calls `stringEquals` before the out-of-line function (about 1.35 times as long in
    the `jsc` shell for 100 characters).

@@ -293,7 +293,24 @@ never baked into the code (the GC resets inline caches).
   the name up there in WASM (in `getById` itself it made every read by name 5 to 8 % slower),
   and the miss in C++ fills it (`getMegamorphic`) instead of replacing the interpreter's cache at every new
   shape. React's reads of `props`, elements and fibers of many shapes took the interpreter's slow
-  path for every read before (#656).
+  path for every read before (#656). So does a site whose cache gave up (#705): the interpreter tries
+  to cache a prototype's property or an absence once (`hitCountForLLIntCaching`) and never again
+  after an own property, a collection that took the cached structure or a change on the prototype
+  chain emptied its cache, so a site like `options.customMerge` or `Object.hasOwnProperty` walked
+  the chain in C++ for every read. Such a miss of a name the object does not have itself now fills
+  the megamorphic cache (`readsMegamorphic`).
+  The getter of a DOM attribute (`tagName`, `nodeType`, `parentElement`: a `CustomGetterSetter` on a
+  prototype, two thirds of the reads by name that reached C++ on 20min.ch) has an entry like a data
+  property too (#705), made after the class of the base passed the attribute's check, which its
+  structure decides; `callCustomGetter` of the runtime calls the host function with the base and the
+  realm of the prototype, as `PropertySlot::customGetter` does. A wrong `this` (a TypeError) and a
+  `CustomValue` get no entry, a primitive's read calls none. Every reader of the load entries checks
+  the type of the cell it finds (`GetterSetter`, `CustomGetterSetter`).
+  A string key that names an index (`Object.keys` gives the names of elements, a map has ids) means
+  the element and never has an entry: after the lookup missed, `keyIndex` parses up to nine digits
+  without a leading zero and `keyedLoad`, `keyedStore` and `inByVal` ask `getByVal`, `putByVal` and
+  `inByVal` for the int32 (#705). Those calls are the last thing the lookups do: made by `getByVal`
+  itself after a miss, its operands had to outlive the lookup, which made every hit 10 % slower.
   A `put_by_id` whose interpreter cache misses goes the same way (#679): the runtime's `putById`
   checks the interpreter's cache (a replacement, or a transition without a new butterfly whose
   prototype chain still matches), then `megamorphicPutById` looks the name up among the store
@@ -357,6 +374,8 @@ never baked into the code (the GC resets inline caches).
   own size), so it costs a call within the module, not one into the runtime's.
   Only numbers of two tags, BigInts, ropes, 16-bit strings and strings of more than 32 characters
   call the function.
+  `x == null` as a value (`eq_null`, `neq_null`) is decided at the site like the jump of it (#705):
+  only a cell that masquerades as undefined (`document.all`) calls C++, before every one did.
 - **Unsigned compares** (`below`, `beloweq`, `jbelow`, `jbeloweq`): the bytecode generator emits
   them for `(a >>> b) < (c >>> d)` and the like (asm.js and emscripten output, Octane's zlib),
   whose operands are the raw int32 bits of `>>>`; compiled code compares the payloads with
@@ -497,10 +516,14 @@ never baked into the code (the GC resets inline caches).
   (inline, then out of line) while the structure matches, an index through the element read's
   helper. `in` by value: an int32 index of an array or plain object within its public length that
   is no hole is true, a hole or an index past the end of an array of the realm's original
-  structures false while its array prototype chain is sane and it has no bad time, a string key
-  through the megamorphic cache's entries for `in` (structure, atom, epoch), which
-  `inByValFromCompiledCode` fills by JSC's rules (`hasMegamorphic`: no index, `length`, `name`,
-  `prototype` or `__proto__`, objects with their own lookup and proxies uncached). `is_callable`,
+  structures false while its array prototype chain is sane and it has no bad time (of a plain object
+  whose prototype is the realm's Object.prototype too, #705), a string key, and the name of
+  `"name" in object` (`in_by_id`, the helper `inById`, #705),
+  through the megamorphic cache's entry of reads (structure, atom, epoch; a holder or none), which
+  `hasMegamorphic` fills by the rules of reads (no index, `length`, `name`, `prototype` or
+  `__proto__`, objects with their own lookup and proxies uncached). JSC keeps entries of their own
+  for `in`, a fourth as many: deepmerge asks an empty object for every name of a theme, and they
+  evicted each other (#705). `is_callable`,
   `typeof_is_object` and `typeof_is_function` by one type class of the value (`typeClass`):
   primitives, `null`, objects, functions and internal functions are known, objects that
   masquerade as undefined (`document.all`) and those with their own call data (callable proxies,
@@ -578,14 +601,32 @@ never baked into the code (the GC resets inline caches).
   loop's executables carry no intrinsics, so the link's callee is known by its native function,
   compared with those of the JIT's own objects (now also an Array prototype and a String
   constructor), which are made with collections deferred to the next allocation.
+  The functions that code walking over objects of many shapes calls for every key (deepmerge,
+  react-query's keys) are computed the same way (#705), each by a helper of the runtime module that
+  checks the callee and returns 0 when the host function has to run; `f.call(x, k)` is a call of `f`
+  with `this` x in the bytecode, so it is one of them. `Object.keys` and
+  `Object.getOwnPropertySymbols` of an object whose structure caches its names
+  (`Structure::cachedPropertyNames`, from the third call on; never with elements, as a dictionary or
+  for an object with its own names): a new copy-on-write array of the callee's realm over them, as
+  `ownPropertyKeys` makes it. `hasOwnProperty`, `Object.hasOwn` and `propertyIsEnumerable` of an
+  object and a string or symbol: the megamorphic entry of reads says whether the property is the
+  object's own, a prototype's or absent (enumerable when the structure has no property that is
+  not); without one `hasOwnFromCompiledCode` answers and fills it, also for the names of elements of
+  plain objects and arrays. `Object.prototype.toString`: the string that the structure's rare data
+  caches for its `Symbol.toStringTag`, the VM's for undefined and null. `Array.isArray`: the cell's
+  type, a proxy is left to C++. `a.concat(b)` of an array over copy-on-write values (what
+  `Object.keys` returns) and an empty one, both of the realm's original structures, while its
+  species, `Symbol.isConcatSpreadable` and array prototype chain are untouched: a new array over the
+  same values. Replaced and foreign functions, other arguments and everything that may run JS or
+  throw make the call.
 - **Runtime module** (#673): the larger helper functions of compiled code (`compiledCall`,
   `compiledCallMiss`, `compiledTailCalls` and
   `varargsFrame`, `getById` and `megamorphicGetById`, `putById` and `megamorphicPutById`,
   `getByVal` and `putByVal`, `keyedLoad` and `keyedStore`, the scope functions, `newArray` and
   `newArrayBuffer`, `newObject`, `createThis`, `newLexicalEnvironment`, `newDirectArguments`,
   `newFunction` and `newRope`, `instanceOf`, `typeOf` and the out-of-line functions of equality)
-  are one module per thread, compiled and instantiated once at the thread's first compile (33
-  functions, 19.2 KB), whose
+  are one module per thread, compiled and instantiated once at the thread's first compile (53
+  functions, 29.2 KB), whose
   instance every compiled module imports
   the helpers it calls from (namespace `rt`, in the order its sites first need them, so equal code
   still writes equal bytes for the map above). Before, every module carried its own copy of each
@@ -1660,6 +1701,41 @@ In the `jsc` shell (median of 3): a function named by a computed key 370 against
 computed keys of a literal 267 against 143 ns, an unmapped arguments object 133 against 61 ns, a
 hash with `>>>` 30 against 27 ns.
 
+Object walking (#705, 2026-12-11; local, against #704, alternated runs at a fourth of the CPU whose
+engine thread runs at its quota, so clock and CPU time agree). What 20min.ch's Back still did in C++:
+`BL_JIT=2` with the reason of every read and write by key and by name (two runs before, two after,
+at 2,097,152 entries, which the new build reaches about 1.17 times further into the page). Reads by
+name 161 and 118 thousand, two thirds of them DOM attributes and the rest sites whose interpreter
+cache had given up, now 12 thousand and none among the 40 largest entries; reads with atom keys 95 against
+8 to 11 thousand, writes 118 and 137 against 0 to 19 thousand, `in` by name 34 and 43 thousand against
+none listed, `in` by value 26 against 9 to 12 thousand (criterion 80 %; `in` together 80 to 87 %:
+what is left are absent names that evict each other, deepmerge asks `{}` for every name of a
+theme), `== null` as a value 37 and 41 thousand against none.
+20min.ch's Back, its longest step, by the way Next's data took through the CDN: 21.0 against 15.1 s
+on the slow way (9 runs each, 13.3 to 24.9 against 13.0 to 20.8 s), 15.2 against 15.8 s on the fast way
+(7 each, 14.1 to 20.1 against 14.0 to 22.0 s), all runs 17.1 against 15.6 s (criterion 10 % on both ways,
+so met on the slow one only). The ads of a run decide how much the step forces style and layout (3.1
+to 7.0 s of it in the profiles), which is more than the change saves. Six earlier runs each on a
+machine at a load of 60 to 100 (an earlier build of the change) gave 25.0 against 25.4 s. deepmerge
+below that step, profiled: 5.7 and 5.9 against 4.4, 4.7 and 5.2 s, under that load 6.5, 6.8 and 7.7
+against 4.9 and 5.3 s: 20 to 29 % less (criterion 35 %, which its C++ could not give: `Object.keys`,
+`concat`, `toString`, the misses of reads by name were about 15 % of it). The rest is flat: calls of
+compiled functions 9 to 11 %, allocation 12 to 15 %, the lookups 20 %, its own code 30 %.
+blick.ch's tap (8 runs each) 4.1 against 4.0 s (criterion 8 %: not met, its step is the first run of
+an article's code). Loads are the same (the longest step of 20min.ch's 10.1 against 8.9 s in 6, of
+blick.ch's 11.8 against 12.6 s in 8 runs each, the CPU of the whole load 9.9 against 9.8 s).
+Octane 0.981 times the instructions (15 tests, 3 rounds, each test 0.956 to 0.995), Speedometer's
+subset of 20 tests 0.999 times the time and 0.989 times the engine thread's CPU (6 paired rounds).
+A deepmerge of small trees in the `jsc` shell 14 to 16 % fewer instructions.
+Two costs of the first version, found by the keyed guards and the compile log: an index string tried
+again in `getByVal` made every hit of the cache 10 % slower (above), and the C++ compiler had inlined
+the emitters of this file into `emitInstruction`: 654 KB of WASM before, 704 KB with the new ones,
+which V8's optimizing compiler took 1.2 to 1.9 s of a background thread for in every engine that
+compiles anything. They are functions of their own now (562 KB left, 3 % fewer instructions from the
+start to the first compiled function than before this change).
+The differential check of #692: 500 generated programs (half with a GC every 50 allocations) and the
+253 programs of JSTests closest to these paths without a difference to the interpreter.
+
 ## Phases
 
 1. Infrastructure: emitter, install, entry and tier-up hooks, functions without calls (loops,
@@ -1780,5 +1856,4 @@ hash with `>>>` 30 against 27 ns.
    the C++ entries left in the challenge after #704: array literals and closures at the end of
    their allocator's free list (the next interval is taken in WASM, a new block in C++), and calls
    that reach C++ (callees not compiled yet, host functions after a miss of the callee table,
-   which every collection clears), and `== null` as a value (`eq_null`, `neq_null`), which always
-   calls C++ (99 % of the exits of Richards, 17 million in a fifth of its iterations).
+   which every collection clears).

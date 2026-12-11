@@ -81,7 +81,9 @@
 //   jit-vm-ops.html  typeof compares, isCallable, sloppy `this`, `in` and for-in of host objects:
 //                  document.all masquerades as undefined but is callable, `this` of sloppy
 //                  functions is the window proxy, `in` and for-in of the window, its frames, the
-//                  document, NodeLists, a dataset and a style; with the JIT and without
+//                  document, NodeLists, a dataset and a style; DOM attributes by name and key,
+//                  with a wrong `this`, throwing and redefined; Object.keys, hasOwnProperty and
+//                  Object.prototype.toString of host objects; with the JIT and without
 //   canvas-text-fonts.html  text drawn or measured into a 2D canvas waits for its lazy fonts of
 //                  emoji, symbols, CJK and other scripts (patch 0171), also late in a long task
 //                  whose layout already went on without them: the same widths and pixels as once

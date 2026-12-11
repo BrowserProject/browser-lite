@@ -209,6 +209,19 @@ for test in jit-urshift-doubles jit-function-names jit-cloned-arguments jit-new-
     run "$test" "$here/$test.js"
     run "$test-gc" --slowPathAllocsBetweenGCs=10 "$here/$test.js"
 done
+# Host functions answered in WASM at their call site (Object.keys, hasOwnProperty,
+# propertyIsEnumerable, Object.prototype.toString, Array.isArray, concat) also replaced, with odd
+# arguments and of other realms; sites of many shapes and keys, reads by name of missing and
+# inherited properties, names of elements, host accessors (DOM attributes), deepmerge: against
+# Reflect and plain twins, also with the GC every few allocations
+run jit-host-intrinsics "$here/jit-host-intrinsics.js"
+run jit-host-intrinsics-gc --slowPathAllocsBetweenGCs=10 "$here/jit-host-intrinsics.js"
+run jit-megamorphic-keyed "$here/jit-megamorphic-keyed.js"
+run jit-megamorphic-keyed-gc --slowPathAllocsBetweenGCs=10 "$here/jit-megamorphic-keyed.js" -- short
+if [ "$jit" = 0 ]; then run jit-deepmerge "$here/jit-deepmerge.js"; else run jit-deepmerge "$here/jit-deepmerge.js" -- 9; fi
+run jit-custom-getters --useDollarVM=1 "$here/jit-custom-getters.js"
+run jit-custom-getters-gc --useDollarVM=1 --slowPathAllocsBetweenGCs=10 "$here/jit-custom-getters.js"
+run jit-deepmerge-gc --slowPathAllocsBetweenGCs=200 "$here/jit-deepmerge.js"
 # Speed of the JIT's fast paths for hashing code against their int32 twins
 [ "$jit" = 0 ] || run jit-hash "$here/jit-hash.js"
 # A loop entered once gets V8's optimized code too
@@ -302,7 +315,7 @@ else
     fail=1
 fi
 
-# The operations of jit-exits.js (about 6 million) stay in WASM: the counter of the exits to
+# The operations of jit-exits.js (about 12 million) stay in WASM: the counter of the exits to
 # out-of-line functions and C++, logged at powers of two, ends far below them
 exits="$(BL_JIT=2 node "$jsc" "$here/jit-exits.js" 2>&1)"
 count="$(sed -n 's/^.*slow entries \([0-9]*\).*$/\1/p' <<< "$exits" | tail -1)"

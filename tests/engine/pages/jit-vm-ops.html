@@ -5,8 +5,11 @@
      masquerades as undefined but is callable; `this` of a sloppy function called without one, with
      the window or through window.method is the window proxy; `in` of the window, its frames by
      index, the document and a NodeList; for-in over a NodeList, a DOMStringMap, a style declaration
-     and the window gives the names the language gives. Every site runs often enough to compile
-     (about 3000 times). -->
+     and the window gives the names the language gives. DOM attributes by name and by key of
+     elements of many classes and of the frame (compiled code calls their getters itself), with a
+     wrong `this`, with a getter that throws and redefined by the page; Object.keys, hasOwnProperty,
+     propertyIsEnumerable and Object.prototype.toString of host objects. Every site runs often
+     enough to compile (about 3000 times). -->
 <body>
 <iframe name="kid" srcdoc="<p>kid</p>"></iframe>
 <div id="a" data-one="1" data-two="2"><span></span><span></span></div>
@@ -45,6 +48,49 @@ window.method = sloppyThis;
 const expectedNodes = names(nodes);
 const expectedData = Object.keys(dataset).join(',');
 const expectedStyle = names(style);
+
+const tags = ['a', 'b', 'div', 'form', 'h1', 'img', 'input', 'li', 'p', 'section', 'svg', 'video'];
+const tree = document.createElement('main');
+const elements = tags.map((tag) => {
+  const element = tag === 'svg' ? document.createElementNS('http://www.w3.org/2000/svg', tag) : document.createElement(tag);
+  element.expected = tag === 'svg' ? tag : tag.toUpperCase();
+  return tree.appendChild(element);
+});
+const tagName = (o) => o.tagName;
+const nodeType = (o) => o.nodeType;
+const parent = (o) => o.parentElement;
+const next = (o) => o.nextElementSibling;
+const ownerDocument = (o) => o.ownerDocument;
+const byKey = (o, k) => o[k];
+const responseText = (o) => o.responseText;
+const attempt = (f, ...values) => {
+  try {
+    return f(...values);
+  } catch (e) {
+    return e.name;
+  }
+};
+const noElement = Object.create(HTMLDivElement.prototype);
+const request = new XMLHttpRequest();
+const typed = new XMLHttpRequest();
+typed.open('GET', 'about:blank');
+typed.responseType = 'json';
+const keysOf = (o) => Object.keys(o).join(',');
+const hasOwn = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
+const enumerable = (o, k) => Object.prototype.propertyIsEnumerable.call(o, k);
+const classOf = (o) => Object.prototype.toString.call(o);
+const isNull = (o) => o == null;
+const isNotNull = (o) => o != null;
+function checkAttributes(type) {
+  for (const [i, element] of elements.entries()) {
+    check('tagName', tagName(element) === element.expected);
+    check('tagName by key', byKey(element, 'tagName') === element.expected);
+    check('nodeType', nodeType(element) === type && byKey(element, 'nodeType') === type);
+    check('parentElement', parent(element) === tree && parent(tree) === null);
+    check('nextElementSibling', next(element) === (elements[i + 1] ?? null));
+    check('ownerDocument', ownerDocument(element) === document);
+  }
+}
 for (let i = 0; i < ROUNDS; i++) {
   check('document.all object', !isObject(all));
   check('document.all function', !isFunction(all));
@@ -67,7 +113,31 @@ for (let i = 0; i < ROUNDS; i++) {
   check('for-in nodes', names(nodes) === expectedNodes);
   check('for-in dataset', names(dataset) === expectedData);
   check('for-in style', names(style) === expectedStyle);
+  if (i % 10 === 0) checkAttributes(1);
+  check('nodeType document', nodeType(document) === 9);
+  check('wrong this', attempt(tagName, noElement) === 'TypeError' && attempt(byKey, noElement, 'tagName') === 'TypeError');
+  check('prototype', attempt(tagName, Element.prototype) === 'TypeError');
+  check('getter that throws', responseText(request) === '' && attempt(responseText, typed) === 'InvalidStateError');
+  check('getter by key that throws', byKey(request, 'responseText') === '' && attempt(byKey, typed, 'responseText') === 'InvalidStateError');
+  check('keys dataset', keysOf(dataset) === expectedData && keysOf(nodes) === '0,1');
+  check('hasOwn window', hasOwn(window, 'document') && !hasOwn(window, 'nothingHere') && hasOwn(window, 'method'));
+  check('hasOwn nodes', hasOwn(nodes, '0') && !hasOwn(nodes, '2') && !hasOwn(nodes, 'item') && !hasOwn(nodes, 'length'));
+  check('hasOwn dataset', hasOwn(dataset, 'one') && !hasOwn(dataset, 'three') && enumerable(dataset, 'one'));
+  check('hasOwn element', !hasOwn(elements[0], 'tagName') && hasOwn(elements[0], 'expected') && enumerable(elements[0], 'expected'));
+  check('hasOwn prototype', hasOwn(Element.prototype, 'tagName') && enumerable(Element.prototype, 'tagName') && !enumerable(Element.prototype, 'constructor'));
+  check('class of', classOf(elements[2]) === '[object HTMLDivElement]' && classOf(all) === '[object HTMLAllCollection]' && classOf(window) === '[object Window]');
+  check('null', isNull(all) && !isNotNull(all) && !isNull(document) && isNotNull(window));
 }
+const frameDocument = frames[0].document;
+for (let i = 0; i < 200; i++) {
+  check('frame tagName', tagName(frameDocument.body) === 'BODY' && byKey(frameDocument.body, 'tagName') === 'BODY');
+  check('frame ownerDocument', ownerDocument(frameDocument.body) === frameDocument);
+}
+Object.defineProperty(Node.prototype, 'nodeType', { configurable: true, get: () => 'page' });
+checkAttributes('page');
+check('redefined nodeType in the frame', nodeType(frameDocument.body) === 1);
+Object.defineProperty(elements[0], 'tagName', { value: 'own' });
+check('own tagName', tagName(elements[0]) === 'own' && tagName(elements[1]) === 'B');
 check('nodes names', expectedNodes.startsWith('0,1,') && expectedNodes.includes('item'));
 check('dataset names', expectedData === 'one,two');
 const windowNames = names(window);

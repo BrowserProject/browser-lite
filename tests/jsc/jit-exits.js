@@ -1,6 +1,8 @@
 // Operations of obfuscated VMs that compiled code does in WASM without an exit to an out-of-line
 // function or to C++ (#704): `>>>` of doubles, ropes of `+`, names of functions and properties from
-// computed keys, unmapped arguments objects, array literals, `typeof` of any object. run.sh runs it
+// computed keys, unmapped arguments objects, array literals, `typeof` of any object; and of code that
+// walks over objects of many shapes (#705): names of elements as keys, `in` by key and by name, reads
+// of names some objects have and others lack, `== null`, deepmerge's host functions. run.sh runs it
 // at BL_JIT=2 and reads the counter of those exits, which stays far below the operations done (the
 // warm-up, a new block of an allocator).
 function hash(n) {
@@ -56,6 +58,21 @@ function types(n) {
         length += (typeof objects[i % 6]).length;
     return length;
 }
+const shapes = Array.from({ length: 24 }, (_, i) => ({ ["s" + i]: i, 1: "one", 12: "twelve", ...(i % 3 ? {} : { clone: i }) }));
+const fields = ["1", "12", "5", "clone", "s1", "s2", "missing"];
+function walks(n) {
+    let found = 0;
+    for (let i = 0; i < n; i++) {
+        const o = shapes[i % 24], k = fields[i % 7];
+        if (k in o && Object.prototype.hasOwnProperty.call(o, k) && o[k] != null)
+            found++;
+        if ("clone" in o || o.clone == null)
+            found += Array.isArray(o) ? 2 : 1;
+        if (i % 7 < 2)
+            o[k] = i;
+    }
+    return found;
+}
 const n = 60000;
 // Warm, then measured by the counter: 20 rounds of 60000 each
 for (let round = 0; round < 20; round++) {
@@ -66,7 +83,8 @@ for (let round = 0; round < 20; round++) {
     cloned(n);
     literals(n);
     types(n);
+    walks(n);
 }
-if (names(9) !== 9 || defines(3) !== 6 || cloned(2) !== 6 || literals(2) !== 4 || types(6) !== 5 * 6 + 8)
+if (names(9) !== 9 || defines(3) !== 6 || cloned(2) !== 6 || literals(2) !== 4 || types(6) !== 5 * 6 + 8 || walks(168) !== 168 + 2 * 24 + 8 + 2)
     throw new Error("wrong results");
 print("OK jit-exits");
