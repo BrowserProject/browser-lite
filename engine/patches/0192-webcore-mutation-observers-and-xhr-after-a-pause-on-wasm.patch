@@ -1,0 +1,124 @@
+diff --git a/Source/WebCore/dom/Document.cpp b/Source/WebCore/dom/Document.cpp
+index f6067d15b4..759de01302 100644
+--- a/Source/WebCore/dom/Document.cpp
++++ b/Source/WebCore/dom/Document.cpp
+@@ -9046,6 +9046,13 @@ void Document::resumeScheduledTasks(ReasonForSuspension reason)
+     resumeScriptedAnimationControllerCallbacks();
+ 
+     m_scheduledTasksAreSuspended = false;
++
++#if PLATFORM(WASM)
++    // browser-lite: a microtask checkpoint in the nested event loop of a dialog or a pause passed
++    // over the document's mutation observers, which nothing else delivers before the next mutation
++    if (auto& eventLoop = windowEventLoop(); !eventLoop.suspendedMutationObservers().isEmpty())
++        eventLoop.queueMutationObserverCompoundMicrotask();
++#endif
+ }
+ 
+ void Document::suspendScriptedAnimationControllerCallbacks()
+diff --git a/Source/WebCore/dom/WindowEventLoop.cpp b/Source/WebCore/dom/WindowEventLoop.cpp
+index f773de0023..81743f136c 100644
+--- a/Source/WebCore/dom/WindowEventLoop.cpp
++++ b/Source/WebCore/dom/WindowEventLoop.cpp
+@@ -276,6 +276,16 @@ void WindowEventLoop::queueMutationObserverCompoundMicrotask()
+     });
+ }
+ 
++#if PLATFORM(WASM)
++void WindowEventLoop::setAgentMicrotasksPaused(bool paused)
++{
++    if (paused)
++        m_perpetualTaskGroupForSimilarOriginWindowAgents->suspend();
++    else
++        m_perpetualTaskGroupForSimilarOriginWindowAgents->resume();
++}
++#endif
++
+ void WindowEventLoop::removeMutationObserversForContext(ScriptExecutionContext& context)
+ {
+     if (m_activeObservers.isEmpty() && m_suspendedObservers.isEmpty() && m_signalSlotList.isEmpty())
+diff --git a/Source/WebCore/dom/WindowEventLoop.h b/Source/WebCore/dom/WindowEventLoop.h
+index eaf5040cbf..5c9b278206 100644
+--- a/Source/WebCore/dom/WindowEventLoop.h
++++ b/Source/WebCore/dom/WindowEventLoop.h
+@@ -61,6 +61,13 @@ public:
+ 
+     CustomElementQueue& backupElementQueue();
+ 
++#if PLATFORM(WASM)
++    // browser-lite: while the embedder pauses the agent's script in a nested event loop, the
++    // microtasks that belong to no document (mutation observers, slotchange, custom element
++    // reactions) wait like its documents' and keep their place among them
++    WEBCORE_EXPORT void setAgentMicrotasksPaused(bool);
++#endif
++
+     void scheduleIdlePeriod();
+     void opportunisticallyRunIdleCallbacks(std::optional<MonotonicTime> deadline = std::nullopt);
+     MonotonicTime computeIdleDeadline();
+diff --git a/Source/WebCore/xml/XMLHttpRequestProgressEventThrottle.cpp b/Source/WebCore/xml/XMLHttpRequestProgressEventThrottle.cpp
+index 08b341be13..25e87889c2 100644
+--- a/Source/WebCore/xml/XMLHttpRequestProgressEventThrottle.cpp
++++ b/Source/WebCore/xml/XMLHttpRequestProgressEventThrottle.cpp
+@@ -91,9 +91,12 @@ void XMLHttpRequestProgressEventThrottle::dispatchReadyStateChangeEvent(Event& e
+ void XMLHttpRequestProgressEventThrottle::dispatchEventWhenPossible(Event& event)
+ {
+     Ref target = m_target.get();
+-    if (m_shouldDeferEventsDueToSuspension)
++    if (m_shouldDeferEventsDueToSuspension) {
++#if PLATFORM(WASM)
++        m_hasDeferredEvents = true;
++#endif
+         target->queueTaskToDispatchEvent(target.get(), TaskSource::Networking, event);
+-    else
++    } else
+         target->dispatchEvent(event);
+ }
+ 
+@@ -148,17 +151,33 @@ void XMLHttpRequestProgressEventThrottle::suspend()
+ {
+     m_shouldDeferEventsDueToSuspension = true;
+ 
++#if !PLATFORM(WASM)
++    // browser-lite: the timer of the pending progress event is suspended too and dispatches it
++    // once the context goes on
+     if (m_hasPendingThrottledProgressEvent) {
+         ActiveDOMObject::queueTaskKeepingObjectAlive(protect(m_target).get(), TaskSource::Networking, [this](auto&) {
+             flushProgressEvent();
+         });
+     }
++#endif
+ }
+ 
+ void XMLHttpRequestProgressEventThrottle::resume()
+ {
++#if PLATFORM(WASM)
++    // browser-lite: the loads of a paused frame or a page behind a dialog are deferred and go on
++    // right after it, maybe before the task below. Nothing waits for that task then, and an event
++    // deferred until it was dispatched after the request had gone on to a later readyState.
++    if (!m_hasDeferredEvents) {
++        m_shouldDeferEventsDueToSuspension = false;
++        return;
++    }
++#endif
+     ActiveDOMObject::queueTaskKeepingObjectAlive(protect(m_target).get(), TaskSource::Networking, [this](auto&) {
+         m_shouldDeferEventsDueToSuspension = false;
++#if PLATFORM(WASM)
++        m_hasDeferredEvents = false;
++#endif
+     });
+ }
+ 
+diff --git a/Source/WebCore/xml/XMLHttpRequestProgressEventThrottle.h b/Source/WebCore/xml/XMLHttpRequestProgressEventThrottle.h
+index 6667b4ade9..6c6802726c 100644
+--- a/Source/WebCore/xml/XMLHttpRequestProgressEventThrottle.h
++++ b/Source/WebCore/xml/XMLHttpRequestProgressEventThrottle.h
+@@ -81,6 +81,9 @@ private:
+     bool m_hasPendingThrottledProgressEvent { false };
+     bool m_lengthComputable { false };
+     bool m_shouldDeferEventsDueToSuspension { false };
++#if PLATFORM(WASM)
++    bool m_hasDeferredEvents { false };
++#endif
+ };
+ 
+ } // namespace WebCore

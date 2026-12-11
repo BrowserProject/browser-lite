@@ -294,8 +294,9 @@ their script until it goes on (patch 0152). Nothing meant for them is dropped me
 event the engine dispatches to a paused frame (the load of a frame it added, focus) and a
 `javascript:` URL become a task of the frame's suspended event loop (patch 0191), a load that
 starts in a paused frame is deferred and a frame's `srcdoc` waits like its network loads, a
-document the agent gets meanwhile is suspended with the others, and the resume undoes exactly
-what the pause did, per frame also when a frame changed its document. The page answers and
+document the agent gets meanwhile is suspended with the others, the agent's own microtasks
+(mutation observers, slotchange) keep their place among its documents' (patch 0192, #706), and the
+resume undoes exactly what the pause did, per frame also when a frame changed its document. The page answers and
 renders meanwhile; input that
 would reach the frame (focus, pointer in it or leaving it, a finger that went down in it) ends the pause and runs right after the
 script, in order with later input of its view. A frame removed or left meanwhile stops its script

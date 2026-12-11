@@ -12,7 +12,8 @@
 // engine thread, and every input waits at most about one slice. A finger that went down in the
 // frame lifts during a later task: its release waits for that task too, without a hit test. A
 // frame the task added (srcdoc) that loads during a pause gets its load event after the task, not
-// dropped.
+// dropped, its mutation observers and slotchange run before the promises queued after them, and the
+// events of its XMLHttpRequest see the readyState they are for.
 //
 //   node tests/core/frame-pause-test.mjs [engine-dir]
 import {
@@ -92,14 +93,35 @@ channel.port2.postMessage(0);
 </script>`;
 
 // The frame's tasks each add a frame of their own (srcdoc), whose load event reports the task, its
-// time and whether a task was running
+// time and whether a task was running. Each also sends an XMLHttpRequest and reports the
+// readyStates its events saw, and the order in which the frame's mutation observer, a slotchange
+// and a promise queued after them came
 const childPage = framePage.replace(
   "console.log('RESULT taskstart=' + task + ':' + start);",
   `console.log('RESULT taskstart=' + task + ':' + start);
   const child = document.createElement('iframe'), number = task;
   child.onload = () => console.log('RESULT childload=' + number + ':' + Date.now() + ':' + running);
   child.srcdoc = '<p>child ' + number;
-  document.body.append(child);`,
+  const order = [];
+  const observer = new MutationObserver(() => {
+    order.push('mutation');
+    observer.disconnect();
+  });
+  observer.observe(document.body, { childList: true });
+  document.body.append(child);
+  const host = document.createElement('div');
+  host.attachShadow({ mode: 'open' }).innerHTML = '<slot></slot>';
+  host.shadowRoot.firstChild.onslotchange = () => order.push('slotchange');
+  host.append('text');
+  Promise.resolve().then(() => {
+    order.push('promise');
+    setTimeout(() => console.log('RESULT microtasks=' + number + ':' + order), 0);
+  });
+  const states = [], request = new XMLHttpRequest();
+  request.open('GET', '/data');
+  request.onreadystatechange = () => states.push(request.readyState);
+  request.onloadend = () => console.log('RESULT xhr=' + number + ':' + states);
+  request.send();`,
 );
 
 // Short tasks: an interval of 16 ms with 6 ms of script each and an animation frame counter,
@@ -112,7 +134,7 @@ requestAnimationFrame(frame);
 setInterval(() => console.log('RESULT ticker=' + ticks + ':' + frames + ':' + Date.now()), 250);
 </script>`;
 
-const pages = { '/frame': framePage, '/child': childPage, '/ticker': tickerPage };
+const pages = { '/data': 'data', '/frame': framePage, '/child': childPage, '/ticker': tickerPage };
 const handler = (req, res) => {
   const url = new URL(req.url, 'http://x');
   const page =
@@ -312,6 +334,27 @@ async function typeDuringTask(page, keys, interval = 150) {
     'cross-site frame: the load event of a frame its task added comes after the paused task',
     report && report.gap >= 40 && load && Number(time) >= report.end && running === 'false',
     `childload ${load}, task ${JSON.stringify(report)}`,
+  );
+  const ofTask = async (key) => {
+    for (const end = Date.now() + 10000; Date.now() < end; await sleep(100)) {
+      const found = all(page.results, key).find(
+        (value) => Number(value.split(':')[0]) === typed.task,
+      );
+      if (found) return found.split(':')[1];
+    }
+    return undefined;
+  };
+  const microtasks = await ofTask('microtasks');
+  check(
+    'cross-site frame: the microtasks of the paused task come after it in their order',
+    microtasks === 'mutation,slotchange,promise',
+    microtasks,
+  );
+  const states = await ofTask('xhr');
+  check(
+    'cross-site frame: the events of a request of the paused task see their readyState',
+    states === '2,3,4',
+    states,
   );
   check(
     'cross-site frame adding a frame: keys to the page wait under 500 ms',

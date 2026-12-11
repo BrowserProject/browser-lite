@@ -277,6 +277,7 @@ bool pauseFrameScriptForUser()
     if (!addDocuments(agent) || agent.frames.isEmpty() || !onlyAgentOnStack(vm, eventLoop))
         return false;
     pauseFrames(agent, 0);
+    eventLoop->setAgentMicrotasksPaused(true);
     auto start = MonotonicTime::now();
     s_paused = &agent;
     // Without a hold only what the user waits for runs meanwhile, during one everything else (the
@@ -314,6 +315,7 @@ bool pauseFrameScriptForUser()
         return !hiddenViewsWaitForUser();
     });
     s_paused = nullptr;
+    eventLoop->setAgentMicrotasksPaused(false);
     bool left = !document->frame();
     auto pausedFor = MonotonicTime::now() - start;
     // The input that comes during the slice pauses the script at its end

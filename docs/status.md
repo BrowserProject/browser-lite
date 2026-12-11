@@ -978,7 +978,8 @@ browser (Safari keeps Cmd+L, T and W for itself).
    slice as long follows: the checkbox comes after 68 to 80 s with a touch every second (3 of 3
    runs, 73 to 89 s without input), touches answered in 13 to 16 ms (median), at most 1.07 s. Work
    that came for a paused frame was dropped (its load events, `pagehide`, a `srcdoc` that ran its
-   script) or delivered into it; since #701 it waits for the frame. With a touch every second
+   script) or delivered into it; since #701 it waits for the frame, since #706 also the delivery
+   of its mutation observers. With a touch every second
    Turnstile still gets its token in only 2 of 4 runs (2026-12-09, emulated phone at a fourth of
    the CPU, 174 and 222 s against a median of 129 s without input), every run logs 300031: the
    widget's script in the page counts ticks of a 900 ms timer and gives up when the frame's heavy

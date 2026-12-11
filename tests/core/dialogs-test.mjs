@@ -28,13 +28,23 @@ import {
 timeLimit(TIMEOUT + 240000);
 
 // ask(kind, text, value) opens the dialog from a timer and logs answer, timer ticks and animation
-// frames that ran inside the waiting script ("RESULT <prefix>_<text>=<answer>:<ticks>:<frames>")
+// frames that ran inside the waiting script ("RESULT <prefix>_<text>=<answer>:<ticks>:<frames>").
+// Right before, a mutation and a request: how often its observer ran within a second and the
+// readyStates that the request's events saw ("RESULT <prefix>_work_<text>=<count>:<states>")
 const ASK = (prefix) => `
 let ticks = 0, frames = 0;
 setInterval(() => ticks++, 20);
 const loop = () => { frames++; requestAnimationFrame(loop); };
 requestAnimationFrame(loop);
 window.ask = (kind, text, value) => setTimeout(() => {
+  const target = document.createElement('p'), request = new XMLHttpRequest(), states = [];
+  let seen = 0;
+  new MutationObserver(() => seen++).observe(target, { attributes: true });
+  target.id = text;
+  request.onreadystatechange = () => states.push(request.readyState);
+  request.open('GET', '/data?' + text);
+  request.send();
+  setTimeout(() => console.log('RESULT ${prefix}_work_' + text + '=' + seen + ':' + states), 1000);
   const t = ticks, f = frames;
   const answer = kind === 'confirm' ? confirm(text) : kind === 'prompt' ? prompt(text, value) : alert(text);
   console.log('RESULT ${prefix}_' + text + '=' + String(answer) + ':' + (ticks - t) + ':' + (frames - f));
@@ -127,7 +137,9 @@ check(
   first[0] === 'true' && first[1] === '0' && first[2] === '0',
   first.join(':'),
 );
-await page.waitForTimeout(500);
+const work = parts(await results.wait('a_work_first', 20000));
+check('A: a mutation before the dialog reaches its observer after it', work[0] === '1', work[0]);
+check('A: the events of a request see their readyState', work[1] === '1,2,3,4', work[1]);
 check('A: the click during the dialog was dropped', !results.has('aClick'));
 
 // prompt and cancelled confirm (A is in the background now)
