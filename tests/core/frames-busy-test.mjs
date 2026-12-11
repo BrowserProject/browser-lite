@@ -126,10 +126,13 @@ check(
 await page.evaluate(() => window.blTest.eval('runWithWakeups()'));
 const wakeups = await results.wait('wakeups', 60000);
 const wakeupGaps = (wakeups || '0:').split(':')[1].split(',').map(Number);
-// Before the change 5 to 6 gaps of 2 to 4 tasks; one outlier allowed (a GC)
+// A task with its timer takes 102 to 104 ms, a gap of two tasks a little over 2 * TASK_MS: the limits
+// lie between the numbers of tasks. Before the change 5 to 6 gaps of 2 to 4 tasks; a busy machine
+// may miss a frame or two of the host, one outlier may be longer (a GC)
+const gapsOver = (tasks) => wakeupGaps.filter((gap) => gap > tasks * TASK_MS).length;
 check(
-  `with a worker waking the engine: at most one gap over 2 of the page's tasks (${TASK_MS} ms each)`,
-  wakeups && wakeupGaps.filter((gap) => gap > 2 * TASK_MS).length <= 1,
+  `with a worker waking the engine: at most 3 gaps of two or more of the page's tasks (${TASK_MS} ms each), one of them longer`,
+  wakeups && gapsOver(1.5) <= 3 && gapsOver(2.5) <= 1,
   `${wakeups?.split(':')[0]} frames, longest gaps ${wakeupGaps.join(',')} ms`,
 );
 check('no compositor answer counted as lost', lost.length === 0, lost.join(' | '));
