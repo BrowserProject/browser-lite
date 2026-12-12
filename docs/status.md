@@ -2046,6 +2046,10 @@ browser (Safari keeps Cmd+L, T and W for itself).
 
 ## Test coverage
 
+- Safari on iPad 10 and iPhone 15 (BrowserStack, 2026-12-12): a first script sometimes
+  failed with a RangeError before registering its click handler. Warming the recursive stack
+  probe (#726) let the page run on both devices. This was separate from the abort below.
+
 - The core tests for closed views return only the view id across Playwright (#721).
   On 2026-12-12 the closed view test in Firefox and Chromium measured the JS heap
   falling from 91 to 0 MB in 2.3 s without a forced collection after the close.

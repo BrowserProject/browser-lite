@@ -27,6 +27,11 @@ test page through a tap, pushState, WebAssembly instantiation, an IndexedDB writ
 and a same-origin fetch. OpenStreetMap showed tiles on the Galaxy. Safari on iOS 16
 (iPhone 13) could not compile the first v128 type of the engine (#725).
 
+In a separate Safari check on iPhone 15 and iPad 10 the first script could fail while
+the markup rendered. With the stack probe warmup (#726) both ran a button handler, a
+WebAssembly function and a worker, read back IndexedDB data and fetched the page.
+The Moto G71 and Galaxy S25 also passed these checks with 8598b3f.
+
 ## Identity
 
 Pages see one browser: a WebKit browser on Linux like GNOME Web (Epiphany), that is WebKitGTK of

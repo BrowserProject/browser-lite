@@ -1183,6 +1183,9 @@ proxies, `toString`, `JSON.stringify`) fills the machine stack long before the s
 JSC's recursion checks also probe the machine stack (patch 0075, `engine/jit/MachineStack.cpp`,
 #354): the page gets a RangeError instead of the engine crashing. A check asks for 94 KB
 of room (#374), enough to throw and little enough for the deep scripts of Instagram or Twitch.
+On first use, if the recursive probe cannot reach 1024 calls, the thread runs short calls
+in batches for up to 12 ms to let the host optimize that function (#726). The actual check
+still needs all 308 levels for 94 KB, or 701 for the JIT's 214 KB.
 The probe is a WASM function with a frame that large, whose prologue alone checks it against the
 browser's limit (about 0.1 us); it holds for at most 64 checks and while the shadow stack stays
 within 4 KB below and 16 KB above its point, so recursions that take no shadow stack or follow a

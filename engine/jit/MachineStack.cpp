@@ -104,6 +104,18 @@ EM_JS(int, probeMachineStack, (int bytes), {
             // How long the test of the frame took (tests/core/stack-test.mjs)
             calibrationMs: null,
         };
+        // Safari can start with room for only 321 recursive calls even on an idle
+        // worker. The 94 KB check alone needs 308. Give that same probe a chance
+        // to tier up before the first script, without changing the required depth.
+        if (!fits(stack.recursion, 1024)) {
+            const deadline = performance.now() + 12;
+            for (let i = 1; i <= 1024; i++) {
+                if (!fits(stack.recursion, 48))
+                    break;
+                if (!(i % 32) && (fits(stack.recursion, 1024) || performance.now() >= deadline))
+                    break;
+            }
+        }
         const frames = (size) => Math.ceil(size / 313);
         // b(n): n + 1 nested frames like the recursion's, each storing its n at address 0, the
         // innermost calling a(0) of the frame
