@@ -194,6 +194,26 @@ void sendPrintDocument(int viewId, std::span<const uint8_t> data, const String& 
     }, viewId, copy, data.size(), titleCopy);
 }
 
+void sendClipboardImage(std::span<const uint8_t> png, const String& text, const String& html)
+{
+    auto* copy = static_cast<uint8_t*>(malloc(png.size()));
+    if (!copy)
+        return;
+    memcpy(copy, png.data(), png.size());
+    auto* plain = strdup(text.isEmpty() ? "" : text.utf8().data());
+    auto* markup = strdup(html.isEmpty() ? "" : html.utf8().data());
+    MAIN_THREAD_ASYNC_EM_ASM({
+        try {
+            if (Module.onEngineClipboardImage)
+                Module.onEngineClipboardImage(HEAPU8.slice($0, $0 + $1), UTF8ToString($2), UTF8ToString($3));
+        } finally {
+            _free($0);
+            _free($2);
+            _free($3);
+        }
+    }, copy, png.size(), plain, markup);
+}
+
 void sendCopiedImage(int requestId, std::span<const uint8_t> png)
 {
     uint8_t* copy = nullptr;

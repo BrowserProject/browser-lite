@@ -13,7 +13,10 @@ export async function writeHostClipboard({
   if (!clipboard) return;
   if (image) {
     if (typeof ClipboardItem !== 'function') return;
-    await clipboard.write([new ClipboardItem({ 'image/png': image })]);
+    const formats: Record<string, Blob | Promise<Blob>> = { 'image/png': image };
+    if (text) formats['text/plain'] = new Blob([text], { type: 'text/plain' });
+    if (html) formats['text/html'] = new Blob([html], { type: 'text/html' });
+    await clipboard.write([new ClipboardItem(formats)]);
     return;
   }
   const writeText = () => clipboard.writeText(text).catch(() => {});
@@ -28,11 +31,10 @@ export async function writeHostClipboard({
 
 // What a page copied while the write to the host clipboard is still on the way (about 16 ms in
 // Chrome): a paste in that time reads the old content from the host
-let pendingWrite: { text: string; html: string } | null = null;
+let pendingWrite: ClipboardContent | null = null;
 
 /** Runs a write of the `clipboardWrite` handler; until it settled a paste takes its content. */
-export function trackClipboardWrite(text: string, html: string, write: Promise<unknown>): void {
-  const entry = { text, html };
+export function trackClipboardWrite(entry: ClipboardContent, write: Promise<unknown>): void {
   pendingWrite = entry;
   write.finally(() => {
     if (pendingWrite === entry) pendingWrite = null;
@@ -40,7 +42,7 @@ export function trackClipboardWrite(text: string, html: string, write: Promise<u
 }
 
 /** The content of a clipboard write still on the way, null when none is. */
-export const pendingClipboardWrite = (): { text: string; html: string } | null => pendingWrite;
+export const pendingClipboardWrite = (): ClipboardContent | null => pendingWrite;
 
 /**
  * Default of the handler `clipboardRead`: the clipboard of the host with text, HTML and a PNG

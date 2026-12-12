@@ -606,7 +606,11 @@ export function createImeField(
     const html = pending ? pending.html : clipboardData?.getData('text/html');
     if (html) data.html = html;
     // After an await the data of the event is gone
-    const files = [...(clipboardData?.files ?? [])];
+    const files = pending
+      ? pending.image
+        ? [new File([pending.image], 'image.png', { type: 'image/png' })]
+        : []
+      : [...(clipboardData?.files ?? [])];
     data.files = await host.uploads.write(view, files);
     if (!view.alive) return;
     view.keys.run({

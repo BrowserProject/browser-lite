@@ -256,6 +256,44 @@ check(
   sim.memories.size + ' of ' + memoriesBefore,
 );
 
+// Drop the guest wrappers as JSC would, without letting the host GC run.
+// Two names for the same function still have only one wrapper.
+const { bridge } = sim;
+const aliases = wasm(
+  sec(1, [0x60, 0, 1, i32]),
+  sec(3, [0]),
+  sec(5, [0, 1]),
+  sec(7, [...str('size'), 0, 0], [...str('alias'), 0, 0]),
+  sec(10, code(0x3f, 0)),
+);
+const moduleId = bridge.host(1, [9, aliases])[3];
+const directInstance = () => {
+  const memory = bridge.memoryCreate(1, -1);
+  const [, , , instance, , fn, , alias] = bridge.host(2, [6, moduleId, 2, memory]);
+  bridge.memoryRelease(memory);
+  bridge.host(18, [2, instance]);
+  check('one function id for both exports', fn === alias && bridge.host(3, [8, fn])[3] === 1);
+  return { memory, fn };
+};
+const direct = directInstance();
+bridge.host(18, [2, direct.fn]);
+check('direct exports release memory before host GC', !sim.memories.has(direct.memory));
+const escaped = directInstance();
+const tableId = bridge.host(6, [10, 'anyfunc', 10, 'i32', 2, 1])[3];
+bridge.host(8, [6, tableId, 2, 0, 8, escaped.fn]);
+bridge.host(18, [2, escaped.fn]);
+await collect();
+const fromTable = bridge.host(7, [6, tableId, 2, 0])[3];
+check(
+  'a table keeps a function usable after its guest wrapper dies',
+  sim.memories.has(escaped.memory) && bridge.host(3, [8, fromTable])[3] === 1,
+);
+bridge.host(18, [2, fromTable]);
+bridge.host(18, [2, tableId]);
+bridge.host(18, [2, moduleId]);
+await collect();
+check('memory freed with the table', !sim.memories.has(escaped.memory));
+
 // Values from JS for the host side are freed again
 const identity = wasm(
   sec(1, [0x60, 1, externref, 1, externref]),

@@ -11,6 +11,9 @@ export function checkSupport(): SupportReport {
   if (typeof Worker === 'undefined') missing.push('Worker');
   if (typeof WebAssembly === 'undefined') missing.push('WebAssembly');
   else {
+    // (module (type (func (param v128)))) uses the same vector type as engine.wasm.
+    if (!WebAssembly.validate(Uint8Array.of(0, 97, 115, 109, 1, 0, 0, 0, 1, 5, 1, 96, 1, 123, 0)))
+      missing.push('WebAssembly SIMD');
     try {
       new WebAssembly.Memory({ initial: 1, maximum: 1, shared: true });
     } catch {

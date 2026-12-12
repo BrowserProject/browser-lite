@@ -7,6 +7,7 @@
 #include "config.h"
 #include "Strategies.h"
 
+#include "Host.h"
 #include "LoaderStrategy.h"
 #include "Storage.h"
 
@@ -23,12 +24,14 @@
 #include <WebCore/MediaStrategy.h>
 #include <WebCore/NetworkStorageSession.h>
 #include <WebCore/Pasteboard.h>
+#include <WebCore/PasteboardCustomData.h>
 #include <WebCore/PasteboardItemInfo.h>
 #include <WebCore/PasteboardStrategy.h>
 #include <WebCore/PlatformPasteboard.h>
 #include <WebCore/PlatformStrategies.h>
 #include <WebCore/PolicyContainer.h>
 #include <WebCore/SharedBuffer.h>
+#include <WebCore/WasmPlatform.h>
 #include <pal/SessionID.h>
 #include <wtf/NeverDestroyed.h>
 
@@ -114,6 +117,22 @@ class WasmPasteboardStrategy final : public PasteboardStrategy {
     }
     int64_t writeCustomData(const Vector<PasteboardCustomData>& data, const String& name, const PasteboardContext*) final
     {
+        // PlatformPasteboard stores only strings. Send WebCore's sanitized PNG together
+        // with the other representations so a second host write cannot replace it.
+        if (data.size() == 1) {
+            if (auto png = data[0].readBuffer("image/png"_s); png && png->size()) {
+                auto text = data[0].readString("text/plain"_s);
+                auto html = data[0].readString("text/html"_s);
+                WasmPlatform::ClipboardItems items;
+                if (!text.isNull())
+                    items.append({ "text/plain;charset=utf-8"_s, text });
+                if (!html.isNull())
+                    items.append({ "text/html"_s, html });
+                WasmPlatform::setClipboardFromHost(WTF::move(items), { });
+                sendClipboardImage(png->span(), text, html);
+                return PlatformPasteboard(name).changeCount() + 1;
+            }
+        }
         return PlatformPasteboard(name).write(data);
     }
     bool containsStringSafeForDOMToReadForType(const String&, const String&, const PasteboardContext*) final { return false; }

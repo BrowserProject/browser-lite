@@ -10,6 +10,13 @@ test('checkSupport outside a browser', () => {
   assert.ok(report.missing.includes('document'));
 });
 
+test('checkSupport detects a host without WebAssembly SIMD before loading the engine', (t) => {
+  assert.ok(!checkSupport().missing.includes('WebAssembly SIMD'));
+  t.mock.method(WebAssembly, 'validate', () => false);
+  assert.ok(checkSupport().missing.includes('WebAssembly SIMD'));
+  assert.ok(!checkSupport().missing.includes('WebAssembly threads'));
+});
+
 test('createBrowser outside a browser', async () => {
   await assert.rejects(
     createBrowser({ engineUrl: '/engine/', transport: new EventTarget() }),

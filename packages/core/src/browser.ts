@@ -448,6 +448,10 @@ class BrowserImpl implements Browser, ViewHost {
         this.views
           .get(view)
           ?.emit('print', { pdf: new Blob([bytes], { type: 'application/pdf' }), title }),
+      onEngineClipboardImage: (png, text, html) => {
+        const image = new Blob([png], { type: 'image/png' });
+        this.writeClipboard({ text, html, image: Promise.resolve(image) }, image);
+      },
       onEngineCopyImage: (request, png) => this.imageCopies.answer(request, png),
       onEngineIcon: (view, _url, mime, bytes) =>
         this.views.get(view)?.emit('icon', {
@@ -478,13 +482,14 @@ class BrowserImpl implements Browser, ViewHost {
    * Writes through the handler `clipboardWrite`; until the text of a page's copy arrived, a
    * paste takes it.
    */
-  writeClipboard(request: ClipboardWriteRequest): void {
+  writeClipboard(request: ClipboardWriteRequest, image?: Blob): void {
     const write = this.handler('clipboardWrite') ?? writeHostClipboard;
     try {
       const written = Promise.resolve(write(request)).catch((error: unknown) =>
         console.warn('[browser-lite] clipboardWrite failed:', error),
       );
-      if (!request.image) trackClipboardWrite(request.text, request.html, written);
+      if (!request.image || image)
+        trackClipboardWrite({ text: request.text, html: request.html, image }, written);
     } catch (error) {
       console.warn('[browser-lite] clipboardWrite failed:', error);
     }

@@ -22,6 +22,11 @@ On iPhone the first YouTube launch returned to GitHub (#717), a retry reached th
 page. Safari logged RangeError messages on Wikipedia despite showing the article. These checks
 do not cover sign-in or video playback.
 
+On the ABI 53 diagnostic build an iPad 10 and a Galaxy S25 (Samsung Internet) ran a
+test page through a tap, pushState, WebAssembly instantiation, an IndexedDB write and read
+and a same-origin fetch. OpenStreetMap showed tiles on the Galaxy. Safari on iOS 16
+(iPhone 13) could not compile the first v128 type of the engine (#725).
+
 ## Identity
 
 Pages see one browser: a WebKit browser on Linux like GNOME Web (Epiphany), that is WebKitGTK of

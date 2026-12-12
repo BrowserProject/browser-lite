@@ -65,11 +65,26 @@ const stack = await startStack();
 const browser = await launch();
 const context = await browser.newContext();
 const page = await context.newPage();
+// Exercise the startup paths for the first and subsequent devices even on a
+// machine without a camera or microphone.
+await page.addInitScript(() => {
+  navigator.mediaDevices.enumerateDevices = async () => [
+    { kind: 'audioinput', deviceId: 'mic' },
+    { kind: 'videoinput', deviceId: 'front' },
+    { kind: 'videoinput', deviceId: 'back' },
+  ];
+});
 watchErrors(page);
 const results = collect(page);
 
 // The chunks: every request waits until released (the host's fetches and a thread's own)
 const HOLD_MS = 4000;
+const fetched = new Set();
+context.on('requestfinished', (request) => {
+  if (request.resourceType() !== 'fetch') return;
+  const name = new URL(request.url()).pathname.split('/').pop();
+  if (chunks.includes(name)) fetched.add(name);
+});
 let requests = 0;
 let released = false;
 let heldBack = 0;
@@ -97,7 +112,7 @@ await page.waitForTimeout(1000);
 // The host asks for one chunk at a time
 check(
   'the start and a simple page need no deferred code',
-  requests === 1,
+  !released && requests === 1,
   `${requests} chunk requests`,
 );
 
@@ -116,8 +131,13 @@ if (chromiumOnly('the engine thread waits for its chunk (route of a synchronous 
   );
 }
 
-// The host fetches every chunk once, one after the other
-await waitFor(() => requests >= chunks.length + 1, 30000);
+// A thread can read several chunks while the host fetches its list. Wait for the
+// host's own downloads before checking that another page needs no more requests.
+check(
+  'the host fetched all chunks',
+  await waitFor(() => fetched.size === chunks.length, 30000),
+  `${fetched.size} of ${chunks.length}`,
+);
 await page.waitForTimeout(1000);
 const before = requests;
 await load(page, new URL('math', siteURL).href);

@@ -5,6 +5,15 @@ Where the project stands, what was measured, what is open. Numbers like #142 ref
 
 ## What works
 
+- Startup checks WebAssembly SIMD before downloading the engine (#725). On an iPhone 13
+  running iOS 16, Safari rejected the first vector type of engine.wasm (BrowserStack,
+  2026-12-12). The engine requires SIMD. Device enumeration at startup keeps its numeric
+  formatter in the initial module (#722).
+
+- Guest WebAssembly workers release numeric modules after the last guest wrapper when no
+  reference escaped (#723). In local Firefox and Chromium the 20 worker jobs of 16 MB in
+  `wasm-test.mjs` left about 1 MB more allocated after warmup (2026-12-12).
+
 - **CPU rendering** (#710): repeated full frames share a pixel buffer. A 1280 x 800 frame
   takes one copy from the shared heap instead of 800 row copies.
 - **Forms** (#711): select and datalist menus track the visible area above the on-screen
@@ -1872,9 +1881,8 @@ browser (Safari keeps Cmd+L, T and W for itself).
   a state report of the host `<video>` sent before it applied the play command (the engine takes
   `paused` from every report, `MediaPlayerPrivateWasm.cpp`), with the gesture unlock of
   `media-unlock.ts` as the trigger.
-- Clipboard: an image (`image/png`) in a `ClipboardItem` of `navigator.clipboard.write()` does not
-  reach the host, only text and HTML do (#469; the event `clipboard` carries no files). Like
-  WebKit, a write with several items resolves, Chrome rejects it.
+- Clipboard writes support a single item with text, HTML and PNG (#724). A host browser may
+  refuse a write after the original gesture. Multiple items are unsupported.
 - Clipboard reads (#587): `navigator.permissions.query({ name: 'clipboard-read' })` throws a
   `TypeError` like Safari (WebKit has no such permission name), Chrome answers with the state.
   The host browser keeps its own say over its clipboard: Chrome asks the embedding origin once,

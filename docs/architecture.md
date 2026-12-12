@@ -241,7 +241,8 @@ Every thread instantiates `engine.wasm` itself. A split engine (#238) has the co
 start and common pages do not run in chunks `engine.deferred-<n>.wasm`: the core compiles them
 one after the other after the start, the main thread instantiates each at once, the workers at
 their first call into it (`engine/js/deferred.js`); a thread that needs a chunk before the core's
-copy arrived reads and compiles it synchronously.
+copy arrived reads and compiles it synchronously. Formatting camera and microphone ids stays
+in the initial module so device enumeration does not wait for a chunk (#722).
 | WasmFS OPFS proxy | Synchronous access handles for `/data` (#142) |
 
 Rule for main thread code: while waiting for a lock (also malloc's) Emscripten runs the main
@@ -672,7 +673,9 @@ element untrusted drag events with the data and the page a point outside the vie
 there ends the page's drag with the drop effect (`bl_drag` phase 3, `drag-out.ts`, #534). Copy and cut and the page's `navigator.clipboard.writeText()` and `write()`
 put text and HTML on the engine's clipboard, which the host gets as the event `clipboard`
 (handler `clipboardWrite`; the async Clipboard API through `Pasteboard::writeCustomData`,
-patch 0100, #469). A page's `navigator.clipboard.read()` and `readText()` in a user activation ask
+patch 0100, #469). A single item with a PNG goes through `onEngineClipboardImage` instead
+(ABI 54, #724). WebCore decodes and encodes the PNG before the host receives it with the text
+and HTML of the same item. The host still decides whether the write is allowed. A page's `navigator.clipboard.read()` and `readText()` in a user activation ask
 the embedder asynchronously (patch 0150, `EditorClient::requestClipboardRead`): frames need the
 permissions policy `clipboard-read` (default `'self'` like Chrome), the top origin the permission
 `clipboard-read` (event `permission`), then the event `clipboard-read` gets the host clipboard
@@ -1061,7 +1064,10 @@ a bounds-checked region of engine memory and `memory.buffer` is a normal ArrayBu
 shared memory or JSPI (#153). A command reaches the host side through an import of its own
 (`bl_wasm_dispatch`), which reads and writes the slots with the memory's views taken once:
 with threads and a growing memory every `HEAP` access of Emscripten's glue looks at the
-memory's buffer, 4 % of the engine thread while hCaptcha's `hsw.js` ran (#637). Page workers run from the host event loop so finalizers fire (#183); a worker thread that waits
+memory's buffer, 4 % of the engine thread while hCaptcha's `hsw.js` ran (#637). When only numbers cross function
+boundaries and no function escapes, the last guest wrapper releases the instance's memory
+retains directly. Tables, linked functions and escaped references still need host finalization
+(#723). Page workers run from the host event loop so finalizers fire (#183); a worker thread that waits
 for a lock runs the calls queued for it, so a pump of its run loop that arrives then only asks
 for another one after the running pump (patch 0170, #635).
 Like the engine's polyfills (`callEngineFunction`), the API is evaluated with the source URL

@@ -39,6 +39,7 @@ button { position: absolute; left: 20px; width: 200px; height: 40px }
 <textarea id="jp"></textarea>
 <button id="writetext" style="top: 400px">writeText</button>
 <button id="writeitem" style="top: 460px">write</button>
+<button id="writepng" style="left: 250px; top: 460px">write PNG</button>
 <button id="readtext" style="top: 520px">readText</button>
 <button id="readall" style="top: 580px">read</button>
 <iframe name="denied" style="position: absolute; left: 450px; top: 400px; width: 300px; height: 60px; border: 0" src="FRAME_URL"></iframe>
@@ -75,6 +76,19 @@ document.getElementById('writeitem').onclick = () =>
   settle('writeitem', navigator.clipboard.write([
     new ClipboardItem({ 'text/plain': new Blob(['From ClipboardItem'], { type: 'text/plain' }) }),
   ]));
+document.getElementById('writepng').onclick = () => {
+  const canvas = document.createElement('canvas');
+  canvas.width = 7;
+  canvas.height = 3;
+  const ctx = canvas.getContext('2d');
+  ctx.fillStyle = 'red';
+  ctx.fillRect(0, 0, 7, 3);
+  settle('writepng', navigator.clipboard.write([new ClipboardItem({
+    'image/png': new Promise((resolve) => canvas.toBlob(resolve)),
+    'text/plain': new Blob(['Red rectangle'], { type: 'text/plain' }),
+    'text/html': new Blob(['<b>Red rectangle</b>'], { type: 'text/html' }),
+  })]));
+};
 document.getElementById('readtext').onclick = () =>
   navigator.clipboard.readText().then((text) => log('readtext', 'ok:' + text), (e) => log('readtext', e.name));
 document.getElementById('readall').onclick = async () => {
@@ -216,6 +230,14 @@ const hostClipboard = async (done) => {
           out.html = await (await items[0].getType('text/html')).text();
         if (items[0]?.types.includes('text/plain'))
           out.text = await (await items[0].getType('text/plain')).text();
+        if (items[0]?.types.includes('image/png')) {
+          const bitmap = await createImageBitmap(await items[0].getType('image/png'));
+          const canvas = document.createElement('canvas');
+          const ctx = canvas.getContext('2d');
+          ctx.drawImage(bitmap, 0, 0);
+          out.png = [bitmap.width, bitmap.height, ...ctx.getImageData(0, 0, 1, 1).data].join(',');
+          bitmap.close();
+        }
         return out;
       } catch (e) {
         return { error: e.message };
@@ -242,6 +264,17 @@ for (const [id, top, text] of [
   const written = await hostClipboard((copied) => copied?.text === text);
   check(`${id}: text in the real clipboard`, written?.text === text, JSON.stringify(written));
 }
+
+await page.mouse.click(box.x + 300, box.y + 480);
+check('PNG write resolves', (await result('writepng')) === 'ok', results.get('writepng'));
+const mixed = await hostClipboard((item) => item?.png && item.text === 'Red rectangle');
+check(
+  'one clipboard item carries the PNG, text and HTML',
+  mixed?.png === '7,3,255,0,0,255' &&
+    mixed.text === 'Red rectangle' &&
+    mixed.html?.includes('Red rectangle'),
+  JSON.stringify(mixed),
+);
 
 // 5. The page reads the real clipboard after the permission 'clipboard-read' of the top site
 // (the handler of the host page: 'wait' holds the question open, 'grant' answers)

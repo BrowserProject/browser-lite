@@ -93,6 +93,7 @@ ran before the messages of ports and workers posted before its deadline) comes a
   - `webcodecs-host.js`, `mediarecorder-host.js`: WebCodecs and MediaRecorder with the host's
     codecs (WebM muxer)
   - `wasm-rewrite.js`, `wasm-host.js`: WebAssembly of the pages in the browser's WASM engine;
+    numeric modules release memory with the last guest wrapper when no reference escaped (#723).
     `wasm-guest.js` is the `WebAssembly` API for the pages and runs in JSC (data package)
   - `wasmfs-opfs.js` (`--js-library`): OPFS root of `/data` and `ENOSPC` for a full OPFS
 - `src/`: C++ of the engine
@@ -182,6 +183,7 @@ ran before the messages of ports and workers posted before its deadline) comes a
     (polyfills and host bridge),
     `UserContent.cpp` (scripts and CSS of the host's extensions, isolated worlds),
     `WebRTCPolyfill.cpp`, `DeviceClients.cpp`, `Permissions.cpp`, `Gamepad.cpp`, `Speech.cpp`,
+    `PlatformStrategies.cpp` (PNG clipboard writes with text alternatives, #724),
     `HostClipboard.cpp` (the host clipboard on the engine clipboard: a paste, and a page's
     `navigator.clipboard.read()` after the permission `clipboard-read`, patch 0150),
     `PlatformResources.cpp` (WebCore's own images: broken image icon, text area corner)

@@ -28,6 +28,7 @@ export type SupportFeature =
   | 'Worker'
   | 'WebAssembly'
   | 'WebAssembly threads'
+  | 'WebAssembly SIMD'
   | 'ResizeObserver';
 
 /** Result of {@link checkSupport}. */
@@ -994,16 +995,16 @@ export interface AuthCredentials {
 }
 
 /**
- * Text a page copied, cut or wrote with `navigator.clipboard`, or an image of
+ * Text, HTML and PNG a page copied, cut or wrote with `navigator.clipboard`, or an image of
  * {@link View.copyImage} or {@link ContextMenuMedia.copyVideoFrame} (handler `clipboardWrite`).
  */
 export interface ClipboardWriteRequest {
-  /** '' for an image. */
+  /** Plain text, empty if absent. */
   text: string;
-  /** HTML of the selection, '' for plain text and an image. */
+  /** HTML of the selection or clipboard item, empty if absent. */
   html: string;
   /**
-   * The PNG of Copy image or Copy video frame, still on the way: write it without waiting, like
+   * The PNG of a clipboard item, Copy image or Copy video frame. Write it without waiting, like
    * `navigator.clipboard.write([new ClipboardItem({ 'image/png': image })])`, since Safari allows
    * the write only in the click. Rejects when there is no image at the point.
    */

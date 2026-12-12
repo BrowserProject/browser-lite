@@ -40,7 +40,8 @@ subdomain) needs all of them, and its documents and resources need
 also cannot ask for notification permission (platform rule, not tested).
 
 COOP `same-origin` puts the page into its own browsing context group: `window.opener` between the
-browser page and other pages of the site is cut. `checkSupport()` reports what is missing, and
+browser page and other pages of the site is cut. `checkSupport()` checks WebAssembly threads and SIMD
+before the engine download and reports missing features.
 `createBrowser` throws `not-cross-origin-isolated` or `unsupported`.
 
 ## Headers

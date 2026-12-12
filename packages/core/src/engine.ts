@@ -4,7 +4,7 @@ import type { StartProgress, Transport } from './types.js';
 type Export = (...args: number[]) => number;
 
 /** abiVersion of engine/abi.json this core is written for (checked by tests/contract/abi-test.mjs). */
-export const ENGINE_ABI_VERSION = 53;
+export const ENGINE_ABI_VERSION = 54;
 
 /** Public exports of the engine the core calls (engine/abi.json). */
 const ENGINE_EXPORTS = [
@@ -134,6 +134,7 @@ export interface EngineHooks {
   onEngineNeedsFrame?: (view: number) => void;
   onEngineDownloadData?: (id: number, bytes: Uint8Array<ArrayBuffer>) => void;
   onEnginePrint?: (view: number, bytes: Uint8Array<ArrayBuffer>, title: string) => void;
+  onEngineClipboardImage?: (png: Uint8Array<ArrayBuffer>, text: string, html: string) => void;
   onEngineCopyImage?: (request: number, png: Uint8Array<ArrayBuffer>) => void;
   onEngineIcon?: (view: number, url: string, mime: string, bytes: Uint8Array<ArrayBuffer>) => void;
   onEngineAudio?: (

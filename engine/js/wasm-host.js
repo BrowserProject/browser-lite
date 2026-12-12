@@ -58,6 +58,11 @@ var blWasmHost = (function () {
     if (object !== undefined) {
       state.refs.delete(id);
       state.ids.delete(object);
+      const owner = directUsers.get(object);
+      if (owner) {
+        directUsers.delete(object);
+        releaseUser(owner);
+      }
     }
   }
 
@@ -95,7 +100,7 @@ var blWasmHost = (function () {
 
   // The views once per read and write: with threads and a growing memory Emscripten makes every
   // HEAP access look whether the memory grew (growMemViews, the buffer getter of a shared memory)
-  function read(ptr, count, state) {
+  function read(ptr, count, state, calling = false) {
     const values = [];
     const u32 = HEAPU32;
     const f64 = HEAPF64;
@@ -112,7 +117,17 @@ var blWasmHost = (function () {
       case 3: values.push(BigInt.asIntN(64, (BigInt(hi) << 32n) | BigInt(lo))); break;
       case 4: values.push(!!lo); break;
       case 5: case 7: values.push(guestToken(realmState(a), lo)); break;
-      case 6: case 8: values.push(state.refs.get(lo)); break;
+      case 6: case 8: {
+        const object = state.refs.get(lo);
+        // As an argument, import or callback result the function can outlive its wrapper.
+        if (!calling || i !== 0) {
+          const owner = directUsers.get(object);
+          if (owner && owner.ids)
+            waitForHost(state, owner);
+        }
+        values.push(object);
+        break;
+      }
       case 9: values.push(HEAPU8.slice(lo, lo + a)); break;
       case 10: values.push(UTF8ToString(lo, a)); break;
       default: throw new Error('unknown slot ' + tag);
@@ -252,6 +267,39 @@ var blWasmHost = (function () {
   // long as the host engine holds it
   const memoryUsers = new FinalizationRegistry((id) => Module._bl__wasm_memory_release(id));
 
+  // With only numeric calls across the module boundary, the instance and its
+  // exported functions are the only ways in. Release their memory together
+  // when JSC drops the last wrapper. Otherwise wait for the host GC, which
+  // cannot see how many bytes a module uses inside the shared engine heap.
+  const directUsers = new WeakMap();
+  const numeric = (type) => type === 'i32' || type === 'i64' || type === 'f32' || type === 'f64';
+  const direct = (entry) => entry.kind === 'memory' || (entry.kind === 'function' && entry.signature
+    && entry.signature.params.every(numeric) && entry.signature.results.every(numeric));
+  function releaseUser(owner) {
+    if (!--owner.remaining && owner.ids) {
+      for (const memory of owner.ids)
+        Module._bl__wasm_memory_release(memory);
+    }
+  }
+  function waitForHost(state, owner) {
+    for (const id of owner.ids)
+      memoryUsers.register(owner.instance, id, state);
+    owner.ids = null;
+  }
+  function retainMemories(state, instance, info, ids, imports, exports) {
+    for (const id of ids)
+      Module._bl__wasm_memory_retain(id);
+    const owner = { instance, ids, remaining: 0 };
+    // A re-export of an imported WASM function could already belong to another instance.
+    if (!info.imports.every(direct) || !info.exports.every(direct)
+        || imports.some((value) => typeof value === 'function') || exports.length + 2 > CAP)
+      return waitForHost(state, owner);
+    const users = new Set([instance, ...exports]);
+    owner.remaining = users.size;
+    for (const user of users)
+      directUsers.set(user, owner);
+  }
+
   // What blWasmRewrite cannot handle validate() also reports as invalid, so
   // pages load another variant (e.g. without threads)
   function supported(bytes) {
@@ -308,18 +356,15 @@ var blWasmHost = (function () {
       object.__bl = bl;
     }
     const instance = new WebAssembly.Instance(module, object);
-    if (info.rewritten) {
+    if (info.rewritten)
       instance.exports.__bl_init();
-      for (const id of memoryIds) {
-        Module._bl__wasm_memory_retain(id);
-        memoryUsers.register(instance, id, state);
-      }
-    }
     const exports = [];
     for (const entry of info.exports) {
       if (entry.kind !== 'memory')
         exports.push(instance.exports[entry.name]);
     }
+    if (info.rewritten)
+      retainMemories(state, instance, info, memoryIds, imports, exports);
     return [0, instance, ...exports];
   }
 
@@ -339,7 +384,18 @@ var blWasmHost = (function () {
       const count = compiled.info.memories.length;
       return instantiate(state, compiled, values.slice(0, count), values.slice(count));
     },
-    3: ([fn, ...args]) => [0, ...valueOf(fn(...args))],
+    3: ([fn, ...args]) => {
+      // A guest callback can collect wrappers while the WASM call is still running.
+      const owner = directUsers.get(fn);
+      if (owner)
+        owner.remaining++;
+      try {
+        return [0, ...valueOf(fn(...args))];
+      } finally {
+        if (owner)
+          releaseUser(owner);
+      }
+    },
     6: ([element, address, initial, maximum, value]) => {
       // table64: limits as BigInt
       const limit = address === 'i64' ? BigInt : Number;
@@ -372,7 +428,7 @@ var blWasmHost = (function () {
     const state = realmState(realm);
     let result;
     try {
-      result = ops[op](read(argsPtr, count, state), state);
+      result = ops[op](read(argsPtr, count, state, op === 3), state);
     } catch (e) {
       result = error(e);
     }
