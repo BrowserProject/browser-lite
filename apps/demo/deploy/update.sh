@@ -9,7 +9,7 @@
 #   browser-lite-update        (as root on the server; log: journalctl -u browser-lite-update)
 #
 # Pulls anonymously; with /opt/browser-lite/ghcr-token ("<user>:<token>", a token that may only
-# read packages) it logs in to ghcr.io first, for a package that is not public.
+# read packages) it logs in to ghcr.io first: the package is private.
 set -euo pipefail
 
 repo=BrowserProject/browser-lite

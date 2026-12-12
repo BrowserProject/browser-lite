@@ -14,7 +14,7 @@
 # tailnet yet stops with the login link of `tailscale up` (open it, then run this again).
 # TAILSCALE_PORT: the UDP port of tailscaled (default 41641; some hosters' DDoS filters drop
 # WireGuard on 41641). GHCR_TOKEN_FILE: "<user>:<token>" with a token that may only read packages,
-# needed only while the image's package on ghcr.io is not public. The relay token stays on the
+# needed because the image's package on ghcr.io is private. The relay token stays on the
 # server (/opt/browser-lite/server.env).
 set -euo pipefail
 here="$(dirname "$0")"

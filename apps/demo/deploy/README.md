@@ -28,7 +28,7 @@ node's MagicDNS name), otherwise 403.
    - builds the images and tests them read-only (`tools/build-images.sh`: headers, Brotli,
      relay, profile, clean exit on SIGTERM)
    - pushes the demo image to `DEMO_IMAGE` of `versions.env` (tags `<commit>` and `main`; the
-     package is public, like the repository)
+     package is private, the server reads it with a token that may only read packages)
 3. On the server the timer `browser-lite-update` (`update.sh`, every two minutes) pulls the tag
    `main`. For a new image it gets `compose.yml` of the image's commit (label
    `org.opencontainers.image.revision`) from the repository, starts the image by digest and checks
@@ -50,7 +50,7 @@ An Ubuntu or Debian server, a VM or a container with Docker (an unprivileged LXC
 `nesting` and `keyctl` and the device `/dev/net/tun` for Tailscale), with root SSH:
 
 ```bash
-TAILSCALE_HOSTNAME=browser-lite apps/demo/deploy/setup-server.sh root@<address>
+TAILSCALE_HOSTNAME=browser-lite GHCR_TOKEN_FILE=<file> apps/demo/deploy/setup-server.sh root@<address>
 ```
 
 Without `TAILSCALE_AUTHKEY_FILE` a node that is not in the tailnet yet stops with the login link of
@@ -60,16 +60,18 @@ Tailscale of `versions.env` (joins the tailnet as `TAILSCALE_HOSTNAME`, `tailsca
 (kept when it exists), the updater and its timer, SSH with keys only and at most 3 tries, fail2ban
 on SSH, a firewall with only 22, all of `tailscale0` and the UDP port of tailscaled open, automatic
 security updates. `TAILSCALE_PORT` (default 41641) moves tailscaled off 41641 for hosters whose
-DDoS filter drops WireGuard there. `GHCR_TOKEN_FILE` (`<user>:<token>`, only `read:packages`) is
-for a package that is not public.
+DDoS filter drops WireGuard there. `GHCR_TOKEN_FILE` holds `<user>:<token>`: a classic token with
+only `read:packages` (ghcr.io takes no fine-grained token), kept as `/opt/browser-lite/ghcr-token`
+(mode 600); the package cannot be public (a policy of the organization).
 
 ## Security
 
 The repository is public. Therefore:
 - Workflows from forks run only after approval (repository setting: all outside collaborators).
 - All jobs run on GitHub-hosted runners.
-- No workflow reaches the server and none holds a key of it: the server pulls the public image
-  of the tag `main`, which only the Deploy workflow of pushes to `main` moves, after a green CI.
+- No workflow reaches the server and none holds a key of it: the server pulls the image of the
+  tag `main`, which only the Deploy workflow of pushes to `main` moves, after a green CI. Its
+  token may only read packages.
 - The lint of the CI (`tools/check-style.sh`) checks the runners, that no job uses a `DEPLOY_`
   secret, and that all actions are pinned by commit.
 - SSH takes keys only (fail2ban, at most 3 tries).
