@@ -13,6 +13,7 @@ import {
   finish,
   launch,
   openHost,
+  openView,
   serve,
   startStack,
   timeLimit,
@@ -56,7 +57,7 @@ check('host page starts', await openHost(tab, stack.app({ url: 'about:blank' }))
 await tab.waitForTimeout(1000);
 const base = await memory(1);
 
-await tab.evaluate((url) => window.blTest.open(url), `${siteURL}heavy`);
+await openView(tab, `${siteURL}heavy`);
 check('heavy page loaded', (await results.wait('heavy')) === 'loaded');
 // The last full GC before the close frees nothing
 const heavy = await memory(1);

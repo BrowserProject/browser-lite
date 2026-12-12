@@ -420,10 +420,12 @@ const video = document.getElementById('video');
 video.addEventListener('playing', () => result('fsplaying', '1'), { once: true });
 document.getElementById('fs').addEventListener('click', () =>
   video.requestFullscreen().catch((e) => result('fsfit', e.name)));
-document.addEventListener('fullscreenchange', () => {
+const reportFit = () => {
   if (document.fullscreenElement === video)
-    requestAnimationFrame(() => result('fsfit', getComputedStyle(video).objectFit + ',' + innerWidth + ',' + innerHeight));
-});
+    result('fsfit', getComputedStyle(video).objectFit + ',' + innerWidth + ',' + innerHeight);
+};
+document.addEventListener('fullscreenchange', reportFit);
+addEventListener('resize', reportFit);
 </script>`;
 
 // <video controls> into fullscreen through webkitEnterFullscreen(): the media controls show their
@@ -863,17 +865,31 @@ await load(page, `${siteURL}fullscreen.html`);
 check('fullscreen video: plays inline', (await result('fsplaying')) === '1');
 const fsBox = await canvasOrigin(page);
 await page.mouse.click(fsBox.x + 120, fsBox.y + 230);
-const [fit, fsWidth, fsHeight] = String(await result('fsfit', 20000)).split(',');
-// The 4:3 clip in a wider screen: black bars left and right, red in the middle
-const fsMiddle = await waitForPixel(Number(fsWidth) / 2, Number(fsHeight) / 2, isRed);
-const isBlack = (p) => !!p && p.r < 40 && p.g < 40 && p.b < 40;
-const fsEdge = await waitForPixel(4, Number(fsHeight) / 2, isBlack);
+await result('fsfit', 20000);
+// Firefox can resize again after fullscreenchange. The 4:3 clip has black bars at
+// the sides on wide screens and at the top and bottom on narrower screens.
+let fsMiddle;
+let fsEdge;
+const letterboxed = await waitFor(
+  async () => {
+    const [fit, width, height] = String(results.get('fsfit')).split(',');
+    if (fit !== 'contain') return false;
+    const x = Number(width) / 2;
+    const y = Number(height) / 2;
+    const wide = x * 3 > y * 4;
+    const bar = wide ? x - (y * 4) / 3 : y - (x * 3) / 4;
+    if (!(bar > 4)) return false;
+    const [r, g, b] = await pagePixel(page, x, y);
+    fsMiddle = { r, g, b };
+    fsEdge = await pagePixel(page, wide ? 4 : x, wide ? y : 4);
+    return isRed(fsMiddle) && fsEdge.every((channel) => channel < 40);
+  },
+  20000,
+  250,
+);
 check(
   'fullscreen video: letterboxed (object-fit contain over the page cover)',
-  fit === 'contain' &&
-    Number(fsWidth) * 3 > Number(fsHeight) * 4 &&
-    isRed(fsMiddle) &&
-    isBlack(fsEdge),
+  letterboxed,
   `${results.get('fsfit')}, middle ${JSON.stringify(fsMiddle)}, edge ${JSON.stringify(fsEdge)}`,
 );
 await screenshot(page, 'media-fullscreen');

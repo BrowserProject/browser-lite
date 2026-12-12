@@ -16,6 +16,7 @@ import {
   finish,
   launch,
   openHost,
+  openView,
   serve,
   startStack,
   timeLimit,
@@ -60,7 +61,7 @@ const crashed = (value) => value === 'crashed' || value === 'gone';
 let opened = 0;
 for (let round = 0; round < ROUNDS; round++) {
   results.delete('painting');
-  await tab.evaluate((url) => window.blTest.open(url), `${siteURL}?${opened++}`);
+  await openView(tab, `${siteURL}?${opened++}`);
   await results.wait('painting', 30000);
   // Painting, then closed while its jobs run
   await tab.waitForTimeout(400 + (round % 4) * 300);

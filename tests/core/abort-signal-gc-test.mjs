@@ -12,6 +12,7 @@ import {
   finish,
   launch,
   openHost,
+  openView,
   serve,
   startStack,
   timeLimit,
@@ -86,7 +87,7 @@ await tab.waitForTimeout(1000);
 const base = await memory();
 
 for (const kind of Object.keys(KINDS)) {
-  await tab.evaluate((url) => window.blTest.open(url), `${siteURL}${kind}`);
+  await openView(tab, `${siteURL}${kind}`);
   check(`${kind} page loaded`, (await results.wait(kind)) === 'loaded');
   const open = await memory();
   await tab.evaluate(() => window.blTest.views().at(-1).close());
@@ -100,7 +101,7 @@ for (const kind of Object.keys(KINDS)) {
   );
 }
 
-await tab.evaluate((url) => window.blTest.open(url), `${siteURL}live`);
+await openView(tab, `${siteURL}live`);
 check('live page loaded', (await results.wait('live')) === 'loaded');
 await memory();
 for (const kind of Object.keys(KINDS)) {

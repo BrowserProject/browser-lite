@@ -2036,6 +2036,13 @@ browser (Safari keeps Cmd+L, T and W for itself).
   passes the key only to an open list), and Enter while the list is open without a highlighted
   entry closes it instead of sending the form (like Safari, #403).
 
+## Test coverage
+
+- The core tests for closed views return only the view id across Playwright (#721).
+  On 2026-12-12 the closed view test in Firefox and Chromium measured the JS heap
+  falling from 91 to 0 MB in 2.3 s without a forced collection after the close.
+  The media test checks fullscreen bars above or beside the video as the window resizes.
+
 ## Open: tests and operations
 
 - Safari on an iPad 10 aborted the engine once on the first load of Wikipedia's WebKit
