@@ -440,6 +440,9 @@ export function createImeField(
   let moved = false;
   // Entered text when the composition began: the engine shows the composition after it
   let compositionBase: string | null = null;
+  // Android can mark an existing word as composing without changing the field. Only the
+  // input event distinguishes this from typing the same text again.
+  let existingWord = false;
   // The Enter key down moved to the next field: its key up stays out of the page as well
   let nextFieldKey = false;
   // The last keydown was the menu key or Shift+F10: the page got it and the engine opens the menu
@@ -548,19 +551,27 @@ export function createImeField(
   on('compositionstart', () => {
     composing = true;
   });
-  // A composition can also begin on text before the caret without compositionstart (Android
-  // keyboards compose the word again on Backspace): the end corrects the text
-  on('compositionupdate', (e) => {
+  const preview = (text: string) => {
     compositionBase ??= entered;
-    following = false;
-    const text = e.data || '';
     view.keys.run({
       page: () =>
         host.module._bl_set_composition(view.id, host.text(text), text.length, text.length),
     });
+  };
+  on('compositionupdate', (e) => {
+    composing = true;
+    following = false;
+    const text = e.data || '';
+    if (compositionBase === null && text && entered.endsWith(text)) existingWord = true;
+    if (!existingWord) preview(text);
   });
   on('compositionend', (e) => {
     composing = false;
+    if (existingWord) {
+      existingWord = false;
+      sync();
+      return;
+    }
     view.userInput(false);
     const text = e.data || '';
     view.keys.run({
@@ -572,8 +583,13 @@ export function createImeField(
     sync();
   });
   on('input', (e) => {
-    if (composing || (e as InputEvent).isComposing) return;
-    sync();
+    const input = e as InputEvent;
+    if (existingWord) {
+      if (input.data && ime.value === entered + input.data) {
+        existingWord = false;
+        preview(input.data);
+      } else sync();
+    } else if (!composing && !input.isComposing) sync();
   });
   // Paste: text, HTML and files (for example a screenshot) like Chrome. Files go into the
   // engine file system like uploads; the page gets them in clipboardData.files.

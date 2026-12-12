@@ -482,7 +482,9 @@ holds the text before the caret like a native field: whenever the caret moved ot
 click, a new field) the page's text before it in its paragraph (the engine's `caret` event, at most
 100 characters, nothing of a password), then what the input method enters there. Every change of
 it reaches the page as Backspaces and inserted text, so an Android keyboard's Backspace and
-suggestions, which edit that text, work (#411), also on text that was there before. The field
+suggestions, which edit that text, work (#411), also on text that was there before. When a composition starts with
+a suffix already at the caret, the core waits for the field to change. An appended copy gets a
+preview, edits of the existing word use the field difference (#720). The field
 carries the page field's `autocapitalize`, `autocorrect` and `spellcheck` as the engine resolves
 them in `text-input` (the HTML spec's used hints with the form's as fallback, sentences and on
 without one, none and off in URL, email and password fields), so keyboards start a sentence or a

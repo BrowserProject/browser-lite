@@ -63,7 +63,8 @@ gives the keyboard the hint. It also carries the page field's `autocapitalize`, 
 `spellcheck` (sentences and on by default, none and off in URL, email and password fields), and
 holds the page's text before the caret (up to 100 characters of its paragraph, nothing of a
 password) followed by what an input method enters, so the keyboard starts a sentence with a
-capital, offers its suggestions, and its Backspace and suggestions reach the page. iPhone and iPad
+capital, offers its suggestions, and its Backspace and suggestions reach the page. Marking the last
+word for suggestions on Android leaves a single copy of it in the page. iPhone and iPad
 decide the capital only at a focus and after their own typing: the view focuses the field once
 more when the hints or that text change after a tap, and lets the keyboard's characters enter it.
 On iPhone and iPad two more hidden fields lie right before and after it while it has the focus,

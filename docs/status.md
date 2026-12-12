@@ -1,4 +1,4 @@
-# Status (2026-10-27)
+# Status (2026-12-12)
 
 Where the project stands, what was measured, what is open. Numbers like #142 refer to
 [decisions.md](decisions.md); real sites are in [compatibility.md](compatibility.md).
@@ -8,7 +8,8 @@ Where the project stands, what was measured, what is open. Numbers like #142 ref
 - **CPU rendering** (#710): repeated full frames share a pixel buffer. A 1280 x 800 frame
   takes one copy from the shared heap instead of 800 row copies.
 - **Forms** (#711): select and datalist menus track the visible area above the on-screen
-  keyboard. Tested with a simulated visual viewport in Chromium.
+  keyboard. Checked with a simulated visual viewport in Chromium and with a select and a
+  datalist on a Moto G71 and an iPhone 15 (BrowserStack, 2026-12-12).
 - **Navigation**: redirected loads check the target's HTTP cache entry (#712). Ctrl+F5,
   Ctrl+Shift+R and Shift+F5 reload from the origin (#713). Cache cleanup counts bytes from
   the key list without reading individual responses (#714, #718). In a host Cache API
@@ -594,7 +595,8 @@ Where the project stands, what was measured, what is open. Numbers like #142 ref
   page field's enter key, search in Google's search box (#392), and search fields without
   `enterkeyhint` (Wikipedia) get the search key (#443; on a Pixel 9 on 2026-11-06 Gboard shows
   it for a textarea with that hint like the IME field); on a Pixel 9 (2026-11-06)
-  Gboard's Backspace deletes after typing and its suggestion replaces the typed word (#411); on an
+  Gboard's Backspace deletes after typing and its suggestion replaces the typed word (#411). On a
+  Moto G71 marking the entered word for suggestions leaves it in the page once (#720). On an
   iPhone 16 (2026-11-06) the keyboard's previous and next field arrows step through the page's
   fields instead of reaching the address bar (#423);
   a single line field without `enterkeyhint` gets Chrome's keys instead of the textarea's return
@@ -2035,6 +2037,12 @@ browser (Safari keeps Cmd+L, T and W for itself).
   entry closes it instead of sending the form (like Safari, #403).
 
 ## Open: tests and operations
+
+- Safari on an iPad 10 aborted the engine once on the first load of Wikipedia's WebKit
+  article (BrowserStack, 2026-12-12, engine e8e995f48701). After Restart the article
+  rendered, as it did on three more loads and in a fresh device session. The console
+  reported maximum call stack errors before the abort, also seen on an iPhone 15 without
+  a crash. The cause is open.
 
 - `jsc` shell (2026-12-07): WebKit's `JSTests/stress/intl-datetimeformat-language-change-mid-construction.js`
   aborts in about one of ten runs without the JIT and one of three with it (#692): a GC that the

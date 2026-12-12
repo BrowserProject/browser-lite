@@ -188,6 +188,23 @@ if (chromiumOnly('compositions through CDP')) {
   await page.keyboard.insertText('dwarf');
   text = await valueIs('t', 'abcdwarf');
   check('a composition over typed text replaces it', text === 'abcdwarf', JSON.stringify(text));
+  // Chrome on Android marks the current word with no input event.
+  const markWord = (type) =>
+    page.evaluate((type) => {
+      const field = document.querySelector('[data-bl-ime]');
+      field.dispatchEvent(
+        new CompositionEvent(type, { data: type === 'compositionstart' ? '' : 'dwarf' }),
+      );
+    }, type);
+  await markWord('compositionstart');
+  await markWord('compositionupdate');
+  text = await value('t');
+  check('marking the existing word leaves one copy in the page', text === 'abcdwarf', text);
+  await markWord('compositionend');
+  await compose({ text: 'f' });
+  text = await valueIs('t', 'abcdwarff');
+  check('typing the last letter again shows its preview', text === 'abcdwarff', text);
+  await page.keyboard.insertText('f');
   await cdp.detach();
 }
 
