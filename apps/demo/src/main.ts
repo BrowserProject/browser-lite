@@ -216,6 +216,9 @@ function crashed(reason: string): void {
   engineCrashed();
   // Reload, a new tab and an address restart like the button (engine-state.ts)
   setCrashRestart(() => void restart(repeated));
+  const actions: [string, () => void][] = [];
+  if (!repeated) actions.push(['Restore without loading', () => void restart(true)]);
+  actions.push(['Restart', restartAfterCrash]);
   showMessage(
     'The engine crashed.',
     [
@@ -224,7 +227,7 @@ function crashed(reason: string): void {
         : 'After the restart all tabs are back.',
       summary.length > 160 ? `${summary.slice(0, 160)}…` : summary,
     ],
-    [['Restart', restartAfterCrash]],
+    actions,
   );
 }
 

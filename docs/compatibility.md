@@ -32,6 +32,15 @@ the markup rendered. With the stack probe warmup (#726) both ran a button handle
 WebAssembly function and a worker, read back IndexedDB data and fetched the page.
 The Moto G71 and Galaxy S25 also passed these checks with 8598b3f.
 
+On iPhone 15 and iPad 10 Safari, GitHub sometimes failed on reload with a stack overflow
+in style or layout. Serve [nested-layout.html](../tests/fixtures/nested-layout.html) over
+HTTPS and enter its URL in a fresh demo. It reads clientWidth from nested blocks directly
+and through 24 script calls, allowing paint between batches. In tests with 4d577d4 the
+last completed depth was 80 before the next batch of 96, including with BL_JIT=0 on iPad.
+The exact depth varies with compilation. Neither disabling the guest JIT nor a preliminary
+layout reliably prevented the crash. After Restore without loading (#727), both devices
+opened a fresh tab and passed the tap, history, WebAssembly, worker, IndexedDB and fetch checks.
+
 ## Identity
 
 Pages see one browser: a WebKit browser on Linux like GNOME Web (Epiphany), that is WebKitGTK of

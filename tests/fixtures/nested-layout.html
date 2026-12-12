@@ -1,0 +1,46 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Nested layout</title>
+<style>
+  body { font: 18px system-ui }
+  div { border-left: 1px solid green; padding-top: 1px }
+</style>
+<p>Starting</p>
+<main></main>
+<script>
+  // Keep the JavaScript frames live during synchronous WebCore layout.
+  function measure(element, calls, width) {
+    if (calls) return measure(element, calls - 1, width) + 1;
+    element.style.width = width + 'px';
+    return element.clientWidth;
+  }
+
+  const root = document.querySelector('main');
+  const statusLine = document.querySelector('p');
+  function report(text) {
+    statusLine.textContent = document.title = text;
+  }
+
+  async function run() {
+    for (const depth of [8, 16, 24, 32, 48, 64, 80, 96, 128]) {
+      root.innerHTML = '<div>'.repeat(depth) + '<span>Nested</span>' + '</div>'.repeat(depth);
+      const element = root.querySelector('span').parentNode;
+      for (const calls of [0, 24]) {
+        for (let i = 0; i < (calls ? 100 : 12); i++) {
+          const width = (calls ? 110 : 100) + i;
+          if (measure(element, calls, width) !== width + calls) throw new Error('Wrong width');
+        }
+        report('Blocks ' + depth + ', JS calls ' + calls);
+        // Allow painting between batches. A final width alone misses a crash during paint.
+        await new Promise(resolve => setTimeout(resolve, 350));
+      }
+    }
+    report('Passed nested layout');
+    console.log('RESULT layout=passed');
+  }
+  run().catch(error => {
+    report(error.message);
+    console.log('RESULT layout=failed');
+  });
+</script>

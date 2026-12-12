@@ -6,7 +6,8 @@ message: close tabs while a loaded background tab stays, else that the page uses
 address bar with suggestions, history, bookmarks, downloads panel, dialogs of the pages in the page, settings page with profile and
 extensions, find bar, zoom, print preview, keyboard shortcuts, security indicator, pop-up blocker
 icon (open a blocked popup, always allow the site), bookmark bubble, crash and hang
-handling (after a crash Reload, a new tab and an address typed into the address bar start the
+handling (Restore without loading keeps the saved tabs behind a new tab after the first crash,
+Reload, a new tab and an address typed into the address bar start the
 engine again with the session and then act, like Chrome on a crashed tab; also of the whole page: when the host browser ended it, as iOS does with a page that
 uses too much memory, the session comes back like after an engine crash, and a page shown again
 from the back-forward cache starts a new engine with its tabs), a progress bar while the engine downloads (an address typed or a new tab asked for meanwhile

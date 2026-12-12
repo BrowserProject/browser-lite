@@ -5,6 +5,10 @@ Where the project stands, what was measured, what is open. Numbers like #142 ref
 
 ## What works
 
+- After a crash the demo can restore tabs without loading the last page again (#727).
+  Deep block layouts still overflow Safari's machine stack on iPhone and iPad.
+  See [device checks](compatibility.md) for the reproducer.
+
 - Startup checks WebAssembly SIMD before downloading the engine (#725). On an iPhone 13
   running iOS 16, Safari rejected the first vector type of engine.wasm (BrowserStack,
   2026-12-12). The engine requires SIMD. Device enumeration at startup keeps its numeric

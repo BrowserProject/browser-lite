@@ -79,10 +79,15 @@ async function memory() {
   const count = reports.length;
   await tab.evaluate(() => window.blTest.memory(1));
   for (let i = 0; i < 100 && reports.length === count; i++) await tab.waitForTimeout(100);
+  if (reports.length === count) throw new Error('No memory report after GC');
   return reports.at(-1);
 }
 
-check('host page starts', await openHost(tab, stack.app({ url: 'about:blank' })));
+// The idle interface warmup can create its own document between the baseline and the close.
+check(
+  'host page starts',
+  await openHost(tab, stack.app({ url: 'about:blank', env: 'BL_IDLE_INTERFACES=0' })),
+);
 await tab.waitForTimeout(1000);
 const base = await memory();
 
@@ -90,6 +95,11 @@ for (const kind of Object.keys(KINDS)) {
   await openView(tab, `${siteURL}${kind}`);
   check(`${kind} page loaded`, (await results.wait(kind)) === 'loaded');
   const open = await memory();
+  check(
+    `${kind}: the open page holds its document and JS heap`,
+    open.documents > base.documents && open.heap > base.heap + 15,
+    `documents ${open.documents}, JS heap ${open.heap} MB`,
+  );
   await tab.evaluate(() => window.blTest.views().at(-1).close());
   await tab.waitForTimeout(500);
   const closed = await memory();

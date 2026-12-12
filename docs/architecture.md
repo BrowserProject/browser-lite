@@ -252,7 +252,9 @@ A thread that traps or aborts ends the engine. Its worker writes the error with 
 static engine memory (`bl__crash_reason`) before the error reaches the main thread, where the
 core reports it as the reason of `crash` (#218). The demo then starts a new browser in the page
 with the session; Reload, a new tab or a typed address do that too and are carried out after the
-start ([apps/demo](../apps/demo/README.md), #565). If the host ended the demo before the
+start ([apps/demo](../apps/demo/README.md), #565). Restore without loading on the first crash
+uses the same recovery as a repeated crash: the saved tabs wait for activation behind a new tab
+(#727). If the host ended the demo before the
 first tabs opened, the start address goes in front of the recovered session once (#717).
 In the phone overview a title or icon update identifies the tab and updates only its card.
 Closing the overview detaches the cards so their buttons cannot keep closed views alive (#716).

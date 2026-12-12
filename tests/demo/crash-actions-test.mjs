@@ -21,7 +21,7 @@ import {
   watchErrors,
 } from '../lib/index.mjs';
 
-timeLimit(TIMEOUT * 4 + 120000);
+timeLimit(TIMEOUT * 5 + 120000);
 
 const { url: siteURL } = await serve((req, res) => {
   const name = new URL(req.url, 'http://x').pathname.slice(1);
@@ -150,6 +150,26 @@ check(
 );
 await page.waitForTimeout(1500);
 check('the crashed page does not load again', !loaded.includes('two'), loaded.join('|'));
+
+// A first crash on a deeply nested page need not load the same page a second time.
+await page.evaluate(() => sessionStorage.removeItem('bl-crash-time'));
+check('a fresh crash shows the message', await crash('trap'));
+loaded.length = 0;
+await page.getByRole('button', { name: 'Restore without loading' }).click();
+check('restore without loading starts the engine again', await restarted());
+const restored = await titles();
+check(
+  'the saved tabs wait behind a new tab',
+  restored.includes('one') &&
+    restored.includes('two') &&
+    restored.includes('three') &&
+    (await activeTitle()) === 'New tab',
+  restored.join('|'),
+);
+await page.waitForTimeout(1500);
+check('none of the saved pages ran', !loaded.length, loaded.join('|'));
+await page.locator('#tab-list .tab').filter({ hasText: 'three' }).click();
+check('the crashed page can still be opened explicitly', await waitLoaded('three'));
 
 await browser.close();
 finish();
