@@ -448,6 +448,8 @@ Where the project stands, what was measured, what is open. Numbers like #142 ref
   ICU's collation data into memory once the first page loaded (#659),
   the lazy files that canvas fingerprints and `Intl` names reach into memory in idle time after
   it, so a challenge's long tasks wait for no request (#703),
+  a request a script starts in the middle of a long task leaves at once when the HTTP cache has
+  no entry for it, before it waited for the end of the task (#708),
   data saver (`Save-Data`, #230), the relay traffic spread over 3 WebSockets against packet loss
   (#235), the relay keeps only about two round trips of data on the way, so a small response no
   longer waits seconds behind large downloads (#245), `<link rel=preconnect>` opens the connection ahead (#247), the fonts and line break dictionaries a page's
@@ -467,7 +469,10 @@ Where the project stands, what was measured, what is open. Numbers like #142 ref
   Chromium's gamepad thread at 220 wakeups/s, a quarter of its idle CPU (#380); an image that is
   the contents of a compositing layer keeps its decoded frame, before the memory cache dropped it
   and every layer update decoded it again (vimeo.com: 39 to 53 % of the engine thread in WebP
-  decoding after the load, now none, #432).
+  decoding after the load, now none, #432); the window's interface objects are read ahead in
+  idle time once the first page loaded, so the first page that walks over all of them no longer
+  waits for the host to compile about 2000 functions of the bindings (91 to 103 ms, now 21 to 29
+  ms, #709).
 - **Fonts**: Noto for about 20 scripts, symbols, Chinese, Japanese, Korean and color emoji
   (COLRv1), loaded on demand in small slices (#229). Text with an emoji and VS16 keeps its font
   when the font cache is purged under memory pressure, before the next paint of it could abort
@@ -1126,6 +1131,27 @@ browser (Safari keeps Cmd+L, T and W for itself).
    token 69.8 s after `fo` (median) against 78.8 s. On the Moto G71 the files were in memory 1.3
    to 3.3 s after the load, `ci` got 200 in 5 of 6 runs, the longest step 19.5 to 27.3 s (median
    20.3).
+   The challenge's `pat` and `ci` requests waited for the end of the step that sent them, which is
+   up to 25 s at a fourth of the CPU, while Cloudflare answers `pat` with 400 from about 19 s and
+   `ci` from about 58 s after the challenge's issue. They now leave within the call (#708): a
+   request of a script in a task of 3 s reaches the server after 2 to 12 ms, before after 3.0 s
+   (`tests/core/request-start-test.mjs`). The interface objects that the challenge's fingerprint
+   walks are read in idle time after the load (#709). On the Moto G71 (2026-12-11, 6 runs, against
+   9 of the build before on the same day) `ci` got 200 in 6 of 6 runs (9 of 9), the first phase
+   (`fo` to `pat` or `ci`) took 7.1 to 12.2 s, all within 20 s (8.3 to 23.8 s, 7 of 9 within 20 s),
+   `pat` got 401 in 5 of 6 runs (7 of 10); the one 400 was sent 39.9 s after the issue. Locally at a
+   fourth of the CPU (10 cold and 8 warm runs each, alternated, the machine at a load of 10 to 70
+   from other work): no `pat` or `ci` that left in time got 400 (the build before: three `ci` sent
+   38 to 56 s after the issue). The engine thread's CPU in the first step of the challenge's VM
+   was not lower (3.05 against 3.23 s cold, 3.16 against 2.75 s warm, medians): opened directly,
+   the challenge keeps the engine busy until after that step, so the idle pass comes later, and
+   the spread between runs is larger than the pass. `ci` left later (63 against 41 s after `fo`,
+   cold medians) with the same work: the engine thread was busy all the time in both (wall time 4.0
+   to 4.3 times its CPU) and its long steps took about the same CPU (22.9 against 21.7 s cold, 21.3
+   against 21.6 s warm), but the challenge sent `ci` after 10 s or more of that CPU in 14 of 18
+   runs against 9 of 18, mostly once the answer to `pat` had arrived (16 of 18 against 12 of 18),
+   which now comes during the step that sent `pat` instead of after it. The challenge's own order
+   decides that; its requests now leave like in Chrome.
    Hosts without WebGL 2 (headless
    Firefox, a blocklisted GPU; 2026-11-20, #635): the engine worker owned the view canvases there,
    and every read of one by the browser while page script ran (a screenshot, the measurement's

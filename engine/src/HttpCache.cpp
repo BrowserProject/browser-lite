@@ -13,6 +13,14 @@
 // stored. WebCore computes freshness and age (CacheValidation.h) like in the
 // network process.
 //
+// A lookup asks the main thread, and its answer waits until the engine thread
+// is free: behind the rest of a long task. So what is not in the cache is known
+// here (HttpCacheIndex.h): such a request of a running script leaves at once.
+// Hits and revalidations wait for the answer, and so does what the parser and
+// the layout find. Their tasks are short, and the many scripts and images of a
+// page, started that much earlier, fill a slow link before a script the first
+// paint waits for has its connection.
+//
 // Ranges (media loads a file piece by piece) like Chrome's sparse entries: a
 // 206 response with a strong validator is stored as a range of its resource
 // (up to 10 MB in total). Ranges of one version (validator and Vary values)
@@ -32,10 +40,13 @@
 
 #include "Engine.h"
 #include "EngineConfig.h"
+#include "HttpCacheIndex.h"
 #include "Strategies.h"
 
+#include <JavaScriptCore/VM.h>
 #include <WebCore/CacheValidation.h>
 #include <WebCore/CachedResource.h>
+#include <WebCore/CommonVM.h>
 #include <WebCore/DocumentInlines.h>
 #include <WebCore/FetchOptions.h>
 #include <WebCore/HTTPHeaderNames.h>
@@ -330,6 +341,10 @@ void lookup(const String& partition, const ResourceRequest& request, Completion&
     auto range = requestRange(request);
     if (!range)
         return completion(nullptr);
+    auto partitionKey = partition.utf8();
+    auto url = cacheKey(request.url()).utf8();
+    if (commonVM().entryScope && !HttpCacheIndex::mayContain(partitionKey.span(), url.span()))
+        return completion(nullptr);
     static int nextId;
     int id = ++nextId;
     pendingLookups().add(id, PendingLookup { request.url(), WTF::move(completion) });
@@ -340,7 +355,7 @@ void lookup(const String& partition, const ResourceRequest& request, Completion&
         double start;
         double end;
     };
-    auto* job = new Job { id, partition.utf8(), cacheKey(request.url()).utf8(),
+    auto* job = new Job { id, WTF::move(partitionKey), WTF::move(url),
         range->start ? static_cast<double>(*range->start) : -1, range->end ? static_cast<double>(*range->end) : -1 };
     emscripten_proxy_async(emscripten_proxy_get_system_queue(), emscripten_main_runtime_thread_id(), [](void* argument) {
         std::unique_ptr<Job> job(static_cast<Job*>(argument));

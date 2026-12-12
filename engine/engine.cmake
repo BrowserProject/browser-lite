@@ -64,6 +64,8 @@ add_executable(BrowserLiteEngine
     ${BL_ENGINE_SRC}/PlatformStrategies.cpp
     ${BL_ENGINE_SRC}/HttpAuth.cpp
     ${BL_ENGINE_SRC}/HttpCache.cpp
+    ${BL_ENGINE_SRC}/HttpCacheIndex.cpp
+    ${BL_ENGINE_SRC}/InterfaceObjects.cpp
     ${BL_ENGINE_SRC}/LazyFiles.cpp
     ${BL_ENGINE_SRC}/LazyIdleLoad.cpp
     ${BL_ENGINE_SRC}/CanvasTextFonts.cpp

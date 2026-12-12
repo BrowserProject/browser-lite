@@ -88,7 +88,8 @@ ran before the messages of ports and workers posted before its deadline) comes a
   - `workers.js`: loaded web workers for new threads, a reserve refilled in the background; a
     worker whose `engine.js` did not load is replaced, its thread moves to the replacement
   - `sockets.js`: TCP streams over `Module.blTransport`
-  - `http-cache.js`: HTTP cache in the host's Cache API
+  - `http-cache.js`: HTTP cache in the host's Cache API, and the index of its entries the engine
+    thread reads
   - `webcodecs-host.js`, `mediarecorder-host.js`: WebCodecs and MediaRecorder with the host's
     codecs (WebM muxer)
   - `wasm-rewrite.js`, `wasm-host.js`: WebAssembly of the pages in the browser's WASM engine;
@@ -152,7 +153,9 @@ ran before the messages of ports and workers posted before its deadline) comes a
     keeps its request; favicons, `data:` and `blob:` ones without a request; named like in
     Chrome, patch 0155; responses carry curl's load timing for `performance.timing`, #644),
     `SyncLoad.cpp` (synchronous loads like a synchronous `XMLHttpRequest`:
-    the page waits like below a dialog, the other views go on), `Sockets.cpp`, `HttpCache.cpp`,
+    the page waits like below a dialog, the other views go on), `Sockets.cpp`, `HttpCache.cpp`
+    (with `HttpCacheIndex.cpp`, which resources it may have, so a script's other requests leave at
+    once, #708),
     `HttpAuth.cpp` (401 with Basic and Digest: stored credentials, the host's sign-in prompt),
     `ViewSource.cpp` (`view-source:` pages: the source of the address with numbered lines),
     `PlatformStrategies.cpp`, `ErrorPage.cpp`
@@ -164,7 +167,8 @@ ran before the messages of ports and workers posted before its deadline) comes a
     (files of `lazy/` mounted read only at `/lazy`, fetched on first read or into memory ahead of
     it), `CollationData.cpp` (ICU's collation data in memory once the first page loaded, #659),
     `LazyIdleLoad.cpp` (the files of `lazy-idle.txt` in memory one after the other while the
-    pages' loads and the user are quiet, #703),
+    pages' loads and the user are quiet, #703), `InterfaceObjects.cpp` (the interface objects of a
+    window read ahead in a realm of the engine's own in idle time, #709),
     `FontPrefetch.cpp`
     (the fonts and dictionaries the rendered text outside Latin-1 needs, fetched side by side), `FontArrival.cpp`
     (fallback fonts the text went on without arrived: only the text that may take them is laid

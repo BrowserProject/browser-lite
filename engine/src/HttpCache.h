@@ -51,8 +51,9 @@ String partition(const WebCore::Document&);
 // only those with one range from a position on (bytes=a-b, bytes=a-)
 bool canUse(const WebCore::ResourceRequest&);
 
-// Asynchronous, the answer arrives on the engine thread (nullptr: nothing there).
-// A range request gets a 206 entry with just that range
+// The answer (nullptr: nothing there) arrives on the engine thread: right away when a script
+// runs and the cache certainly has no entry (HttpCacheIndex.h), else from the main thread in a
+// later task. A range request gets a 206 entry with just that range
 void lookup(const String& partition, const WebCore::ResourceRequest&, CompletionHandler<void(std::unique_ptr<Entry>&&)>&&);
 
 // What to do with an entry for this request
@@ -100,7 +101,8 @@ struct Lookup {
     bool fresh { false };
 };
 // Arrives on the engine thread, right away without cache (canUse, reload
-// without cache, null partition). alwaysRevalidate: revalidate even a fresh entry
+// without cache, null partition) or when a script asks for what has no entry (lookup).
+// alwaysRevalidate: revalidate even a fresh entry
 void lookupForLoad(const String& partition, WebCore::ResourceRequest&&, bool alwaysRevalidate, CompletionHandler<void(Lookup&&)>&&);
 
 // 304 on the conditional request: entry with the new headers, which the stored

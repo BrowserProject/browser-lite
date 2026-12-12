@@ -81,6 +81,16 @@ function blLoadDeferred(chunk) {
   });
 }
 
+// Whether a call into deferred code waits for no request in this thread: it has the modules of all
+// chunks (engine.wasm holds their number); node reads them from the disk
+function blDeferredArrived() {
+  if (ENVIRONMENT_IS_NODE) return true;
+  const [section] = WebAssembly.Module.customSections(wasmModule, 'bl.deferred');
+  const count = section ? Number(new TextDecoder().decode(section)) : 0;
+  for (let chunk = 0; chunk < count; chunk++) if (!blDeferred.modules[chunk]) return false;
+  return true;
+}
+
 if (ENVIRONMENT_IS_PTHREAD) {
   // The Emscripten worker ignores messages without "cmd"; node has no self
   if (typeof self !== 'undefined')

@@ -796,6 +796,20 @@ resource; another version replaces the ranges. `MediaFetch` looks up in the part
 element's document. A 304 only updates the headers of the stored entry, its body stays in the
 Cache API.
 
+The entries and their list are on the page main thread (`engine/js/http-cache.js`), and the answer
+to a lookup reaches the engine thread only once its running task ends. So the engine's memory holds
+an index of the list (`engine/src/HttpCacheIndex.cpp`, #708): 2^19 bits, one set for the hash of
+partition and URL of every stored resource, filled when the list is read and with each entry
+stored. A script's request whose bit is not set has no entry and goes to the network within the call
+that started it, also in the middle of a long task, like a POST or a `no-store` request. A set bit
+(a stored entry, or another resource with the same bit, about 2 % at 10000 entries) asks the main
+thread: hits and revalidations still wait for the end of the running task. So does what the parser
+and the layout find outside a script: their tasks are short, and the page's many scripts and images,
+started before the rest of the parser's task, filled a slow link ahead of a script the first paint
+waited for. Until the list is read every lookup asks; after a cleanup, which the bits cannot follow
+one by one, the index is filled again. An entry another tab stored is missed until the next start,
+as before.
+
 WebSockets of the pages run over curl's sockets in `engine/src/websocket/` (WebKitLegacy's
 `WebSocketChannel`, WebCore's handshake and frames). Like Chrome they offer the compression
 `permessage-deflate; client_max_window_bits` (RFC 7692, `WebSocketPerMessageDeflate.cpp`,
@@ -885,6 +899,15 @@ local ones (patch 0171, `engine/src/CanvasTextFonts.cpp`, #637) and looks up aga
 fallbacks a layout remembered as missing. The fonts of a cascade keep every fallback font their
 cached shaped text points to, also the one for an emoji cluster, so a purge of WebKit's font
 cache never deletes a font that text still paints with (patch 0087, #434).
+
+A window makes its interface objects (`HTMLElement`, `Event`, about 700) on their first read. The
+first page that walks over all of them ran about 2000 functions of the bindings that the host's
+browser had to compile one by one, in one script. Once the first page loaded and its loads and the
+user were quiet for a second, the engine reads them ahead (`engine/src/InterfaceObjects.cpp`, #709)
+in a realm of its own: the window of an empty document without script, view, network or storage,
+which goes away afterwards; the compiled code stays for every realm. It works in slices of 4 ms
+while the engine thread has nothing else to do, once the chunks of a split engine are there, not
+with Save-Data or when memory is short.
 
 SQLite databases live in WASM memory (MemoryVFS, 64 KB blocks) and are written to disk as one
 file with the WAL folded in, about 1 s after a change and on page hide (#180), on a storage thread

@@ -3,7 +3,8 @@
 // refuses 206 like the browser. Key format with the partition, cache names by format version
 // (other formats deleted), cleanup, ranges of a resource (206): answered only when complete,
 // stitched, versions replaced, found through an index per resource; after a 304 only the headers
-// change, never of an entry deleted in the meantime.
+// change, never of an entry deleted in the meantime. The index of the engine thread
+// (engine/src/HttpCacheIndex.cpp, a fake here) holds every entry whenever it answers.
 //   node tests/engine-js/http-cache-test.mjs
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
@@ -51,8 +52,17 @@ function load(namespace = 'browserlite', names = []) {
   const replies = [];
   const heap = new Uint8Array(1 << 16);
   let top = 8;
+  // Like the real one: keys only come in, false empties it. Only complete lists may answer
+  const index = { ready: false, keys: new Set(), memory: true };
+  const strings = new Map();
   const context = {
     HEAPU8: heap,
+    stringToNewUTF8: (text) => {
+      if (!index.memory) return 0;
+      const pointer = 1000000 + strings.size;
+      strings.set(pointer, text);
+      return pointer;
+    },
     Module: {
       _malloc: (size) => {
         const pointer = top;
@@ -60,6 +70,13 @@ function load(namespace = 'browserlite', names = []) {
         return pointer;
       },
       _free: () => {},
+      _bl__http_cache_index_set_ready: (ready) => {
+        index.ready = !!ready;
+        if (!ready) index.keys.clear();
+      },
+      _bl__http_cache_index_add: (pointer) => {
+        for (const key of strings.get(pointer).split('\n')) if (key) index.keys.add(key);
+      },
       _bl__http_cache_result: (id, status, headers, headersLength, body, bodyLength) =>
         replies.push({
           id,
@@ -100,7 +117,7 @@ function load(namespace = 'browserlite', names = []) {
     context,
   );
   const http = vm.runInContext('blHttpCache', context);
-  return { http, cache, opened, deleted, replies, module: context.Module };
+  return { http, cache, opened, deleted, replies, index, context, module: context.Module };
 }
 
 const entry = (size) => new Response(null, { headers: { 'x-bl-size': String(size) } });
@@ -484,6 +501,85 @@ async function fill(http, cache, count, size) {
   await http.trim(false);
   check('known usage after an error', http.total === 0, String(http.total));
   check('no cleanup pending after an error', http.trimming === null);
+}
+
+// The index: every lookup asks the main thread until the list is read, then it holds the whole list,
+// each entry stored later (also ranges) and after a cleanup only what is left
+{
+  const { http, cache, index, module } = load();
+  const partition = 'http://a.test http://a.test';
+  const key = (url, range) => http.key(partition, url, range);
+  const settle = async () => {
+    for (let i = 0; i < 20; i++) await tick();
+  };
+  const complete = () => index.ready && [...http.urls].every((url) => index.keys.has(url));
+  const range = { first: 0, last: 4, total: 10, version: '"a"' };
+  await cache.put(key('https://cdn.test/old.js'), entry(100));
+  await cache.put(key('https://cdn.test/loop.mp4', range), entry(5));
+  check('index: not ready before the list is read', !index.ready);
+  const opening = http.open();
+  check('index: not ready while the list is read', !index.ready);
+  await opening;
+  check('index: the whole list', complete() && index.keys.size === 2, [...index.keys].join());
+
+  http.store(partition, 'https://cdn.test/new.js', 200, '', new Uint8Array(100));
+  await settle();
+  check('index: a stored entry', complete() && index.keys.has(key('https://cdn.test/new.js')));
+  http.store(partition, 'https://cdn.test/b.mp4', 206, '', new Uint8Array(5), 0, 10, '"a"');
+  await settle();
+  check(
+    'index: a stored range',
+    complete() && index.keys.has(key('https://cdn.test/b.mp4', range)),
+  );
+
+  // The cleanup deletes the oldest entry; one stored while it counts stays in the index
+  http.limit = 150;
+  let stored = false;
+  cache.onMatch = async () => {
+    if (stored) return;
+    stored = true;
+    http.store(partition, 'https://cdn.test/during.js', 200, '', new Uint8Array(1));
+    await settle();
+  };
+  await http.trim(false);
+  while (http.trimming) await http.trimming;
+  check(
+    'index: filled again after a cleanup, with the entry stored meanwhile',
+    complete() &&
+      !index.keys.has(key('https://cdn.test/old.js')) &&
+      index.keys.has(key('https://cdn.test/during.js')),
+    [...index.keys].join(),
+  );
+
+  // Clearing: every lookup asks until the new cache is open; stored before that, the entry is in
+  await module.blClearHttpCache();
+  check('index: empty and not ready after clearing', !index.ready && !index.keys.size);
+  cache.entries.clear();
+  http.store(partition, 'https://cdn.test/after.js', 200, '', new Uint8Array(1));
+  await settle();
+  check(
+    'index: ready again with the entries of the new cache',
+    complete() && [...index.keys].join() === key('https://cdn.test/after.js'),
+    [...index.keys].join(),
+  );
+
+  // Without memory for a key no lookup may miss it
+  index.memory = false;
+  http.store(partition, 'https://cdn.test/lost.js', 200, '', new Uint8Array(1));
+  await settle();
+  check('index: not ready when a key found no memory', !index.ready && http.urls.size === 2);
+}
+
+// Without a cache nothing is in it: the index answers every lookup with a miss
+{
+  const broken = load();
+  broken.cache.fail = true;
+  await broken.http.open();
+  check('index: ready and empty when the cache does not open', broken.index.ready);
+  const none = load();
+  none.context.caches = undefined;
+  await none.http.open();
+  check('index: ready and empty without the Cache API', none.index.ready && !none.index.keys.size);
 }
 
 if (failed) {

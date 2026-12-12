@@ -15,6 +15,7 @@
 #include "CookieJarWasm.h"
 #include "GpuRaster.h"
 #include "HiddenViews.h"
+#include "InterfaceObjects.h"
 #include "LayerTreeHostWasm.h"
 #include "LazyIdleLoad.h"
 #include "MemoryWatch.h"
@@ -170,6 +171,114 @@ static void applyPreferences(Settings& settings)
     settings.setServiceWorkersEnabled(script);
     settings.setLoadsImagesAutomatically(!preferences.contains(WebView::Preference::NoImages));
     settings.setGlobalPrivacyControlEnabled(preferences.contains(WebView::Preference::GlobalPrivacyControl));
+}
+
+void WebView::enableWebFeatures(Settings& settings)
+{
+    settings.setLocalStorageEnabled(true);
+    settings.setSessionStorageEnabled(true);
+    settings.setRequestIdleCallbackEnabled(true);
+    // <link rel=preconnect> (Preconnect.cpp)
+    settings.setLinkPreconnectEnabled(true);
+    // Without the audio feature there is no AudioContext, like a browser without Web Audio
+    settings.setWebAudioEnabled(featureEnabled(Feature::Audio));
+#if ENABLE(WEBGL)
+    settings.setWebGLEnabled(true);
+    // On the worker's own thread (WorkerGraphics.cpp)
+    settings.setAllowWebGLInWorkers(true);
+#endif
+#if ENABLE(FULLSCREEN_API)
+    settings.setFullScreenEnabled(true);
+#endif
+    // Muted (or silent) autoplay plays only while the video is in the view, like Chrome and
+    // Safari on iOS: teasers below the fold otherwise each keep a host player decoding
+    settings.setInvisibleAutoplayNotPermitted(true);
+    // Media with sound and Web Audio start only once the user activated the page, sticky for the
+    // document like Chrome's autoplay policy (patch 0147); muted video autoplays as before
+    settings.setRequiresUserGestureForAudioPlayback(true);
+    settings.setMediaUserGestureInheritsFromDocument(true);
+#if ENABLE(MEDIA_SOURCE)
+    settings.setMediaSourceEnabled(featureEnabled(Feature::Media));
+    // ManagedMediaSource needs hints from the system (startstreaming) we do not
+    // have. hls.js and co. would take MMS and wait forever.
+    settings.setManagedMediaSourceEnabled(false);
+#endif
+    // Features WebKit browsers (WPE/GTK/Safari) turn on, but that are off for
+    // WebCore alone (UnifiedWebPreferences.yaml, default "WebCore")
+    settings.setCompressionStreamEnabled(true);
+    settings.setNavigationAPIEnabled(true);
+    // Done in WebKit, only the defaults for WebCore alone are off (yardstick
+    // tests/fixtures/features.html)
+    settings.setCanvasFiltersEnabled(true);
+    settings.setMoveBeforeEnabled(true);
+    settings.setSelectShowPickerEnabled(true);
+    settings.setCSSScrollbarColorEnabled(true);
+    // Paint worklet: loading the script comes from patch 0034
+    settings.setCSSPaintingAPIEnabled(true);
+    settings.setStorageAPIEnabled(true);
+    settings.setCacheAPIEnabled(true);
+    // Whole fields (pasted text, a field that gets the focus) are checked for spelling through
+    // WebCore's SpellChecker, which needs this (EditorClient::requestCheckingOfString)
+    settings.setAsynchronousSpellCheckingEnabled(true);
+    ServiceWorkers::enableIn(settings);
+    WebCodecs::enableIn(settings);
+#if ENABLE(MEDIA_STREAM)
+    MediaStreams::enableIn(settings);
+#endif
+    settings.setSpeechRecognitionEnabled(featureEnabled(Feature::Speech));
+    settings.setSpeechSynthesisAPIEnabled(featureEnabled(Feature::Speech));
+    // Origin private file system (FileSystemStorageWasm.cpp)
+    settings.setFileSystemEnabled(true);
+    settings.setFileSystemWritableStreamEnabled(true);
+    settings.setAccessHandleEnabled(true);
+    settings.setStorageAPIEstimateEnabled(true);
+    settings.setScreenOrientationAPIEnabled(true);
+    settings.setScreenOrientationLockingAPIEnabled(true);
+    settings.setScreenWakeLockAPIEnabled(true);
+    settings.setPermissionsAPIEnabled(true);
+    settings.setUserActivationAPIEnabled(true);
+    settings.setLazyImageLoadingEnabled(true);
+    settings.setLazyIframeLoadingEnabled(true);
+    settings.setVisualViewportAPIEnabled(true);
+    settings.setBeaconAPIEnabled(true);
+    settings.setDataListElementEnabled(true);
+    settings.setAsyncClipboardAPIEnabled(featureEnabled(Feature::Clipboard));
+    settings.setGenericCueAPIEnabled(true);
+    settings.setInputTypeColorEnabled(true);
+    settings.setInputTypeDateEnabled(true);
+    settings.setInputTypeDateTimeLocalEnabled(true);
+    settings.setInputTypeTimeEnabled(true);
+    settings.setInputTypeMonthEnabled(true);
+    settings.setInputTypeWeekEnabled(true);
+    settings.setDateTimeInputsEditableComponentsEnabled(true);
+    settings.setInteractiveFormValidationEnabled(true);
+    settings.setTextAreasAreResizable(true);
+    settings.setShouldRespectImageOrientation(true);
+    settings.setNeedsSiteSpecificQuirks(true);
+    settings.setDataTransferItemsEnabled(true);
+    settings.setDirectoryUploadEnabled(true);
+    settings.setDownloadAttributeEnabled(true);
+    settings.setClearSiteDataHTTPHeaderEnabled(true);
+    settings.setCrossOriginEmbedderPolicyEnabled(true);
+    settings.setCrossOriginOpenerPolicyEnabled(true);
+    settings.setMediaCapabilitiesEnabled(true);
+    settings.setRequestVideoFrameCallbackEnabled(true);
+    settings.setHiddenPageDOMTimerThrottlingEnabled(true);
+    settings.setHiddenPageCSSAnimationSuspensionEnabled(true);
+    // Need the feature switches in OptionsWasm.cmake
+#if ENABLE(OFFSCREEN_CANVAS)
+    settings.setOffscreenCanvasEnabled(true);
+#endif
+#if ENABLE(OFFSCREEN_CANVAS_IN_WORKERS)
+    settings.setOffscreenCanvasInWorkersEnabled(true);
+#endif
+#if ENABLE(POINTER_LOCK)
+    settings.setPointerLockEnabled(true);
+#endif
+#if ENABLE(GAMEPAD)
+    settings.setGamepadsEnabled(true);
+    settings.setGamepadVibrationActuatorEnabled(true);
+#endif
 }
 
 void WebView::setPreferences(OptionSet<Preference> preferences)
@@ -343,110 +452,7 @@ WebView::WebView(int id, IntSize size, float deviceScaleFactor)
     settings.setAnimatedImageAsyncDecodingEnabled(config.asyncImageDecoding);
     // Images drawn small decode small (patch 0054, #270)
     settings.setImageSubsamplingEnabled(config.imageSubsampling);
-    settings.setLocalStorageEnabled(true);
-    settings.setSessionStorageEnabled(true);
-    settings.setRequestIdleCallbackEnabled(true);
-    // <link rel=preconnect> (Preconnect.cpp)
-    settings.setLinkPreconnectEnabled(true);
-    // Without the audio feature there is no AudioContext, like a browser without Web Audio
-    settings.setWebAudioEnabled(featureEnabled(Feature::Audio));
-#if ENABLE(WEBGL)
-    settings.setWebGLEnabled(true);
-    // On the worker's own thread (WorkerGraphics.cpp)
-    settings.setAllowWebGLInWorkers(true);
-#endif
-#if ENABLE(FULLSCREEN_API)
-    settings.setFullScreenEnabled(true);
-#endif
-    // Muted (or silent) autoplay plays only while the video is in the view, like Chrome and
-    // Safari on iOS: teasers below the fold otherwise each keep a host player decoding
-    settings.setInvisibleAutoplayNotPermitted(true);
-    // Media with sound and Web Audio start only once the user activated the page, sticky for the
-    // document like Chrome's autoplay policy (patch 0147); muted video autoplays as before
-    settings.setRequiresUserGestureForAudioPlayback(true);
-    settings.setMediaUserGestureInheritsFromDocument(true);
-#if ENABLE(MEDIA_SOURCE)
-    settings.setMediaSourceEnabled(featureEnabled(Feature::Media));
-    // ManagedMediaSource needs hints from the system (startstreaming) we do not
-    // have. hls.js and co. would take MMS and wait forever.
-    settings.setManagedMediaSourceEnabled(false);
-#endif
-    // Features WebKit browsers (WPE/GTK/Safari) turn on, but that are off for
-    // WebCore alone (UnifiedWebPreferences.yaml, default "WebCore")
-    settings.setCompressionStreamEnabled(true);
-    settings.setNavigationAPIEnabled(true);
-    // Done in WebKit, only the defaults for WebCore alone are off (yardstick
-    // tests/fixtures/features.html)
-    settings.setCanvasFiltersEnabled(true);
-    settings.setMoveBeforeEnabled(true);
-    settings.setSelectShowPickerEnabled(true);
-    settings.setCSSScrollbarColorEnabled(true);
-    // Paint worklet: loading the script comes from patch 0034
-    settings.setCSSPaintingAPIEnabled(true);
-    settings.setStorageAPIEnabled(true);
-    settings.setCacheAPIEnabled(true);
-    // Whole fields (pasted text, a field that gets the focus) are checked for spelling through
-    // WebCore's SpellChecker, which needs this (EditorClient::requestCheckingOfString)
-    settings.setAsynchronousSpellCheckingEnabled(true);
-    ServiceWorkers::enableIn(settings);
-    WebCodecs::enableIn(settings);
-#if ENABLE(MEDIA_STREAM)
-    MediaStreams::enableIn(settings);
-#endif
-    settings.setSpeechRecognitionEnabled(featureEnabled(Feature::Speech));
-    settings.setSpeechSynthesisAPIEnabled(featureEnabled(Feature::Speech));
-    // Origin private file system (FileSystemStorageWasm.cpp)
-    settings.setFileSystemEnabled(true);
-    settings.setFileSystemWritableStreamEnabled(true);
-    settings.setAccessHandleEnabled(true);
-    settings.setStorageAPIEstimateEnabled(true);
-    settings.setScreenOrientationAPIEnabled(true);
-    settings.setScreenOrientationLockingAPIEnabled(true);
-    settings.setScreenWakeLockAPIEnabled(true);
-    settings.setPermissionsAPIEnabled(true);
-    settings.setUserActivationAPIEnabled(true);
-    settings.setLazyImageLoadingEnabled(true);
-    settings.setLazyIframeLoadingEnabled(true);
-    settings.setVisualViewportAPIEnabled(true);
-    settings.setBeaconAPIEnabled(true);
-    settings.setDataListElementEnabled(true);
-    settings.setAsyncClipboardAPIEnabled(featureEnabled(Feature::Clipboard));
-    settings.setGenericCueAPIEnabled(true);
-    settings.setInputTypeColorEnabled(true);
-    settings.setInputTypeDateEnabled(true);
-    settings.setInputTypeDateTimeLocalEnabled(true);
-    settings.setInputTypeTimeEnabled(true);
-    settings.setInputTypeMonthEnabled(true);
-    settings.setInputTypeWeekEnabled(true);
-    settings.setDateTimeInputsEditableComponentsEnabled(true);
-    settings.setInteractiveFormValidationEnabled(true);
-    settings.setTextAreasAreResizable(true);
-    settings.setShouldRespectImageOrientation(true);
-    settings.setNeedsSiteSpecificQuirks(true);
-    settings.setDataTransferItemsEnabled(true);
-    settings.setDirectoryUploadEnabled(true);
-    settings.setDownloadAttributeEnabled(true);
-    settings.setClearSiteDataHTTPHeaderEnabled(true);
-    settings.setCrossOriginEmbedderPolicyEnabled(true);
-    settings.setCrossOriginOpenerPolicyEnabled(true);
-    settings.setMediaCapabilitiesEnabled(true);
-    settings.setRequestVideoFrameCallbackEnabled(true);
-    settings.setHiddenPageDOMTimerThrottlingEnabled(true);
-    settings.setHiddenPageCSSAnimationSuspensionEnabled(true);
-    // Need the feature switches in OptionsWasm.cmake
-#if ENABLE(OFFSCREEN_CANVAS)
-    settings.setOffscreenCanvasEnabled(true);
-#endif
-#if ENABLE(OFFSCREEN_CANVAS_IN_WORKERS)
-    settings.setOffscreenCanvasInWorkersEnabled(true);
-#endif
-#if ENABLE(POINTER_LOCK)
-    settings.setPointerLockEnabled(true);
-#endif
-#if ENABLE(GAMEPAD)
-    settings.setGamepadsEnabled(true);
-    settings.setGamepadVibrationActuatorEnabled(true);
-#endif
+    enableWebFeatures(settings);
 
     settings.setDefaultFontSize(16);
     settings.setDefaultFixedFontSize(13);
@@ -2555,6 +2561,7 @@ void WebView::didFinishLoading()
     updateFavicon(true);
     preloadCollationData();
     startLazyIdleLoad();
+    startInterfaceObjects();
 }
 
 void WebView::didReachLayoutMilestone(OptionSet<LayoutMilestone> milestones)

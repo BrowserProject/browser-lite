@@ -8,7 +8,10 @@
 // encoded; partition: top site, frame site, subframe document;
 // HttpCache::partition). The list of keys is kept in memory, so a request that
 // is not in the cache costs no disk access, and per resource its stored ranges,
-// so finding them does not depend on the size of the cache.
+// so finding them does not depend on the size of the cache. The engine's memory has
+// an index of the list (engine/src/HttpCacheIndex.cpp), so its thread knows by
+// itself that a request is not in the cache: filled once the list is read, each
+// stored entry added, filled again after a cleanup.
 //
 // A range of a resource (206) has the key of the resource plus
 // &r=<first>-<last>/<total>&v=<version> (version: validator and Vary values,
@@ -44,8 +47,10 @@ var blHttpCache = {
   open: function () {
     if (blHttpCache.ready)
       return blHttpCache.ready;
-    if (typeof caches === 'undefined')
+    if (typeof caches === 'undefined') {
+      blHttpCache.setIndexReady(true);
       return blHttpCache.ready = Promise.resolve(null);
+    }
     var base = blHttpCache.base();
     blHttpCache.name = base + '-v' + blHttpCache.format;
     if (Module._bl__http_cache_limit_mb)
@@ -56,7 +61,7 @@ var blHttpCache = {
           blHttpCache.limit = Math.min(blHttpCache.limit, estimate.quota / 4);
       }).catch(function () { });
     }
-    blHttpCache.ready = blHttpCache.deleteCaches(blHttpCache.name).then(function () {
+    var opening = blHttpCache.deleteCaches(blHttpCache.name).then(function () {
       return caches.open(blHttpCache.name);
     }).then(function (cache) {
       return cache.keys().then(function (keys) {
@@ -64,11 +69,19 @@ var blHttpCache = {
         blHttpCache.urls = new Set();
         blHttpCache.rangesOf = new Map();
         keys.forEach(function (request) { blHttpCache.addKey(request.url); });
+        blHttpCache.fillIndex();
         blHttpCache.total = null;
         return cache;
       });
-    }).catch(function () { return null; });
-    return blHttpCache.ready;
+    }).catch(function () {
+      // Without a cache nothing is in it (a newer one may be open, cleared in the meantime)
+      if (blHttpCache.ready === opening) {
+        blHttpCache.setIndexReady(false);
+        blHttpCache.setIndexReady(true);
+      }
+      return null;
+    });
+    return blHttpCache.ready = opening;
   },
 
   // Every HTTP cache of this namespace is "<base>" or "<base>-<format>"
@@ -113,6 +126,31 @@ var blHttpCache = {
       resource: blHttpCache.key(fields.get('p'), fields.get('u')),
       range: { key: key, first: Number(match[1]), last: Number(match[2]), total: Number(match[3]), version: fields.get('v') },
     };
+  },
+
+  // The index answers from now on (true), or is empty and every lookup asks here (false)
+  setIndexReady: function (ready) {
+    Module['_bl__http_cache_index_set_ready'](ready ? 1 : 0);
+  },
+
+  // Adds keys (one per line) to the index. Without memory in the engine every lookup asks here,
+  // until the index is filled again
+  addToIndex: function (keys) {
+    var pointer = stringToNewUTF8(keys);
+    if (!pointer) {
+      blHttpCache.setIndexReady(false);
+      return false;
+    }
+    Module['_bl__http_cache_index_add'](pointer);
+    Module['_free'](pointer);
+    return true;
+  },
+
+  // Once the list is read, and after a cleanup (the index has no way to drop a key)
+  fillIndex: function () {
+    blHttpCache.setIndexReady(false);
+    if (blHttpCache.addToIndex(Array.from(blHttpCache.urls).join('\n')))
+      blHttpCache.setIndexReady(true);
   },
 
   // A key comes into the cache (storing a range again moves it to the end, like in the Cache API)
@@ -288,6 +326,7 @@ var blHttpCache = {
       };
       var stored = function () {
         blHttpCache.addKey(key);
+        blHttpCache.addToIndex(key);
         if (blHttpCache.total !== null)
           blHttpCache.total += body.length;
         blHttpCache.dropRanges(cache, partition, url, range);
@@ -375,7 +414,10 @@ var blHttpCache = {
         return Promise.all(victims.map(function (request) {
           blHttpCache.deleteKey(request.url);
           return cache.delete(request);
-        }));
+        })).then(function () {
+          if (victims.length)
+            blHttpCache.fillIndex();
+        });
       });
     }).catch(function () {
       // Do not count again on every store; if the quota is full, store cleans
@@ -395,5 +437,6 @@ var blHttpCache = {
 // Host: deletes the HTTP caches of this namespace, all formats (browser.storage.clearCaches)
 Module['blClearHttpCache'] = function () {
   blHttpCache.ready = null;
+  blHttpCache.setIndexReady(false);
   return blHttpCache.deleteCaches();
 };

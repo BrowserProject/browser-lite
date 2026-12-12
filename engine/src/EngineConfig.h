@@ -84,6 +84,9 @@ struct EngineConfig {
     // BL_LAZY_IDLE: the files of engine/lazy-idle.txt load into memory in idle time once a page
     // loaded (LazyIdleLoad.cpp)
     bool lazyIdleLoad { true };
+    // BL_IDLE_INTERFACES: the interface objects of a window are read in a realm of the engine's own
+    // in idle time once a page loaded (InterfaceObjects.cpp)
+    bool idleInterfaceObjects { true };
     // BL_HOST_REGEXP: regular expressions that backtrack a lot run in the host (HostRegExp.cpp):
     // "auto" (default) those measured expensive, "all" every one (tests), "off" none
     enum class HostRegExp : uint8_t { Off, Auto, All };

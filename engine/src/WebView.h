@@ -41,6 +41,7 @@ class LocalFrame;
 class LocalFrameView;
 class Page;
 class ScrollingCoordinator;
+class Settings;
 class WeakPtrImplWithEventTargetData;
 }
 
@@ -76,6 +77,8 @@ public:
     };
     static void setPreferences(OptionSet<Preference>);
     static OptionSet<Preference> preferences();
+    // What pages may use: the same in every view, and in the realm of InterfaceObjects.cpp
+    static void enableWebFeatures(WebCore::Settings&);
 
     int id() const { return m_id; }
     void exitFullscreen();

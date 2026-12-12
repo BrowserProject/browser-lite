@@ -498,6 +498,14 @@ static void timerFired(void*)
     pumpRunLoop();
 }
 
+bool engineThreadIdleFor(Seconds time)
+{
+    if (!localTasks().isEmpty() || !priorityTasks().isEmpty() || urgentWorkWaiting() || s_pumpScheduled.load(std::memory_order_relaxed))
+        return false;
+    auto next = WTF::RunLoop::nextTimerFireTime();
+    return !next || *next - WTF::MonotonicTime::now() >= time;
+}
+
 static void armTimerForNextScheduledTask()
 {
     auto next = WTF::RunLoop::nextTimerFireTime();

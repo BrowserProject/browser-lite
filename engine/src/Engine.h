@@ -37,6 +37,8 @@ void runFrameAnswerOnEngineThread(Function<void()>&&);
 bool urgentWorkWaiting();
 // On the engine thread: urgent work other than the compositor's answers waits
 bool userWorkWaiting();
+// On the engine thread: nothing waits for it, and none of its timers is due within this time
+bool engineThreadIdleFor(WTF::Seconds);
 // On the engine thread: runs `function` before the other waiting tasks of the engine thread,
 // right after the current one.
 void runNextOnEngineThread(Function<void()>&&);
