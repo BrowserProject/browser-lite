@@ -10,6 +10,7 @@ export {
   launchProfile,
   permissions,
 } from './browser.mjs';
+export { clipboardImage, trackClipboardImages } from './clipboard.mjs';
 export { answerPageDialogs, recordClip, serve, serveBytes, wav } from './pages.mjs';
 export {
   freePort,

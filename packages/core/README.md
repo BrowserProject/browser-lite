@@ -210,6 +210,10 @@ menu: the engine hit tests the point again like Chrome's `MediaPlayerActionAt` a
 `controls`, or moves the video into or out of the host's picture-in-picture window with the page's
 events, also when the page replaced `requestPictureInPicture`; call it in the click, the host
 browser needs its activation for the window.
+Call `info.media.copyVideoFrame?.()` in the menu click to write the current frame at its natural
+size as PNG through `clipboardWrite`. The action is null without a decoded host video frame
+(including audio, MediaStream and protected video). It expires at the next menu, document
+commit, player replacement or view close.
 `info.spelling` is the misspelled word of a menu in an editable element (`ContextMenuSpelling`:
 the word and at most 3 corrections, the best first), null elsewhere; a right click on an
 underlined word selects it like Chrome. `view.replaceMisspelling(word, replacement)` is a

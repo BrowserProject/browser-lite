@@ -45,7 +45,7 @@ import { rememberSiteZoom, siteZoom, zoomHost } from './zoom.js';
 const list: Tab[] = [];
 let active: Tab | null = null;
 const created = new Set<(tab: Tab) => void>();
-const changeListeners = new Set<() => void>();
+const changeListeners = new Set<(changed?: Tab) => void>();
 
 const pages = () => byId('pages');
 
@@ -237,7 +237,7 @@ export class Tab implements SessionTab {
         const newTab = isNewTabPage(event.url);
         if (newTab !== this.newTab) {
           this.newTab = newTab;
-          tabsChanged();
+          tabsChanged(this);
         }
       }
       this.canGoBack = event.canGoBack;
@@ -247,6 +247,7 @@ export class Tab implements SessionTab {
       // Without a title the label is the address, also a pending one; the view's pending address
       // has already changed when the event comes
       if (this.label !== this.shownLabel) this.updateTitle();
+      else if (moved) tabsChanged(this);
       if (this.isActive) updateStar(this.url);
       this.followSiteZoom();
       persistSession();
@@ -406,7 +407,7 @@ export class Tab implements SessionTab {
     this.part('.title').textContent = this.shownLabel;
     this.element.title = this.title;
     if (this.isActive) document.title = `${this.label} - browser-lite`;
-    tabsChanged();
+    tabsChanged(this);
   }
 
   /** Marker at the tab: dialogs blocked or skipped in the background. */
@@ -467,7 +468,7 @@ export class Tab implements SessionTab {
       img.onerror = () => img.replaceWith(defaultFavicon());
       slot.replaceChildren(img);
     } else slot.replaceChildren(defaultFavicon());
-    tabsChanged();
+    tabsChanged(this);
   }
 
   /** @internal Shows or hides the view and the bubble of the link under the mouse. */
@@ -505,14 +506,14 @@ export function onTabCreated(listener: (tab: Tab) => void): void {
 
 /**
  * Calls listener after a tab was added, removed, moved or activated, or its title or icon
- * changed.
+ * changed. Gives the affected tab for a content change, including activation.
  */
-export function onTabsChange(listener: () => void): void {
+export function onTabsChange(listener: (changed?: Tab) => void): void {
   changeListeners.add(listener);
 }
 
-function tabsChanged(): void {
-  for (const listener of changeListeners) listener();
+function tabsChanged(changed?: Tab): void {
+  for (const listener of changeListeners) listener(changed);
 }
 
 /** Keyboard into the page of the active tab, or into its dialog while the page waits for one. */

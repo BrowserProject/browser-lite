@@ -72,7 +72,7 @@ await page.waitForTimeout(1500);
 // iOS ended it: a listener after the demo's own sets its running mark again in pagehide
 const crash = async () => {
   await page.evaluate(() =>
-    addEventListener('pagehide', () => sessionStorage.setItem('bl-running', '1')),
+    addEventListener('pagehide', () => sessionStorage.setItem('bl-running', 'running')),
   );
   await page.reload({ timeout: TIMEOUT });
   await started();
@@ -140,6 +140,29 @@ check(
   'the tab in front is the one shown, on the screen',
   shown.length === 1 && shown[0].top < 700,
   JSON.stringify(canvases),
+);
+
+// Safari ended a new launch while the engine downloaded. The old session has no tab for
+// the new address yet. Reopening only the session would silently lose that navigation.
+await page.evaluate(() => {
+  sessionStorage.removeItem('bl-crash-time');
+  addEventListener('pagehide', () => sessionStorage.setItem('bl-running', 'starting'));
+});
+await page.goto(stack.app({ url: `${siteURL}three` }));
+await started();
+check('the interrupted start opens the requested address', await waitLoaded('three'));
+const afterStart = await titles();
+check(
+  'the requested page opens once in front of the saved tabs',
+  afterStart.includes('one') &&
+    afterStart.includes('two') &&
+    afterStart.filter((title) => title === 'three').length === 1,
+  afterStart.join(', '),
+);
+check(
+  'the recovered start consumes the address and marks its tabs open',
+  !page.url().includes('url=') &&
+    (await page.evaluate(() => sessionStorage.getItem('bl-running'))) === 'running',
 );
 
 await browser.close();

@@ -33,7 +33,7 @@ the engine in `engine/<hash>/`. The engine is never bundled; the core loads it a
 
 | Parameter | |
 | --- | --- |
-| `url` | opens this address instead of the last session, read like text typed into the address bar; removed after a restart and after the host browser ended the page (the session comes back then) |
+| `url` | opens this address instead of the last session, read like text typed into the address bar; after a host restart the session comes back, with this address in front if startup was interrupted before tabs opened |
 | `token` | access token, stored per relay host in localStorage (relay and profile of that host) and removed from the address; when the relay refuses the stored one (missing or old), the demo asks for the access code instead of showing lost connections (`access.ts`, #344) |
 | `log=1` | engine log in the console |
 | `gpu=0`, `compositing=0`, `safepointgc=0\|debug`, `httpcache=0`, `scripttimeout=<s>`, `fcdebug=<level>` | engine switches for debugging |
@@ -306,7 +306,9 @@ bar; the suggestions span the width and open upwards above the toolbar; the tab 
 tab overview (a card per tab with title, the site's icon and host: tap to switch, cross to close,
 new tab and Done at the bottom; like Chrome on Android and Safari a card swiped sideways past a
 good third of its width, or flung, slides out and closes its tab, a shorter swipe slides it back,
-`swipe-away.ts`); menu, panels and the permission prompt are bottom sheets on the
+`swipe-away.ts`). A title or icon change updates just its card in place. Closing the overview
+detaches the cards so a tab closed later can be collected. The menu, panels and the permission
+prompt are bottom sheets on the
 toolbar over a backdrop, as high as the visible part at most and scrolling (one scroll container
 `#side-panel`: a panel opened from the menu or another panel starts at its top, #616; in landscape the menu
 has two columns and the toolbar is 44 px high); like mobile Chrome the bar slides away while the

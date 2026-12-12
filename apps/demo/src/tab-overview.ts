@@ -1,5 +1,5 @@
 import { displayHost, displayURL, watchClose } from '@browser-lite/ui';
-import { favicon, hostOf } from './favicons.js';
+import { favicon, hostOf, rememberedIcon } from './favicons.js';
 import { icon } from './icons.js';
 import { swipeAway } from './swipe-away.js';
 import {
@@ -18,6 +18,7 @@ const grid = overview.querySelector('.overview-grid') as HTMLElement;
 const count = byId('tab-count');
 const countText = count.firstElementChild as HTMLElement;
 let stopWatch: (() => void) | null = null;
+let selected: Tab | null = null;
 
 /**
  * Tab overview of the phone layout, like the tab switcher of mobile Chrome and Safari: a card
@@ -31,7 +32,13 @@ export function initTabOverview(): void {
     toggleOverview(false);
     openNewTab();
   });
-  onTabsChange(() => {
+  onTabsChange((changed) => {
+    if (changed) {
+      if (overview.hidden) return;
+      if (selected !== activeTab()) render();
+      else cards.get(changed)?.update();
+      return;
+    }
     const tabs = allTabs().length;
     countText.textContent = tabs > 99 ? ':D' : String(tabs);
     count.title = `${tabs} ${tabs === 1 ? 'tab' : 'tabs'}`;
@@ -47,6 +54,9 @@ export function toggleOverview(open: boolean): void {
   if (!open) {
     stopWatch?.();
     stopWatch = null;
+    // A hidden card's buttons would keep even a closed tab and its view alive.
+    grid.replaceChildren();
+    selected = null;
     return;
   }
   stopWatch ??= watchClose(() => toggleOverview(false));
@@ -54,43 +64,30 @@ export function toggleOverview(open: boolean): void {
   grid.querySelector('.active')?.scrollIntoView({ block: 'nearest' });
 }
 
-// The card of each tab: it stays while only its content changes, so a swipe survives a new title
-const cards = new WeakMap<Tab, HTMLElement>();
+// Keep the buttons under the finger through title and icon changes.
+const cards = new WeakMap<Tab, { node: HTMLElement; update: () => void }>();
 
 function card(tab: Tab): HTMLElement {
-  let node = cards.get(tab);
-  if (!node) {
-    node = element('div', { className: 'overview-card' });
-    swipeAway(node, () => requestClose(tab));
-    cards.set(tab, node);
+  let entry = cards.get(tab);
+  if (!entry) {
+    entry = createCard(tab);
+    cards.set(tab, entry);
   }
-  node.replaceChildren(...content(tab));
-  node.classList.toggle('active', tab === activeTab());
-  return node;
+  entry.update();
+  entry.node.classList.toggle('active', tab === selected);
+  return entry.node;
 }
 
-function content(tab: Tab): HTMLElement[] {
-  // The engine's icon of the tab, else the remembered one of the site
-  let preview: Element = favicon(tab.url, 'overview-icon');
-  if (tab.iconUrl) {
-    const img = element('img', { className: 'overview-icon', alt: '', src: tab.iconUrl });
-    img.onerror = () => img.replaceWith(favicon(tab.url, 'overview-icon'));
-    preview = img;
-  } else if (tab.newTab) {
-    preview = icon('search');
-    preview.classList.add('overview-icon');
-  }
+function createCard(tab: Tab) {
+  const title = element('span', { className: 'overview-title' });
+  const preview = element('span', { className: 'overview-preview' });
+  const address = element('span', { className: 'overview-url' });
   const open = element(
     'button',
     { className: 'overview-open', type: 'button' },
-    element('span', { className: 'overview-title', textContent: tab.label }),
-    element('span', { className: 'overview-preview' }, preview),
-    element('span', {
-      className: 'overview-url',
-      textContent:
-        displayHost(hostOf(tab.address)).replace(/^www[.]/, '') ||
-        (tab.newTab ? '' : displayURL(tab.address)),
-    }),
+    title,
+    preview,
+    address,
   );
   open.addEventListener('click', () => {
     toggleOverview(false);
@@ -101,13 +98,42 @@ function content(tab: Tab): HTMLElement[] {
     type: 'button',
     title: 'Close tab',
   });
-  close.setAttribute('aria-label', `Close ${tab.label}`);
   close.append(icon('close'));
   close.addEventListener('click', () => requestClose(tab));
-  return [open, close];
+  const node = element('div', { className: 'overview-card' }, open, close);
+  swipeAway(node, () => requestClose(tab));
+
+  let lastIcon: string | null | undefined;
+  const update = () => {
+    const label = tab.label;
+    if (title.textContent !== label) {
+      title.textContent = label;
+      close.setAttribute('aria-label', `Close ${label}`);
+    }
+    const host =
+      displayHost(hostOf(tab.address)).replace(/^www[.]/, '') ||
+      (tab.newTab ? '' : displayURL(tab.address));
+    if (address.textContent !== host) address.textContent = host;
+
+    // An empty string is the search icon of the new tab page, null the default globe.
+    const src = tab.iconUrl ?? (tab.newTab ? '' : rememberedIcon(tab.url));
+    if (lastIcon === src) return;
+    lastIcon = src;
+    if (src) {
+      const img = element('img', { className: 'overview-icon', alt: '', src, decoding: 'async' });
+      if (tab.iconUrl) img.onerror = () => img.replaceWith(favicon(tab.url, 'overview-icon'));
+      preview.replaceChildren(img);
+    } else {
+      const image = icon(tab.newTab ? 'search' : 'globe');
+      image.classList.add('overview-icon');
+      preview.replaceChildren(image);
+    }
+  };
+  return { node, update };
 }
 
 function render(): void {
+  selected = activeTab();
   const tabs = allTabs();
   const label = overview.querySelector('.overview-count');
   if (label) label.textContent = `${tabs.length} ${tabs.length === 1 ? 'tab' : 'tabs'}`;

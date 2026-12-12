@@ -160,10 +160,7 @@ bool isRefusedAddress(const ResourceError& error)
 
 bool isRedirect(const ResourceResponse& response)
 {
-    int status = response.httpStatusCode();
-    if (status != 301 && status != 302 && status != 303 && status != 307 && status != 308)
-        return false;
-    return !response.httpHeaderField(HTTPHeaderName::Location).isEmpty();
+    return response.isRedirection() && !response.httpHeaderField(HTTPHeaderName::Location).isEmpty();
 }
 
 static bool redirectAsGET(const ResourceRequest& request, const ResourceResponse& response, bool crossOrigin)

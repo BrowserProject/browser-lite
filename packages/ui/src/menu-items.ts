@@ -112,6 +112,13 @@ function mediaItems(
       action: () => run.copyText(media.url),
     },
   ];
+  if (video)
+    items.push({
+      id: 'copy-video-frame',
+      label: texts.copyVideoFrame,
+      enabled: !!media.copyVideoFrame,
+      action: () => media.copyVideoFrame?.(),
+    });
   if (media.pictureInPicture !== 'unsupported') {
     const active = media.pictureInPicture === 'active';
     items.push({

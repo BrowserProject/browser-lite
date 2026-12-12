@@ -195,6 +195,33 @@ async function fill(http, cache, count, size) {
   check('key: as the Cache API gives it back', parsed.href === key, parsed.href);
 }
 
+// A replacement changes the count by the difference only. Guest Vary cannot prevent
+// the host from replacing an entry when the synthetic size header changes.
+{
+  const { http, cache } = load();
+  await http.open();
+  const headers = 'Vary: X-Bl-Size\nX-Bl-Host-Vary: guest\nX-Bl-Size: external\n';
+  for (const size of [100, 100, 40]) {
+    http.store('a', 'https://example.test/', 200, headers, new Uint8Array(size));
+    await tick();
+    check(
+      `replacement counts only the latest ${size} bytes`,
+      http.total === size,
+      String(http.total),
+    );
+  }
+  const response = [...cache.entries.values()][0];
+  const text = http.headerText(response);
+  check(
+    'Vary stays inside the engine and preserves similarly named response headers',
+    !response.headers.has('vary') &&
+      text.includes('vary: X-Bl-Size\n') &&
+      text.includes('x-bl-host-vary: guest\n') &&
+      text.includes('x-bl-size: external\n'),
+    text,
+  );
+}
+
 // Lookup only finds an entry in its own partition
 {
   const { http, replies } = load();
@@ -330,11 +357,7 @@ async function fill(http, cache, count, size) {
     reply.status === 206 && reply.body === 'DEFG' && reply.headers.includes('etag: "b"'),
     JSON.stringify(reply),
   );
-  check(
-    'range: usage counts the deleted ranges',
-    http.total === null || http.total === 10,
-    String(http.total),
-  );
+  check('range: usage counts the deleted ranges', http.total === 10, String(http.total));
 
   // After a 304 the newest range of the version gets the new headers, the body stays
   http.update(partition, url, 'Content-Type: video/mp4\nETag: "b"\nX-New: 1\n', '"b"');
@@ -532,7 +555,7 @@ async function fill(http, cache, count, size) {
   const settle = async () => {
     for (let i = 0; i < 20; i++) await tick();
   };
-  const complete = () => index.ready && [...http.urls].every((url) => index.keys.has(url));
+  const complete = () => index.ready && [...http.urls.keys()].every((url) => index.keys.has(url));
   const range = { first: 0, last: 4, total: 10, version: '"a"' };
   await seed(http, cache, key('https://cdn.test/old.js'), 100);
   await seed(http, cache, key('https://cdn.test/loop.mp4', range), 5);

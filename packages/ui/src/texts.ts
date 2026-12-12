@@ -57,6 +57,7 @@ export interface UiTexts {
   openVideoInNewTab: string;
   saveVideoAs: string;
   copyVideoAddress: string;
+  copyVideoFrame: string;
   openAudioInNewTab: string;
   saveAudioAs: string;
   copyAudioAddress: string;
@@ -122,6 +123,7 @@ export const defaultTexts: Readonly<UiTexts> = Object.freeze({
   openVideoInNewTab: 'Open video in new tab',
   saveVideoAs: 'Save video as…',
   copyVideoAddress: 'Copy video address',
+  copyVideoFrame: 'Copy video frame',
   openAudioInNewTab: 'Open audio in new tab',
   saveAudioAs: 'Save audio as…',
   copyAudioAddress: 'Copy audio address',

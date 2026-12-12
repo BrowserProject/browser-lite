@@ -1,7 +1,7 @@
 // The media items of the context menu like Chrome: a right click on a <video> (also on its
 // controls) offers Loop and Show controls to check, Open video in new tab, Save video as, Copy
-// video address and, where the host browser has it, Picture in picture. They change the element
-// as the page's own script would: the attributes change, the video goes into the host's window and
+// video address, Copy video frame and, where the host browser has it, Picture in picture.
+// The attributes change like in script, the video goes into the host's window and
 // out again with the page's events, past a requestPictureInPicture the page replaced. Save video as
 // downloads the file, Copy video address puts the address on the clipboard. An <audio> gets the
 // audio texts, Show controls disabled and no Picture in picture.
@@ -12,16 +12,20 @@ import {
   BROWSER,
   TIMEOUT,
   canvasOrigin,
+  clipboardImage,
   check,
   collect,
   finish,
   launch,
+  near,
+  permissions,
   recordClip,
   screenshot,
   serve,
   serveBytes,
   startStack,
   timeLimit,
+  trackClipboardImages,
   waitFor,
   watchErrors,
   wav,
@@ -39,7 +43,7 @@ body { margin: 0 }
 #video { position: absolute; left: 20px; top: 40px; width: 480px; height: 270px; background: #333 }
 #audio { position: absolute; left: 20px; top: 360px; width: 300px }
 </style>
-<video id="video" src="/clip.webm" controls muted playsinline></video>
+<video id="video" src="/clip.webm" preload="auto" controls muted playsinline></video>
 <audio id="audio" src="/tone.wav" controls preload="auto"></audio>
 <script>
 const result = (key, value) => console.log('RESULT ' + key + '=' + value);
@@ -51,7 +55,7 @@ video.addEventListener('enterpictureinpicture', () => result('pip', 'enter,' + (
 video.addEventListener('leavepictureinpicture', () => result('pipleave', String(document.pictureInPictureElement === null)));
 // The menu goes past what the page put in place, like Chrome's
 HTMLVideoElement.prototype.requestPictureInPicture = () => Promise.reject(new Error('the page'));
-video.addEventListener('loadedmetadata', () => result('ready', '1'), { once: true });
+video.addEventListener('loadeddata', () => result('ready', '1'), { once: true });
 </script>`;
 
 const { url: siteURL } = await serve((req, res) => {
@@ -68,7 +72,9 @@ const stack = await startStack({ app: 'demo', token: 'media-menu-token-012345678
 const context = await browser.newContext({
   viewport: { width: 1000, height: 700 },
   acceptDownloads: true,
+  permissions: permissions(['clipboard-read', 'clipboard-write']),
 });
+await trackClipboardImages(context);
 // The texts the menu writes to the host clipboard
 await context.addInitScript(() => {
   window.blCopied = [];
@@ -125,13 +131,14 @@ check('right click on the video: menu', await openMenu(VIDEO_POINT));
 const videoRows = await rows();
 check(
   'video: the media items of Chrome in its order',
-  videoRows.slice(0, hostPip ? 6 : 5).join('|') ===
+  videoRows.slice(0, hostPip ? 7 : 6).join('|') ===
     [
       'loop:Loop:false:',
       'show-controls:Show controls:true:',
       'open-media:Open video in new tab::',
       'save-media:Save video as…::',
       'copy-media-address:Copy video address::',
+      'copy-video-frame:Copy video frame::',
       ...(hostPip ? ['picture-in-picture:Picture in picture:false:'] : []),
     ].join('|'),
   videoRows.join(' | '),
@@ -171,6 +178,20 @@ check('Copy video address', await choose(VIDEO_POINT, 'copy-media-address'));
 await waitFor(async () => (await page.evaluate(() => window.blCopied.length)) > 0, 10000);
 const copied = await page.evaluate(() => window.blCopied.at(-1));
 check('Copy video address: the address of the video', copied === VIDEO_URL, copied);
+
+// Copy video frame: the clip is 320x240, the element 480x270 with controls.
+check('Copy video frame', await choose(VIDEO_POINT, 'copy-video-frame'));
+const { image, written } = await clipboardImage(page);
+check('the host accepted the frame in the menu click', written === 'ok', written);
+check(
+  'the clipboard holds the original red video frame as PNG at its natural size',
+  image?.types?.includes('image/png') &&
+    image.width === 320 &&
+    image.height === 240 &&
+    near(image.left.split(',').map(Number), [224, 0, 0]) &&
+    near(image.right.split(',').map(Number), [224, 0, 0]),
+  JSON.stringify(image),
+);
 
 // Save video as: the file reaches the host
 check('Save video as', await choose(VIDEO_POINT, 'save-media'));
@@ -237,7 +258,10 @@ check(
       'open-media:Open audio in new tab::',
       'save-media:Save audio as…::',
       'copy-media-address:Copy audio address::',
-    ].join('|') && !audioRows.some((row) => row.startsWith('picture-in-picture:')),
+    ].join('|') &&
+    !audioRows.some(
+      (row) => row.startsWith('picture-in-picture:') || row.startsWith('copy-video-frame:'),
+    ),
   audioRows.join(' | '),
 );
 await page.keyboard.press('Escape');

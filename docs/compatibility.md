@@ -9,6 +9,15 @@ A failure of the test's own host page is not the site's: `host page failed` (its
 example `ERR_NETWORK_CHANGED`), `host page did not start` (its scripts did not run within 30 s) or
 `engine did not start`, each at once instead of after the time limit (#430).
 
+## Device checks 2026-12-12
+
+With the packaged engine of 97f514f on BrowserStack, Wikipedia and GitHub rendered on Moto G71
+Chrome, iPhone 15 and iPad 10 Safari and Windows Firefox. The tablet and desktop switched back
+to Wikipedia from a second tab. Both phones showed Hacker News and the YouTube consent page.
+On iPhone the first YouTube launch returned to GitHub (#717), a retry reached the consent
+page. Safari logged RangeError messages on Wikipedia despite showing the article. These checks
+do not cover sign-in or video playback.
+
 ## Identity
 
 Pages see one browser: a WebKit browser on Linux like GNOME Web (Epiphany), that is WebKitGTK of

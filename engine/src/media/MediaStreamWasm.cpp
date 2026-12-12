@@ -1209,9 +1209,7 @@ static JSC::EncodedJSValue JSC_HOST_CALL_ATTRIBUTES mediaBridge(JSC::JSGlobalObj
     // Host player of a <video> (picture-in-picture through the host <video>)
     if (op == "player"_s) {
         RefPtr element = JSHTMLMediaElement::toWrapped(vm, callFrame->argument(1));
-        RefPtr player = element ? element->player() : nullptr;
-        auto* wasmPlayer = player ? static_cast<MediaPlayerPrivateWasm*>(player->playerPrivate()) : nullptr;
-        return JSC::JSValue::encode(JSC::jsNumber(wasmPlayer && wasmPlayer->hasHostElement() ? wasmPlayer->id() : 0));
+        return JSC::JSValue::encode(JSC::jsNumber(element ? MediaPlayerPrivateWasm::hostPlayerId(*element) : 0));
     }
     // In the PiP window the video is visible like in a canvas: then WebKit does
     // not pause it on hidden pages either (HTMLMediaElement::elementIsHidden).

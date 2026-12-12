@@ -20,6 +20,7 @@
 #include <WebCore/DataURLDecoder.h>
 #include <WebCore/Document.h>
 #include <WebCore/GraphicsContext.h>
+#include <WebCore/HTMLMediaElement.h>
 #include <WebCore/MediaSourcePrivateClient.h>
 #include <WebCore/MediaPlayer.h>
 #include <WebCore/NativeImage.h>
@@ -93,6 +94,19 @@ static int nextPlayerId = 1;
 MediaPlayerPrivateWasm* MediaPlayerPrivateWasm::fromId(int id)
 {
     return players().get(id);
+}
+
+int MediaPlayerPrivateWasm::hostPlayerId(HTMLMediaElement& element)
+{
+    RefPtr player = element.player();
+    auto* backend = player ? player->playerPrivate() : nullptr;
+    if (backend) {
+        for (auto& entry : players()) {
+            if (entry.value.get() == backend && entry.value->hasHostElement())
+                return entry.key;
+        }
+    }
+    return 0;
 }
 
 static ASCIILiteral preloadName(MediaPlayer::Preload preload)

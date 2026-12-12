@@ -516,7 +516,11 @@ export class MediaService extends Service {
     const views = new Map<number, ViewImpl>();
     ctx.onView((view, signal) => {
       views.set(view.id, view);
-      signal.addEventListener('abort', () => views.delete(view.id));
+      view.menuVideo = (id) => players.get(id)?.video;
+      signal.addEventListener('abort', () => {
+        delete view.menuVideo;
+        views.delete(view.id);
+      });
     });
     // Must be in the document, Chrome throttles detached videos. Not behind the page (z-index):
     // iOS Safari stops a nearly transparent video that the page covers

@@ -11,7 +11,12 @@ Where the project stands, what was measured, what is open. Numbers like #142 ref
   keyboard. Tested with a simulated visual viewport in Chromium.
 - **Navigation**: redirected loads check the target's HTTP cache entry (#712). Ctrl+F5,
   Ctrl+Shift+R and Shift+F5 reload from the origin (#713). Cache cleanup counts bytes from
-  the key list without reading individual responses (#714).
+  the key list without reading individual responses (#714, #718). In a host Cache API
+  benchmark (400 entries of 4 KiB, median of three counts, BrowserStack 2026-12-12), the
+  key list took 13 ms against 137 ms with response lookups on a Moto G71, 172 against 374
+  on an iPhone 15, 184 against 510 on an iPad 10 and 11 against 41 in Windows Firefox.
+- **Tabs**: the phone overview updates one card when a title changes (#716). If the host
+  ends the demo during startup, the next start also opens the interrupted address (#717).
 
 - **Structure**: reusable packages (`@browser-lite/core`, `transport-wisp`, `ui`, `profile`,
   `server`), the engine contract `engine/abi.json` with contract tests, and the demo `apps/demo`
@@ -101,8 +106,10 @@ Where the project stands, what was measured, what is open. Numbers like #142 ref
   sends no keydown for them (before, the page got only the keydown and no `contextmenu`, and no
   menu opened, so keyboard users reached neither Copy nor Open link in new tab, #621),
   the media items of Chrome's context menu on a video or audio, also on its controls: Loop and
-  Show controls to check, Open, Save and Copy video address, and Picture in picture where the
-  host browser has it, which also works where the page replaced `requestPictureInPicture`
+  Show controls to check, Open, Save and Copy video address, Copy video frame at natural size as
+  PNG with a decoded host video frame (#715, excludes MediaStream and protected video), and
+  Picture in picture where the host browser has it, also where the page replaced
+  `requestPictureInPicture`
   (before, the menu of a video had only the page items, #622),
   `prefers-reduced-motion` and `prefers-contrast` of the host for the pages, with `change`
   events when the user switches them (before, pages always saw `no-preference`, so sites kept
@@ -1838,9 +1845,6 @@ browser (Safari keeps Cmd+L, T and W for itself).
   `deps/sources.txt` each, after a look at their licenses (most are GPL or LGPL). Chrome's Spell
   check submenu (languages, Ask Google) and grammar checking are not there. Hunspell's code
   (about 250 KB) stays in `engine.wasm` until `engine/hot-functions.txt` is renewed.
-- Context menu of a video: no Copy video frame like Chrome (#622).
-  Copy video frame belongs in the core: the host `<video>` has the frame at its natural size,
-  the engine only the frames it copies while a page draws the video, at the size on screen.
 - HLS as `src` (#549): the engine plays no HLS playlist itself (it fails at once, #581), Safari
   (the default identity on every host) and current Chrome do. Players that decide by the user agent still treat the
   engine as Safari: on srf.ch (Pillarbox, video.js VHS) the video starts through

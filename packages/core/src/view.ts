@@ -113,6 +113,9 @@ export class ViewImpl implements View {
    * once the finger lifts.
    */
   menuByTouch = false;
+  /** @internal Host element for Copy video frame, installed by the media service. */
+  menuVideo?: (id: number) => HTMLVideoElement | undefined;
+  private menuGeneration = 0;
   private readonly ime: HTMLTextAreaElement;
   private readonly forgetImeText: () => void;
   private readonly setImeContext: (before: string) => void;
@@ -723,6 +726,7 @@ export class ViewImpl implements View {
         this.pending.end();
         this.fallback.commit(errorPage);
         this.userActivated = false;
+        this.menuGeneration++;
         this.emit('commit', { errorPage });
         return;
       }
@@ -799,13 +803,19 @@ export class ViewImpl implements View {
         this.emit('take-focus', { forward: data.forward !== false });
         return;
       case 'context-menu': {
+        const generation = ++this.menuGeneration;
         const selectionBounds = this.menuByTouch ? this.selectionHandles.bounds() : null;
         this.emit('context-menu', {
           x: Number(data.x) || 0,
           y: Number(data.y) || 0,
           link: String(data.link ?? ''),
           image: String(data.image ?? ''),
-          media: menuMedia(data.media),
+          media: menuMedia(
+            data.media,
+            (id) =>
+              this.alive && this.menuGeneration === generation ? this.menuVideo?.(id) : undefined,
+            (image) => this.host.writeClipboard({ text: '', html: '', image }),
+          ),
           spelling: menuSpelling(data.spelling),
           selection: String(data.selection ?? ''),
           editable: !!data.editable,

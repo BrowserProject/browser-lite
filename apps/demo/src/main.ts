@@ -27,7 +27,12 @@ import { onBookmarksChange } from './bookmarks.js';
 import { dialogHandler } from './dialogs.js';
 import { addDownload } from './downloads.js';
 import { hideMessage, showMessage, showStartProgress } from './engine-message.js';
-import { restartAfterCrash, setCrashRestart, takeOpenOnStart } from './engine-state.js';
+import {
+  openOnStart,
+  restartAfterCrash,
+  setCrashRestart,
+  takeOpenOnStart,
+} from './engine-state.js';
 import { builtInExtensions, extensions, ui } from './extensions.js';
 import { initFindBar, openFind } from './find-bar.js';
 import { installFocusOrder } from './focus-order.js';
@@ -44,6 +49,7 @@ import { followShownView } from './prompts.js';
 import {
   addressWithoutUrl,
   markRestart,
+  markTabsOpened,
   reloadUI,
   takeRestart,
   watchUnexpectedEnd,
@@ -353,6 +359,7 @@ async function start(restarted: boolean): Promise<void> {
   });
   hideMessage();
   openStartTabs(restarted);
+  markTabsOpened();
   if (profile.status === 'local') showNotice(profile.statusText);
 }
 
@@ -469,5 +476,9 @@ addEventListener('pageshow', (event) => {
 });
 
 const endedUnexpectedly = watchUnexpectedEnd();
-if (endedUnexpectedly) pageEndedUnexpectedly();
-void start(endedUnexpectedly);
+if (endedUnexpectedly) {
+  // Before the first tabs opened, the saved session still belongs to the preceding page.
+  if (endedUnexpectedly === 'starting' && startUrl) openOnStart(addressToLoad(startUrl));
+  pageEndedUnexpectedly();
+}
+void start(!!endedUnexpectedly);

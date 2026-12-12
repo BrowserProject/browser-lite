@@ -157,6 +157,7 @@ const video = (extra = {}) => ({
   type: 'video',
   url: 'https://v.test/clip.webm',
   canSave: true,
+  copyVideoFrame: () => {},
   loop: false,
   canLoop: true,
   controls: true,
@@ -169,7 +170,8 @@ test('video: the media items of Chrome, checkable, before the page commands', as
   const view = fakeView();
   const opened = [];
   const copied = [];
-  const items = defaultMenuItems(view, info({ media: video() }), {
+  let frames = 0;
+  const items = defaultMenuItems(view, info({ media: video({ copyVideoFrame: () => frames++ }) }), {
     openTab: (url) => opened.push(url),
     copyText: (text) => copied.push(text),
   });
@@ -180,6 +182,7 @@ test('video: the media items of Chrome, checkable, before the page commands', as
     'open-media',
     'save-media',
     'copy-media-address',
+    'copy-video-frame',
     'picture-in-picture',
     '-',
     'select-all',
@@ -200,6 +203,7 @@ test('video: the media items of Chrome, checkable, before the page commands', as
       'open-media',
       'save-media',
       'copy-media-address',
+      'copy-video-frame',
       'picture-in-picture',
     ].map((id) => [byId[id].label, byId[id].checked, byId[id].enabled]),
     [
@@ -208,6 +212,7 @@ test('video: the media items of Chrome, checkable, before the page commands', as
       ['Open video in new tab', undefined, true],
       ['Save video as…', undefined, true],
       ['Copy video address', undefined, true],
+      ['Copy video frame', undefined, true],
       ['Picture in picture', false, true],
     ],
   );
@@ -217,11 +222,13 @@ test('video: the media items of Chrome, checkable, before the page commands', as
     'open-media',
     'save-media',
     'copy-media-address',
+    'copy-video-frame',
     'picture-in-picture',
   ])
     await byId[id].action();
   assert.deepEqual(opened, ['https://v.test/clip.webm']);
   assert.deepEqual(copied, ['https://v.test/clip.webm']);
+  assert.equal(frames, 1);
   assert.deepEqual(view.calls, [
     ['mediaAction', 10, 20, 'loop', true],
     ['mediaAction', 10, 20, 'controls', false],
@@ -249,7 +256,9 @@ test('video in the window, from MediaSource, without picture-in-picture, audio',
   assert.equal(find(mse, 'open-media').enabled, false);
   assert.equal(find(mse, 'save-media').enabled, false);
   assert.equal(find(mse, 'copy-media-address').enabled, true);
-  const stream = video({ url: '', canSave: false, canLoop: false });
+  assert.equal(find(mse, 'copy-video-frame').enabled, true);
+  const stream = video({ url: '', canSave: false, canLoop: false, copyVideoFrame: null });
+  assert.equal(find(stream, 'copy-video-frame').enabled, false);
   assert.equal(find(stream, 'copy-media-address').enabled, false);
   assert.equal(find(stream, 'loop').enabled, false);
   const audio = video({ type: 'audio', canToggleControls: false, pictureInPicture: 'unsupported' });
@@ -258,6 +267,7 @@ test('video in the window, from MediaSource, without picture-in-picture, audio',
     ['Open audio in new tab', 'Save audio as…', 'Copy audio address'],
   );
   assert.equal(find(audio, 'show-controls').enabled, false);
+  assert.equal(find(audio, 'copy-video-frame'), undefined);
 });
 
 test('long press on a video: its address as header, its items, no page commands', () => {
@@ -272,6 +282,7 @@ test('long press on a video: its address as header, its items, no page commands'
     'open-media',
     'save-media',
     'copy-media-address',
+    'copy-video-frame',
     'picture-in-picture',
   ]);
 });

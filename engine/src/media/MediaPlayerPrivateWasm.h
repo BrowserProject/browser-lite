@@ -24,6 +24,7 @@
 
 namespace WebCore {
 class ContentType;
+class HTMLMediaElement;
 }
 
 namespace BrowserLite {
@@ -44,6 +45,8 @@ public:
 
     static void registerMediaEngine(WebCore::MediaEngineRegistrar);
     static MediaPlayerPrivateWasm* fromId(int);
+    // Host player for Picture in picture and Copy video frame, 0 without a host element.
+    static int hostPlayerId(WebCore::HTMLMediaElement&);
     // The part of a type question the engine answers itself: the media feature and for MSE a
     // container our parsers know. The host browser answers for the codecs: synchronously for
     // canPlayType and isTypeSupported, asynchronously for MediaCapabilities (MediaCapabilitiesWasm.cpp)

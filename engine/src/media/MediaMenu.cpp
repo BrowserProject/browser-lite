@@ -3,6 +3,7 @@
 
 #include "Host.h"
 #include "JSHTMLVideoElement.h"
+#include "MediaPlayerPrivateWasm.h"
 #include "WebPlatformExtras.h"
 #include <JavaScriptCore/CallData.h>
 #include <JavaScriptCore/JSCInlines.h>
@@ -105,6 +106,7 @@ String mediaMenuJSON(const HitTestResult& hit)
     return makeString("{\"type\":\""_s, is<HTMLVideoElement>(*media) ? "video"_s : "audio"_s,
         "\",\"url\":\""_s, jsonEscape(hit.absoluteMediaURL().string()),
         "\",\"canSave\":"_s, flag(media->canSaveMediaData()),
+        ",\"player\":"_s, is<HTMLVideoElement>(*media) && !media->error() ? MediaPlayerPrivateWasm::hostPlayerId(*media) : 0,
         ",\"loop\":"_s, flag(media->loop()), ",\"canLoop\":"_s, flag(canLoop(*media)),
         ",\"controls\":"_s, flag(media->controls()), ",\"canToggleControls\":"_s, flag(canToggleControls(*media)),
         ",\"pictureInPicture\":\""_s, pictureInPictureState(*media), "\"}"_s);

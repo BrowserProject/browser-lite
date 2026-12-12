@@ -1,0 +1,41 @@
+<!doctype html>
+<meta name="viewport" content="width=device-width">
+<title>HTTP cache accounting</title>
+<style>body { font: 18px system-ui } pre { white-space: pre-wrap }</style>
+<h1>HTTP cache accounting</h1>
+<pre id="out">400 entries, 4 KiB each
+</pre>
+<script type="module">
+const print = (line) => { document.getElementById('out').textContent += line + '\n'; };
+const name = 'bench-' + crypto.randomUUID();
+const cache = await caches.open(name);
+const size = (entry) => Number(entry.headers.get('x-bl-size'));
+
+async function measure(method) {
+  const start = performance.now();
+  const keys = await cache.keys();
+  const sizes = method === 'keys'
+    ? keys.map(size)
+    : await Promise.all(keys.map(async (key) => size(await cache.match(key, { ignoreVary: true }))));
+  const total = sizes.reduce((a, b) => a + b, 0);
+  if (total !== 400 * 4096) throw new Error('Unexpected total ' + total);
+  print(method + ' ' + Math.round(performance.now() - start) + ' ms, ' + total + ' B');
+}
+
+try {
+  const headers = { 'x-bl-size': '4096' };
+  for (let i = 0; i < 400; i += 10) {
+    await Promise.all(Array.from({ length: 10 }, (_, j) => cache.put(
+      new Request('https://http.invalid/?u=' + (i + j), { headers }),
+      new Response(new Uint8Array(4096), { headers }),
+    )));
+  }
+  for (const method of ['keys', 'matches', 'matches', 'keys', 'keys', 'matches'])
+    await measure(method);
+  print('Done');
+} catch (error) {
+  print(error.message);
+} finally {
+  await caches.delete(name);
+}
+</script>

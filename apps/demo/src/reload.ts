@@ -3,6 +3,13 @@ import { storage } from './util.js';
 const RESTART_KEY = 'bl-restart';
 const RUNNING_KEY = 'bl-running';
 let reloading = false;
+let phase: 'starting' | 'running' = 'starting';
+
+/** The requested start page is now part of the session. */
+export function markTabsOpened(): void {
+  phase = 'running';
+  storage(RUNNING_KEY, phase, true);
+}
 
 /** True while the demo reloads itself on purpose (no beforeunload question of the host). */
 export const uiReloading = (): boolean => reloading;
@@ -41,13 +48,12 @@ export function takeRestart(): boolean {
 }
 
 /**
- * Marks the demo of this tab as running until its page is hidden. True when the last page of the
- * tab ended without being hidden: the host browser ended it, as iOS does with a page that uses
- * too much memory before Safari loads it again.
+ * Tracks the phase until the host hides the page. A mark left by the previous page tells
+ * whether the host ended it before or after it opened the tabs.
  */
-export function watchUnexpectedEnd(): boolean {
-  const ended = !!storage(RUNNING_KEY, undefined, true);
-  const running = () => storage(RUNNING_KEY, '1', true);
+export function watchUnexpectedEnd(): 'starting' | 'running' | null {
+  const ended = storage(RUNNING_KEY, undefined, true);
+  const running = () => storage(RUNNING_KEY, phase, true);
   running();
   // Firefox drops what pagehide writes to sessionStorage when the next page of the tab runs in
   // another process (always after this cross-origin isolated page): beforeunload clears the mark
@@ -61,5 +67,5 @@ export function watchUnexpectedEnd(): boolean {
   addEventListener('pageshow', (event) => {
     if (event.persisted) running();
   });
-  return ended;
+  return ended === 'starting' || ended === 'running' ? ended : null;
 }

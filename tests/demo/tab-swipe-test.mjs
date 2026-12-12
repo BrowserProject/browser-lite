@@ -97,7 +97,7 @@ await page.goto(stack.app({ url: `${siteURL}a` }));
 check('first page', (await results.wait('ready', TIMEOUT)) === 'a');
 for (const name of ['b', 'c', 'd', 'e']) {
   results.delete('ready');
-  await page.evaluate((url) => window.blTest.open(url), `${siteURL}${name}`);
+  await page.evaluate((url) => void window.blTest.open(url), `${siteURL}${name}`);
   await results.wait('ready');
 }
 await page.tap('#tab-count');
@@ -151,10 +151,13 @@ check(
 // The page in front changes its title (by a timer) while the finger is on its card
 await page.evaluate(() => {
   window.titleDuringSwipe = false;
+  const controls = [...document.querySelectorAll('.overview-card button, .overview-icon')];
   const watch = setInterval(() => {
     const card = document.querySelector('.overview-card.swiping');
     if (card?.querySelector('.overview-title').textContent !== 'E2') return;
     window.titleDuringSwipe = true;
+    window.keptControls = controls.filter((node) => node.isConnected).length;
+    window.renamedClose = card.querySelector('.overview-close').getAttribute('aria-label');
     clearInterval(watch);
   }, 20);
   return window.blTest.eval("setTimeout(() => { document.title = 'E2' }, 300)");
@@ -165,6 +168,16 @@ check(
   await page.evaluate(() => window.titleDuringSwipe),
 );
 check('a title change during the swipe: the swipe still closes', await titlesAre('AD'));
+const kept = await page.evaluate(() => window.keptControls);
+check(
+  'a title change keeps both buttons and the icon of all three cards',
+  kept === 9,
+  String(kept),
+);
+check(
+  'the close button follows the new title',
+  (await page.evaluate(() => window.renamedClose)) === 'Close E2',
+);
 
 // A tap still switches
 await page.locator('.overview-card', { hasText: /^D/ }).locator('.overview-open').tap();
@@ -175,6 +188,16 @@ const switched = await page
     () => false,
   );
 check('a tap on a card switches and closes the overview', switched && !(await overviewOpen()));
+
+check(
+  'the hidden grid releases the cards and their tabs',
+  (await page.locator('.overview-card').count()) === 0,
+);
+await page.tap('#tab-count');
+check(
+  'opening again restores the cards and selection',
+  (await titlesAre('AD')) && (await activeTitle()) === 'D',
+);
 
 await browser.close();
 finish();

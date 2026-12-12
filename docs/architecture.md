@@ -251,7 +251,10 @@ A thread that traps or aborts ends the engine. Its worker writes the error with 
 static engine memory (`bl__crash_reason`) before the error reaches the main thread, where the
 core reports it as the reason of `crash` (#218). The demo then starts a new browser in the page
 with the session; Reload, a new tab or a typed address do that too and are carried out after the
-start ([apps/demo](../apps/demo/README.md), #565).
+start ([apps/demo](../apps/demo/README.md), #565). If the host ended the demo before the
+first tabs opened, the start address goes in front of the recovered session once (#717).
+In the phone overview a title or icon update identifies the tab and updates only its card.
+Closing the overview detaches the cards so their buttons cannot keep closed views alive (#716).
 
 All views share one engine thread. The core watchdog emits `unresponsive` when input or an
 expected answer gets no reply within 10 s (#147, #172). The engine stops a JS entry once the host
@@ -806,7 +809,9 @@ the new request (#712). A hard reload (`view.reload({ bypassCache: true })`, #71
 its subresources, which bypasses both the memory cache and the host's HTTP cache.
 
 The entry size is on the synthetic request in the host Cache API (#714). Opening and trimming
-count bytes from `cache.keys()`, without a response lookup per entry.
+count bytes from `cache.keys()`, without a response lookup per entry. The URL index keeps
+the previous size for replacements. Only WebCore sees the original Vary header, so it cannot
+vary the host entry by its synthetic size header (#718).
 The entries and their list are on the page main thread (`engine/js/http-cache.js`), and the answer
 to a lookup reaches the engine thread only once its running task ends. So the engine's memory holds
 an index of the list (`engine/src/HttpCacheIndex.cpp`, #708): 2^19 bits, one set for the hash of
@@ -1029,6 +1034,11 @@ nothing more: it answers the state (the window's element, metadata,
 own `requestPictureInPicture`, which a page cannot replace, so the page's events and
 `pictureInPictureElement` stay right. The UI (`defaultMenuItems`) renders Loop, Show controls and
 Picture in picture as checkable items and opens, saves and copies the address like an image's.
+For Copy video frame (#715) the core binds `ContextMenuMedia.copyVideoFrame` to the host video
+identified by the hit test. In the menu click it checks the same player still has a decoded,
+unprotected frame, draws it at `videoWidth` by `videoHeight` and passes a PNG promise to
+`clipboardWrite` like Copy image. The host canvas enforces its origin check. No player id or
+pixels go to page script. A MediaStream has no such host video.
 
 ## Audio
 

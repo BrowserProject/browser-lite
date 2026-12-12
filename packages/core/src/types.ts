@@ -767,6 +767,12 @@ export interface ContextMenuMedia {
   url: string;
   /** A file at an http(s) address, not MediaSource or a stream: it can be opened and saved. */
   canSave: boolean;
+  /**
+   * Copies the current frame of this video at its natural size through `clipboardWrite` as
+   * PNG. Call in the menu click. Null without a decoded host video frame, including audio and
+   * MediaStream. A new menu, commit, closed view or replaced player invalidates it.
+   */
+  copyVideoFrame: (() => void) | null;
   /** The element loops; `canLoop` false for a stream or after an error (item disabled). */
   loop: boolean;
   canLoop: boolean;
@@ -897,7 +903,8 @@ export interface RequestHandlers {
   dataListPopup(request: DataListRequest): Promise<number>;
   /**
    * Copy and cut in a page and its `navigator.clipboard.writeText()` and `write()`: puts the
-   * text (and HTML) on a clipboard; {@link View.copyImage}: puts the image on it. Default: the
+   * text (and HTML) on a clipboard; {@link View.copyImage} and
+   * {@link ContextMenuMedia.copyVideoFrame}: put the image on it. Default: the
    * clipboard of the host (`navigator.clipboard`, with HTML and images when ClipboardItem
    * exists).
    */
@@ -988,7 +995,7 @@ export interface AuthCredentials {
 
 /**
  * Text a page copied, cut or wrote with `navigator.clipboard`, or an image of
- * {@link View.copyImage} (handler `clipboardWrite`).
+ * {@link View.copyImage} or {@link ContextMenuMedia.copyVideoFrame} (handler `clipboardWrite`).
  */
 export interface ClipboardWriteRequest {
   /** '' for an image. */
@@ -996,7 +1003,7 @@ export interface ClipboardWriteRequest {
   /** HTML of the selection, '' for plain text and an image. */
   html: string;
   /**
-   * The PNG of Copy image, still on the way: write it without waiting, like
+   * The PNG of Copy image or Copy video frame, still on the way: write it without waiting, like
    * `navigator.clipboard.write([new ClipboardItem({ 'image/png': image })])`, since Safari allows
    * the write only in the click. Rejects when there is no image at the point.
    */
