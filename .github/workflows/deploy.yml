@@ -1,9 +1,8 @@
 name: Deploy
 
-# After a green CI on main (or by hand): build and test the images (tools/build-images.sh), push
-# the demo image to ghcr.io and restart it on the server. The job deploy logs in to the server over
-# SSH as deploy with a key of its own (secrets DEPLOY_HOST, DEPLOY_SSH_KEY and DEPLOY_KNOWN_HOSTS),
-# whose login shell only restarts the demo (apps/demo/deploy/deploy-shell.sh).
+# After a green CI on main (or by hand): build and test the images (tools/build-images.sh) and push
+# the demo image to ghcr.io with the tags <commit> and main. Nothing logs in to the server: it
+# follows the tag main itself (apps/demo/deploy/update.sh, every two minutes).
 
 on:
   workflow_run:
@@ -35,9 +34,6 @@ jobs:
        github.event.workflow_run.event == 'push' &&
        github.event.workflow_run.head_repository.full_name == github.repository)
     runs-on: ubuntu-24.04
-    outputs:
-      image: ${{ steps.push.outputs.image }}
-      sha: ${{ steps.run.outputs.sha }}
     steps:
       - name: Find the CI run
         id: run
@@ -96,8 +92,7 @@ jobs:
         run: tools/package-demo.sh build/engine-dist build/demo build/previous
       - name: Build and test the images (headers, compression, relay, profile, SIGTERM)
         run: tools/build-images.sh build/demo "${{ steps.run.outputs.sha }}"
-      - name: Push the demo image
-        id: push
+      - name: Push the demo image (the server starts it within two minutes)
         env:
           SHA: ${{ steps.run.outputs.sha }}
         run: |
@@ -105,33 +100,3 @@ jobs:
           docker tag "$DEMO_IMAGE:$SHA" "$DEMO_IMAGE:main"
           docker push "$DEMO_IMAGE:$SHA"
           docker push "$DEMO_IMAGE:main"
-          echo "image=$(docker inspect --format '{{index .RepoDigests 0}}' "$DEMO_IMAGE:$SHA")" >> "$GITHUB_OUTPUT"
-
-  deploy:
-    name: Restart on the server
-    needs: image
-    runs-on: ubuntu-24.04
-    permissions:
-      contents: read
-      packages: read
-    # The server is reachable only inside a tailnet; its SSH stays on the public address
-    steps:
-      - name: Restart
-        env:
-          TOKEN: ${{ github.token }}
-          IMAGE: ${{ needs.image.outputs.image }}
-          SHA: ${{ needs.image.outputs.sha }}
-          ACTOR: ${{ github.actor }}
-          HOST: ${{ secrets.DEPLOY_HOST }}
-          KEY: ${{ secrets.DEPLOY_SSH_KEY }}
-          KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
-        # The token only on stdin: deploy-shell.sh fetches the deploy files with it and pulls the image
-        run: |
-          [ -n "$HOST" ] || { echo "::error::No DEPLOY_HOST"; exit 1; }
-          install -d -m 700 ~/.ssh
-          printf '%s\n' "$KEY" > ~/.ssh/deploy
-          chmod 600 ~/.ssh/deploy
-          printf '%s\n' "$KNOWN_HOSTS" > ~/.ssh/known_hosts
-          trap 'rm -f ~/.ssh/deploy' EXIT
-          printf '%s\n' "$TOKEN" | ssh -i ~/.ssh/deploy -o IdentitiesOnly=yes -o BatchMode=yes \
-            -o StrictHostKeyChecking=yes "deploy@$HOST" "$IMAGE $SHA $ACTOR"

@@ -77,10 +77,9 @@ Never log tokens. The demo server runs with `RELAY_TOKEN` (only in `server.env` 
 server); never run a reachable server without `RELAY_TOKEN` or `RELAY_SECRET`.
 Threat model: [docs/security.md](docs/security.md).
 
-All jobs run on GitHub-hosted runners, never a self-hosted one. Only the job `deploy` in
-`deploy.yml` gets the `DEPLOY_` secrets (SSH to the server as `deploy`, whose login shell only
-restarts the demo), never a job that runs for pull requests or forks. Actions are pinned by commit
-SHA.
+All jobs run on GitHub-hosted runners, never a self-hosted one. No job reaches the demo server:
+it pulls the image `deploy.yml` publishes itself ([apps/demo/deploy/README.md](apps/demo/deploy/README.md)),
+so no workflow holds a key of it. Actions are pinned by commit SHA.
 
 ## Checks
 

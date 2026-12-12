@@ -7,7 +7,7 @@
 #   executable shell scripts use set -euo pipefail
 #   versions.env only KEY=VALUE, images with tag also by digest, full commits and SHA256
 #   npm dependencies pinned exactly, all workspace packages share one version
-#   actions pinned by commit SHA, only GitHub-hosted runners, the server key only in job deploy
+#   actions pinned by commit SHA, only GitHub-hosted runners, no job with a key of the server
 # In engine/patches/ only added lines are checked. Exceptions: tools/check-style.allow.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -138,22 +138,18 @@ while IFS=: read -r file line text; do
         error "$file:$line: action not pinned (uses: <action>@<commit> # <version>)"
 done < <(grep -H -n -E '^[[:space:]]*(-[[:space:]]+)?uses:' .github/workflows/*.yml)
 
-# Only GitHub-hosted runners. The job deploy of deploy.yml alone reaches the server (DEPLOY_
-# secrets: its SSH key), and that workflow never runs for pull requests.
+# Only GitHub-hosted runners. No workflow reaches the server (it pulls its image itself), so no
+# job gets a DEPLOY_ secret.
 for workflow in .github/workflows/*.yml; do
     while IFS= read -r message; do error "$message"; done < <(awk -v file="$workflow" '
         /^jobs:/ { injobs = 1; next }
-        !injobs && /pull_request/ { pr = 1 }
         injobs && /^  [A-Za-z0-9_-]+:/ { job = $1; sub(/:$/, "", job); next }
         injobs && /runs-on:/ && !/runs-on:[[:space:]]*(ubuntu|windows|macos)-[0-9a-z.-]+[[:space:]]*$/ {
             print file ":" FNR ": runs-on must be a GitHub-hosted runner (ubuntu-..., windows-..., macos-...)"
         }
         injobs && /secrets\.DEPLOY_/ {
-            server++
-            if (file != ".github/workflows/deploy.yml" || job != "deploy")
-                print file ":" FNR ": only the job deploy in deploy.yml may use the DEPLOY_ secrets"
-        }
-        END { if (server && pr) print file ": a workflow that reaches the server must not run on pull_request" }' "$workflow")
+            print file ":" FNR ": no job reaches the server, the DEPLOY_ secrets are gone"
+        }' "$workflow")
 done
 
 if [ "$errors" -gt 0 ]; then
