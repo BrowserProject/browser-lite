@@ -385,6 +385,88 @@ test('select popup opens above the field when there is no room below', async () 
   assert.equal(result.maxHeight, '552px');
 });
 
+test('field lists follow the visible area as the keyboard opens, pans and closes', async () => {
+  const result = await page.evaluate(async () => {
+    const view = makeView();
+    const visual = Object.assign(new EventTarget(), {
+      offsetTop: 0,
+      offsetLeft: 0,
+      height: innerHeight,
+      width: innerWidth,
+    });
+    const original = Object.getOwnPropertyDescriptor(window, 'visualViewport');
+    Object.defineProperty(window, 'visualViewport', { configurable: true, value: visual });
+    const change = async (type, values) => {
+      Object.assign(visual, values);
+      visual.dispatchEvent(new Event(type));
+      await new Promise(requestAnimationFrame);
+    };
+    const out = [];
+    try {
+      for (const select of [true, false]) {
+        const controller = new AbortController();
+        const request = {
+          view,
+          rect: { x: 10, y: 160, width: 480, height: 24 },
+          signal: controller.signal,
+        };
+        const choices = Array.from({ length: 30 }, (_, i) => `Choice ${i}`);
+        const pending = select
+          ? ui.selectPopup().selectPopup({
+              ...request,
+              items: choices.map((text) => ({ text, enabled: true })),
+              selectedIndex: 29,
+            })
+          : ui.dataListPopup().dataListPopup({
+              ...request,
+              suggestions: choices.map((value) => ({ value })),
+              highlightedIndex: 29,
+            });
+        const popup = document.querySelector('[role=listbox]');
+        const box = () => popup.getBoundingClientRect();
+        const initial = box().top;
+        await change('resize', { height: 320, width: 350 });
+        const above = box();
+        const highlighted = popup.querySelector('[data-bl-highlighted]').getBoundingClientRect();
+        await change('scroll', { offsetTop: 190, offsetLeft: 100 });
+        const panned = box();
+        await change('resize', { offsetTop: 210, height: 50 });
+        const small = box();
+        await change('resize', {
+          offsetTop: 0,
+          offsetLeft: 0,
+          width: innerWidth,
+          height: innerHeight,
+        });
+        out.push({
+          initial,
+          above: above.top >= 0 && above.bottom === 220 && above.right <= 350,
+          visible: highlighted.top >= above.top && highlighted.bottom <= above.bottom,
+          panned:
+            panned.left >= 100 && panned.right <= 450 && panned.top === 244 && panned.bottom <= 510,
+          small: small.top >= 210 && small.bottom <= 260 && small.height >= 30,
+          restored: box().top,
+        });
+        controller.abort();
+        await pending;
+      }
+    } finally {
+      if (original) Object.defineProperty(window, 'visualViewport', original);
+      else delete window.visualViewport;
+    }
+    return out;
+  });
+  const expected = {
+    initial: 244,
+    above: true,
+    visible: true,
+    panned: true,
+    small: true,
+    restored: 244,
+  };
+  assert.deepEqual(result, [expected, expected]);
+});
+
 test('select popup with real keyboard and mouse input', async () => {
   await page.evaluate(() => {
     const { selectPopup } = ui.selectPopup();

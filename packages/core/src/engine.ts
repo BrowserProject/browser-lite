@@ -4,7 +4,7 @@ import type { StartProgress, Transport } from './types.js';
 type Export = (...args: number[]) => number;
 
 /** abiVersion of engine/abi.json this core is written for (checked by tests/contract/abi-test.mjs). */
-export const ENGINE_ABI_VERSION = 51;
+export const ENGINE_ABI_VERSION = 52;
 
 /** Public exports of the engine the core calls (engine/abi.json). */
 const ENGINE_EXPORTS = [
@@ -170,6 +170,17 @@ export interface EngineHooks {
 export interface EngineModule extends EngineExports, EngineHooks {
   /** The engine memory as it is now: take it anew for every use, other threads grow it. */
   blHeap(): Uint8Array;
+  /** Uploads the changed part of a CPU frame or the whole frame on resize. */
+  blPutFrame(
+    context: CanvasRenderingContext2D,
+    ptr: number,
+    width: number,
+    height: number,
+    x: number,
+    y: number,
+    w: number,
+    h: number,
+  ): void;
   ENV: Record<string, string>;
   stringToNewUTF8(text: string): number;
   _malloc(size: number): number;

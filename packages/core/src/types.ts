@@ -469,8 +469,11 @@ export interface View {
   load(url: string): void;
   /** Loads an HTML string under a base URL. */
   loadHTML(html: string, baseURL: string): void;
-  /** Reloads; the page may ask beforeunload (dialog with `reload: true`). */
-  reload(): void;
+  /**
+   * Reloads the page. Set `bypassCache` to fetch the page and its resources from the origin.
+   * The page may ask beforeunload (dialog with `reload: true`).
+   */
+  reload(options?: { bypassCache?: boolean }): void;
   /** Stops loading. */
   stop(): void;
   /** Goes back one entry of the history, like `go(-1)`. */

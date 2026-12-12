@@ -133,6 +133,27 @@ const { server: site, url: siteRoot } = await serve((req, res) => {
     case '/start':
       res.writeHead(302, { Location: '/page' }).end();
       break;
+    case '/redirect/303':
+    case '/redirect/307':
+    case '/redirect/399':
+      res.writeHead(Number(req.url.slice(-3)), { Location: '/target' }).end('original');
+      break;
+    case '/target': {
+      let body = '';
+      req.on('data', (chunk) => {
+        body += chunk;
+      });
+      req.on('end', () => {
+        const headers = [
+          'content-type',
+          'content-encoding',
+          'content-location',
+          'content-language',
+        ];
+        res.end([req.method, body, ...headers.map((name) => req.headers[name])].join(','));
+      });
+      break;
+    }
     case '/unsafe-port':
       res.writeHead(302, { Location: 'http://127.0.0.1:6000/' }).end();
       break;
@@ -398,6 +419,33 @@ check(
   String(icon),
 );
 await screenshot(page, 'network');
+
+// Only a redirect that keeps the body keeps its headers. Other 3xx statuses with a Location
+// are normal responses.
+await page.evaluate(() =>
+  window.blTest.eval(`(async () => {
+    const results = [];
+    const headers = { 'Content-Type': 'text/plain', 'Content-Encoding': 'identity',
+      'Content-Location': '/content', 'Content-Language': 'en' };
+    for (const status of [303, 307, 399]) {
+      const response = await fetch('/redirect/' + status, { method: 'POST', body: 'data', headers });
+      results.push(response.status + ':' + await response.text());
+    }
+    const xhr = new XMLHttpRequest();
+    xhr.open('POST', '/redirect/303', false);
+    for (const name in headers) xhr.setRequestHeader(name, headers[name]);
+    xhr.send('data');
+    results.push(xhr.status + ':' + xhr.responseText);
+    document.title = 'REDIRECT|' + results.join('|');
+  })().catch((e) => { document.title = 'REDIRECT|' + e; })`),
+);
+const redirects = await waitTitle('REDIRECT|');
+check(
+  'redirects: 303 drops body headers, 307 keeps them, 399 does not redirect',
+  redirects ===
+    'REDIRECT|200:GET,,,,,|200:POST,data,text/plain,identity,/content,en|399:original|200:GET,,,,,',
+  redirects,
+);
 
 // WebKitGTK on the network (#667): its HTTP/2 SETTINGS (libsoup), pseudo-header and header order,
 // Accept-Encoding without zstd, Accept-Language with WebKitGTK's qualities, no Priority

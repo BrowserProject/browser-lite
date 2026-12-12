@@ -286,7 +286,10 @@ EMSCRIPTEN_KEEPALIVE void bl_go(int id, int offset)
 {
     withNavigation(id, offset ? std::optional { userNavigationRequested(id, offset) } : std::nullopt, [offset](WebView& view) { view.go(offset); });
 }
-EMSCRIPTEN_KEEPALIVE void bl_reload(int id) { withNavigation(id, std::nullopt, [](WebView& view) { view.reload(); }); }
+EMSCRIPTEN_KEEPALIVE void bl_reload(int id, int fromOrigin)
+{
+    withNavigation(id, std::nullopt, [fromOrigin](WebView& view) { view.reload(fromOrigin); });
+}
 EMSCRIPTEN_KEEPALIVE void bl_stop(int id) { withView(id, [](WebView& view) { view.stop(); }); }
 
 // Close a view: first the page's beforeunload (with a prompt), the answer

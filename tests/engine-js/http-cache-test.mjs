@@ -20,12 +20,16 @@ const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
 class FakeCache {
   constructor() {
     this.entries = new Map();
+    this.requests = new Map();
+    this.onKeys = null;
     this.onMatch = null;
     this.fail = false;
   }
   async keys() {
     if (this.fail) throw new Error('broken');
-    return [...this.entries.keys()].map((url) => ({ url }));
+    const keys = [...this.entries.keys()].map((url) => this.requests.get(url));
+    if (this.onKeys) await this.onKeys();
+    return keys;
   }
   async match(request) {
     const url = typeof request === 'string' ? request : request.url;
@@ -34,7 +38,9 @@ class FakeCache {
     if (this.onMatch) await this.onMatch(url);
     return response;
   }
-  async put(url, response) {
+  async put(request, response) {
+    const url = request.url;
+    this.requests.set(url, request);
     if (response.status === 206)
       throw new TypeError('Partial response (status code 206) is unsupported');
     this.entries.delete(url);
@@ -100,6 +106,7 @@ function load(namespace = 'browserlite', names = []) {
     blStorageNamespace: () => namespace,
     navigator: {},
     Headers,
+    Request,
     Response,
     TextEncoder,
     URL,
@@ -120,11 +127,24 @@ function load(namespace = 'browserlite', names = []) {
   return { http, cache, opened, deleted, replies, index, context, module: context.Module };
 }
 
-const entry = (size) => new Response(null, { headers: { 'x-bl-size': String(size) } });
+const seed = (http, cache, url, size) => cache.put(http.request(url, size), new Response(null));
 
 async function fill(http, cache, count, size) {
   await http.open();
-  for (let i = 0; i < count; i++) await cache.put(`https://example.test/${i}`, entry(size));
+  for (let i = 0; i < count; i++) await seed(http, cache, `https://example.test/${i}`, size);
+}
+
+// One key list supplies the size of every entry. No background response read races a page load.
+{
+  const { http, cache } = load();
+  for (let i = 0; i < 1000; i++) await seed(http, cache, `https://example.test/${i}`, 100);
+  let reads = 0;
+  cache.onMatch = () => reads++;
+  await http.open();
+  check('opening counts stored bytes', http.total === 100000, String(http.total));
+  http.limit = 50000;
+  await http.trim(false);
+  check('eviction opens no responses', reads === 0 && http.total === 40000, String(reads));
 }
 
 // The cache is named after the storage namespace and the format version. Opening deletes the
@@ -133,25 +153,25 @@ async function fill(http, cache, count, size) {
 {
   const names = [
     'shop_1-http',
-    'shop_1-http-v1',
     'shop_1-http-v2',
+    'shop_1-http-v3',
     'shop_12-http',
-    'other-http-v2',
+    'other-http-v3',
     'shop_1-httpx',
   ];
   const { http, opened, deleted, module } = load('shop_1', names);
   await http.open();
-  check('cache name <namespace>-http-v2', opened.join() === 'shop_1-http-v2', opened.join());
+  check('cache name <namespace>-http-v3', opened.join() === 'shop_1-http-v3', opened.join());
   check(
     'opening deletes the other formats of the namespace',
-    deleted.join() === 'shop_1-http,shop_1-http-v1',
+    deleted.join() === 'shop_1-http,shop_1-http-v2',
     deleted.join(),
   );
   deleted.length = 0;
   await module.blClearHttpCache();
   check(
     'clearing deletes all formats of the own namespace',
-    deleted.join() === 'shop_1-http,shop_1-http-v1,shop_1-http-v2',
+    deleted.join() === 'shop_1-http,shop_1-http-v2,shop_1-http-v3',
     deleted.join(),
   );
 }
@@ -326,7 +346,7 @@ async function fill(http, cache, count, size) {
       reply.body === 'ABCDEFGHIJ' &&
       reply.headers.includes('x-new: 1') &&
       ranges() === '0-4:"b",5-9:"b"' &&
-      cache.entries.get([...cache.entries.keys()].pop()).headers.get('x-bl-size') === '5',
+      cache.requests.get([...cache.entries.keys()].pop()).headers.get('x-bl-size') === '5',
     JSON.stringify(reply),
   );
   http.update(partition, url, 'X-Other: 1\n', '"c"');
@@ -357,9 +377,9 @@ async function fill(http, cache, count, size) {
   const url = 'https://cdn.test/loop.mp4';
   const rangeKey = (first, last, version) =>
     http.key(partition, url, { first, last, total: 10, version });
-  await cache.put(rangeKey(5, 9, '"a"'), entry(5));
-  await cache.put(http.key(partition, 'https://cdn.test/page.html'), entry(100));
-  await cache.put(rangeKey(0, 4, '"a"'), entry(5));
+  await seed(http, cache, rangeKey(5, 9, '"a"'), 5);
+  await seed(http, cache, http.key(partition, 'https://cdn.test/page.html'), 100);
+  await seed(http, cache, rangeKey(0, 4, '"a"'), 5);
   await http.open();
   const ranges = () =>
     http
@@ -443,14 +463,14 @@ async function fill(http, cache, count, size) {
 {
   const { http, cache } = load();
   await http.open();
-  await cache.put('https://example.test/big', entry(1000));
-  for (let i = 0; i < 4; i++) await cache.put(`https://example.test/${i}`, entry(10));
+  await seed(http, cache, 'https://example.test/big', 1000);
+  for (let i = 0; i < 4; i++) await seed(http, cache, `https://example.test/${i}`, 10);
   http.limit = 900;
   let replaced = false;
-  cache.onMatch = async () => {
+  cache.onKeys = async () => {
     if (!replaced) {
       replaced = true;
-      await cache.put('https://example.test/0', entry(10));
+      await seed(http, cache, 'https://example.test/0', 10);
     }
     await tick();
   };
@@ -470,7 +490,7 @@ async function fill(http, cache, count, size) {
   await fill(http, cache, 6, 100);
   http.total = 600;
   http.limit = 500;
-  cache.onMatch = tick;
+  cache.onKeys = tick;
   const running = http.trim(false);
   for (let i = 6; i < 9; i++)
     http.store(
@@ -484,7 +504,7 @@ async function fill(http, cache, count, size) {
   for (let i = 0; i < 50 && http.trimming === null; i++) await tick();
   while (http.trimming) await http.trimming;
   let real = 0;
-  for (const response of cache.entries.values()) real += Number(response.headers.get('x-bl-size'));
+  for (const request of await cache.keys()) real += Number(request.headers.get('x-bl-size'));
   check('stores during a cleanup: below the limit', real <= 500, `${real} bytes`);
   check(
     'stores during a cleanup: usage counted right',
@@ -514,8 +534,8 @@ async function fill(http, cache, count, size) {
   };
   const complete = () => index.ready && [...http.urls].every((url) => index.keys.has(url));
   const range = { first: 0, last: 4, total: 10, version: '"a"' };
-  await cache.put(key('https://cdn.test/old.js'), entry(100));
-  await cache.put(key('https://cdn.test/loop.mp4', range), entry(5));
+  await seed(http, cache, key('https://cdn.test/old.js'), 100);
+  await seed(http, cache, key('https://cdn.test/loop.mp4', range), 5);
   check('index: not ready before the list is read', !index.ready);
   const opening = http.open();
   check('index: not ready while the list is read', !index.ready);
@@ -535,7 +555,7 @@ async function fill(http, cache, count, size) {
   // The cleanup deletes the oldest entry; one stored while it counts stays in the index
   http.limit = 150;
   let stored = false;
-  cache.onMatch = async () => {
+  cache.onKeys = async () => {
     if (stored) return;
     stored = true;
     http.store(partition, 'https://cdn.test/during.js', 200, '', new Uint8Array(1));

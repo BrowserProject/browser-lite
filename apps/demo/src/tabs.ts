@@ -802,10 +802,10 @@ function loadPending(tab: Tab): void {
  * Reloads the page of tab; one that has not loaded yet loads it, also in the background. After a
  * crash the engine starts again, which loads the tab in front again.
  */
-export function reloadTab(tab: Tab): void {
+export function reloadTab(tab: Tab, bypassCache = false): void {
   if (!engineRunning()) restartAfterCrash();
   else if (tab.pending) loadPending(tab);
-  else tab.view.reload();
+  else tab.view.reload({ bypassCache });
 }
 
 /**

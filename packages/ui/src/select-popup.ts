@@ -1,7 +1,7 @@
 import type { RequestHandlers, SelectRequest } from '@browser-lite/core';
 import { watchClose } from './close-watchers.js';
-import { context, element, listen, type UiOptions, viewportRect } from './options.js';
-import { placeAtField } from './popup-place.js';
+import { context, element, listen, type UiOptions } from './options.js';
+import { trackField } from './popup-place.js';
 import { createTypeahead, moveHighlight } from './select-keys.js';
 
 interface Entry {
@@ -55,6 +55,7 @@ export function selectPopup(options?: UiOptions): Pick<RequestHandlers, 'selectP
           if (current !== close) return;
           current = null;
           stopListening();
+          stopTracking();
           stopWatch();
           request.signal.removeEventListener('abort', onAbort);
           typeahead.reset();
@@ -119,20 +120,17 @@ export function selectPopup(options?: UiOptions): Pick<RequestHandlers, 'selectP
         const onPointer = (event: Event) => {
           if (!popup.contains(event.target as Node)) choose(-1);
         };
-        const width = win.innerWidth;
         // Keys go to the popup while it is open, wherever the focus is (the page keeps it)
         const stopListening = listen([
           [win, 'keydown', onKey, true],
           [doc, 'pointerdown', onPointer, true],
           [win, 'blur', () => choose(-1)],
-          // Not the height: an on-screen keyboard that goes away as the field loses focus
-          [win, 'resize', () => win.innerWidth !== width && choose(-1)],
         ]);
         request.signal.addEventListener('abort', onAbort);
         const stopWatch = watchClose(() => choose(-1));
 
         root.append(popup);
-        placeAtField(popup, viewportRect(request.view, request.rect), win);
+        const stopTracking = trackField(popup, request, win, () => choose(-1));
         highlight(
           Math.max(
             0,

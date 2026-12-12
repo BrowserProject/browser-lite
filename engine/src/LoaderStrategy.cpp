@@ -161,7 +161,7 @@ bool isRefusedAddress(const ResourceError& error)
 bool isRedirect(const ResourceResponse& response)
 {
     int status = response.httpStatusCode();
-    if (status < 300 || status >= 400 || status == 300 || status == 304 || status == 305 || status == 306)
+    if (status != 301 && status != 302 && status != 303 && status != 307 && status != 308)
         return false;
     return !response.httpHeaderField(HTTPHeaderName::Location).isEmpty();
 }
@@ -199,6 +199,10 @@ Expected<ResourceRequest, ResourceError> redirectedRequest(const ResourceRequest
         request.setHTTPMethod("GET"_s);
         request.setHTTPBody(nullptr);
         request.clearHTTPContentType();
+        request.removeHTTPHeaderField(HTTPHeaderName::ContentEncoding);
+        request.removeHTTPHeaderField(HTTPHeaderName::ContentLanguage);
+        request.removeHTTPHeaderField(HTTPHeaderName::ContentLocation);
+        request.removeHTTPHeaderField(HTTPHeaderName::ContentLength);
     }
     request.removeCredentials();
     if (crossOrigin) {
@@ -255,13 +259,13 @@ public:
 
     ResourceLoader* loader() const { return m_loader.get(); }
 
-    void start()
+    void start(ResourceRequest&& request)
     {
         noteNetworkActivity();
-        debugLog("loading %s", m_loader->request().url().string().utf8().data());
-        // Look in the HTTP cache first (HttpCache.cpp)
+        debugLog("loading %s", request.url().string().utf8().data());
+        // A redirect can change the partition of a navigation.
         m_partition = HttpCache::partition(*m_loader);
-        HttpCache::lookupForLoad(m_partition, ResourceRequest { m_loader->request() }, false, [this, protectedThis = Ref { *this }](HttpCache::Lookup&& lookup) mutable {
+        HttpCache::lookupForLoad(m_partition, WTF::move(request), false, [this, protectedThis = Ref { *this }](HttpCache::Lookup&& lookup) mutable {
             deliver([this, protectedThis = WTF::move(protectedThis), lookup = WTF::move(lookup)]() mutable {
                 if (!m_loader)
                     return;
@@ -410,8 +414,7 @@ private:
                 finish();
                 return;
             }
-            m_curlRequest = createCurlRequest(WTF::move(newRequest), *this);
-            m_curlRequest->resume();
+            start(WTF::move(newRequest));
         });
     }
 
@@ -532,8 +535,6 @@ private:
     void deliverResponse()
     {
         // Cacheable? Then write the content along (HttpCache.cpp)
-        // Of the current request: after a redirect its target decides (navigations)
-        m_partition = HttpCache::partition(*m_loader);
         m_cacheWriter.start(m_partition, m_loader->request(), m_response);
 
         m_responseDelivered = true;
@@ -1109,7 +1110,7 @@ private:
         });
         m_loads.set(&loader, load.copyRef());
         deferLoadOfPausedFrame(loader);
-        load->start();
+        load->start(ResourceRequest { loader.request() });
         if (RefPtr frame = loader.frame())
             prewarmPageExtensionsSoon(*frame);
     }

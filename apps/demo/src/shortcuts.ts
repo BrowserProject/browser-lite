@@ -107,7 +107,7 @@ function shortcutAction(e: Key): (() => void) | null {
       // Ctrl+F5 like Ctrl+Shift+R, as in Chrome
       case 'r':
       case 'F5':
-        return () => tab && reloadTab(tab);
+        return () => tab && reloadTab(tab, key === 'F5' || e.shiftKey);
       case 'u':
         return () => tab?.view.viewSource();
       case 'p':
@@ -147,7 +147,7 @@ function shortcutAction(e: Key): (() => void) | null {
   if (!ctrl && !e.altKey) {
     switch (key) {
       case 'F5':
-        return () => tab && reloadTab(tab);
+        return () => tab && reloadTab(tab, e.shiftKey);
       case 'F6':
         return focusNextPane;
       case 'F3':

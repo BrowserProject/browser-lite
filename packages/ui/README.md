@@ -78,6 +78,9 @@ const handlers = {
 };
 ```
 
+Select and datalist popups stay inside the visual viewport as the on-screen keyboard opens,
+pans the page or closes. Oversized lists scroll. A change of the window width closes the list.
+
 While a select popup or context menu is open, it takes key events in the capture phase of the
 window, so the page does not get them; the listeners are removed when it closes. A keydown
 listener of the embedding page in the capture phase of the window that was added earlier still
@@ -88,7 +91,7 @@ runs first: register shortcut handlers in the bubble phase, or skip them while
 
 | Selector | Notes |
 | --- | --- |
-| `.bl-select-popup` | `role=listbox`, `data-bl-view`; rows `.bl-option` (`data-bl-index`, `data-bl-highlighted` and `.bl-highlighted`, `aria-selected`, `aria-disabled`), `.bl-group`, `hr.bl-separator`. Inline: `position: fixed`, `top`, `left`, `min-width`, `max-height`, `overflow-y: auto`. |
+| `.bl-select-popup` | `role=listbox`, `data-bl-view`; rows `.bl-option` (`data-bl-index`, `data-bl-highlighted` and `.bl-highlighted`, `aria-selected`, `aria-disabled`), `.bl-group`, `hr.bl-separator`. Inline: `position: fixed`, `top`, `left`, `min-width`, `max-width`, `max-height`, `box-sizing: border-box`, `overflow-y: auto`. |
 | `.bl-datalist-popup` | `role=listbox`, `data-bl-view`; rows `.bl-option` (`data-bl-index`, `data-bl-highlighted`, `.bl-highlighted` and `aria-selected` on the highlighted one) with `span.bl-value` and `span.bl-label`. Inline like `.bl-select-popup`. |
 | `input.bl-host-picker` | Hidden field at the place of the page field (inline `opacity: 0`, `pointer-events: none`). |
 | `form.bl-picker-sheet.bl-file-sheet` | iPhone and iPad: the sheet of the file chooser (no inline position, place it with CSS). |

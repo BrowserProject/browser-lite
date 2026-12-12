@@ -70,7 +70,7 @@ Ref<WebCore::CurlRequest> createCurlRequest(WebCore::ResourceRequest&&, WebCore:
 // Response from curl like for a ResourceLoader: without Content-Type guess the
 // MIME type like other browsers (by extension, otherwise HTML)
 WebCore::ResourceResponse networkResponse(WebCore::CurlResponse&);
-// curl does not follow redirects itself: 3xx with Location
+// curl does not follow redirects itself: Fetch redirect statuses with Location
 bool isRedirect(const WebCore::ResourceResponse&);
 // The next request after a redirect like in Chrome (method, fragment, credentials, at most 20).
 // redirectCount already counts this redirect. Cookies come from createCurlRequest.

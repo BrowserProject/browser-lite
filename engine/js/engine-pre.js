@@ -5,7 +5,7 @@ if (typeof Module === 'undefined')
   var Module = {};
 
 // abiVersion of engine/abi.json: the host refuses an engine of another contract
-Module.blAbiVersion = 51;
+Module.blAbiVersion = 52;
 
 // A thread that traps or aborts ends the engine. The error event the main
 // thread gets from a worker has only the message, so the worker writes the
@@ -55,6 +55,44 @@ Module.blAlloc = (size) => {
 // written above that end threw "offset is out of bounds". Emscripten turns this HEAPU8 into a
 // check that renews the views first (growMemViews), like every access inside the module.
 Module.blHeap = () => HEAPU8;
+
+// ImageData cannot point into shared memory. putImageData copies synchronously,
+// so all views on this thread can share the last upload until painting stops.
+let blFrameImage = null;
+let blFrameTimer;
+function blReleaseFrame() {
+  blFrameImage = null;
+}
+Module.blPutFrame = (context, pixels, width, height, x, y, w, h) => {
+  const canvas = context.canvas;
+  if (canvas.width !== width || canvas.height !== height) {
+    if (canvas.width !== width)
+      canvas.width = width;
+    if (canvas.height !== height)
+      canvas.height = height;
+    x = y = 0;
+    w = width;
+    h = height;
+  }
+  if (w <= 0 || h <= 0)
+    return;
+  if (!blFrameImage || blFrameImage.width !== w || blFrameImage.height !== h)
+    blFrameImage = new ImageData(w, h);
+  clearTimeout(blFrameTimer);
+  blFrameTimer = setTimeout(blReleaseFrame, 500);
+  const heap = HEAPU8;
+  const data = blFrameImage.data;
+  let start = (pixels >>> 0) + (y * width + x) * 4;
+  if (w === width)
+    data.set(heap.subarray(start, start + data.length));
+  else {
+    for (let row = 0; row < h; row++) {
+      data.set(heap.subarray(start, start + w * 4), row * w * 4);
+      start += width * 4;
+    }
+  }
+  context.putImageData(blFrameImage, x, y);
+};
 
 // Frames are painted directly in the engine worker: the host hands the canvas
 // of every view to the worker of the presenting thread with

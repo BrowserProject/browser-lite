@@ -89,7 +89,7 @@ ran before the messages of ports and workers posted before its deadline) comes a
     worker whose `engine.js` did not load is replaced, its thread moves to the replacement
   - `sockets.js`: TCP streams over `Module.blTransport`
   - `http-cache.js`: HTTP cache in the host's Cache API, and the index of its entries the engine
-    thread reads
+    thread reads. Each stored request carries the body size for cleanup with one key list.
   - `webcodecs-host.js`, `mediarecorder-host.js`: WebCodecs and MediaRecorder with the host's
     codecs (WebM muxer)
   - `wasm-rewrite.js`, `wasm-host.js`: WebAssembly of the pages in the browser's WASM engine;
@@ -151,7 +151,8 @@ ran before the messages of ports and workers posted before its deadline) comes a
     `WorkerGraphics.cpp` (WebGL in dedicated and shared workers, on the worker's own thread)
   - Network: `LoaderStrategy.cpp` (loads, pings, downloads: a navigation that becomes one
     keeps its request; favicons, `data:` and `blob:` ones without a request; named like in
-    Chrome, patch 0155; responses carry curl's load timing for `performance.timing`, #644),
+    Chrome, patch 0155; responses carry curl's load timing for `performance.timing`, #644;
+    after WebCore checks a redirect, the target goes through the HTTP cache in its own partition),
     `SyncLoad.cpp` (synchronous loads like a synchronous `XMLHttpRequest`:
     the page waits like below a dialog, the other views go on), `Sockets.cpp`, `HttpCache.cpp`
     (with `HttpCacheIndex.cpp`, which resources it may have, so a script's other requests leave at
@@ -222,7 +223,9 @@ The full list is `abi.json`; the rules behind it:
   compositor thread, also without WebGL 2 (only `compositing: false` leaves them to the engine
   thread, #635). Without that canvas, `onEngineFrame` hands
   RGBA pixels in shared memory and `bl_frame_presented` returns the buffer. `onEngineNeedsFrame`
-  asks for `bl_frame` at the next animation frame.
+  asks for `bl_frame` at the next animation frame. Both presenters use `blPutFrame` for CPU frames.
+  It reuses one `ImageData` per thread while the damage size stays the same, drops it after
+  half a second idle and copies full-width damage in one pass.
 - Audio: `onEngineAudio('start', id, ring, capacityFrames, channels, sampleRate)` hands a ring
   buffer in shared memory: a 32 byte header (uint32 write frame, read frame, capacity, channels,
   heartbeat counter of the reader) followed by interleaved float samples. The engine renders

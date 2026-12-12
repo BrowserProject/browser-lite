@@ -619,10 +619,10 @@ void WebView::go(int offset)
         m_page->goToItem(*frame, *item, offset < 0 ? FrameLoadType::Back : FrameLoadType::Forward, ShouldTreatAsContinuingLoad::No);
 }
 
-void WebView::reload()
+void WebView::reload(bool fromOrigin)
 {
     if (RefPtr frame = mainFrame())
-        frame->loader().reload();
+        frame->loader().reload(fromOrigin ? OptionSet<ReloadOption> { ReloadOption::FromOrigin } : OptionSet<ReloadOption> { });
 }
 
 void WebView::stop()

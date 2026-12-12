@@ -5,6 +5,14 @@ Where the project stands, what was measured, what is open. Numbers like #142 ref
 
 ## What works
 
+- **CPU rendering** (#710): repeated full frames share a pixel buffer. A 1280 x 800 frame
+  takes one copy from the shared heap instead of 800 row copies.
+- **Forms** (#711): select and datalist menus track the visible area above the on-screen
+  keyboard. Tested with a simulated visual viewport in Chromium.
+- **Navigation**: redirected loads check the target's HTTP cache entry (#712). Ctrl+F5,
+  Ctrl+Shift+R and Shift+F5 reload from the origin (#713). Cache cleanup counts bytes from
+  the key list without reading individual responses (#714).
+
 - **Structure**: reusable packages (`@browser-lite/core`, `transport-wisp`, `ui`, `profile`,
   `server`), the engine contract `engine/abi.json` with contract tests, and the demo `apps/demo`
   on the public APIs only (#198 to #206), plus tested embedding templates in
@@ -1843,9 +1851,6 @@ browser (Safari keeps Cmd+L, T and W for itself).
   player in the host (hls.js, Apache-2.0, or an own one with a TS to fMP4 remuxer) on the host
   `<video>` whose playlist and segment requests go through the engine's network (the media
   service worker asked for any URL of that player). Needs a decision on the new dependency.
-- Hard reload (#580): Ctrl+F5, Ctrl+Shift+R and Shift+F5 reload like Ctrl+R (WebKit's
-  `FrameLoader::reload()`, which revalidates the page and its subresources); Chrome loads them
-  again without the cache. Needs a reload from origin through `bl_reload` and the core.
 - Autoplay with sound (#578) differs from Chrome: the activation of the main document counts for
   all its frames (WebKit has no `allow="autoplay"` permission policy; Chrome lets an activation
   count only for the frame and its ancestors, across origins only with it), it does not carry

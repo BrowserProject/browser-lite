@@ -385,8 +385,8 @@ export class ViewImpl implements View {
     );
   }
 
-  reload(): void {
-    this.navigate((m) => m._bl_reload(this.id), true);
+  reload({ bypassCache = false }: { bypassCache?: boolean } = {}): void {
+    this.navigate((m) => m._bl_reload(this.id, Number(bypassCache)), true);
   }
 
   stop(): void {
@@ -658,35 +658,14 @@ export class ViewImpl implements View {
     ptr: number,
     width: number,
     height: number,
-    dirtyX: number,
-    dirtyY: number,
-    dirtyWidth: number,
-    dirtyHeight: number,
+    x: number,
+    y: number,
+    w: number,
+    h: number,
   ): void {
     const context = this.context2d;
     if (!context) return;
-    const canvas = this.canvas;
-    let x = dirtyX;
-    let y = dirtyY;
-    let w = dirtyWidth;
-    let h = dirtyHeight;
-    if (canvas.width !== width || canvas.height !== height) {
-      canvas.width = width;
-      canvas.height = height;
-      x = 0;
-      y = 0;
-      w = width;
-      h = height;
-    }
-    if (w <= 0 || h <= 0) return;
-    // ImageData must not point at a SharedArrayBuffer: copy the rows
-    const pixels = new Uint8ClampedArray(w * h * 4);
-    const heap = this.host.module.blHeap();
-    for (let row = 0; row < h; row++) {
-      const start = ptr + ((y + row) * width + x) * 4;
-      pixels.set(heap.subarray(start, start + w * 4), row * w * 4);
-    }
-    context.putImageData(new ImageData(pixels, w, h), x, y);
+    this.host.module.blPutFrame(context, ptr, width, height, x, y, w, h);
   }
 
   // Input field at the caret: the input method shows its suggestions there

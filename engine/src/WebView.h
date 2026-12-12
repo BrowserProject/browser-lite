@@ -97,7 +97,7 @@ public:
     // Puts the view's history back and loads the current entry:
     // {"entries":[{"url":..,"title":..}],"index":n}
     void restoreHistory(const String&);
-    void reload();
+    void reload(bool fromOrigin);
     void stop();
     String currentURL() const;
     String title() const;

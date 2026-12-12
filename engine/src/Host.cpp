@@ -14,8 +14,7 @@
 #include <wtf/text/StringBuilder.h>
 
 // In the engine worker: Module.blCanvases (engine-pre.js) holds the
-// OffscreenCanvas per view. ImageData must not point into the SharedArrayBuffer,
-// so the rows are copied. Chrome takes the frame at the end of the task.
+// OffscreenCanvas per view. Chrome takes the frame at the end of the task.
 EM_JS(int, bl_js_present_in_worker, (int viewId, const uint8_t* pixels, int width, int height, int x, int y, int w, int h), {
     pixels >>>= 0;
     var target = Module.blCanvases && Module.blCanvases.get(viewId);
@@ -25,32 +24,19 @@ EM_JS(int, bl_js_present_in_worker, (int viewId, const uint8_t* pixels, int widt
     // bitmaprenderer: then go through a scratch canvas, always the whole frame
     if (!target.ctx && !target.bitmapContext)
         target.ctx = target.canvas.getContext("2d", { alpha: false });
-    var canvas = target.ctx ? target.canvas : (target.scratch || (target.scratch = new OffscreenCanvas(width, height)));
-    if (!target.ctx && !target.scratchCtx)
-        target.scratchCtx = canvas.getContext("2d", { alpha: false });
-    if (canvas.width != width || canvas.height != height || !target.ctx) {
-        // A new size clears the canvas: copy everything
-        canvas.width = width;
-        canvas.height = height;
-        x = 0;
-        y = 0;
-        w = width;
-        h = height;
-    }
-    if (w > 0 && h > 0) {
-        var image = new ImageData(w, h);
-        var data = image.data;
-        var heap = HEAPU8;
-        for (var row = 0; row < h; row++) {
-            var start = pixels + ((y + row) * width + x) * 4;
-            data.set(heap.subarray(start, start + w * 4), row * w * 4);
+    if (target.ctx)
+        Module.blPutFrame(target.ctx, pixels, width, height, x, y, w, h);
+    else {
+        if (!target.scratch) {
+            target.scratch = new OffscreenCanvas(width, height);
+            target.scratchCtx = target.scratch.getContext("2d", { alpha: false });
         }
-        (target.ctx || target.scratchCtx).putImageData(image, x, y);
-    }
-    if (!target.ctx) {
-        target.canvas.width = width;
-        target.canvas.height = height;
-        target.bitmapContext.transferFromImageBitmap(canvas.transferToImageBitmap());
+        Module.blPutFrame(target.scratchCtx, pixels, width, height, 0, 0, width, height);
+        if (target.canvas.width != width)
+            target.canvas.width = width;
+        if (target.canvas.height != height)
+            target.canvas.height = height;
+        target.bitmapContext.transferFromImageBitmap(target.scratch.transferToImageBitmap());
     }
     return 1;
 });

@@ -33,7 +33,8 @@ const GREEN = [0, 160, 0];
 const BLUE = [0, 0, 200];
 // paint(color) shows the color; then a task keeps the engine thread busy for BUSY_MS
 const PAGE = `<!doctype html><title>CPU frames</title>
-<style>html, body { margin: 0; height: 100% } body { background: rgb(${GREEN}) }</style>
+<style>html, body { margin: 0; height: 100% } body { background: rgb(${GREEN}) }
+@media (min-width: 850px) { body { background: rgb(${BLUE}) } }</style>
 <script>
 const busy = (ms) => { const end = performance.now() + ms; while (performance.now() < end); };
 window.paintThenBusy = (color) => {
@@ -90,5 +91,36 @@ check(
   `${ms} ms, ${JSON.stringify(pixel)}`,
 );
 check('the busy script ends', (await results.wait('idle', BUSY_MS + 15000)) === '1');
+// Where a view cannot give its canvas to the worker it uploads on the host instead.
+await page.evaluate((url) => {
+  const proto = HTMLCanvasElement.prototype;
+  const transfer = proto.transferControlToOffscreen;
+  try {
+    proto.transferControlToOffscreen = undefined;
+    window.blTest.open(url);
+  } finally {
+    proto.transferControlToOffscreen = transfer;
+  }
+}, siteURL);
+check(
+  'the host shows CPU frames without OffscreenCanvas transfer',
+  await waitFor(async () => near(await pagePixel(page, 400, 300), GREEN), 10000),
+);
+await page.evaluate(() =>
+  window.blTest.eval(
+    `document.body.innerHTML = '<div style="position:absolute;left:100px;top:200px;width:40px;height:40px;background:blue"></div>'`,
+  ),
+);
+check(
+  'the host updates the changed rectangle in place',
+  (await waitFor(async () => near(await pagePixel(page, 120, 220), [0, 0, 255]), 10000)) &&
+    near(await pagePixel(page, 400, 300), GREEN),
+);
+await page.setViewportSize({ width: 900, height: 600 });
+check(
+  'a wider canvas shows the entire new frame',
+  (await waitFor(async () => near(await shownPixel(page, 850, 300), BLUE), 10000)) &&
+    near(await pagePixel(page, 120, 220), [0, 0, 255]),
+);
 await browser.close();
 finish();

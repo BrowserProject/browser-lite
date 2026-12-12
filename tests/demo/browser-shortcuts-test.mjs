@@ -24,10 +24,22 @@ import {
 timeLimit();
 
 const PAGE = `<!doctype html><title>Keys: "one" / two</title><body style="height:2000px"><p>keys
-<script>console.log('RESULT ready=start')</script>`;
+<script src="/asset.js"></script><script>console.log('RESULT ready=start')</script>`;
 const HOME = `<!doctype html><title>Home</title><p>home<script>console.log('RESULT ready=home')</script>`;
 let pageRequests = 0;
+const assets = [];
 const { url: siteURL } = await serve((req, res) => {
+  if (req.url === '/asset.js') {
+    assets.push(req.headers);
+    res
+      .writeHead(200, {
+        'Content-Type': 'application/javascript',
+        'Cache-Control': 'max-age=3600',
+        ETag: '"asset"',
+      })
+      .end('window.loaded = true');
+    return;
+  }
   if (req.url === '/') pageRequests++;
   res
     .writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' })
@@ -113,15 +125,31 @@ await page.evaluate(() => {
   window.f5Prevented = [];
   addEventListener('keydown', (e) => e.key === 'F5' && window.f5Prevented.push(e.defaultPrevented));
 });
-for (const combo of ['F5', 'Shift+F5', 'Control+F5']) {
+for (const combo of ['F5', 'Control+r', 'Shift+F5', 'Control+F5', 'Control+Shift+r']) {
   const before = pageRequests;
+  const assetCount = assets.length;
   results.delete('ready');
   await pressInPage(combo);
-  const reloaded = (await results.wait('ready', 15000)) === 'start';
+  const reloaded = (await results.wait('ready', TIMEOUT)) === 'start';
   check(
     `${combo}: the tab reloads`,
     reloaded && pageRequests > before,
     `${pageRequests - before} requests`,
+  );
+  const hard = combo.includes('Shift') || combo === 'Control+F5';
+  const headers = assets.at(-1);
+  check(
+    `${combo}: ${hard ? 'fetches the script without validators' : 'ordinary reload'}`,
+    hard
+      ? assets.length > assetCount &&
+          headers['cache-control'] === 'no-cache' &&
+          !headers['if-none-match']
+      : assets.length === assetCount || headers['cache-control'] !== 'no-cache',
+    JSON.stringify({
+      requests: assets.length - assetCount,
+      cache: headers?.['cache-control'],
+      etag: headers?.['if-none-match'],
+    }),
   );
 }
 const prevented = await page.evaluate(() => window.f5Prevented);

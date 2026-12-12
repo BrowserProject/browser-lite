@@ -45,6 +45,8 @@ and of a released handle carry `selectionBounds`, the selection with its handles
 keeps clear of (`showContextMenu` of `@browser-lite/ui` does).
 The canvas shows the page's frames pixel for pixel from its top left (its box is the pixel ratio
 times the container, scaled back with `transform`), so size the container, not the canvas.
+Without OffscreenCanvas transfer the view copies CPU frames on the main thread with the
+[same upload path as the worker](../../engine/README.md).
 For the pages your window is their browser window (`screenX`, `outerWidth` and so on are its),
 so your UI around the container counts as the window's chrome, and their input events carry the
 screen position of the canvas, like a frame in a browser
@@ -140,6 +142,9 @@ any number of listeners.
 Every request carries an `AbortSignal` that aborts when the page hides the popup, the view closes,
 the engine ends or the page opens the same popup again (the old answer is then ignored); that of
 a permission question also when its page is left.
+
+`view.reload()` reloads normally. `view.reload({ bypassCache: true })` asks WebKit to reload
+the document and its resources from the origin. This leaves other sites' cached entries alone.
 
 A `dialog` handler may answer with a promise (an own in-page dialog). Like in Chrome only the
 asking page waits meanwhile, together with popups it shares script with: it gets no input, its

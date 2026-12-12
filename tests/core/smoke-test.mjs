@@ -1286,7 +1286,7 @@ try {
   );
   check(
     'own namespace caches exist',
-    ownFiles.caches.includes(`${NS}-http-v2`),
+    ownFiles.caches.includes(`${NS}-http-v3`),
     ownFiles.caches.join(),
   );
   check(

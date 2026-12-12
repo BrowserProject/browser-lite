@@ -1,7 +1,7 @@
 import type { DataListRequest, RequestHandlers } from '@browser-lite/core';
 import { watchClose } from './close-watchers.js';
-import { context, element, listen, type UiOptions, viewportRect } from './options.js';
-import { placeAtField } from './popup-place.js';
+import { context, element, listen, type UiOptions } from './options.js';
+import { trackField } from './popup-place.js';
 
 /**
  * Suggestions of an `<input list>` below the field (above when there is more room), like the
@@ -34,6 +34,7 @@ export function dataListPopup(options?: UiOptions): Pick<RequestHandlers, 'dataL
           if (current !== finish) return;
           current = null;
           stopListening();
+          stopTracking();
           stopWatch();
           request.signal.removeEventListener('abort', onAbort);
           popup.remove();
@@ -72,19 +73,17 @@ export function dataListPopup(options?: UiOptions): Pick<RequestHandlers, 'dataL
           // A press in the page is the engine's: it closes the list when the field loses focus
           if (!popup.contains(target) && !request.view.canvas.contains(target)) finish(-1);
         };
-        const width = win.innerWidth;
         const stopListening = listen([
           [popup, 'pointerdown', keepFocus],
           [popup, 'mousedown', keepFocus],
           [doc, 'pointerdown', onPointer, true],
           [win, 'blur', () => finish(-1)],
-          [win, 'resize', () => win.innerWidth !== width && finish(-1)],
         ]);
         request.signal.addEventListener('abort', onAbort);
         const stopWatch = watchClose(() => finish(-1));
 
         root.append(popup);
-        placeAtField(popup, viewportRect(request.view, request.rect), win);
+        const stopTracking = trackField(popup, request, win, () => finish(-1));
         highlighted?.scrollIntoView?.({ block: 'nearest' });
       });
     },

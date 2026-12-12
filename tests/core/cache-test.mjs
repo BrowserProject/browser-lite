@@ -14,7 +14,8 @@
 // sandboxed frame is not cached. Opening the HTTP cache deletes other formats,
 // browser.storage.clearCaches() all of them.
 //
-// A navigation whose answer becomes a download takes the stored body.
+// A navigation whose answer becomes a download takes the stored body. After a same-origin
+// redirect the target can be fresh or revalidated even when the redirect is not cacheable.
 //
 // Range requests (206) like Chrome's sparse entries: ranges with a strong validator are stored,
 // a range request hits only once the ranges cover the whole resource, a changed resource
@@ -45,6 +46,12 @@ const PAGE = `<!doctype html><title>Cache test</title><link rel=stylesheet href=
 <body>Cache<script>
 (async () => {
   const text = await (await fetch('/nostore.txt')).text();
+  const redirected = [];
+  for (const name of ['fresh', 'validate']) {
+    const response = await fetch('/redirect/' + name);
+    redirected.push([new URL(response.url).pathname, response.status, await response.text()].join(':'));
+  }
+  console.log('RESULT redirected=' + redirected.join(','));
   console.log('RESULT umlaut=' + (await fetch('/umlaut.txt')).headers.get('X-Umlaut'));
   console.log('RESULT visit=' + [window.freshValue, getComputedStyle(document.body).color.replace(/ /g, ''), text].join(','));
 })();
@@ -202,6 +209,7 @@ audio.addEventListener('error', () => console.log('RESULT media=error ' + (audio
 </script>`;
 
 const requests = { fresh: 0, etag: 0, etag304: 0, nostore: 0, umlaut: 0, cut: 0, download: 0 };
+const redirected = [];
 // Partitions: requests per path, the worker script with its If-None-Match (none: '-'), the
 // navigation with its preload header
 const partitionRequests = {
@@ -284,6 +292,24 @@ const { url: siteURL } = await serve((req, res) => {
     return res.writeHead(404).end();
   }
   switch (pathname) {
+    case '/redirect/fresh':
+    case '/redirect/validate':
+      redirected.push([pathname, req.headers['if-none-match'] || '-']);
+      return res
+        .writeHead(302, {
+          Location: pathname.slice('/redirect'.length),
+          'Cache-Control': 'no-store',
+        })
+        .end();
+    case '/fresh':
+    case '/validate': {
+      const validator = req.headers['if-none-match'];
+      redirected.push([pathname, validator || '-']);
+      const headers = { ...cacheable('text/plain'), ETag: '"target"' };
+      if (pathname === '/validate') headers['Cache-Control'] = 'no-cache';
+      if (validator === headers.ETag) return res.writeHead(304, headers).end();
+      return res.writeHead(200, headers).end(pathname.slice(1));
+    }
     case '/rangepage':
       return res
         .writeHead(200, html)
@@ -476,6 +502,14 @@ const appURL = (url) => stack.app({ url, persistent: '1' });
 await openHost(page, appURL(siteURL));
 const first = await result('visit');
 check('first visit from the network', first === 'fresh,rgb(1,2,3),net1', String(first));
+const targetBodies = '/fresh:200:fresh,/validate:200:validate';
+check(
+  'redirect targets: first visit from the network',
+  results.get('redirected') === targetBodies &&
+    redirected.join('|') === '/redirect/fresh,-|/fresh,-|/redirect/validate,-|/validate,-',
+  JSON.stringify(redirected),
+);
+redirected.length = 0;
 const umlautFromNetwork = results.get('umlaut');
 check(
   'one request each',
@@ -489,6 +523,12 @@ results.clear();
 await page.reload();
 const second = await result('visit');
 check('second visit: contents right', second === 'fresh,rgb(1,2,3),net2', String(second));
+check(
+  'redirect targets: fresh hit and revalidation with the validator only at the target',
+  results.get('redirected') === targetBodies &&
+    redirected.join('|') === '/redirect/fresh,-|/redirect/validate,-|/validate,"target"',
+  JSON.stringify(redirected),
+);
 check(
   'max-age: came from the cache (no new request)',
   requests.fresh === 1,
@@ -509,7 +549,7 @@ check(
 
 // Partitions of the HTTP cache. Each visit starts a new engine (empty memory cache, which is
 // shared by all sites inside one engine); storing is asynchronous, so wait a moment after it
-const HTTP_CACHE = 'browserlite-http-v2';
+const HTTP_CACHE = 'browserlite-http-v3';
 const httpEntries = () =>
   page.evaluate(async (name) => {
     const cache = await caches.open(name);
@@ -934,11 +974,12 @@ check(
   const readCache = () =>
     smallPage.evaluate(async (name) => {
       const cache = await caches.open(name);
-      const keys = (await cache.keys()).map(
+      const requests = await cache.keys();
+      const keys = requests.map(
         (request) => new URL(new URL(request.url).searchParams.get('u')).pathname,
       );
-      const total = (await cache.matchAll()).reduce(
-        (sum, response) => sum + Number(response.headers.get('x-bl-size')),
+      const total = requests.reduce(
+        (sum, request) => sum + Number(request.headers.get('x-bl-size')),
         0,
       );
       return { keys, total };
@@ -950,7 +991,10 @@ check(
   }
   check(
     'cleanup: under the limit, newest entry there, oldest gone',
-    stored.total <= 10 << 20 && stored.keys.includes('/blob/8') && !stored.keys.includes('/blob/1'),
+    stored.total > 0 &&
+      stored.total <= 10 << 20 &&
+      stored.keys.includes('/blob/8') &&
+      !stored.keys.includes('/blob/1'),
     JSON.stringify(stored),
   );
 }

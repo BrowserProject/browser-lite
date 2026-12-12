@@ -322,6 +322,9 @@ reads a view canvas (a screenshot, a tab preview, `drawImage` on the main thread
 for page script on the engine thread; Firefox held its main thread up to 10 s on such a read of
 a canvas whose worker was busy and then got an empty canvas. Only `engine.compositing: false`
 leaves the canvases to the engine worker.
+For CPU frames both the worker and the host fallback use `Module.blPutFrame` (#710). Each
+thread reuses one `ImageData` of the damage size for up to 500 ms between frames and copies
+full rows in one operation from shared memory.
 Compositing follows WPE's Coordinated Graphics (`LayerTreeHostWasm.cpp`): the engine thread
 updates and flushes, tile threads paint, the compositor thread composites, so `transform` and
 `opacity` animations and scrolling continue while JS blocks (#94, #98). Blur and shadow run on
@@ -550,7 +553,8 @@ A `<select>` whose background or border the page sets loses its native look like
 border and focus outline, and the Adwaita theme adds only the arrow inside the border in the
 select's text color; before, it drew its light native button over the page's background, so the
 light text of a dark site sat on a white box (patch 0157, #606). A select without them keeps
-the native Adwaita button.
+the native Adwaita button. The host lists for select and datalist follow the visual viewport
+while the keyboard changes its size or position (`packages/ui/src/popup-place.ts`, #711).
 Form controls without author styles take the room they take in Chrome (patch 0161): the font
 of `-webkit-small-control`, which `html.css` gives inputs, selects and buttons, is 13.333px
 (16px less 2pt, `SystemFontDatabaseWasm.cpp`) like in Chrome and Firefox, a select keeps 1 px
@@ -796,6 +800,13 @@ resource; another version replaces the ranges. `MediaFetch` looks up in the part
 element's document. A 304 only updates the headers of the stored entry, its body stays in the
 Cache API.
 
+After WebCore approves a redirect, the new URL goes through the cache in the partition of
+the new request (#712). A hard reload (`view.reload({ bypassCache: true })`, #713) passes
+`ReloadOption::FromOrigin` to WebCore. WebCore sets the cache policy for the document and
+its subresources, which bypasses both the memory cache and the host's HTTP cache.
+
+The entry size is on the synthetic request in the host Cache API (#714). Opening and trimming
+count bytes from `cache.keys()`, without a response lookup per entry.
 The entries and their list are on the page main thread (`engine/js/http-cache.js`), and the answer
 to a lookup reaches the engine thread only once its running task ends. So the engine's memory holds
 an index of the list (`engine/src/HttpCacheIndex.cpp`, #708): 2^19 bits, one set for the hash of

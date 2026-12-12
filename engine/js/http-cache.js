@@ -22,12 +22,12 @@
 // the resource. After a 304 only the headers change (update).
 //
 // Limit: 400 MB (BL_HTTP_CACHE_MB), at most a quarter of the host's quota. Only the own content
-// counts (header x-bl-size), not what else is in the OPFS or in the host's
+// counts (request header x-bl-size), not what else is in the OPFS or in the host's
 // Cache API. Above it, or when the quota is full, the oldest entries go away
 // until 80 % are used.
 var blHttpCache = {
   // Version of the entry format, part of the cache name
-  format: 2,
+  format: 3,
   name: null,
   sizeHeader: 'x-bl-size',
   limit: 400 * 1024 * 1024,
@@ -37,7 +37,7 @@ var blHttpCache = {
   // ({first, last, total, version}) in the order of storing
   urls: null,
   rangesOf: null,
-  // Used bytes, null until the first cleanup (counted once then)
+  // Used bytes, counted when opening and at cleanup
   total: null,
   trimming: null,
   // A cleanup asked for while one counts runs again right after it: stores in between are
@@ -70,7 +70,7 @@ var blHttpCache = {
         blHttpCache.rangesOf = new Map();
         keys.forEach(function (request) { blHttpCache.addKey(request.url); });
         blHttpCache.fillIndex();
-        blHttpCache.total = null;
+        blHttpCache.total = blHttpCache.usage(keys);
         return cache;
       });
     }).catch(function () {
@@ -206,7 +206,7 @@ var blHttpCache = {
   headerText: function (response, skip) {
     var headers = '';
     response.headers.forEach(function (value, name) {
-      if (name !== blHttpCache.sizeHeader && name !== skip)
+      if (name !== skip)
         headers += name + ': ' + value + '\n';
     });
     return headers;
@@ -296,8 +296,23 @@ var blHttpCache = {
     Module['_bl__http_cache_result'](id, status, headerPointer, headerBytes.length, bodyPointer, bodyLength);
   },
 
-  // Headers of an entry from "name: value" lines and its size
-  headers: function (headerText, size) {
+  // Cache.keys() returns the requests with their headers. Count bytes without opening bodies.
+  request: function (key, size) {
+    var headers = new Headers();
+    headers.set(blHttpCache.sizeHeader, String(size));
+    return new Request(key, { headers: headers });
+  },
+
+  size: function (request) {
+    return Number(request.headers.get(blHttpCache.sizeHeader)) || 0;
+  },
+
+  usage: function (keys) {
+    return keys.reduce(function (sum, request) { return sum + blHttpCache.size(request); }, 0);
+  },
+
+  // Headers of an entry from "name: value" lines
+  headers: function (headerText) {
     var headers = new Headers();
     headerText.split('\n').forEach(function (line) {
       var colon = line.indexOf(':');
@@ -308,7 +323,6 @@ var blHttpCache = {
         headers.append(line.slice(0, colon).trim(), line.slice(colon + 1).trim());
       } catch (e) { }
     });
-    headers.set(blHttpCache.sizeHeader, String(size));
     return headers;
   },
 
@@ -319,10 +333,10 @@ var blHttpCache = {
     blHttpCache.open().then(function (cache) {
       if (!cache)
         return;
-      var headers = blHttpCache.headers(headerText, body.length);
+      var headers = blHttpCache.headers(headerText);
       // The Cache API refuses 206: a range is stored as 200, its key says what it is
       var put = function () {
-        return cache.put(key, new Response(body, { status: range ? 200 : status, headers: headers }));
+        return cache.put(blHttpCache.request(key, body.length), new Response(body, { status: range ? 200 : status, headers: headers }));
       };
       var stored = function () {
         blHttpCache.addKey(key);
@@ -330,7 +344,7 @@ var blHttpCache = {
         if (blHttpCache.total !== null)
           blHttpCache.total += body.length;
         blHttpCache.dropRanges(cache, partition, url, range);
-        if (blHttpCache.total === null || blHttpCache.total > blHttpCache.limit)
+        if (blHttpCache.trimming || blHttpCache.total > blHttpCache.limit)
           blHttpCache.trim(false);
       };
       return put().then(stored, function (error) {
@@ -362,7 +376,7 @@ var blHttpCache = {
         return response.blob().then(function (body) {
           // Deleted in the meantime (newer version, cleanup): it must not come back
           if (blHttpCache.urls.has(key))
-            return cache.put(key, new Response(body, { status: response.status, headers: blHttpCache.headers(headerText, body.size) }));
+            return cache.put(blHttpCache.request(key, body.size), new Response(body, { status: response.status, headers: blHttpCache.headers(headerText) }));
         });
       });
     }).catch(function () { });
@@ -396,28 +410,21 @@ var blHttpCache = {
       return blHttpCache.trimming;
     }
     var cache = blHttpCache.cache;
-    var sizeOf = function (request) {
-      return cache.match(request, { ignoreVary: true }).then(function (response) {
-        return response ? Number(response.headers.get(blHttpCache.sizeHeader)) || 0 : 0;
-      });
-    };
     blHttpCache.trimming = cache.keys().then(function (keys) {
-      return Promise.all(keys.map(sizeOf)).then(function (sizes) {
-        var total = sizes.reduce(function (sum, size) { return sum + size; }, 0);
-        var target = force || total > blHttpCache.limit ? 0.8 * Math.min(total, blHttpCache.limit) : total;
-        var victims = [];
-        for (var i = 0; i < keys.length && total > target; i++) {
-          total -= sizes[i];
-          victims.push(keys[i]);
-        }
-        blHttpCache.total = total;
-        return Promise.all(victims.map(function (request) {
-          blHttpCache.deleteKey(request.url);
-          return cache.delete(request);
-        })).then(function () {
-          if (victims.length)
-            blHttpCache.fillIndex();
-        });
+      var total = blHttpCache.usage(keys);
+      var target = force || total > blHttpCache.limit ? 0.8 * Math.min(total, blHttpCache.limit) : total;
+      var victims = [];
+      for (var i = 0; i < keys.length && total > target; i++) {
+        total -= blHttpCache.size(keys[i]);
+        victims.push(keys[i]);
+      }
+      blHttpCache.total = total;
+      return Promise.all(victims.map(function (request) {
+        blHttpCache.deleteKey(request.url);
+        return cache.delete(request);
+      })).then(function () {
+        if (victims.length)
+          blHttpCache.fillIndex();
       });
     }).catch(function () {
       // Do not count again on every store; if the quota is full, store cleans
