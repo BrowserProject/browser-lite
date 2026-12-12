@@ -128,13 +128,14 @@ for (const site of sites) {
     };
     if (cdp && !died) log.push('Stack of the main thread:', ...(await mainThreadStack(cdp)));
   }
-  const { result, seconds, title, firstLayout, firstPaint } = outcome;
+  const { result, seconds, title, firstLayout, firstPaint, notice } = outcome;
+  const state = result === 'ok' ? (notice ?? 'loaded') : 'error';
   if (result !== 'ok') failed++;
   console.log(
-    `${result === 'ok' ? 'ok  ' : 'FAIL'} ${site} (${seconds} s, first layout ${firstLayout} s, first paint ${firstPaint} s) title: "${title}" ${result === 'ok' ? '' : result}`,
+    `${notice ? 'WARN' : result === 'ok' ? 'ok  ' : 'FAIL'} ${site} (${seconds} s, first layout ${firstLayout} s, first paint ${firstPaint} s) title: "${title}" ${notice ?? (result === 'ok' ? '' : result)}`,
   );
   rows.push(
-    `| ${site} | ${result === 'ok' ? 'loaded' : 'error'} | ${firstLayout} s | ${firstPaint} s | ${seconds} s | ${title.replace(/\|/g, '/').slice(0, 60)} |`,
+    `| ${site} | ${state} | ${firstLayout} s | ${firstPaint} s | ${seconds} s | ${title.replace(/\|/g, '/').slice(0, 60)} |`,
   );
   // An empty page (no title) or an error: show the log, so one sees what happened
   const blank = !title;
@@ -156,6 +157,8 @@ if (process.env.GITHUB_STEP_SUMMARY) {
     process.env.GITHUB_STEP_SUMMARY,
     [
       '### Compatibility (real sites)',
+      '',
+      'Loaded means navigation finished. Challenge, blocked, site error and consent are hints from the title or text. Check the screenshot for actual content.',
       '',
       '| Site | State | First layout | First paint | Loaded | Title |',
       '|---|---|---|---|---|---|',

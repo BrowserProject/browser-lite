@@ -9,6 +9,10 @@ A failure of the test's own host page is not the site's: `host page failed` (its
 example `ERR_NETWORK_CHANGED`), `host page did not start` (its scripts did not run within 30 s) or
 `engine did not start`, each at once instead of after the time limit (#430).
 
+A completed navigation can still be a challenge, a block, a site error or a consent screen.
+The summary and `WARN` lines flag known titles and the untitled network block message (#719).
+These hints do not change the engine verdict. Check the screenshot and interactions separately.
+
 ## Device checks 2026-12-12
 
 With the packaged engine of 97f514f on BrowserStack, Wikipedia and GitHub rendered on Moto G71

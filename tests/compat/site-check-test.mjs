@@ -4,7 +4,7 @@
 //
 //   node tests/compat/site-check-test.mjs [engine-dir]
 import { check, engineDir, finish, launch, startStack, timeLimit } from '../lib/index.mjs';
-import { checkSite, within } from './site-check.mjs';
+import { checkSite, siteNotice, within } from './site-check.mjs';
 
 const TIMEOUT = 60000;
 timeLimit(10 * (TIMEOUT + 30000));
@@ -35,6 +35,25 @@ async function verdict(site, { prepare, params } = {}) {
   await page.close();
   return { ...outcome, ms: Date.now() - started };
 }
+
+for (const [title, text, expected] of [
+  ['Just a moment...', '', 'challenge'],
+  ['Blocked', '', 'blocked'],
+  ['', "You've been blocked by network security. Please sign in.", 'blocked'],
+  ['Error Page | eBay', '', 'site error'],
+  ['Before you continue to YouTube', '', 'consent'],
+  ['How to fix Access Denied errors', '', null],
+  ['Article', "You've been blocked by network security.", null],
+]) {
+  check(`site notice for ${title || text}`, siteNotice(title, text) === expected);
+}
+
+const interstitial = await verdict('data:text/html,<title>Just a moment...</title><p>Checking</p>');
+check(
+  'a challenge is visible separately from navigation errors',
+  interstitial.result === 'ok' && interstitial.notice === 'challenge',
+  JSON.stringify(interstitial),
+);
 
 const empty = await verdict('data:text/html,<p>Forbidden</p>');
 check(

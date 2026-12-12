@@ -4,6 +4,24 @@
 // How long the host page's own scripts may take to run after its load
 const HOST_START = 30000;
 
+/**
+ * A title or untitled page that warrants inspecting the screenshot even after a successful
+ * navigation. A site can deny access independently of the engine.
+ */
+export function siteNotice(title, text = '') {
+  const name = title.trim();
+  if (/^(just a moment(?:\.{3}|\u2026)|verify you are human|security check)$/i.test(name))
+    return 'challenge';
+  if (
+    /^(blocked|access denied|forbidden|request blocked)$/i.test(name) ||
+    (!name && /^you've been blocked by network security\./i.test(text))
+  )
+    return 'blocked';
+  if (/^error page(?: \| .+)?$/i.test(name)) return 'site error';
+  if (/^before you continue to (google|youtube)$/i.test(name)) return 'consent';
+  return null;
+}
+
 // A promise with a time limit (page.evaluate has none and hangs when the page blocks)
 export const within = (promise, ms, what) =>
   Promise.race([
@@ -15,7 +33,7 @@ export const within = (promise, ms, what) =>
  * Opens site in page through the host page of stack and waits until it loaded, at most timeout
  * ms. params: further parameters of the host page, settle: ms to wait after the load, screenshot:
  * file for a screenshot or null, extraCA: an own CA in PEM, log: collects the console of the host.
- * Resolves { result, seconds, title, firstLayout, firstPaint }, result 'ok' or the problem.
+ * Resolves { result, seconds, title, firstLayout, firstPaint, notice? }, result 'ok' or the problem.
  */
 export async function checkSite(
   page,
@@ -116,6 +134,7 @@ export async function checkSite(
   }
   // Without a title and with (almost) no text nothing real loaded (for example a short 403 answer of
   // an IP block), even when the view reports done
+  let notice = siteNotice(title);
   if (result === 'ok' && !title) {
     // The engine prints the result of blTest.eval itself ('[eval N] <result> (painting ...)'), so
     // this works also on pages that replaced their console
@@ -138,8 +157,22 @@ export async function checkSite(
           .slice(line.indexOf(marker) + marker.length + 1)
           .replace(/ \(painting allowed .*\)$/, '')
       : null;
+    if (text) {
+      try {
+        notice = siteNotice(title, JSON.parse(text));
+      } catch {
+        // A truncated log line cannot identify the page.
+      }
+    }
     if (text !== null && text.length < 200) result = `almost empty page: ${text}`;
   }
   if (screenshot) await page.screenshot({ path: screenshot, timeout: 20000 });
-  return { result, seconds, title, firstLayout, firstPaint };
+  return {
+    result,
+    seconds,
+    title,
+    firstLayout,
+    firstPaint,
+    notice: result === 'ok' ? notice : null,
+  };
 }
