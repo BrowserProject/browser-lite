@@ -23,6 +23,13 @@ storage lock or writing a profile, corrupt Wasm and retry on the same page). The
 bar test covers history reuse and invalidation. The profile and transport suites include
 fragmented responses, stale writes, interrupted handshakes and silent connections.
 
+The HTTP cache tests simulate clearing during a read, store, open or cleanup, a 304
+racing a replacement and a delayed or failed deletion. Range tests count host reads.
+
+The demo session suite checks unchanged snapshots, damaged history and quota pressure.
+Core package tests cover worker handoff and cancellation, video frame pacing, transfer
+failures and capture shutdown before a device opens.
+
 ## Run
 
 ```bash

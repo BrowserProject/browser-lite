@@ -45,12 +45,22 @@ export class FrameReader {
       const id = this.nextId++;
       this.pending.set(id, { player, video, width, height, resolve });
       const request: FrameRequest = { type: 'read', id, player, frame, width, height };
-      worker.postMessage(request, [frame]);
+      try {
+        worker.postMessage(request, [frame]);
+      } catch {
+        frame.close();
+        this.fail();
+      }
     });
   }
 
-  /** The player is gone: its canvas can go. */
+  /** Forget the player before a late worker failure can retry with its detached video. */
   release(player: number): void {
+    for (const [id, read] of this.pending) {
+      if (read.player !== player) continue;
+      this.pending.delete(id);
+      read.resolve(null);
+    }
     this.contexts.delete(player);
     const request: FrameRequest = { type: 'release', player };
     this.worker?.postMessage(request);
@@ -112,19 +122,25 @@ export class FrameReader {
     width: number,
     height: number,
   ): Uint8Array | null {
-    let context = this.contexts.get(player);
-    if (!context || context.canvas.width !== width || context.canvas.height !== height) {
-      // With alpha: VP9 and HEVC videos can be transparent. Each frame replaces the last one.
-      const created = new OffscreenCanvas(width, height).getContext('2d', {
-        willReadFrequently: true,
-      });
-      if (!created) return null;
-      created.globalCompositeOperation = 'copy';
-      this.contexts.set(player, created);
-      context = created;
+    try {
+      let context = this.contexts.get(player);
+      if (!context || context.canvas.width !== width || context.canvas.height !== height) {
+        // With alpha: VP9 and HEVC videos can be transparent. Each frame replaces the last one.
+        const created = new OffscreenCanvas(width, height).getContext('2d', {
+          willReadFrequently: true,
+        });
+        if (!created) return null;
+        created.globalCompositeOperation = 'copy';
+        this.contexts.set(player, created);
+        context = created;
+      }
+      context.drawImage(video, 0, 0, width, height);
+      const pixels = context.getImageData(0, 0, width, height).data;
+      return new Uint8Array(pixels.buffer, pixels.byteOffset, pixels.length);
+    } catch {
+      // The video can lose its frame between taking it and retrying on this thread.
+      this.contexts.delete(player);
+      return null;
     }
-    context.drawImage(video, 0, 0, width, height);
-    const pixels = context.getImageData(0, 0, width, height).data;
-    return new Uint8Array(pixels.buffer, pixels.byteOffset, pixels.length);
   }
 }

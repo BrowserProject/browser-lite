@@ -210,7 +210,9 @@ select popup) are in the same sheet.
   A discarded tab, a reopened one and the tabs of a restored session come back at the scroll
   position of their page like in Chrome (`scrollX`/`scrollY` of the history entries, #440), also
   when the demo is reloaded or closed right after a scroll (#452) or the tab is closed right
-  after one (#453).
+  after one (#453). Session saves reuse the unchanged tabs' encoded back lists and skip
+  unchanged snapshots. If storage fills up, the demo retries with just the tabs, titles,
+  active flag and pins. A broken back list leaves the tab's address restorable.
   Dragging a tab with the mouse or a pen moves it along the strip like in Chrome and Firefox
   (`tab-drag.ts`): past 5 px it follows the pointer, takes the place of a neighbour once it
   covers half of it and slides into its place when released; a click only activates, the cross

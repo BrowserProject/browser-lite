@@ -32,11 +32,14 @@ var blHttpCache = {
   sizeHeader: 'x-bl-size',
   limit: 400 * 1024 * 1024,
   ready: null,
+  clearing: null,
   cache: null,
   // Body sizes by key, and per key of a resource its stored ranges by their key
   // ({first, last, total, version}) in the order of storing
   urls: null,
   rangesOf: null,
+  // Only while a 304 reads the old body. A newer write cancels that update.
+  updating: new Map(),
   // Used bytes, counted when opening and at cleanup
   total: 0,
   trimming: null,
@@ -57,14 +60,20 @@ var blHttpCache = {
       blHttpCache.limit = Module._bl__http_cache_limit_mb() * 1024 * 1024;
     if (navigator.storage && navigator.storage.estimate) {
       navigator.storage.estimate().then(function (estimate) {
-        if (estimate.quota)
+        if (blHttpCache.ready === opening && estimate.quota)
           blHttpCache.limit = Math.min(blHttpCache.limit, estimate.quota / 4);
       }).catch(function () { });
     }
-    var opening = blHttpCache.deleteCaches(blHttpCache.name).then(function () {
-      return caches.open(blHttpCache.name);
+    var opening = (blHttpCache.clearing || Promise.resolve()).then(function () {
+      return blHttpCache.deleteCaches(blHttpCache.name);
+    }).then(function () {
+      return blHttpCache.ready === opening ? caches.open(blHttpCache.name) : null;
     }).then(function (cache) {
+      if (!cache || blHttpCache.ready !== opening)
+        return null;
       return cache.keys().then(function (keys) {
+        if (blHttpCache.ready !== opening)
+          return null;
         blHttpCache.cache = cache;
         blHttpCache.urls = new Map();
         blHttpCache.total = 0;
@@ -155,6 +164,7 @@ var blHttpCache = {
 
   // A key comes into the cache (storing a range again moves it to the end, like in the Cache API)
   addKey: function (key, size) {
+    blHttpCache.updating.delete(key);
     blHttpCache.total += size - (blHttpCache.urls.get(key) || 0);
     blHttpCache.urls.set(key, size);
     var parsed = blHttpCache.parseKey(key);
@@ -168,6 +178,7 @@ var blHttpCache = {
   },
 
   deleteKey: function (key) {
+    blHttpCache.updating.delete(key);
     var size = blHttpCache.urls.get(key);
     if (size === undefined)
       return;
@@ -188,8 +199,7 @@ var blHttpCache = {
   // Ranges that together hold first to last, null if a byte is missing. Of the
   // ranges that start at the next missing byte or before it, the one reaching
   // furthest
-  cover: function (ranges, first, last) {
-    var sorted = ranges.slice().sort(function (a, b) { return a.first - b.first; });
+  cover: function (sorted, first, last) {
     var chosen = [];
     var position = first;
     var i = 0;
@@ -223,18 +233,22 @@ var blHttpCache = {
     var key = blHttpCache.key(partition, url);
     var miss = function () { blHttpCache.reply(id, 0, '', null); };
     blHttpCache.open().then(function (cache) {
-      if (!cache)
+      if (!cache || cache !== blHttpCache.cache)
         return miss();
       if (start >= 0)
         return blHttpCache.lookupRange(cache, id, key, start, end);
       if (!blHttpCache.urls.has(key))
         return miss();
       return cache.match(key, { ignoreVary: true }).then(function (response) {
+        if (cache !== blHttpCache.cache)
+          return miss();
         if (!response) {
           blHttpCache.deleteKey(key);
           return miss();
         }
         return response.arrayBuffer().then(function (buffer) {
+          if (cache !== blHttpCache.cache)
+            return miss();
           blHttpCache.reply(id, response.status, blHttpCache.headerText(response), new Uint8Array(buffer));
         });
       });
@@ -250,33 +264,49 @@ var blHttpCache = {
     ranges = ranges.filter(function (range) {
       return range.version === newest.version && range.total === newest.total;
     });
+    ranges.sort(function (a, b) { return a.first - b.first; });
     var last = end < 0 ? newest.total - 1 : Math.min(end, newest.total - 1);
     if (start > last || !blHttpCache.cover(ranges, 0, newest.total - 1))
       return miss();
     var parts = blHttpCache.cover(ranges, start, last);
-    return Promise.all([newest].concat(parts).map(function (range) {
+    // The newest response supplies the headers. It often supplies some or all of the body too.
+    var headerIndex = parts.indexOf(newest);
+    var reads = parts;
+    if (headerIndex < 0) {
+      headerIndex = parts.length;
+      reads = parts.concat(newest);
+    }
+    return Promise.all(reads.map(function (range) {
       return cache.match(range.key, { ignoreVary: true });
     })).then(function (responses) {
+      if (cache !== blHttpCache.cache)
+        return miss();
       var gone = false;
       responses.forEach(function (response, i) {
         if (!response) {
-          blHttpCache.deleteKey((i ? parts[i - 1] : newest).key);
+          blHttpCache.deleteKey(reads[i].key);
           gone = true;
         }
       });
       if (gone)
         return miss();
-      return Promise.all(responses.slice(1).map(function (response) { return response.arrayBuffer(); })).then(function (buffers) {
-        var body = new Uint8Array(last - start + 1);
+      return Promise.all(parts.map(function (_, i) { return responses[i].arrayBuffer(); })).then(function (buffers) {
+        if (cache !== blHttpCache.cache)
+          return miss();
+        var body = parts.length === 1 ? null : new Uint8Array(last - start + 1);
         for (var i = 0; i < parts.length; i++) {
           var bytes = new Uint8Array(buffers[i]);
           if (bytes.length !== parts[i].last - parts[i].first + 1)
             return miss();
           var from = Math.max(start, parts[i].first);
           var to = Math.min(last, parts[i].last);
-          body.set(bytes.subarray(from - parts[i].first, to - parts[i].first + 1), from - start);
+          var slice = bytes.subarray(from - parts[i].first, to - parts[i].first + 1);
+          if (body)
+            body.set(slice, from - start);
+          else
+            body = slice;
         }
-        var headers = blHttpCache.headerText(responses[0], 'content-range') +
+        var headers = blHttpCache.headerText(responses[headerIndex], 'content-range') +
           'content-range: bytes ' + start + '-' + last + '/' + newest.total + '\n';
         blHttpCache.reply(id, 206, headers, body);
       });
@@ -341,14 +371,19 @@ var blHttpCache = {
     var range = start >= 0 ? { first: start, last: start + body.length - 1, total: total, version: version } : null;
     var key = blHttpCache.key(partition, url, range);
     blHttpCache.open().then(function (cache) {
-      if (!cache)
+      if (!cache || cache !== blHttpCache.cache)
         return;
       var headers = blHttpCache.headers(headerText);
       // The Cache API refuses 206: a range is stored as 200, its key says what it is
       var put = function () {
+        if (cache !== blHttpCache.cache)
+          return;
+        blHttpCache.updating.delete(key);
         return cache.put(blHttpCache.request(key, body.length), new Response(body, { status: range ? 200 : status, headers: headers }));
       };
       var stored = function () {
+        if (cache !== blHttpCache.cache)
+          return;
         blHttpCache.addKey(key, body.length);
         blHttpCache.addToIndex(key);
         blHttpCache.dropRanges(cache, partition, url, range);
@@ -356,7 +391,7 @@ var blHttpCache = {
           blHttpCache.trim(false);
       };
       return put().then(stored, function (error) {
-        if (!error || error.name !== 'QuotaExceededError')
+        if (cache !== blHttpCache.cache || !error || error.name !== 'QuotaExceededError')
           return;
         return blHttpCache.trim(true).then(put).then(stored);
       });
@@ -368,7 +403,7 @@ var blHttpCache = {
   update: function (partition, url, headerText, version) {
     var key = blHttpCache.key(partition, url);
     blHttpCache.open().then(function (cache) {
-      if (!cache)
+      if (!cache || cache !== blHttpCache.cache)
         return;
       if (version) {
         var ranges = blHttpCache.ranges(key).filter(function (range) { return range.version === version; });
@@ -378,14 +413,18 @@ var blHttpCache = {
       }
       if (!blHttpCache.urls.has(key))
         return;
+      var update = {};
+      blHttpCache.updating.set(key, update);
       return cache.match(key, { ignoreVary: true }).then(function (response) {
-        if (!response)
+        if (!response || blHttpCache.updating.get(key) !== update)
           return;
         return response.blob().then(function (body) {
-          // Deleted in the meantime (newer version, cleanup): it must not come back
-          if (blHttpCache.urls.has(key))
+          if (blHttpCache.updating.get(key) === update)
             return cache.put(blHttpCache.request(key, body.size), new Response(body, { status: response.status, headers: blHttpCache.headers(headerText) }));
         });
+      }).finally(function () {
+        if (blHttpCache.updating.get(key) === update)
+          blHttpCache.updating.delete(key);
       });
     }).catch(function () { });
   },
@@ -417,6 +456,8 @@ var blHttpCache = {
     }
     var cache = blHttpCache.cache;
     blHttpCache.trimming = cache.keys().then(function (keys) {
+      if (cache !== blHttpCache.cache)
+        return;
       var total = blHttpCache.usage(keys);
       var target = force || total > blHttpCache.limit ? 0.8 * Math.min(total, blHttpCache.limit) : total;
       var victims = [];
@@ -430,12 +471,14 @@ var blHttpCache = {
       });
       blHttpCache.total = total;
       return Promise.all(deleted).then(function () {
-        if (victims.length)
+        if (cache === blHttpCache.cache && victims.length)
           blHttpCache.fillIndex();
       });
     }).catch(function () {
       // Keep the last count. A later store can retry.
     }).then(function () {
+      if (cache !== blHttpCache.cache)
+        return;
       blHttpCache.trimming = null;
       var again = blHttpCache.again;
       blHttpCache.again = false;
@@ -447,7 +490,17 @@ var blHttpCache = {
 };
 // Host: deletes the HTTP caches of this namespace, all formats (browser.storage.clearCaches)
 Module['blClearHttpCache'] = function () {
-  blHttpCache.ready = null;
+  // Invalidate the handle before yielding. Old reads, writes and cleanups may still finish.
+  blHttpCache.ready = blHttpCache.cache = blHttpCache.trimming = null;
+  blHttpCache.urls = blHttpCache.rangesOf = null;
+  blHttpCache.updating.clear();
+  blHttpCache.total = 0;
+  blHttpCache.again = false;
   blHttpCache.setIndexReady(false);
-  return blHttpCache.deleteCaches();
+  var clearing = (blHttpCache.clearing || Promise.resolve()).then(function () {
+    return blHttpCache.deleteCaches();
+  });
+  // A failed deletion still lets the next open try the Cache API again.
+  blHttpCache.clearing = clearing.catch(function () { });
+  return clearing;
 };

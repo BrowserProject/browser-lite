@@ -187,8 +187,9 @@ of the host itself: the host writes the file while it arrives and shows its prog
 there cancels it in the engine, and the page keeps no bytes (`blob` stays null), so a file of
 several GB costs no memory. This goes through `download-sw.js` (a hidden frame whose navigation
 the worker answers with the stream) and needs `frame-src 'self'` in a Content Security Policy;
-where it is not possible (no service worker, no answer within 10 s) the file collects in memory
-and is saved once done. A download nobody calls `save()` for collects in memory and is the
+where it is not possible (no service worker, no answer within 10 s including registration)
+the file collects in memory and is saved once done. Cancellation during setup prevents a
+late worker response from saving a file. A lost stream during transfer aborts the download. A download nobody calls `save()` for collects in memory and is the
 `blob` at `done`. Without a `download` listener every download is saved right away. `download.view` is the
 view that started it: like Chrome, close a tab whose navigation became the download while its view
 never showed a page (no entry in `view.history` other than `about:blank`, for example a

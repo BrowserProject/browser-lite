@@ -261,6 +261,8 @@ start ([apps/demo](../apps/demo/README.md), #565). Restore without loading on th
 uses the same recovery as a repeated crash: the saved tabs wait for activation behind a new tab
 (#727). If the host ended the demo before the
 first tabs opened, the start address goes in front of the recovered session once (#717).
+The demo caches the encoded history of each unchanged tab. If the whole session will not
+fit, a compact save keeps the tab list and active tab without dropping live history (#738).
 In the phone overview a title or icon update identifies the tab and updates only its card.
 Closing the overview detaches the cards so their buttons cannot keep closed views alive (#716).
 
@@ -744,7 +746,9 @@ The engine hands the bytes of a download to the host as they arrive (`sendDownlo
 them to `download-sw.js`, which answers the navigation of a hidden frame to `bl-download/...` with
 an attachment whose body is that stream, so the host writes the file to disk while it arrives and
 the page holds no bytes; a cancel in the host's download list cancels the download in the engine.
-Without the worker the bytes collect in memory and become a Blob at the end.
+The deadline includes worker registration. A download stays cancellable until handoff,
+even after the last network byte (#739). Without the worker the bytes collect in memory
+and become a Blob at the end.
 A `view-source:` address is a document of its own like in Chrome (`engine/src/ViewSource.cpp`,
 #490): the loader strategy serves the main frame's load of it from a request for the address after
 the scheme (cookies of a navigation, redirects followed, the body of any status) and answers with
@@ -813,7 +817,10 @@ validator is stored as a range of its resource (resources up to 10 MB), and a ra
 answered once the ranges of the newest version (validator and Vary values) cover the whole
 resource; another version replaces the ranges. `MediaFetch` looks up in the partition of the
 element's document. A 304 only updates the headers of the stored entry, its body stays in the
-Cache API.
+Cache API. A replacement or eviction cancels any outstanding header update for that key.
+Clearing invalidates the old cache handle and its pending work before deletion. The next
+open waits for deletion (#736). Range reads sort once, reuse the newest response for its
+headers and copy a single slice directly into the engine without assembling it first (#737).
 
 After WebCore approves a redirect, the new URL goes through the cache in the partition of
 the new request (#712). A hard reload (`view.reload({ bypassCache: true })`, #713) passes
@@ -988,7 +995,9 @@ into the tiles (#217), as do all players with `BL_VIDEO_OVERLAY=0` or without co
 frames keep the alpha of transparent VP8, VP9 and HEVC videos (RGBA, not premultiplied, #442).
 The host reads a copied frame off its main thread: it takes a `VideoFrame` of its `<video>` and a
 module worker (`frame-reader-worker.ts`) draws it at the size on screen and reads the pixels, the
-main thread only copies them into engine memory (`frame-reader.ts`, #608). Sound
+main thread only copies them into engine memory (`frame-reader.ts`, #608). Presentation
+callbacks avoid reading the same picture on every display refresh. A resize can force a
+copy, and a stalled callback falls back to the media clock after 250 ms (#740). Sound
 comes straight from the host element. A hidden page pauses media that never played with sound like
 Chrome: video without an audio track (#170) and media muted ever since it started (#555, Chrome's
 "was always muted"); media that played unmuted keeps playing. The host reports whether its element

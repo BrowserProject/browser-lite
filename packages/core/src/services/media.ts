@@ -86,6 +86,8 @@ export class Player {
   private presentation = { width: 0, height: 0 };
   private frameInFlight = false;
   private lastTime = -1;
+  private presentedAt = -Infinity;
+  private newFrame = false;
   private forceFrame = true;
   private hidden: boolean;
   private raf = 0;
@@ -152,9 +154,11 @@ export class Player {
   private watchPresentedFrames(): void {
     const video = this.video;
     if (typeof video.requestVideoFrameCallback !== 'function') return;
-    const presented = (_now: number, metadata: VideoFrameCallbackMetadata) => {
+    const presented = (now: number, metadata: VideoFrameCallbackMetadata) => {
       const { ctx } = this.host;
       if (this.destroyed || ctx.signal.aborted) return;
+      this.presentedAt = now;
+      this.newFrame = true;
       this.quality.presented(metadata.presentedFrames);
       if (this.overlay) ctx.module._bl_media_presented(this.id, metadata.mediaTime);
       video.requestVideoFrameCallback(presented);
@@ -423,13 +427,13 @@ export class Player {
   // player kept the host's main thread busy every frame (pages with several paused players)
   private schedulePump(): void {
     if (this.raf || this.destroyed) return;
-    this.raf = requestAnimationFrame(() => {
+    this.raf = requestAnimationFrame((now) => {
       this.raf = 0;
-      this.pump();
+      this.pump(now);
     });
   }
 
-  private pump(): void {
+  private pump(now: number): void {
     const video = this.video;
     // The answer to a frame in flight, new data and visibility schedule again
     if (!this.copyFrames || this.hidden || this.frameInFlight) return;
@@ -437,7 +441,15 @@ export class Player {
     const picture = video.readyState < 1 || video.videoWidth > 0;
     if (!video.paused && picture) this.schedulePump();
     if (video.readyState < 2 || !video.videoWidth) return;
-    if (video.currentTime === this.lastTime && !this.forceFrame) return;
+    // currentTime advances on every refresh even when the decoded picture has not changed.
+    // Fall back to the media clock if the host stops reporting presentations.
+    if (
+      !this.forceFrame &&
+      !this.newFrame &&
+      (now - this.presentedAt < 250 || video.currentTime === this.lastTime)
+    )
+      return;
+    this.newFrame = false;
     this.lastTime = video.currentTime;
     const restart = this.forceFrame;
     this.forceFrame = false;
@@ -457,6 +469,8 @@ export class Player {
       const ptr = pixels ? ctx.module._malloc(pixels.length) : 0;
       if (!pixels || !ptr) {
         this.frameInFlight = false;
+        // The read can outlast the next animation frame. There is no engine reply to wake us.
+        if (this.forceFrame || !this.video.paused) this.schedulePump();
         return;
       }
       ctx.module.blHeap().set(pixels, ptr);

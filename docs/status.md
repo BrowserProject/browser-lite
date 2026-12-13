@@ -5,6 +5,17 @@ Where the project stands, what was measured, what is open. Numbers like #142 ref
 
 ## What works
 
+- The demo skips unchanged session writes and restores intact tabs from damaged sessions
+  (#738). In Chromium and Firefox, 30 interrupted loads with 16 tabs and 25 entries per
+  tab made no redundant session writes.
+- Download cancellation covers pending worker registration and handoff (#739).
+  With 24 presented pictures over 120 synthetic refreshes, the video test copied 24 frames
+  instead of 120 (#740). Stopping capture resolves pending track requests (#741).
+
+- HTTP cache clearing isolates pending reads, stores, cleanup and 304 updates (#736).
+  A video range served from the newest entry needs one Cache API match instead of two
+  and no extra buffer for assembling the response (#737).
+
 - The server CLI defaults to loopback without credentials (#735). The image tests run
   with a temporary token and check that anonymous profile requests fail.
 

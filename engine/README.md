@@ -90,6 +90,7 @@ ran before the messages of ports and workers posted before its deadline) comes a
   - `sockets.js`: TCP streams over `Module.blTransport`
   - `http-cache.js`: HTTP cache in the host's Cache API, and the index of its entries the engine
     thread reads. Each stored request carries the body size for cleanup with one key list.
+    A clear invalidates pending reads and writes. Range lookups read each part at most once.
   - `webcodecs-host.js`, `mediarecorder-host.js`: WebCodecs and MediaRecorder with the host's
     codecs (WebM muxer)
   - `wasm-rewrite.js`, `wasm-host.js`: WebAssembly of the pages in the browser's WASM engine;

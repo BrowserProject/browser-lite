@@ -31,8 +31,9 @@ export class DownloadImpl implements Download {
    * is no file); opening: asking the host; stream: streaming; memory: Blob saved when done.
    */
   private saving: 'none' | 'wanted' | 'opening' | 'stream' | 'memory' = 'none';
+  private opening: AbortController | null = null;
   private stream: HostStream | null = null;
-  /** The engine finished while the host stream was opening. */
+  /** The engine has finished sending bytes. The host may still be opening. */
   private complete = false;
   private readonly events = new Emitter<DownloadEvents>();
 
@@ -58,10 +59,12 @@ export class DownloadImpl implements Download {
 
   /** @internal */
   add(bytes: Uint8Array<ArrayBuffer>): void {
-    if (this.state !== 'progress') return;
+    if (this.state !== 'progress' || this.complete) return;
     this.received += bytes.length;
-    if (this.stream) this.stream.write(bytes);
-    else this.chunks.push(bytes);
+    if (this.stream) {
+      this.stream.write(bytes);
+      if (this.state !== 'progress') return;
+    } else this.chunks.push(bytes);
     if (this.saving === 'wanted') this.open();
     this.events.emit('progress', { download: this });
   }
@@ -72,37 +75,52 @@ export class DownloadImpl implements Download {
     if (error) {
       this.state = 'error';
       this.error = error;
+      this.blob = null;
       this.chunks = [];
+      this.opening?.abort();
       this.stream?.end(error);
+      this.stream = null;
       this.events.emit('error', { download: this });
       this.events.clear();
-    } else if (this.saving === 'wanted' || this.saving === 'opening') {
-      this.complete = true;
-      if (this.saving === 'wanted') this.open();
-    } else {
-      this.done();
+      return;
     }
+    this.complete = true;
+    if (this.saving === 'wanted') this.open();
+    else if (this.saving !== 'opening') this.done();
   }
 
   private done(): void {
     if (this.stream) {
-      this.stream.end('');
+      const stream = this.stream;
+      this.stream = null;
+      stream.end('');
       this.size = this.received;
     } else {
-      this.blob = new Blob(this.chunks, { type: this.mime || 'application/octet-stream' });
-      this.chunks = [];
-      this.size = this.blob.size;
-      if (this.saving === 'memory') saveBlob(this.blob, this.filename);
+      try {
+        this.blob = new Blob(this.chunks, { type: this.mime || 'application/octet-stream' });
+        this.chunks = [];
+        this.size = this.blob.size;
+        if (this.saving === 'memory') saveBlob(this.blob, this.filename);
+      } catch {
+        this.finish('Aborted');
+        return;
+      }
     }
+    // Closing a lost worker stream can synchronously report an error.
+    if (this.state !== 'progress') return;
     this.state = 'done';
     this.events.emit('done', { download: this });
     this.events.clear();
   }
 
   cancel(): void {
+    this.stop('Cancelled');
+  }
+
+  private stop(error: 'Cancelled' | 'Aborted'): void {
     if (this.state !== 'progress') return;
-    this.host.cancel(this);
-    this.finish('Cancelled');
+    if (!this.complete) this.host.cancel(this);
+    this.finish(error);
   }
 
   save(): void {
@@ -117,14 +135,16 @@ export class DownloadImpl implements Download {
 
   private open(): void {
     this.saving = 'opening';
+    this.opening = new AbortController();
     void this.host
-      .open(this, () => this.cancel())
+      .open(this, (error) => this.stop(error ?? 'Cancelled'), this.opening.signal)
       .catch(() => null)
       .then((stream) => this.attach(stream));
   }
 
   /** The host stream opened (or null: it cannot), the chunks so far go there. */
   private attach(stream: HostStream | null): void {
+    this.opening = null;
     if (this.state !== 'progress') {
       stream?.end(this.error ?? 'Cancelled');
       return;
@@ -132,7 +152,10 @@ export class DownloadImpl implements Download {
     if (stream) {
       this.saving = 'stream';
       this.stream = stream;
-      for (const bytes of this.chunks) stream.write(bytes);
+      for (const bytes of this.chunks) {
+        stream.write(bytes);
+        if (this.state !== 'progress') return;
+      }
       this.chunks = [];
     } else {
       this.saving = 'memory';
@@ -145,13 +168,19 @@ export class DownloadImpl implements Download {
 function saveBlob(blob: Blob, filename: string): void {
   const link = document.createElement('a');
   const url = URL.createObjectURL(blob);
-  link.href = url;
-  link.download = filename;
-  link.style.display = 'none';
-  document.body.append(link);
-  link.click();
-  link.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 60000);
+  try {
+    link.href = url;
+    link.download = filename;
+    link.style.display = 'none';
+    document.body.append(link);
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(url), 60000);
+  } catch (error) {
+    URL.revokeObjectURL(url);
+    throw error;
+  } finally {
+    link.remove();
+  }
 }
 
 /** What a download needs of its browser. */
@@ -159,7 +188,11 @@ interface DownloadHost {
   /** Ends it in the engine. */
   cancel(download: DownloadImpl): void;
   /** The host browser's download that streams it; null when not possible. */
-  open(download: DownloadImpl, onCancel: () => void): Promise<HostStream | null>;
+  open(
+    download: DownloadImpl,
+    onCancel: (error?: 'Aborted') => void,
+    signal: AbortSignal,
+  ): Promise<HostStream | null>;
 }
 
 interface DownloadsHost {
@@ -187,8 +220,8 @@ export class Downloads {
         this.running.delete(download.id);
         if (this.host.ready) this.host.module._bl_download_cancel(download.id);
       },
-      open: (download, onCancel) =>
-        streams.open(download.id, download.filename, download.mime, onCancel),
+      open: (download, onCancel, signal) =>
+        streams.open(download.id, download.filename, download.mime, onCancel, signal),
     };
   }
 
@@ -202,7 +235,12 @@ export class Downloads {
       Number(data.size) || 0,
       this.downloadHost,
     );
+    // The engine may finish before the host answers. Keep the file abortable until
+    // the final event, including an empty download still waiting for its stream.
     this.running.set(download.id, download);
+    const forget = () => this.running.delete(download.id);
+    download.on('done', forget);
+    download.on('error', forget);
     if (!this.host.announceDownload(download)) download.save();
   }
 
@@ -213,7 +251,6 @@ export class Downloads {
   done(data: Record<string, unknown>): void {
     const download = this.running.get(Number(data.id));
     if (!download) return;
-    this.running.delete(download.id);
     download.finish(String(data.error ?? ''));
   }
 

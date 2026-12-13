@@ -314,7 +314,22 @@ async function fill(http, cache, count, size) {
   let reply = await lookup(0, 4);
   check('range: not answered while the resource is incomplete', reply.status === 0);
   await store(3, 9, '"a"');
+  const reads = [];
+  cache.onMatch = (key) => reads.push(key);
   reply = await lookup(2, 7);
+  check(
+    'range: each part including the newest is read once',
+    reads.length === 2 && new Set(reads).size === 2,
+    String(reads.length),
+  );
+  reads.length = 0;
+  const partial = await lookup(4, 6);
+  check(
+    'range: one read for a slice of the newest part',
+    reads.length === 1 && partial.body === '456',
+    String(reads.length),
+  );
+  cache.onMatch = null;
   check(
     'range: complete, stitched from overlapping ranges',
     reply.status === 206 &&
@@ -370,6 +385,12 @@ async function fill(http, cache, count, size) {
       reply.headers.includes('x-new: 1') &&
       ranges() === '0-4:"b",5-9:"b"' &&
       cache.requests.get([...cache.entries.keys()].pop()).headers.get('x-bl-size') === '5',
+    JSON.stringify(reply),
+  );
+  reply = await lookup(0, 2);
+  check(
+    'range: headers still come from the newest part outside the requested bytes',
+    reply.status === 206 && reply.body === 'ABC' && reply.headers.includes('x-new: 1'),
     JSON.stringify(reply),
   );
   http.update(partition, url, 'X-Other: 1\n', '"c"');
@@ -623,6 +644,162 @@ async function fill(http, cache, count, size) {
   none.context.caches = undefined;
   await none.http.open();
   check('index: ready and empty without the Cache API', none.index.ready && !none.index.keys.size);
+}
+
+// Clearing during a read must not publish a hit or delete a replacement with the same key.
+{
+  const { http, cache, context, module, replies } = load();
+  const key = http.key('p', 'https://example.test/a');
+  await cache.put(http.request(key, 3), new Response('old'));
+  await http.open();
+  let resume;
+  cache.onMatch = () =>
+    new Promise((resolve) => {
+      resume = resolve;
+    });
+  http.lookup(41, 'p', 'https://example.test/a', -1, -1);
+  await tick();
+  await module.blClearHttpCache();
+  const fresh = new FakeCache();
+  context.caches.open = async () => fresh;
+  await fresh.put(http.request(key, 3), new Response('new'));
+  await http.open();
+  resume();
+  await tick();
+  await tick();
+  check('clear: a late read misses', replies.length === 1 && replies[0].status === 0);
+  check('clear: a new entry with the same key survives', http.urls.has(key));
+}
+
+// An opening cache may still be listing keys when the user clears it.
+{
+  const { http, cache, context, module, index } = load();
+  await seed(http, cache, 'https://example.test/stale', 501);
+  let resume;
+  cache.onKeys = () =>
+    new Promise((resolve) => {
+      resume = resolve;
+    });
+  const old = http.open();
+  await tick();
+  await module.blClearHttpCache();
+  const fresh = new FakeCache();
+  context.caches.open = async () => fresh;
+  await http.open();
+  resume();
+  await old;
+  check(
+    'clear: an old key list cannot replace the active index',
+    http.cache === fresh && http.total === 0 && index.ready && !index.keys.size,
+  );
+}
+
+// A write made after clear starts belongs in the new cache even if deletion is slow.
+{
+  const { http, cache, context, module } = load('browserlite', ['browserlite-http-v3']);
+  await http.open();
+  const fresh = new FakeCache();
+  let resume;
+  context.caches.delete = () =>
+    new Promise((resolve) => {
+      resume = () => {
+        context.caches.open = async () => fresh;
+        resolve(true);
+      };
+    });
+  const clearing = module.blClearHttpCache();
+  http.store('p', 'https://example.test/later', 200, '', new Uint8Array(4));
+  await tick();
+  resume();
+  await clearing;
+  await tick();
+  await tick();
+  check(
+    'clear: post-clear writes wait for deletion',
+    cache.entries.size === 0 && fresh.entries.size === 1,
+  );
+}
+
+// A late quota cleanup must not remove a matching URL in a replacement cache.
+{
+  const { http, cache, context, module } = load();
+  const key = http.key('p', 'https://example.test/new');
+  await seed(http, cache, key, 100);
+  await http.open();
+  let resume;
+  cache.onKeys = () =>
+    new Promise((resolve) => {
+      resume = resolve;
+    });
+  const trim = http.trim(true);
+  await module.blClearHttpCache();
+  const fresh = new FakeCache();
+  await seed(http, fresh, key, 20);
+  context.caches.open = async () => fresh;
+  await http.open();
+  resume();
+  await trim;
+  check('clear: old cleanup cannot remove a new entry', http.total === 20 && http.urls.has(key));
+}
+
+// A delayed 304 must never put the old body back over a newer 200 with the same URL and size.
+{
+  const { http, cache } = load();
+  const url = 'https://example.test/version';
+  const key = http.key('p', url);
+  await cache.put(http.request(key, 3), new Response('old'));
+  await http.open();
+  let resume;
+  cache.onMatch = () =>
+    new Promise((resolve) => {
+      resume = resolve;
+    });
+  http.update('p', url, 'X-Stale: yes\\n', '');
+  await tick();
+  http.store('p', url, 200, '', new TextEncoder().encode('new'));
+  await tick();
+  resume();
+  await tick();
+  await tick();
+  check(
+    'update: a same-size replacement survives a late 304',
+    (await cache.entries.get(key).text()) === 'new',
+  );
+}
+
+// A stale write must not change the index or the usage of a replacement cache.
+{
+  const { http, cache, context, module } = load();
+  await http.open();
+  let resume;
+  cache.put = () =>
+    new Promise((resolve) => {
+      resume = resolve;
+    });
+  http.store('p', 'https://example.test/stale', 200, '', new Uint8Array(7));
+  await tick();
+  await module.blClearHttpCache();
+  context.caches.open = async () => new FakeCache();
+  await http.open();
+  resume();
+  await tick();
+  check('clear: late store adds nothing', !http.urls.size && http.total === 0);
+}
+
+// A failed deletion must not leave all future opens waiting.
+{
+  const { http, context, module } = load('browserlite', ['browserlite-http-v3']);
+  context.caches.delete = async () => {
+    throw new Error('busy');
+  };
+  const failed = await module.blClearHttpCache().then(
+    () => false,
+    () => true,
+  );
+  check(
+    'clear: deletion errors reach the caller and open can retry',
+    failed && !!(await http.open()),
+  );
 }
 
 if (failed) {

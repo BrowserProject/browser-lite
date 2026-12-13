@@ -1,0 +1,118 @@
+// A session with long back lists: redundant navigation updates must not rewrite it. If the
+// history does not fit, keep the current tabs and recover the full state when space returns.
+import {
+  check,
+  collect,
+  finish,
+  launch,
+  serve,
+  startStack,
+  timeLimit,
+  TIMEOUT,
+} from '../lib/index.mjs';
+
+timeLimit();
+const { url: siteURL } = await serve((req, res) => {
+  if (req.url.startsWith('/pending')) return;
+  res
+    .writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' })
+    .end(
+      '<!doctype html><title>Main</title><body>Ready<script>console.log("RESULT ready=yes")</script>',
+    );
+});
+const stack = await startStack({ app: 'demo', token: 'session-token-0123456789abcdef' });
+const browser = await launch();
+const page = await browser.newPage();
+const results = collect(page);
+const count = 16;
+await page.addInitScript(
+  ({ siteURL, count }) => {
+    if (localStorage.getItem('bl-session')) return;
+    const tabs = Array.from({ length: count }, (_, i) => {
+      const url = siteURL + i;
+      const title = i ? 'Tab ' + i : 'Main';
+      const entries = Array.from({ length: 25 }, (_, k) => ({
+        url: url + '/' + k,
+        title: 'Entry ' + k,
+        scrollY: k,
+      }));
+      entries[20] = { url, title, scrollY: 20 };
+      return { url, title, active: !i, pinned: !i, history: { entries, index: 20 } };
+    });
+    // One unreadable tab and one damaged back list must not prevent restoring the rest.
+    tabs.splice(2, 0, null);
+    tabs[1].history.entries[10] = null;
+    localStorage.setItem('bl-session', JSON.stringify({ tabs, time: Date.now() }));
+  },
+  { siteURL, count },
+);
+await page.goto(stack.app());
+check('the restored page loads', (await results.wait('ready', TIMEOUT)) === 'yes');
+await page.waitForFunction(() => !window.blTest.view().loading);
+const restored = await page.evaluate(() => {
+  const { tabs } = JSON.parse(localStorage.getItem('bl-session'));
+  return { count: tabs.length, url: tabs[1].url, history: !!tabs[1].history };
+});
+check(
+  'invalid saved records leave the other tabs intact',
+  restored.count === count && restored.url === siteURL + '1' && !restored.history,
+  JSON.stringify(restored),
+);
+const stopped = await page.evaluate(() => {
+  const view = window.blTest.view();
+  let writes = 0;
+  const set = Storage.prototype.setItem;
+  Storage.prototype.setItem = function (key, value) {
+    if (key === 'bl-session') writes++;
+    return set.call(this, key, value);
+  };
+  try {
+    const start = performance.now();
+    for (let i = 0; i < 30; i++) {
+      view.load(new URL('/pending' + i, view.url).href);
+      view.stop();
+    }
+    return { writes, ms: Math.round(performance.now() - start) };
+  } finally {
+    Storage.prototype.setItem = set;
+  }
+});
+check('stopped loads leave the session unchanged', stopped.writes === 0, JSON.stringify(stopped));
+const compact = await page.evaluate(() => {
+  const set = Storage.prototype.setItem;
+  Storage.prototype.setItem = function (key, value) {
+    if (key === 'bl-session' && value.length > 4000)
+      throw new DOMException('Full', 'QuotaExceededError');
+    return set.call(this, key, value);
+  };
+  try {
+    document.getElementById('new-tab').click();
+    const { tabs } = JSON.parse(localStorage.getItem('bl-session'));
+    return {
+      count: tabs.length,
+      first: tabs[0].pinned,
+      active: tabs.some((t) => t.active),
+      last: tabs.at(-1).title,
+    };
+  } finally {
+    Storage.prototype.setItem = set;
+  }
+});
+check(
+  'quota fallback keeps tabs and pins without the old active flag',
+  compact.count === count && compact.first && !compact.active && compact.last === 'Tab 15',
+  JSON.stringify(compact),
+);
+await page.click('#tab-list .tab:first-child');
+const normal = await page.evaluate(() => {
+  const { tabs } = JSON.parse(localStorage.getItem('bl-session'));
+  return { active: tabs[0].active, history: tabs.at(-1).history };
+});
+check(
+  'the next save includes back lists again',
+  normal.active &&
+    normal.history?.entries.length === 25 &&
+    normal.history.entries[17].scrollY === 17,
+);
+await browser.close();
+finish();

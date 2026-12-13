@@ -124,17 +124,23 @@ export class CaptureService extends Service {
     };
     this.reporters.set(ctx, reportDevices);
 
+    const release = (entry: Entry) => {
+      // A host permission prompt can outlive a capture and never answer at all.
+      entry.resolve(null);
+      entry.stopHost();
+      for (const track of entry.stream?.getTracks() ?? []) track.stop();
+    };
+
     const stop = (data: { id: number }) => {
       const entry = captures.get(data.id);
       if (!entry) return;
       captures.delete(data.id);
-      entry.stopHost();
-      for (const track of entry.stream?.getTracks() ?? []) track.stop();
+      release(entry);
       ctx.engineWorker()?.postMessage({ blCapture: { id: data.id } });
     };
 
-    // A new entry with the host device opened: 0 or the error of bl_capture_opened
-    const open = async (data: CaptureRequest): Promise<{ entry: Entry; error: number }> => {
+    // Null if stopped or replaced while waiting for the host device.
+    const open = async (data: CaptureRequest): Promise<{ entry: Entry; error: number } | null> => {
       stop(data);
       let resolve: (track: MediaStreamTrack | null) => void = () => {};
       const ready = new Promise<MediaStreamTrack | null>((done) => {
@@ -154,27 +160,25 @@ export class CaptureService extends Service {
         const stream = await openHostDevice(data, ids[data.device ?? 0]);
         if (captures.get(data.id) !== entry || ctx.signal.aborted) {
           for (const track of stream.getTracks()) track.stop();
-          return { entry, error: 3 };
+          return null;
         }
+        entry.stream = stream;
         const track =
           data.kind === 'microphone' ? stream.getAudioTracks()[0] : stream.getVideoTracks()[0];
         if (!track) throw new Error('No track');
-        entry.stream = stream;
         entry.track = track;
         entry.resolve(track);
         // For example "Stop sharing" of the host browser
         track.addEventListener('ended', () => {
           if (captures.get(data.id) !== entry) return;
-          captures.delete(data.id);
-          entry.stopHost();
+          stop(data);
           ctx.module._bl_capture_ended(data.id);
         });
         if (data.kind !== 'screen') reportDevices();
         return { entry, error: 0 };
       } catch (error) {
-        if (captures.get(data.id) === entry) captures.delete(data.id);
+        if (captures.get(data.id) !== entry || ctx.signal.aborted) return null;
         console.warn('[browser-lite] capture', data.kind, (error as Error)?.message ?? error);
-        entry.resolve(null);
         return { entry, error: openError(error) };
       }
     };
@@ -194,29 +198,32 @@ export class CaptureService extends Service {
       }
     };
 
-    ctx.on<CaptureRequest>('capture-open', async (data) => {
-      const { error } = await open(data);
-      if (!ctx.signal.aborted) ctx.module._bl_capture_opened(data.id, error);
-    });
-    ctx.on<CaptureRequest>('capture-start', async (data) => {
+    const begin = async (data: CaptureRequest, start: boolean) => {
       const opened = captures.get(data.id);
-      if (opened?.track) return stream(data, opened);
-      const { entry, error } = await open(data);
-      if (!error) stream(data, entry);
-      else if (!ctx.signal.aborted) ctx.module._bl_capture_failed(data.id);
-    });
+      if (start && opened?.track) return stream(data, opened);
+      const result = await open(data);
+      if (!result || captures.get(data.id) !== result.entry || ctx.signal.aborted) return;
+      if (result.error) {
+        captures.delete(data.id);
+        release(result.entry);
+      }
+      if (!start) ctx.module._bl_capture_opened(data.id, result.error);
+      else if (result.error) ctx.module._bl_capture_failed(data.id);
+      else await stream(data, result.entry);
+    };
+    ctx.on<CaptureRequest>('capture-open', (data) => begin(data, false));
+    ctx.on<CaptureRequest>('capture-start', (data) => begin(data, true));
     ctx.on<{ id: number }>('capture-stop', stop);
     ctx.provide('capture', {
       async track(id: number) {
         const entry = captures.get(id);
-        return entry ? (entry.track ?? (await entry.ready)) : null;
+        if (!entry) return null;
+        const track = entry.track ?? (await entry.ready);
+        return captures.get(id) === entry ? track : null;
       },
     } satisfies CaptureApi);
     ctx.signal.addEventListener('abort', () => {
-      for (const entry of captures.values()) {
-        entry.stopHost();
-        for (const track of entry.stream?.getTracks() ?? []) track.stop();
-      }
+      for (const entry of captures.values()) release(entry);
       captures.clear();
     });
   }

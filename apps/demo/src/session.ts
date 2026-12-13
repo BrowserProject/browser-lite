@@ -48,13 +48,54 @@ export function sessionEntry(tab: SessionTab): Omit<SessionEntry, 'active'> {
   };
 }
 
+// Each back/forward update supplies a new history object. Most events only change one
+// tab, and a stopped navigation can leave the entire session unchanged.
+const encoded = new WeakMap<SessionTab, SessionTab & { active: boolean; json: string }>();
+let saved: string[] | null = null;
+
+function encode(tab: SessionTab, active: boolean): string {
+  const last = encoded.get(tab);
+  const { sessionURL, title, sessionHistory, pinned } = tab;
+  if (
+    last &&
+    last.sessionURL === sessionURL &&
+    last.title === title &&
+    last.sessionHistory === sessionHistory &&
+    last.pinned === pinned &&
+    last.active === active
+  )
+    return last.json;
+  const json = JSON.stringify({ ...sessionEntry(tab), active });
+  encoded.set(tab, { sessionURL, title, sessionHistory, pinned, active, json });
+  return json;
+}
+
+window.addEventListener('storage', (event) => {
+  if (event.key === KEY || event.key === null) saved = null;
+});
+
+/** Save immediately for crash recovery, including the order of tabs and their scroll positions. */
 export function saveSession(tabs: readonly SessionTab[], active: SessionTab | null): void {
-  const list: SessionEntry[] = tabs
-    .filter((tab) => !isInternal(tab.sessionURL))
-    .map((tab) => ({ ...sessionEntry(tab), active: tab === active }));
+  const list = tabs.filter((tab) => !isInternal(tab.sessionURL));
+  const rows = list.map((tab) => encode(tab, tab === active));
+  if (saved?.length === rows.length && rows.every((row, i) => row === saved?.[i])) return;
   try {
-    localStorage.setItem(KEY, JSON.stringify({ tabs: list, time: Date.now() }));
-  } catch {}
+    localStorage.setItem(KEY, `{"tabs":[${rows.join(',')}],"time":${Date.now()}}`);
+    saved = rows;
+  } catch (error) {
+    saved = null;
+    if (!(error instanceof DOMException && error.name === 'QuotaExceededError')) return;
+    // Prefer the current tabs to a stale session. The live back lists stay intact for a later save.
+    const compact = list.map((tab) => ({
+      url: tab.sessionURL,
+      title: tab.title,
+      pinned: tab.pinned,
+      active: tab === active,
+    }));
+    try {
+      localStorage.setItem(KEY, JSON.stringify({ tabs: compact, time: Date.now() }));
+    } catch {}
+  }
 }
 
 /**
@@ -62,7 +103,25 @@ export function saveSession(tabs: readonly SessionTab[], active: SessionTab | nu
  * for and the settings restore the session (`whole` true), else like Chrome only the pinned ones.
  */
 export function sessionToRestore(whole: boolean): { tabs: SessionEntry[]; whole: boolean } {
-  const tabs = readJSON<{ tabs?: SessionEntry[] } | null>(KEY, null)?.tabs ?? [];
+  const stored = readJSON<{ tabs?: SessionEntry[] } | null>(KEY, null)?.tabs;
+  const tabs: SessionEntry[] = [];
+  for (const entry of Array.isArray(stored) ? stored : []) {
+    if (typeof entry?.url !== 'string' || isInternal(entry.url)) continue;
+    if (typeof entry.title !== 'string') entry.title = '';
+    const history = entry.history;
+    if (
+      history &&
+      (!Array.isArray(history.entries) ||
+        !Number.isInteger(history.index) ||
+        history.index < 0 ||
+        history.index >= history.entries.length ||
+        history.entries.some(
+          (item) => typeof item?.url !== 'string' || typeof item.title !== 'string',
+        ))
+    )
+      delete entry.history;
+    tabs.push(entry);
+  }
   if (whole && startSettings().restoreSession) return { tabs, whole: true };
   return { tabs: tabs.filter((tab) => tab.pinned), whole: false };
 }
