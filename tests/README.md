@@ -15,6 +15,8 @@
 
 `lib/` is the shared harness of the browser suites, `fixtures/` holds shared test data (WebAssembly
 modules with `wasm/build.sh`, `wasm-bytes.mjs`, `certs.mjs`, `features.html` for the parity test,
+`device.html` for a tap and guest APIs, `scroll-list.html` for animation callback intervals
+([device checks](../docs/compatibility.md#device-checks-2026-12-13)),
 `nested-layout.html` for deep block layout on load and reload (also the Safari device check),
 the `avif-*.avif` pictures of `core/avif-test.mjs`).
 

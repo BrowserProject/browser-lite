@@ -1,0 +1,31 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Scroll</title>
+<style>
+  body { margin: 0; font: 16px system-ui }
+  article { display: flex; gap: 8px; padding: 8px; background: #eee; border-bottom: 1px solid #bbb }
+  i { width: 36px; height: 36px; border-radius: 10px; background: linear-gradient(30deg,seagreen,skyblue) }
+  header { position: fixed; top: 0; left: 0; right: 0; background: white; padding: 16px }
+</style>
+<main></main><header>Preparing</header>
+<script>
+  const box = document.querySelector('main');
+  const label = document.querySelector('header');
+  box.innerHTML = Array.from({ length: 500 }, (_, i) =>
+    '<article><i></i><div>Item ' + i + '<br>Scrolling list</div></article>',
+  ).join('');
+  const samples = [];
+  let last;
+  function move(t) {
+    if (last !== undefined) samples.push(t - last);
+    last = t;
+    scrollBy(0, 13);
+    if (samples.length < 120) return requestAnimationFrame(move);
+    const sorted = samples.slice(10).sort((a, b) => a - b);
+    const median = Math.round(sorted[55]);
+    const p95 = Math.round(sorted[104]);
+    label.innerText = document.title = 'median ' + median + ' p95 ' + p95 + ' ms, y ' + scrollY;
+  }
+  setTimeout(() => requestAnimationFrame(move), 1200);
+</script>

@@ -15,6 +15,34 @@ These hints do not change the engine verdict. Check the screenshot and interacti
 
 ## Device checks 2026-12-13
 
+Serve [device.html](../tests/fixtures/device.html) and
+[scroll-list.html](../tests/fixtures/scroll-list.html) over HTTPS and open each address
+inside the demo. On the first page tap Run tests. Expect click, history #ok, Wasm 42,
+worker 42, IDB ok and fetch 200. The second scrolls a list of 500 rows to y 1573. It reports
+guest animation callback intervals after discarding the first 10 of 120 samples.
+Each run measures callback timing only. Screen refresh rates and host load vary.
+
+On BrowserStack with the engine of b34e512 all seven configurations passed the tap and API
+checks and reached y 1573. The Wikipedia and GitHub columns report whether the WebKit article
+and this repository rendered. They do not cover sign-in or other interactions.
+
+| Host | Median / p95 (ms) | Wikipedia | GitHub |
+| --- | --- | --- | --- |
+| Moto G71 Chrome | 18 / 39 | Rendered | Rendered |
+| iPhone 15 Safari | 17 / 19 | Rendered | Stack overflow |
+| Galaxy S25 Samsung Internet | 33 / 35 | Rendered | Rendered |
+| iPad 10 Safari | 17 / 25 | Rendered | Rendered |
+| Windows Firefox | 6 / 13 | Rendered | Rendered |
+| macOS Safari | 16 / 22 | Rendered | Rendered |
+| Pixel 9 Chrome | 17 / 24 | Not checked | Not checked |
+
+The iPhone reported maximum call stack size exceeded and offered a restart on GitHub.
+A second session passed both fixtures again. CI on b34e512 reported 48 of 54 real
+site checks without warnings. Both Reddit addresses were blocked, npm, Medium and
+Ricardo showed challenges and eBay returned an error page.
+
+### Earlier checks on the same day
+
 On Moto G71 Chrome and iPhone 15 Safari (BrowserStack) a tap ran a history update, IndexedDB
 write and read, a fetch, WebAssembly and a worker both initially and after two host reloads.
 Wikipedia's WebKit article loaded on Moto G71. On iPhone the engine aborted repeatedly after

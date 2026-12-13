@@ -3,6 +3,20 @@
 Where the project stands, what was measured, what is open. Numbers like #142 refer to
 [decisions.md](decisions.md); real sites are in [compatibility.md](compatibility.md).
 
+## Verification on 2026-12-13
+
+- Across successive builds, 467 of 482 completed local Chromium and Firefox suite runs
+  passed. Failures included host timeouts, Firefox losing the page during large downloads,
+  a blank frame during resize and two offline profile checks. During one Firefox download
+  the test environment recorded an out-of-memory kill. The shared machine had 8 GB of RAM.
+- On b34e512, 48 repeated session checks passed. A separate final run passed 27 of 30
+  suite and browser combinations on the first try. The Chromium cache test and both demo
+  soak tests passed on retry. Each demo completed 1000 navigations and opened and closed
+  80 tabs, ending with one document and 256 MiB of Wasm memory, the same as after warmup.
+  Both hosts saved all 616857600 bytes with the expected SHA256.
+- [Device checks](compatibility.md#device-checks-2026-12-13) cover seven BrowserStack
+  configurations. The iPhone stack overflow on GitHub remains open.
+
 ## What works
 
 - A pending navigation keeps the displayed page's actual scroll position, even when
