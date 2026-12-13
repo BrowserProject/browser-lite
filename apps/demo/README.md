@@ -95,7 +95,8 @@ select popup) are in the same sheet.
   the search; a port, a trailing slash, localhost or an IP address keep it an address, #489,
   `typed-kind.ts`), then bookmarks
   and history with their icons. Inline completion and suggestions share search keys for one edit.
-  History or bookmark changes invalidate them. Leaving the field cancels pending connections.
+  History or bookmark changes invalidate them.
+  History ignores damaged visits and keeps the newest entries when storage fills up. Leaving the field cancels pending connections.
   The arrow keys move through suggestions. Like Chrome a bookmarked or visited site
   whose host starts with the typed text completes it inline (`githu` shows `github.com` with
   `b.com` selected, the first row; Enter opens it with the scheme it was visited with, typing

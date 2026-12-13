@@ -5,6 +5,9 @@ Where the project stands, what was measured, what is open. Numbers like #142 ref
 
 ## What works
 
+- The demo skips unchanged history writes and recovers valid visits from damaged data.
+  The history panel test limits storage to two entries during a title change (#742).
+
 - The demo skips unchanged session writes and restores intact tabs from damaged sessions
   (#738). In Chromium and Firefox, 30 interrupted loads with 16 tabs and 25 entries per
   tab made no redundant session writes.

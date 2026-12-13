@@ -1,6 +1,6 @@
 import { clearClosed } from './closed-tabs.js';
 import { clearIcons, forgetPageIcon } from './favicons.js';
-import { isInternal, readJSON } from './util.js';
+import { isInternal, storage } from './util.js';
 
 /** A visited page; only on this device (localStorage), never in the profile. */
 export interface Visit {
@@ -17,19 +17,49 @@ const removeListeners = new Set<() => void>();
 /** The start of the local day of time; the history panel shows a page once per day. */
 export const startOfDay = (time: number): number => new Date(time).setHours(0, 0, 0, 0);
 
-export function readHistory(): Visit[] {
-  return readJSON<Visit[]>(KEY, []);
+let snapshot: { raw: string | null; visits: readonly Visit[] } | undefined;
+
+function validVisit(value: unknown): value is Visit {
+  if (!value || typeof value !== 'object') return false;
+  const { url, title, time } = value as Partial<Visit>;
+  return (
+    typeof url === 'string' &&
+    !isInternal(url) &&
+    typeof title === 'string' &&
+    typeof time === 'number' &&
+    Number.isFinite(time) &&
+    Math.abs(time) <= 8.64e15
+  );
+}
+
+/** The newest valid visits, shared until the stored value changes. */
+export function readHistory(): readonly Visit[] {
+  const raw = storage(KEY);
+  if (snapshot?.raw === raw) return snapshot.visits;
+  let visits: Visit[] = [];
+  try {
+    const parsed: unknown = raw && JSON.parse(raw);
+    if (Array.isArray(parsed)) visits = parsed.slice(-MAX_ENTRIES).filter(validVisit);
+  } catch {}
+  snapshot = { raw, visits };
+  return visits;
 }
 
 function write(history: Visit[]): void {
-  try {
-    localStorage.setItem(KEY, JSON.stringify(history));
-  } catch {
-    // Full: drop the older half and try again
-    if (history.length > 10) {
-      try {
-        localStorage.setItem(KEY, JSON.stringify(history.slice(-Math.floor(history.length / 2))));
-      } catch {}
+  let visits = history;
+  for (;;) {
+    try {
+      const raw = JSON.stringify(visits);
+      localStorage.setItem(KEY, raw);
+      snapshot = { raw, visits };
+      break;
+    } catch (error) {
+      if (
+        !(error instanceof DOMException && error.name === 'QuotaExceededError') ||
+        visits.length <= 1
+      )
+        return;
+      visits = visits.slice(-Math.floor(visits.length / 2));
     }
   }
   changed();
@@ -41,11 +71,11 @@ export function recordVisit(url: string, title: string): void {
   const history = readHistory();
   const last = history.at(-1);
   if (last && last.url === url && Date.now() - last.time < 30 * 60 * 1000) {
-    if (title) last.title = title;
+    if (!title || title === last.title) return;
+    write([...history.slice(0, -1), { ...last, title }]);
   } else {
-    history.push({ url, title: title || '', time: Date.now() });
+    write([...history.slice(1 - MAX_ENTRIES), { url, title: title || '', time: Date.now() }]);
   }
-  write(history.slice(-MAX_ENTRIES));
 }
 
 /** Clears the history, the closed tabs and the remembered icons of the pages and sites. */
@@ -77,7 +107,10 @@ function changed(): void {
 
 // Another window may have removed visits during an address edit or while the panel was open.
 window.addEventListener('storage', (event) => {
-  if (event.key === KEY || event.key === null) changed();
+  if (event.key === KEY || event.key === null) {
+    snapshot = undefined;
+    changed();
+  }
 });
 
 /** Calls listener after every change of the history. */

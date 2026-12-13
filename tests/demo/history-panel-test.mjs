@@ -79,6 +79,9 @@ const visitedAt = async (x) => {
   return red > 200 && blue < 50 ? 'visited' : blue > 200 && red < 50 ? 'not visited' : 'unknown';
 };
 
+await page.addInitScript(() => {
+  if (window === window.top) localStorage.setItem('bl-history', '{"bad":true}');
+});
 await page.goto(stack.app({ url: `${siteURL}a` }));
 check('first page', await readyIs('A'));
 for (const name of ['B', 'C', 'D']) check(`page ${name}`, await typeAddress(name));
@@ -276,6 +279,43 @@ check(
   'menu: Remove bookmark',
   (await page.locator('#side-panel .panel-row').count()) === 0 &&
     !(await page.evaluate(() => document.getElementById('bookmark').classList.contains('active'))),
+);
+
+// A page changing its title under storage pressure should keep the newest valid visits.
+await page.evaluate((siteURL) => {
+  const visits = Array.from({ length: 15 }, (_, i) => ({
+    url: siteURL + i,
+    title: String(i),
+    time: Date.now(),
+  }));
+  visits.push({ url: siteURL + 'd', title: 'Page D', time: Date.now() });
+  localStorage.setItem(
+    'bl-history',
+    JSON.stringify([
+      ...visits,
+      null,
+      { url: siteURL, title: 7, time: 1 },
+      { url: siteURL, title: '', time: 1e20 },
+    ]),
+  );
+  const setItem = Storage.prototype.setItem;
+  Storage.prototype.setItem = function (key, value) {
+    if (key === 'bl-history' && JSON.parse(value).length > 2)
+      throw new DOMException('Full', 'QuotaExceededError');
+    return setItem.call(this, key, value);
+  };
+  window.blTest.eval("document.title = 'Quota test'");
+}, siteURL);
+check(
+  'quota: trim repeatedly, update the title and skip damaged visits',
+  await waitFor(
+    () =>
+      page.evaluate(() => {
+        const visits = JSON.parse(localStorage.getItem('bl-history'));
+        return visits.length === 2 && visits[0].title === '14' && visits[1].title === 'Quota test';
+      }),
+    10000,
+  ),
 );
 
 await browser.close();

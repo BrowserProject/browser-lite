@@ -195,6 +195,10 @@ restyles the links to it in the open documents; a document from the back/forward
 its style again when it comes back. WebCore limits `:visited` to colors and makes
 `getComputedStyle` and painting APIs report the unvisited style (#480).
 
+The demo shares one parsed history snapshot across readers while the stored string matches.
+Updates replace the snapshot only on a successful write. On a quota error the demo retries
+with the newest half until one visit remains (#742).
+
 The pages' media queries for the user's preferences come from the host: the core watches the
 host's `matchMedia` for `prefers-color-scheme` (unless `colorScheme` fixes it),
 `prefers-reduced-motion` and `prefers-contrast` (`packages/core/src/screen.ts`) and sends them
