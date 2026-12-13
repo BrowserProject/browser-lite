@@ -128,6 +128,14 @@ const sampler = (async () => {
 })();
 
 const hostDownload = page.waitForEvent('download', { timeout: 60000 }).catch(() => null);
+await page.evaluate(() => {
+  const status = document.getElementById('status');
+  window.progressWrites = 0;
+  new MutationObserver((changes) => {
+    if (status.textContent.startsWith('Download: big.bin '))
+      window.progressWrites += changes.length;
+  }).observe(status, { childList: true });
+});
 const start = Date.now();
 await page.mouse.click(box.x + 40, box.y + 34);
 const download = await hostDownload;
@@ -161,6 +169,12 @@ check(
   'the status line says finished',
   /^Download finished: big\.bin /.test(await status()),
   await status(),
+);
+const writes = await page.evaluate(() => window.progressWrites);
+check(
+  'status updates are bounded by time, independent of the chunk count',
+  writes > 0 && writes <= Math.ceil(seconds * 10) + 1,
+  `${writes} writes in ${seconds.toFixed(1)} s`,
 );
 if (before !== null) {
   const growth = peak - before;

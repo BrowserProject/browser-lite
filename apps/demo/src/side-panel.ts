@@ -5,6 +5,7 @@ import {
   type DownloadEntry,
   downloadState,
   downloads,
+  onDownloadProgress,
   onDownloadsChange,
 } from './downloads.js';
 import { ui } from './extensions.js';
@@ -511,7 +512,7 @@ function downloadRow(entry: DownloadEntry): HTMLElement {
     update();
     text.append(progress);
     // The end of the download renders the panel again (onDownloadsChange)
-    leave.push(download.on('progress', update));
+    leave.push(onDownloadProgress(download, update));
     action('Cancel', () => download.cancel());
   } else if (entry.state === 'done' && download?.blob) {
     action('Save again', () => download.save());

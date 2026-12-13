@@ -35,8 +35,44 @@ const MAX_ENTRIES = 100;
 /** Finished files kept in memory for Save again (only those that did not stream). */
 const KEEP_FILES = 10;
 const KEEP_BYTES = 256 * 1024 * 1024;
-const entries: DownloadEntry[] = readJSON<Saved[]>(KEY, []).map(restore);
+const entries: DownloadEntry[] = readSaved().map(restore);
 const listeners = new Set<() => void>();
+
+function readSaved(): Saved[] {
+  const raw = readJSON<unknown>(KEY, []);
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .slice(-MAX_ENTRIES)
+    .filter(
+      (row): row is Saved =>
+        row !== null &&
+        typeof row === 'object' &&
+        typeof row.id === 'string' &&
+        typeof row.filename === 'string' &&
+        typeof row.url === 'string' &&
+        row.url === reloadable(row.url) &&
+        Number.isFinite(row.time) &&
+        (row.state === 'progress' || row.state === 'done' || row.state === 'error') &&
+        (row.error === undefined || typeof row.error === 'string') &&
+        (row.size === undefined || Number.isFinite(row.size)),
+    );
+}
+
+/** Paint the latest counts at most ten times a second, even for a burst of small chunks. */
+export function onDownloadProgress(download: Download, update: () => void): () => void {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const stop = download.on('progress', () => {
+    if (timer !== undefined) return;
+    timer = setTimeout(() => {
+      timer = undefined;
+      if (download.state === 'progress') update();
+    }, 100);
+  });
+  return () => {
+    clearTimeout(timer);
+    stop();
+  };
+}
 
 /** A saved entry as it is after a restart: no file, a running one was aborted. */
 function restore(saved: Saved): DownloadEntry {
@@ -66,7 +102,7 @@ const saved = ({ download: _, ...rest }: DownloadEntry): Saved => rest;
 
 /** Writes entry into the stored list; other demo tabs of this device write theirs too. */
 function persist(entry: DownloadEntry): void {
-  const list = readJSON<Saved[]>(KEY, []).filter((other) => other.id !== entry.id);
+  const list = readSaved().filter((other) => other.id !== entry.id);
   list.push(saved(entry));
   write(list.slice(-MAX_ENTRIES));
 }
@@ -80,7 +116,9 @@ function write(list: Saved[]): void {
 }
 
 /** Only web addresses can be requested again (data: comes without its data, blob: dies). */
-const reloadable = (url: string) => (/^https?:/i.test(url) ? url : '');
+function reloadable(url: string): string {
+  return /^https?:/i.test(url) ? url : '';
+}
 
 /**
  * A download of the pages ('download' event): saved right away, streaming into the host
@@ -105,11 +143,12 @@ export function addDownload(download: Download): void {
   persist(entry);
   setStatus(`Download: ${download.filename}`);
   changed();
-  download.on('progress', () => {
+  const stopProgress = onDownloadProgress(download, () => {
     const total = download.size > 0 ? ` of ${formatSize(download.size)}` : '';
     setStatus(`Download: ${download.filename} ${formatSize(download.received)}${total}`);
   });
   download.on('error', () => {
+    stopProgress();
     entry.state = 'error';
     entry.error = download.error;
     persist(entry);
@@ -121,6 +160,7 @@ export function addDownload(download: Download): void {
     changed();
   });
   download.on('done', () => {
+    stopProgress();
     entry.state = 'done';
     entry.size = download.size;
     if (!download.blob) entry.download = null;
@@ -147,7 +187,7 @@ function dropOldFiles(): void {
 export function clearDownloads(): void {
   const running = entries.filter((e) => e.state === 'progress');
   entries.splice(0, entries.length, ...running);
-  write(readJSON<Saved[]>(KEY, []).filter((other) => running.some((e) => e.id === other.id)));
+  write(readSaved().filter((other) => running.some((e) => e.id === other.id)));
   changed();
 }
 

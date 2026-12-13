@@ -278,6 +278,30 @@ test('select popup: typing, Escape, Space, Tab and page keys', async () => {
   });
 });
 
+test('select popup: pressing an option keeps the page focused until the click', async () => {
+  await page.evaluate(() => {
+    const view = makeView();
+    view.canvas.tabIndex = 0;
+    view.canvas.focus();
+    window.choice = ui.selectPopup().selectPopup({
+      view,
+      rect: { x: 0, y: 0, width: 100, height: 20 },
+      items,
+      selectedIndex: 1,
+      signal: new AbortController().signal,
+    });
+    window.field = view.canvas;
+  });
+  const option = page.locator('.bl-select-popup .bl-option', { hasText: 'Date' });
+  await option.hover();
+  await page.mouse.down();
+  const focused = await page.evaluate(() => document.activeElement === window.field);
+  await page.mouse.up();
+  const index = await page.evaluate(() => window.choice);
+  assert.equal(index, await page.evaluate(() => items.findIndex((item) => item.text === 'Date')));
+  assert.ok(focused);
+});
+
 test('select popup: click, click outside, abort, a new request and a width change', async () => {
   const result = await page.evaluate(async () => {
     const { selectPopup } = ui.selectPopup();

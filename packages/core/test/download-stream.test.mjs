@@ -236,3 +236,67 @@ test('a dot segment filename cannot remove the download id from the attachment U
   s.file.cancel();
   await settle();
 });
+
+async function streaming(t) {
+  const s = setup(t);
+  await settle();
+  s.message('download-opened');
+  s.message('download-started');
+  await settle();
+  s.downloads.data(1, Uint8Array.of(3));
+  return s;
+}
+
+test('a burst of small chunks crosses the worker boundary in order in bounded batches', async (t) => {
+  const s = await streaming(t);
+  const packets = () =>
+    s.posted.filter((m) => m.bl === 'download-data').map((m) => new Uint8Array(m.bytes));
+  for (let n = 0; n < 80; n++) s.downloads.data(1, new Uint8Array(16384).fill(n));
+  assert.equal(packets().length, 12);
+  for (let n = 0; n < 10; n++) {
+    const packet = packets()[n + 2];
+    assert.equal(packet.length, 131072);
+    for (let i = 0; i < 8; i++) assert.equal(packet[i * 16384], n * 8 + i);
+  }
+  s.downloads.data(1, Uint8Array.of(9, 10, 11).subarray(1));
+  t.mock.timers.tick(16);
+  assert.deepEqual([...packets().at(-1)], [10, 11]);
+  s.downloads.data(1, Uint8Array.of(12));
+  s.downloads.data(1, new Uint8Array(200000));
+  s.downloads.data(1, Uint8Array.of(13, 14));
+  s.downloads.done({ id: 1 });
+  assert.deepEqual(
+    packets()
+      .slice(-3)
+      .map((p) => p.length),
+    [1, 200000, 2],
+  );
+  assert.deepEqual([...packets().at(-1)], [13, 14]);
+  assert.equal(s.posted.at(-1).bl, 'download-end');
+  assert.deepEqual(s.terminal, ['done']);
+});
+
+test('cancellation drops buffered bytes and cancels the flush', async (t) => {
+  const s = await streaming(t);
+  s.downloads.data(1, Uint8Array.of(4));
+  const count = s.posted.length;
+  s.file.cancel();
+  t.mock.timers.tick(30000);
+  assert.equal(s.posted.length, count + 1);
+  assert.equal(s.posted.at(-1).bl, 'download-end');
+  assert.deepEqual(s.terminal, ['Cancelled']);
+});
+
+test('a failed final batch cannot acknowledge an incomplete download', async (t) => {
+  const s = await streaming(t);
+  s.downloads.data(1, Uint8Array.of(4));
+  s.worker.postMessage = (message) => {
+    if (message.bl === 'download-data') throw new Error('lost worker');
+    s.posted.push(message);
+  };
+  s.downloads.done({ id: 1 });
+  t.mock.timers.tick(30000);
+  assert.equal(s.posted.at(-1).error, 'Aborted');
+  assert.deepEqual(s.terminal, ['Aborted']);
+  assert.deepEqual(s.cancelled, []);
+});

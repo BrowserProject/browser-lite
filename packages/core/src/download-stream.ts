@@ -4,6 +4,8 @@ const ANSWER_TIMEOUT = 10000;
 const KEEP_ALIVE = 10000;
 /** The frame of a download stays this long after the end, while the host browser takes over. */
 const FRAME_LINGER = 10000;
+const BATCH_BYTES = 128 * 1024;
+const BATCH_MS = 16;
 
 /** A download the host browser saves while its bytes arrive. */
 export interface HostStream {
@@ -17,7 +19,7 @@ export interface HostStream {
  * The page side of download-sw.js: streams downloads into the downloads of the host browser.
  * A hidden frame navigates to the download's URL below `bl-download/`, the worker answers it with
  * an attachment whose body is the stream of the bytes posted here, so the host browser writes the
- * file while it arrives (and shows its own progress), and the page keeps nothing.
+ * file while it arrives (and shows its own progress), and the page only batches small chunks.
  */
 export class HostDownloads {
   private readonly instance = crypto.randomUUID();
@@ -117,22 +119,64 @@ export class HostDownloads {
       const alive = setInterval(() => {
         if (!post({ bl: 'download-alive' })) onCancel('Aborted');
       }, KEEP_ALIVE);
+      const send = (bytes: Uint8Array<ArrayBuffer>) => {
+        const buffer =
+          bytes.byteOffset === 0 && bytes.byteLength === bytes.buffer.byteLength
+            ? bytes.buffer
+            : bytes.slice().buffer;
+        return post({ bl: 'download-data', bytes: buffer }, [buffer]);
+      };
+      const batch: Uint8Array<ArrayBuffer>[] = [];
+      let used = 0;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      // Start the response immediately. Batch only sustained streams.
+      let direct = 2;
+      const flush = () => {
+        let bytes = batch[0];
+        if (!bytes) return true;
+        clearTimeout(timer);
+        if (batch.length > 1) {
+          bytes = new Uint8Array(used);
+          let offset = 0;
+          for (const part of batch) {
+            bytes.set(part, offset);
+            offset += part.length;
+          }
+        }
+        batch.length = 0;
+        used = 0;
+        return send(bytes);
+      };
       return {
         write: (bytes) => {
-          const owned =
-            bytes.byteOffset === 0 && bytes.byteLength === bytes.buffer.byteLength
-              ? bytes
-              : bytes.slice();
-          if (!post({ bl: 'download-data', bytes: owned.buffer }, [owned.buffer]))
+          if (direct || bytes.length >= BATCH_BYTES) {
+            if (direct) direct--;
+            if (!flush() || !send(bytes)) onCancel('Aborted');
+            return;
+          }
+          if (used + bytes.length > BATCH_BYTES && !flush()) {
             onCancel('Aborted');
+            return;
+          }
+          if (!batch.length) {
+            timer = setTimeout(() => {
+              if (!flush()) onCancel('Aborted');
+            }, BATCH_MS);
+          }
+          batch.push(bytes);
+          used += bytes.length;
+          if ((used === BATCH_BYTES || batch.length === 32) && !flush()) onCancel('Aborted');
         },
         end: (error) => {
           clearInterval(alive);
+          clearTimeout(timer);
           this.cancels.delete(id);
-          const sent = post({ bl: 'download-end', error });
-          if (error || !sent) frame.remove();
+          const failure = error || (flush() ? '' : 'Aborted');
+          batch.length = 0;
+          const sent = post({ bl: 'download-end', error: failure });
+          if (failure || !sent) frame.remove();
           else setTimeout(() => frame.remove(), FRAME_LINGER);
-          if (!sent && !error) onCancel('Aborted');
+          if ((failure || !sent) && !error) onCancel('Aborted');
         },
       };
     } finally {

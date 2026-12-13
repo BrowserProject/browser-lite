@@ -123,6 +123,7 @@ export function selectPopup(options?: UiOptions): Pick<RequestHandlers, 'selectP
         // Keys go to the popup while it is open, wherever the focus is (the page keeps it)
         const stopListening = listen([
           [win, 'keydown', onKey, true],
+          [popup, 'mousedown', (event) => event.preventDefault()],
           [doc, 'pointerdown', onPointer, true],
           [win, 'blur', () => choose(-1)],
         ]);

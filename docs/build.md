@@ -170,6 +170,9 @@ Costs and caches:
   files, the `WEBKIT_*` pins of `versions.env` and the toolchain image tag (Emscripten); an
   unchanged engine or jsc skips its build, other pins do not rebuild them. The sysroot is
   cached by `deps/` and the toolchain image.
+- Both dependency builds and engine packaging populate the archive cache keyed by
+  `deps/sources.txt`. A sysroot hit can skip the downloads after eviction, so packaging
+  saves the archives it fetched and checked for license notices (#743).
 - A cold WebKit build takes longer than GitHub's 6 hour job limit. The jsc and engine jobs stop
   themselves before it (`timeout 320m`) and save ccache under a key with `github.run_attempt`, so
   **re-running the failed job** continues from the saved cache. The job `ccache-prune` keeps only

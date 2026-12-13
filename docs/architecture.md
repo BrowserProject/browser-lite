@@ -749,7 +749,10 @@ The engine hands the bytes of a download to the host as they arrive (`sendDownlo
 `Download.save()` the core streams them into the host browser's downloads (#577): the page posts
 them to `download-sw.js`, which answers the navigation of a hidden frame to `bl-download/...` with
 an attachment whose body is that stream, so the host writes the file to disk while it arrives and
-the page holds no bytes; a cancel in the host's download list cancels the download in the engine.
+the page does not collect the entire file. A cancel in the host's list also cancels the engine
+download. The core sends the first two chunks directly, then batches small chunks up to 128 KiB
+or 32 chunks per worker message. A 16 ms timer flushes a partial batch. A successful end
+flushes it first and an error discards it. The demo samples progress every 100 ms (#745).
 The deadline includes worker registration. A download stays cancellable until handoff,
 even after the last network byte (#739). Without the worker the bytes collect in memory
 and become a Blob at the end.

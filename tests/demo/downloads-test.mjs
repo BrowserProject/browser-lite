@@ -194,7 +194,11 @@ check(
 
 // Restart now (settings) marks the restart and reloads the demo: the list must come back
 results.delete('ready');
-await page.evaluate(() => sessionStorage.setItem('bl-restart', '1'));
+await page.evaluate(() => {
+  sessionStorage.setItem('bl-restart', '1');
+  const rows = JSON.parse(localStorage.getItem('bl-downloads'));
+  localStorage.setItem('bl-downloads', JSON.stringify([...rows, null, { filename: 1 }]));
+});
 await page.reload();
 check('page ready after the restart', (await results.wait('ready', TIMEOUT)) === '1');
 await page.keyboard.press('Control+j');

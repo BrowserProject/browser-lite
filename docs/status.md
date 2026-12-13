@@ -5,6 +5,12 @@ Where the project stands, what was measured, what is open. Numbers like #142 ref
 
 ## What works
 
+- A local Chromium transfer of 616857600 bytes produced 37650 status writes before
+  sampling and 128 after it, with the same SHA256. Firefox can still close the page
+  during this test (#745).
+
+- Pressing a select option keeps focus in the page until the click (#744).
+
 - The demo skips unchanged history writes and recovers valid visits from damaged data.
   The history panel test limits storage to two entries during a title change (#742).
 

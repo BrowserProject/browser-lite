@@ -184,8 +184,8 @@ what a browser UI has to do, and nothing happens without a listener:
 
 `download.save()` during a download streams it into the host browser's downloads like a download
 of the host itself: the host writes the file while it arrives and shows its progress, a cancel
-there cancels it in the engine, and the page keeps no bytes (`blob` stays null), so a file of
-several GB costs no memory. This goes through `download-sw.js` (a hidden frame whose navigation
+there cancels it in the engine and `blob` stays null. Once streaming, the core batches
+small chunks up to 128 KiB for the worker, with a 16 ms flush timer. This goes through `download-sw.js` (a hidden frame whose navigation
 the worker answers with the stream) and needs `frame-src 'self'` in a Content Security Policy;
 where it is not possible (no service worker, no answer within 10 s including registration)
 the file collects in memory and is saved once done. Cancellation during setup prevents a

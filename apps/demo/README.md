@@ -161,10 +161,11 @@ select popup) are in the same sheet.
   selected (on phones without focus, so no keyboard comes up), Remove and Done. The name applies
   when the bubble closes in any way but Remove; the page has the keyboard again afterwards. Only
   Remove and the bookmarks panel remove a bookmark, never Ctrl+D or the star (#579).
-- **Downloads** (Ctrl+J): the status line and the panel follow a running download; its row
+- **Downloads** (Ctrl+J): the status line and panel update at most ten times a second per file.
+  Completion, errors and cancellation show immediately. Damaged saved rows are ignored. Each row
   counts the bytes with a progress bar and has Cancel like Chrome (`Download.cancel()`, the server
   sees the request end). The file streams into the host browser's downloads from the start
-  (`Download.save()`), so the host shows it with its own progress and the demo keeps no bytes; a
+  (`Download.save()`), so the host shows its own progress and the demo keeps no complete file; a
   cancel on either side ends it on both. Only without the service worker the file waits in
   memory until done and the row has Save again (the last 10 files up to 256 MB stay).
   Like Chrome the list outlives a restart (`bl-downloads` in localStorage, at most 100, #491); a
