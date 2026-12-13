@@ -151,10 +151,12 @@ async function toolbarActions() {
   await page.press('#address', 'Enter');
   check('Enter after the crash starts the engine again', await restarted());
   check('the typed address loads', await waitLoaded('three'));
+  // The page logs during parsing. The host receives its title in a separate event.
+  const typedInFront = await waitFor(async () => (await activeTitle()) === 'three', 10000);
   const afterTyped = await titles();
   check(
     'in a tab in front of the restored ones',
-    afterTyped.includes('one') && afterTyped.includes('two') && (await activeTitle()) === 'three',
+    afterTyped.includes('one') && afterTyped.includes('two') && typedInFront,
     `${afterTyped.join('|')} active ${await activeTitle()}`,
   );
   await page.waitForTimeout(1500);

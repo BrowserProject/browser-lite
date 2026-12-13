@@ -2322,7 +2322,13 @@ String WebView::sessionHistory() const
     RefPtr shown = frame ? frame->loader().history().currentItem() : nullptr;
     if (shown && view) {
         auto state = frame->loader().state();
-        if (state == FrameState::Provisional || (state != FrameState::Complete && !shown->scrollPosition().isZero()))
+        if (state == FrameState::Provisional) {
+            // A pending load can leave the completed document on screen. Its restored
+            // offset may already have been clamped by layout since the item was saved.
+            RefPtr document = frame->document();
+            if (!document || !document->loadEventFinished() || document->url().string() != shown->urlString())
+                shown = nullptr;
+        } else if (state != FrameState::Complete && !shown->scrollPosition().isZero())
             shown = nullptr;
     }
     StringBuilder history;

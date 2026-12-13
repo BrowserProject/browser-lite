@@ -5,6 +5,9 @@ Where the project stands, what was measured, what is open. Numbers like #142 ref
 
 ## What works
 
+- A pending navigation keeps the displayed page's actual scroll position, even when
+  layout clamped a restored offset on a shorter page (#746).
+
 - A local Chromium transfer of 616857600 bytes produced 37650 status writes before
   sampling and 128 after it, with the same SHA256. Firefox can still close the page
   during this test (#745).

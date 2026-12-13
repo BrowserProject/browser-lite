@@ -48,7 +48,23 @@ await page.addInitScript(
 );
 await page.goto(stack.app());
 check('the restored page loads', (await results.wait('ready', TIMEOUT)) === 'yes');
-await page.waitForFunction(() => !window.blTest.view().loading);
+// The restored page is too short to scroll. Its saved offset of 20 becomes zero
+// when layout completes, which is a real session change before the stop benchmark.
+await page.waitForFunction(
+  () => {
+    const view = window.blTest.view();
+    const history = JSON.parse(localStorage.getItem('bl-session')).tabs[0].history;
+    return (
+      !view.loading &&
+      view.title === 'Main' &&
+      history?.index === 20 &&
+      history.entries[20].scrollY === 0 &&
+      view.history?.entries[20]?.scrollY === 0
+    );
+  },
+  null,
+  { timeout: TIMEOUT },
+);
 const restored = await page.evaluate(() => {
   const { tabs } = JSON.parse(localStorage.getItem('bl-session'));
   return { count: tabs.length, url: tabs[1].url, history: !!tabs[1].history };
@@ -58,9 +74,25 @@ check(
   restored.count === count && restored.url === siteURL + '1' && !restored.history,
   JSON.stringify(restored),
 );
+// Hold a provisional load open so its navigation event always reaches the host.
+await page.evaluate(() => {
+  const view = window.blTest.view();
+  view.load(new URL('/pending', view.url).href);
+});
+await page.waitForFunction(() => window.blTest.view().loading, null, { timeout: TIMEOUT });
+const offsets = await page.evaluate(() => {
+  const view = window.blTest.view();
+  const saved = JSON.parse(localStorage.getItem('bl-session')).tabs[0].history;
+  const live = view.history;
+  view.stop();
+  return [live.entries[live.index].scrollY, saved.entries[saved.index].scrollY];
+});
+check('a pending load keeps the clamped scroll position', offsets.join() === '0,0', offsets.join());
+await page.waitForFunction(() => !window.blTest.view().loading, null, { timeout: TIMEOUT });
 const stopped = await page.evaluate(() => {
   const view = window.blTest.view();
   let writes = 0;
+  const before = localStorage.getItem('bl-session');
   const set = Storage.prototype.setItem;
   Storage.prototype.setItem = function (key, value) {
     if (key === 'bl-session') writes++;
@@ -72,12 +104,17 @@ const stopped = await page.evaluate(() => {
       view.load(new URL('/pending' + i, view.url).href);
       view.stop();
     }
-    return { writes, ms: Math.round(performance.now() - start) };
+    const ms = Math.round(performance.now() - start);
+    return { writes, ms, unchanged: before === localStorage.getItem('bl-session') };
   } finally {
     Storage.prototype.setItem = set;
   }
 });
-check('stopped loads leave the session unchanged', stopped.writes === 0, JSON.stringify(stopped));
+check(
+  'stopped loads leave the session unchanged',
+  stopped.writes === 0 && stopped.unchanged,
+  JSON.stringify(stopped),
+);
 const compact = await page.evaluate(() => {
   const set = Storage.prototype.setItem;
   Storage.prototype.setItem = function (key, value) {
