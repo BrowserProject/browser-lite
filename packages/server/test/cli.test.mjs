@@ -7,12 +7,21 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { after, before, describe, test } from 'node:test';
+import { readConfig } from '../dist/cli/config.js';
 import { signToken } from '../dist/token.js';
 import { rawRequest, request, sleep, startCli, stopCli, tcpServer } from './helpers.mjs';
 import { DATA, open, withToken } from './wisp-client.mjs';
 
 const TOKEN = 'test-token-0123456789abcdef';
 const SECRET = 'test-secret-0123456789abcdef0123456789';
+
+test('only configured credentials default to a network listener', () => {
+  assert.equal(readConfig({}).host, '127.0.0.1');
+  assert.equal(readConfig({ HOST: '', RELAY_TOKEN: '', RELAY_SECRET: '' }).host, '127.0.0.1');
+  assert.equal(readConfig({ RELAY_TOKEN: TOKEN }).host, '0.0.0.0');
+  assert.equal(readConfig({ RELAY_SECRET: SECRET }).host, '0.0.0.0');
+  assert.equal(readConfig({ HOST: '::1', RELAY_TOKEN: TOKEN }).host, '::1');
+});
 
 describe('configuration errors end with code 1', () => {
   for (const [name, env] of [

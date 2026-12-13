@@ -79,3 +79,34 @@ test('hostDevice names browser and system', () => {
   );
   assert.equal(hostDevice(''), 'Browser on unknown system');
 });
+
+test('OpenReader handles a fragmented header and a mixed header and data chunk', () => {
+  const head = {
+    id: 'p',
+    session: 'p.s',
+    prefs: { bookmarks: 'large'.repeat(20000) },
+    files: [{ path: 'cookies.db', size: 6 }],
+  };
+  const data = new Uint8Array([1, 2, 3, 4, 5, 6]);
+  const bytes = answer(head, [data]);
+  const reader = new OpenReader();
+  const end = bytes.length - data.length - 1;
+  for (let i = 0; i < end; i += 211)
+    assert.equal(reader.push(bytes.subarray(i, Math.min(i + 211, end))), null);
+  assert.deepEqual(reader.push(bytes.subarray(end, end + 3)), head);
+  assert.equal(reader.push(bytes.subarray(end + 3)), null);
+  assert.deepEqual(reader.finish().files[0].data, data);
+});
+
+test('OpenReader rejects invalid file sizes even when they add up to the body length', () => {
+  for (const sizes of [
+    [-1, 3],
+    [0.5, 1.5],
+    [null, 2],
+  ]) {
+    const files = sizes.map((size, i) => ({ path: String(i), size }));
+    const reader = new OpenReader();
+    reader.push(answer({ id: 'p', session: 's', prefs: {}, files }, [new Uint8Array(2)]));
+    assert.throws(() => reader.finish(), /incomplete/);
+  }
+});

@@ -237,6 +237,11 @@ Emscripten pthreads need `SharedArrayBuffer`, hence cross-origin isolation
 | Scrolling | WebCore's scrolling tree; wheel and swipe go there through the compositor (#101), a swipe without a DOM wheel event (#314), smooth scrolls of the page run on the compositor's ticks (#366) |
 | Tile painters, image decoder, curl, IndexedDB, Web Audio, page workers | Background work; 8 pooled workers plus 4 loaded in reserve (#242); a worker whose `engine.js` did not load is replaced, one at a time (#543) |
 
+The browser lifetime signal cancels outstanding engine fetches and deferred timers. Chunks
+compiled after shutdown cannot reach the replacement engine (#729). Storage preparation
+owns its lock until the profile hook settles and then either releases it on a failed start
+or passes it to the live browser (#730).
+
 Every thread instantiates `engine.wasm` itself. A split engine (#238) has the code that the
 start and common pages do not run in chunks `engine.deferred-<n>.wasm`: the core compiles them
 one after the other after the start, the main thread instantiates each at once, the workers at

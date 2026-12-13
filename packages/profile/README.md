@@ -38,6 +38,10 @@ engine writes there. `attach(browser)` starts the sync: every 2 s while the page
 every 30 s while hidden and 2.5 s after hiding (the core flushes the storage on hide). The sync scans
 the directory, uploads changed files and deletes on the server what is gone locally.
 
+Preference uploads share one queue per session. A burst of changes queues at most one batch
+behind the current upload. If an upload fails, a newer value stays pending. Reopening the
+profile starts a fresh queue and ignores late replies from the previous session.
+
 A database of the profile is `cookies.db`, one `.localstorage` file or the directory of one
 IndexedDB, without hidden files (the engine's commit logs). Except `cookies.db`, it goes into the profile only up to `dbLimitKB` (default 256);
 larger ones stay on the device. When another device opens the profile, the status becomes

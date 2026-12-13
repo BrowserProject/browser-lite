@@ -46,7 +46,6 @@ export class WispSession extends EventTarget {
   /** Refused tokens in a row: the retries slow down. */
   private authFailures = 0;
   // Is the connection still alive? (expectAnswer)
-  private received = 0;
   private sent = 0;
   /** Bytes received on the current WebSocket, and how many of them were acknowledged. */
   private receivedBytes = 0;
@@ -54,6 +53,7 @@ export class WispSession extends EventTarget {
   private ackTimer: ReturnType<typeof setTimeout> | null = null;
   private watchdog: ReturnType<typeof setTimeout> | null = null;
   private probeTimer: ReturnType<typeof setTimeout> | null = null;
+  private cancelPending: (() => void) | null = null;
   private drop: (() => void) | null = null;
   private readonly link: StreamLink;
   private readonly onOnline = () => this.probe();
@@ -118,17 +118,39 @@ export class WispSession extends EventTarget {
       globalThis.removeEventListener('online', this.onOnline);
     if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
     this.reconnectTimer = null;
+    this.cancelPending?.();
     this.drop?.();
-    this.ws?.close();
+    this.ws = null;
     this.closeStreams();
     this.setConnected(false);
+  }
+
+  // A pending token fetch would hold every stream on the session before the handshake
+  // timer even starts. Only the winner may start a WebSocket.
+  private async requestToken(get: () => string | Promise<string>): Promise<string> {
+    const cancelled = new Promise<never>((_, reject) => {
+      this.cancelPending = () => reject(new Error('Wisp token request cancelled'));
+    });
+    const timeout = setTimeout(() => this.cancelPending?.(), HANDSHAKE_TIMEOUT_MS);
+    try {
+      // Publish the shared ready promise before calling application code.
+      const token = Promise.resolve().then(() => {
+        if (this.isClosed) throw new Error('transport closed');
+        return get();
+      });
+      return await Promise.race([token, cancelled]);
+    } finally {
+      clearTimeout(timeout);
+      this.cancelPending = null;
+    }
   }
 
   // Subprotocol values allow only a few characters, hence base64url. Without a token none: a
   // server that answers without one fails the handshake in browsers otherwise
   private async protocols(): Promise<string[]> {
     if (this.token === undefined) return [];
-    const token = typeof this.token === 'function' ? await this.token() : this.token;
+    const token =
+      typeof this.token === 'function' ? await this.requestToken(this.token) : this.token;
     let binary = '';
     for (const byte of new TextEncoder().encode(token)) binary += String.fromCharCode(byte);
     const encoded = btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
@@ -183,10 +205,10 @@ export class WispSession extends EventTarget {
         clearTimeout(timeout);
         if (this.ws === ws) {
           this.ready = null;
-          this.drop = null;
-          if (this.watchdog) clearTimeout(this.watchdog);
-          if (this.probeTimer) clearTimeout(this.probeTimer);
-          this.watchdog = this.probeTimer = null;
+          this.cancelPending = this.drop = null;
+          this.cancelProbe();
+          if (this.ackTimer) clearTimeout(this.ackTimer);
+          this.ackTimer = null;
         }
         this.closeStreams();
         if (!handshake) reject(new Error(`Wisp connection failed: ${this.url}`));
@@ -206,16 +228,16 @@ export class WispSession extends EventTarget {
         ws.close();
       };
       // Something that answers without Wisp (for example a proxy): do not wait forever
+      this.cancelPending = drop;
       const timeout = setTimeout(drop, HANDSHAKE_TIMEOUT_MS);
-      ws.onmessage = (event: MessageEvent<ArrayBuffer>) => {
+      ws.onmessage = (event: MessageEvent<ArrayBuffer | string>) => {
         if (closed) return;
+        if (typeof event.data === 'string') return drop();
         const packet = new Uint8Array(event.data);
         if (handshake) {
-          this.received++;
+          this.cancelProbe();
           this.receivedBytes += packet.byteLength;
           this.acknowledge();
-          if (this.probeTimer) clearTimeout(this.probeTimer);
-          this.probeTimer = null;
           this.handlePacket(packet);
           return;
         }
@@ -226,6 +248,7 @@ export class WispSession extends EventTarget {
           this.authFailures = 0;
           clearTimeout(timeout);
           this.bufferSize = view.getUint32(5, true);
+          this.cancelPending = null;
           this.drop = drop;
           // Acknowledged at once: our relay then keeps its data on the way small from the start
           this.receivedBytes = packet.byteLength;
@@ -235,7 +258,8 @@ export class WispSession extends EventTarget {
         }
       };
       ws.onclose = (event?: CloseEvent) => {
-        if (!handshake && UNAUTHORIZED.has(event?.code ?? 0)) this.unauthorized();
+        if (!this.isClosed && this.ws === ws && !handshake && UNAUTHORIZED.has(event?.code ?? 0))
+          this.unauthorized();
         onClosed();
       };
       // Node (undici) only reports error, no close, for a refused handshake
@@ -301,6 +325,14 @@ export class WispSession extends EventTarget {
     this.sent += packet.byteLength;
   }
 
+  // The next write needs its own silence interval even when the previous timer has
+  // not yet fired. A reply can only answer writes made before it.
+  private cancelProbe(): void {
+    if (this.watchdog) clearTimeout(this.watchdog);
+    if (this.probeTimer) clearTimeout(this.probeTimer);
+    this.watchdog = this.probeTimer = null;
+  }
+
   // Wisp has no ping. If nothing at all comes back 10 s after sending (half open connection, for
   // example after sleep), the transport asks: a CONNECT to an empty target must be answered by
   // the relay with CLOSE at once. If that does not come either, the connection is dead: close it
@@ -311,11 +343,10 @@ export class WispSession extends EventTarget {
   // least every 3 s while streams are open.
   private expectAnswer(): void {
     if (this.watchdog || this.probeTimer) return;
-    const received = this.received;
     const drained = this.drained();
     this.watchdog = setTimeout(() => {
       this.watchdog = null;
-      if (this.received === received) this.probe(drained);
+      this.probe(drained);
     }, SILENCE_MS);
   }
 

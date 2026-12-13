@@ -100,7 +100,7 @@ can resolve and copy them; how to serve them or load the parts into the site's o
 | `transport` | required | Network of the engine (`Transport`, for example `WispTransport`) |
 | `storage.persistent` | `true` | `false` keeps everything in memory (no OPFS, no HTTP cache) |
 | `storage.namespace` | `browserlite` | OPFS directory and prefix of caches and the Web Lock, `^[a-z0-9_]{1,32}$` |
-| `storage.beforeStart` | none | Runs with the namespace directory before the engine starts |
+| `storage.beforeStart` | none | Runs with the namespace directory before the engine starts. Holds the storage lock until the hook settles even if engine loading fails |
 | `serviceWorker` | none | `{ registration }` or `{ url, scope? }` of a worker that loads `media-sw.js` and `download-sw.js`; never registered implicitly |
 | `services` | `defaultServices()` | Host services, see below |
 | `handlers` | safe defaults | Request handlers, see below |

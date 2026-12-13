@@ -234,15 +234,20 @@ class BrowserImpl implements Browser, ViewHost {
     const { config } = this;
     const signal = this.lifetime.signal;
     // The engine files load from now on, while the storage lock and beforeStart run
-    const files = loadEngineFiles(config.engineBase, config.onProgress);
+    const files = loadEngineFiles(config.engineBase, config.onProgress, signal);
     // The rest of a split engine, handed over once the engine runs
-    let engineRuns: (module: EngineModule) => void = () => {};
-    const running = new Promise<EngineModule>((resolve) => {
+    let engineRuns: (module: EngineModule | null) => void = () => {};
+    const running = new Promise<EngineModule | null>((resolve) => {
       engineRuns = resolve;
     });
-    loadDeferredCode(config.engineBase, files, running).catch((error) =>
-      console.warn('[browser-lite] engine.deferred chunks failed to load:', error),
-    );
+    const stopped = () => engineRuns(null);
+    signal.addEventListener('abort', stopped, { once: true });
+    loadDeferredCode(config.engineBase, files, running, { signal })
+      .catch((error) => {
+        if (!signal.aborted)
+          console.warn('[browser-lite] engine.deferred chunks failed to load:', error);
+      })
+      .finally(() => signal.removeEventListener('abort', stopped));
     config.transport.preconnect?.();
     // The storage lock, the directory and beforeStart (for example a profile from a server) run
     // while the engine compiles, instantiates and loads its workers: only main() of the engine
@@ -260,6 +265,7 @@ class BrowserImpl implements Browser, ViewHost {
       (module) => {
         module.addRunDependency(STORAGE_DEPENDENCY);
         void storage.then((persistent) => {
+          if (signal.aborted) return;
           Object.assign(module.ENV, engineEnv(config, features, persistent));
           module.removeRunDependency(STORAGE_DEPENDENCY);
         });
@@ -318,6 +324,8 @@ class BrowserImpl implements Browser, ViewHost {
     const failed = new Promise<never>((_, reject) => {
       this.failStart = reject;
     });
+    // A failed compilation must also stop a still pending data download.
+    files.wasm.catch((error) => this.failStart?.(error));
     const ready = new Promise<void>((resolve) => {
       this.module.onEngineReady = () => resolve();
     });
@@ -356,30 +364,38 @@ class BrowserImpl implements Browser, ViewHost {
   /** Storage lock, directory and beforeStart; resolves whether the engine stores persistently. */
   private async prepareStorage(): Promise<boolean> {
     const { config } = this;
-    let persistent = config.persistent;
-    if (persistent) {
-      this.releaseLock = await holdStorageLock(config.namespace);
-      if (!this.releaseLock) {
-        persistent = false;
+    if (!config.persistent) return false;
+    const { signal } = this.lifetime;
+    const release = await holdStorageLock(config.namespace, signal);
+    if (!release) {
+      if (!signal.aborted)
         this.warn(
           'storage-locked',
           `Storage "${config.namespace}" is used by another tab: data stays in memory here`,
         );
-      } else {
-        this.storage.directory = await namespaceDirectory(config.namespace);
-        // Without OPFS the engine keeps everything in memory
-        persistent = !!this.storage.directory;
-        if (this.storage.directory && config.beforeStart) {
-          try {
-            await config.beforeStart(this.storage.directory);
-          } catch (error) {
-            console.warn('[browser-lite] storage.beforeStart failed:', error);
-          }
+      return false;
+    }
+    // The start may fail while waiting for the lock, the directory or the profile.
+    // A profile writer already running needs exclusive access until it finishes.
+    try {
+      if (signal.aborted) return false;
+      const directory = await namespaceDirectory(config.namespace);
+      if (signal.aborted) return false;
+      if (directory && config.beforeStart) {
+        try {
+          await config.beforeStart(directory);
+        } catch (error) {
+          console.warn('[browser-lite] storage.beforeStart failed:', error);
         }
       }
+      if (signal.aborted) return false;
+      this.releaseLock = release;
+      this.storage.directory = directory;
+      this.storage.persistent = !!directory;
+      return this.storage.persistent;
+    } finally {
+      if (!this.releaseLock) release();
     }
-    this.storage.persistent = persistent;
-    return persistent;
   }
 
   private afterReady(): void {

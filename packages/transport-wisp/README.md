@@ -48,6 +48,9 @@ Behaviour:
 
 - The WebSockets open with `preconnect()` or the first streams. After that each one always
   reconnects: a dropped connection is replaced at once, otherwise it retries every 2 s.
+  Repeated token refusals back off up to 60 s. The token provider and the Wisp handshake
+  each have 15 s. A late token is ignored. Closing the transport stops waiting for a token,
+  but the provider owns cancellation of its own fetch.
   `connected` is true while one WebSocket is.
 - Flow control by Wisp credit; `onsent` reports bytes that left the transport (backpressure for
   the engine's sockets).

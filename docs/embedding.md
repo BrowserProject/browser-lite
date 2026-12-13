@@ -96,7 +96,9 @@ of compiled engine code from the second start on). `createBrowser` requests the 
 once, one request each, while the storage lock and `storage.beforeStart` run (the engine compiles,
 instantiates and loads its workers meanwhile, only its `main()` waits for them); `engine.wasm`
 compiles while it downloads (#218 in [decisions.md](decisions.md)), the chunks are requested
-one after the other once it is there. Preload hints in the page start two of them with the HTML instead
+one after the other once it is there. A failed start, crash or shutdown cancels remaining
+file fetches and deferred work. The engine.js script can be reused on retry (#729).
+Preload hints in the page start two of them with the HTML instead
 of after your script (the demo injects them in `apps/demo/vite.config.ts`, two round trips
 earlier):
 
@@ -192,6 +194,8 @@ page (#227).
   passes `token: () => fetch('/relay-token').then((r) => r.text())` so every reconnect gets a
   fresh one, and the relay checks with `authorizeToken({ secret, audience: 'relay' })`.
   `WispTransport` sends the token as a WebSocket subprotocol, never in the URL.
+  Token lookup and the handshake each have a 15 s deadline. Cancel the provider's own
+  fetch separately if needed (#731).
 - `hosts`: the names users open. The origin check does not stop DNS rebinding, so set it for a
   relay that is open (the command: `ALLOWED_HOSTS`).
 - `allowedOrigins`: by default only pages whose `Origin` host equals the relay's `Host`. Set it
@@ -218,6 +222,8 @@ page (#227).
   it throws `storage-locked` while a browser uses it. `browser.storage.clearCaches()` empties
   only the HTTP cache.
 - `storage.beforeStart(dir)` runs before the engine starts (for example `@browser-lite/profile`).
+  Bound the duration of your hook. If engine loading fails during the hook, the storage
+  lock stays held until the hook settles to protect writes in progress (#730).
 
 ## Permissions and services
 

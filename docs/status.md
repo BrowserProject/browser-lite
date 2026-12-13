@@ -1,9 +1,21 @@
-# Status (2026-12-12)
+# Status (2026-12-13)
 
 Where the project stands, what was measured, what is open. Numbers like #142 refer to
 [decisions.md](decisions.md); real sites are in [compatibility.md](compatibility.md).
 
 ## What works
+
+- The server CLI defaults to loopback without credentials (#735). The image tests run
+  with a temporary token and check that anonymous profile requests fail.
+
+- Failed starts and restarts cancel engine file requests and background chunk loads (#729).
+  A late storage lock cannot open a cancelled profile. An active writer retains exclusive
+  access until it finishes (#730). Tested with a stalled download in Chromium and Firefox.
+- Wisp bounds token acquisition and the handshake separately (#731). Profile saves batch
+  pending edits and ignore stale responses (#732). In a local Node 24 benchmark, reading an
+  850 KB profile header in 1 KB packets took 1.86 ms instead of 39.76 ms (median of nine,
+  #733). With 3000 visits, seven simulated keystrokes in the demo read the history once
+  instead of 14 times (#734, local Chromium and Firefox).
 
 - After a crash the demo can restore tabs without loading the last page again (#727).
   Deep block layouts still overflow Safari's machine stack on iPhone and iPad.

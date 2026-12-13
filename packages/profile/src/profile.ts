@@ -164,7 +164,7 @@ class ProfileClient implements Profile {
   #record: SyncRecord = { files: {} };
   #prefs: Record<string, unknown>;
   #unsentPrefs = new Set<string>();
-  #prefsQueue: Promise<void> = Promise.resolve();
+  #prefsQueue: { pending: Promise<void>; scheduled: boolean } | null = null;
   #syncing: Promise<SyncResult | null> | null = null;
   #syncTimer: ReturnType<typeof setTimeout> | undefined;
   /** A missing file may be replaced by the engine right now: delete it only the second time. */
@@ -359,6 +359,9 @@ class ProfileClient implements Profile {
         catchUp = (await this.#sync(true)) ?? catchUp;
       // Another device took over meanwhile: then the server counts
       if (catchUp.taken) this.#unsentPrefs.clear();
+      // The server rotates the session before the head arrives. Ignore late replies and
+      // hold new preference writes until the seed has merged the local and remote data.
+      this.#prefsQueue = null;
       const opened = await this.#fetchProfile((head) => {
         this.#record = {
           id: head.id,
@@ -373,8 +376,9 @@ class ProfileClient implements Profile {
       this.#setStatus('local');
       return;
     }
+    this.#prefsQueue = { pending: Promise.resolve(), scheduled: false };
     this.#setStatus('connected');
-    void this.#flushPrefs();
+    this.#flushPrefs();
     if (this.#browser) this.#scheduleSync(VISIBLE_INTERVAL);
   }
 
@@ -518,7 +522,7 @@ class ProfileClient implements Profile {
       this.#setProblem(
         this.#rejected.size ? 'Not everything fits into the profile (server limit)' : '',
       );
-      if (this.#unsentPrefs.size && !beforeStart) void this.#flushPrefs();
+      if (this.#unsentPrefs.size && !beforeStart) this.#flushPrefs();
     } catch (error) {
       const reason = (error as ProfileError).reason;
       if (reason) {
@@ -594,27 +598,35 @@ class ProfileClient implements Profile {
     if (this.#status === 'off') return;
     this.#unsentPrefs.add(name);
     this.#saveRecord();
-    if (this.#status === 'connected') void this.#flushPrefs();
+    if (this.#status === 'connected') this.#flushPrefs();
   }
 
-  #flushPrefs(): Promise<void> {
-    this.#prefsQueue = this.#prefsQueue.then(async () => {
+  #flushPrefs(): void {
+    const queue = this.#prefsQueue;
+    // At most one batch waits behind the current write, even during an outage.
+    if (!queue || queue.scheduled || !this.#unsentPrefs.size) return;
+    queue.scheduled = true;
+    queue.pending = queue.pending.then(async () => {
+      queue.scheduled = false;
       for (const name of [...this.#unsentPrefs]) {
-        if (this.#status !== 'connected') return;
+        if (queue !== this.#prefsQueue || this.#status !== 'connected') return;
         const value = this.#prefs[name] ?? null;
         const sent = JSON.stringify(value);
         try {
           await this.#write(`prefs/${encodeURIComponent(name)}`, 'PUT', { json: value });
         } catch (error) {
+          if (queue !== this.#prefsQueue) return;
           const { reason, status } = error as ProfileError;
           if (reason) this.#stop(reason);
           // Else again at the next sync, unless refused for good: then it stays local
           if (reason || !(status === 400 || status === 413 || status === 507)) return;
+          if (JSON.stringify(this.#prefs[name] ?? null) !== sent) continue;
           this.#unsentPrefs.delete(name);
           this.#saveRecord();
           this.#setProblem(`The server refused the pref ${name} (HTTP ${status})`);
           continue;
         }
+        if (queue !== this.#prefsQueue) return;
         // Changed again during the request: send again
         if (JSON.stringify(this.#prefs[name] ?? null) === sent) {
           this.#unsentPrefs.delete(name);
@@ -622,11 +634,19 @@ class ProfileClient implements Profile {
         }
       }
     });
-    return this.#prefsQueue;
   }
 
-  prefsSaved(timeoutMs = 5000): Promise<void> {
-    return Promise.race([this.#prefsQueue, sleep(timeoutMs)]);
+  async prefsSaved(timeoutMs = 5000): Promise<void> {
+    if (!this.#prefsQueue) return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timeout = new Promise<void>((resolve) => {
+      timer = setTimeout(resolve, timeoutMs);
+    });
+    try {
+      await Promise.race([this.#prefsQueue.pending, timeout]);
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
   // ------------------------------------------------------------ info and maintenance
@@ -674,7 +694,7 @@ class ProfileClient implements Profile {
     clearTimeout(this.#syncTimer);
     // A running sync must not upload anything after the reset
     await this.#syncing;
-    await this.#prefsQueue;
+    await this.#prefsQueue?.pending;
     if (connected) {
       try {
         await this.#write('reset', 'POST', {

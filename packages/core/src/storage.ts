@@ -10,15 +10,20 @@ const lockName = (namespace: string) => `${namespace}-data`;
  * directory (all tabs of the origin). Resolves with a release function, or null when another
  * tab holds it (after a page reload the old page releases it only shortly after).
  */
-export function holdStorageLock(namespace: string): Promise<(() => void) | null> {
+export function holdStorageLock(
+  namespace: string,
+  lifetime: AbortSignal,
+): Promise<(() => void) | null> {
   if (!navigator.locks) return Promise.resolve(() => {});
   return new Promise((resolve) => {
     let release: () => void = () => {};
     const held = new Promise<void>((done) => {
       release = done;
     });
+    const timeout = AbortSignal.timeout(LOCK_TIMEOUT);
+    const signal = AbortSignal.any?.([timeout, lifetime]) ?? timeout;
     navigator.locks
-      .request(lockName(namespace), { signal: AbortSignal.timeout(LOCK_TIMEOUT) }, () => {
+      .request(lockName(namespace), { signal }, () => {
         resolve(release);
         return held;
       })

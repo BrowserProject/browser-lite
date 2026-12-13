@@ -453,3 +453,118 @@ test('hiding the page syncs soon, the core flushes the storage', { timeout: 1000
     delete globalThis.document;
   }
 });
+
+test('a refused preference write cannot discard a replacement saved in flight', async () => {
+  const started = Promise.withResolvers();
+  const pending = Promise.withResolvers();
+  let writes = 0;
+  const profile = open({
+    fetch(input, init) {
+      if (init.method === 'PUT' && ++writes === 1) {
+        started.resolve();
+        return pending.promise;
+      }
+      return server.fetch(input, init);
+    },
+  });
+  await profile.beforeStart(new FakeDir());
+  profile.savePrefs('bookmarks', ['large']);
+  await started.promise;
+  profile.savePrefs('bookmarks', ['small']);
+  pending.resolve(new Response(null, { status: 413 }));
+  await profile.prefsSaved();
+  assert.deepEqual(server.prefs.bookmarks, ['small']);
+  assert.equal(profile.problem, '');
+});
+
+test('a burst during an outage retries the latest preference once per batch', async () => {
+  let writes = 0;
+  let offline = true;
+  const profile = open({
+    fetch(input, init) {
+      if (init.method === 'PUT') {
+        writes++;
+        if (offline) return Promise.reject(new TypeError('offline'));
+      }
+      return server.fetch(input, init);
+    },
+  });
+  await profile.beforeStart(new FakeDir());
+  for (let zoom = 1; zoom <= 100; zoom++) profile.savePrefs('zoom', zoom);
+  await profile.prefsSaved();
+  assert.equal(writes, 1);
+  offline = false;
+  profile.savePrefs('theme', 'dark');
+  await profile.prefsSaved();
+  assert.deepEqual(server.prefs, { zoom: 100, theme: 'dark' });
+  assert.equal(writes, 3);
+});
+
+test('a write from a previous session cannot stop the reopened profile', async () => {
+  const started = Promise.withResolvers();
+  const pending = Promise.withResolvers();
+  let writes = 0;
+  const profile = open({
+    async fetch(input, init) {
+      if (init.method === 'PUT' && ++writes === 1) {
+        started.resolve();
+        await pending.promise;
+      }
+      return server.fetch(input, init);
+    },
+  });
+  const dir = new FakeDir();
+  await profile.beforeStart(dir);
+  profile.savePrefs('theme', 'light');
+  await started.promise;
+  const previous = profile.prefsSaved();
+  await profile.beforeStart(dir);
+  profile.savePrefs('theme', 'dark');
+  await profile.prefsSaved(500);
+  assert.equal(server.prefs.theme, 'dark', 'the new session can upload immediately');
+  pending.resolve();
+  await previous;
+  assert.equal(profile.status, 'connected');
+  assert.equal(server.prefs.theme, 'dark');
+});
+
+test('a late conflict during open cannot announce a takeover or upload before the new session', async () => {
+  const started = Promise.withResolvers();
+  const pending = Promise.withResolvers();
+  const opened = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  let writes = 0;
+  let opens = 0;
+  const profile = open({
+    async fetch(input, init) {
+      if (init.method === 'PUT' && ++writes === 1) {
+        started.resolve();
+        await pending.promise;
+      }
+      const response = await server.fetch(input, init);
+      if (init.method === 'POST' && ++opens === 2) {
+        opened.resolve();
+        await release.promise;
+      }
+      return response;
+    },
+  });
+  const dir = new FakeDir();
+  await profile.beforeStart(dir);
+  const states = [];
+  profile.on('status', ({ status }) => states.push(status));
+  profile.savePrefs('theme', 'light');
+  await started.promise;
+  const previous = profile.prefsSaved();
+  const restarting = profile.beforeStart(dir);
+  await opened.promise;
+  profile.savePrefs('theme', 'dark');
+  pending.resolve();
+  await previous;
+  release.resolve();
+  await restarting;
+  await profile.prefsSaved();
+  assert.ok(!states.includes('taken'));
+  assert.equal(writes, 2);
+  assert.equal(server.prefs.theme, 'dark');
+});

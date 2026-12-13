@@ -68,7 +68,8 @@ and Safari do without). The engine's error page names the host by WebKit's own r
   least 32 characters) rather than a static token, `allowedOrigins` and `hosts` set explicitly,
   `clientAddress` correct behind your proxy, `allowPrivateAddresses` false, limits reviewed.
 - The relay and profile endpoints are not reachable without a token (the `browser-lite-server`
-  command without `RELAY_TOKEN` or `RELAY_SECRET` is open: internal use only).
+  command without `RELAY_TOKEN` or `RELAY_SECRET` defaults to loopback, but any client
+  that can reach it has access. Never expose it through a proxy or HOST override).
 - `webrtc()` only if wanted; `services` limited to what you need.
 - A `PermissionStore` with a way for users to see and revoke decisions.
 - HTTPS everywhere (cross-origin isolation needs a secure context).

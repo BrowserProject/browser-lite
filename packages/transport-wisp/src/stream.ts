@@ -31,7 +31,11 @@ export class WispStream implements TransportStream {
   /** Sends CONNECT. Wisp does not confirm it, so the stream counts as open right away. */
   start(): void {
     if (this.isClosed) return;
-    this.link.sendPacket(CONNECT, this.id, connectPayload(this.host, this.port));
+    if (!this.link.sendPacket(CONNECT, this.id, connectPayload(this.host, this.port))) {
+      this.link.forget(this.id);
+      this.closed('transport-down');
+      return;
+    }
     this.credit = this.link.bufferSize;
     this.isOpen = true;
     this.onopen?.();

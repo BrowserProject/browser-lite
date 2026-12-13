@@ -18,6 +18,11 @@ modules with `wasm/build.sh`, `wasm-bytes.mjs`, `certs.mjs`, `features.html` for
 `nested-layout.html` for deep block layout on load and reload (also the Safari device check),
 the `avif-*.avif` pictures of `core/avif-test.mjs`).
 
+The core suite includes `start-cancel-test.mjs` (failed downloads while waiting for the
+storage lock or writing a profile, corrupt Wasm and retry on the same page). The demo address
+bar test covers history reuse and invalidation. The profile and transport suites include
+fragmented responses, stale writes, interrupted handshakes and silent connections.
+
 ## Run
 
 ```bash

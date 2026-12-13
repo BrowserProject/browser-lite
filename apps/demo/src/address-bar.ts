@@ -1,10 +1,11 @@
 import { typedAddress } from '@browser-lite/core';
 import { displayHost, displayURL } from '@browser-lite/ui';
-import { bookmarks } from './bookmarks.js';
+import { addressIndex } from './address-suggestions.js';
+import { bookmarks, onBookmarksChange } from './bookmarks.js';
 import { acceptText, droppedText } from './dropped-text.js';
 import { favicon, hostOf } from './favicons.js';
 import { closeFindOverToolbar } from './find-bar.js';
-import { readHistory } from './history.js';
+import { onHistoryChange } from './history.js';
 import { icon } from './icons.js';
 import { compactLayout } from './layout.js';
 import { runtime } from './runtime.js';
@@ -75,71 +76,15 @@ export function addressToLoad(text: string): string {
   return typedKind(value) === 'address' ? value : searchURL(value);
 }
 
-/** Bookmarks and visited pages, weighted: a bookmark much, a visit more the more recent it is. */
-function weightedPages(): { url: string; title: string; points: number }[] {
-  const now = Date.now();
-  return [
-    ...bookmarks().map(({ url, title }) => ({ url, title, points: 50 })),
-    ...readHistory().map(({ url, title, time }) => ({
-      url,
-      title,
-      points: 1 + Math.max(0, 10 - (now - time) / 86400000),
-    })),
-  ];
+let searchIndex: ReturnType<typeof addressIndex> | null = null;
+
+function resetSuggestions(): void {
+  searchIndex = null;
+  clearTimeout(preconnectTimer);
 }
 
-/** Suggestions like Chrome: bookmarks first, then pages visited often and recently. */
-export function suggestions(text: string, limit = 8): { url: string; title: string }[] {
-  const query = text.trim().toLowerCase();
-  if (!query) return [];
-  const score = new Map<string, { url: string; title: string; points: number }>();
-  const matches = (url: string, title: string) =>
-    [url, displayURL(url)].some((form) =>
-      form
-        .toLowerCase()
-        .replace(/^https?:\/\/(www\.)?/, '')
-        .includes(query),
-    ) || (title || '').toLowerCase().includes(query);
-  for (const page of weightedPages()) {
-    if (!matches(page.url, page.title)) continue;
-    const entry = score.get(page.url) ?? { url: page.url, title: page.title, points: 0 };
-    entry.points += page.points;
-    if (page.title) entry.title = page.title;
-    score.set(page.url, entry);
-  }
-  return [...score.values()].sort((a, b) => b.points - a.points).slice(0, limit);
-}
-
-/**
- * How a site can be typed, shortest first: without scheme and www., without scheme, whole; an
- * internationalized host as it is shown.
- */
-function typedForms(origin: string): string[] {
-  const shown = displayURL(origin);
-  const host = shown.replace(/^https?:\/\//, '');
-  return [host.replace(/^www\./, ''), host, shown];
-}
-
-/**
- * Inline completion like Chrome: the bookmarked or visited site whose host starts with text, the
- * one with the most weight. The row shows text completed to the host and opens the site with the
- * scheme it was visited with. Only sites: text with a path completes nothing.
- */
-function inlineCompletion(text: string): Row | null {
-  const query = text.toLowerCase();
-  if (!query || /\s/.test(query) || /^(?:[a-z][a-z0-9+.-]*:\/\/)?[^/]*\//.test(query)) return null;
-  const weight = new Map<string, number>();
-  for (const page of weightedPages()) {
-    if (!/^https?:\/\//i.test(page.url) || !URL.canParse(page.url)) continue;
-    const { origin } = new URL(page.url);
-    if (typedForms(origin).some((form) => form.startsWith(query)))
-      weight.set(origin, (weight.get(origin) ?? 0) + page.points);
-  }
-  let best = '';
-  for (const [origin, points] of weight) if (points > (weight.get(best) ?? 0)) best = origin;
-  const form = typedForms(best).find((form) => form.startsWith(query));
-  return best && form ? { url: `${best}/`, text: text + form.slice(text.length) } : null;
-}
+onHistoryChange(resetSuggestions);
+onBookmarksChange(resetSuggestions);
 
 /**
  * Chrome's Ctrl+Enter: a host without a known top level domain becomes a .com site with www.
@@ -242,6 +187,7 @@ export function focusSearch(): void {
 }
 
 function hideSuggestions(): void {
+  resetSuggestions();
   box.hidden = true;
   rows = [];
   selected = -1;
@@ -287,13 +233,18 @@ function showSuggestions(complete: boolean): void {
   selected = -1;
   // Text after `?` is only a search: no address, no completion, no pages
   if (query !== null) {
+    resetSuggestions();
     inline = null;
-    addSearchRow(query, text);
+    preconnectTyped(addSearchRow(query, text));
     openSuggestions();
     return;
   }
   const atEnd = address.selectionStart === typed.length && address.selectionEnd === typed.length;
-  inline = complete && atEnd ? inlineCompletion(typed) : null;
+  const list = bookmarks();
+  const saved = list.length ? list : null;
+  if (searchIndex?.saved !== saved) searchIndex = addressIndex(saved);
+  const result = searchIndex.search(typed, complete && atEnd);
+  inline = result.inline;
   if (inline) {
     rows.push(inline);
     box.append(rowElement(inline, favicon(inline.url), inline.text, displayURL(inline.url)));
@@ -314,9 +265,10 @@ function showSuggestions(complete: boolean): void {
     box.append(rowElement(row, icon('globe'), displayURL(shownAddress)));
   };
   if (!offered) addressRow();
-  addSearchRow(text, text);
+  addSearchRow(text, text, search);
   if (offered) addressRow();
-  for (const entry of suggestions(text)) {
+  preconnectTyped(inline?.url ?? result.matches[0]?.url ?? typedAddress(opened));
+  for (const entry of result.matches) {
     if (entry.url === shownAddress || entry.url === inline?.url) continue;
     const shown = displayURL(entry.url);
     const row = { url: entry.url, text: shown };
@@ -327,10 +279,11 @@ function showSuggestions(complete: boolean): void {
 }
 
 /** The row that searches for query, showing text in the field while it is selected. */
-function addSearchRow(query: string, text: string): void {
-  const row = { url: searchURL(query), text };
+function addSearchRow(query: string, text: string, url = searchURL(query)): string {
+  const row = { url, text };
   rows.push(row);
   box.append(rowElement(row, icon('search'), `Search ${searchEngine().name} for "${query}"`));
+  return row.url;
 }
 
 function openSuggestions(): void {
@@ -410,10 +363,9 @@ form.addEventListener('submit', (e) => {
 // While the user still types, connect to where Enter most likely goes, like Chrome: the site
 // completed inline, else the first suggestion, else the typed address or the search engine
 // (saves the round trips of TCP and TLS on a slow link)
-function preconnectTyped(): void {
+function preconnectTyped(url: string): void {
   clearTimeout(preconnectTimer);
   preconnectTimer = setTimeout(() => {
-    const url = inline?.url ?? suggestions(typed, 1)[0]?.url ?? typedAddress(addressToLoad(typed));
     if (url) runtime.browser?.preconnect(url);
   }, 300);
 }
@@ -466,9 +418,9 @@ address.addEventListener('input', (e) => {
   edited = true;
   // Only typing completes: after a deletion the completion stays away, like in Chrome
   showSuggestions((e as InputEvent).inputType === 'insertText');
-  preconnectTyped();
 });
 address.addEventListener('blur', () => {
+  resetSuggestions();
   selectOnClick = false;
   // Unless the user is back in the field and typing again (rows of the new text)
   setTimeout(() => {

@@ -32,7 +32,7 @@ function write(history: Visit[]): void {
       } catch {}
     }
   }
-  for (const listener of listeners) listener();
+  changed();
 }
 
 /** Records a visit; the title often comes after the address and completes the last entry. */
@@ -70,6 +70,15 @@ export function removeFromHistory(url: string, time: number): void {
   if (!kept.some((visit) => visit.url === url)) forgetPageIcon(url);
   for (const listener of removeListeners) listener();
 }
+
+function changed(): void {
+  for (const listener of listeners) listener();
+}
+
+// Another window may have removed visits during an address edit or while the panel was open.
+window.addEventListener('storage', (event) => {
+  if (event.key === KEY || event.key === null) changed();
+});
 
 /** Calls listener after every change of the history. */
 export function onHistoryChange(listener: () => void): void {

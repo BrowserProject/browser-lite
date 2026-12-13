@@ -42,7 +42,7 @@ export function readConfig(env: NodeJS.ProcessEnv): CliConfig {
   }
   return {
     port,
-    host: env.HOST || '0.0.0.0',
+    host: env.HOST || (env.RELAY_TOKEN || env.RELAY_SECRET ? '0.0.0.0' : '127.0.0.1'),
     siteDir: env.SITE_DIR ? path.resolve(env.SITE_DIR) : null,
     profileDir: env.PROFILE_DIR ? path.resolve(env.PROFILE_DIR) : null,
     profileMaxBytes: integer('PROFILE_MAX_MB', env.PROFILE_MAX_MB, 64, 1) * 1024 * 1024,

@@ -13,6 +13,15 @@ A completed navigation can still be a challenge, a block, a site error or a cons
 The summary and `WARN` lines flag known titles and the untitled network block message (#719).
 These hints do not change the engine verdict. Check the screenshot and interactions separately.
 
+## Device checks 2026-12-13
+
+On Moto G71 Chrome and iPhone 15 Safari (BrowserStack) a tap ran a history update, IndexedDB
+write and read, a fetch, WebAssembly and a worker both initially and after two host reloads.
+Wikipedia's WebKit article loaded on Moto G71. On iPhone the engine aborted repeatedly after
+navigation. One stack showed Node.replaceChild, ContainerNode::removeChild, renderer teardown
+and the RenderTreeBuilder constructor. Later loads succeeded with the guest JIT both off and
+on. This does not establish a cause or a fix.
+
 ## Device checks 2026-12-12
 
 With the packaged engine of 97f514f on BrowserStack, Wikipedia and GitHub rendered on Moto G71

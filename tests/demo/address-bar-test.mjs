@@ -327,5 +327,84 @@ check(
   kinds.join(' '),
 );
 
+// Exercise a full history in one task so background engine activity cannot affect the read count.
+const edit = await page.evaluate(() => {
+  const address = document.getElementById('address');
+  const history = Array.from({ length: 3000 }, (_, i) => ({
+    url: 'https://bench-' + i + '.example/story',
+    title: i === 123 ? '?private' : 'Story ' + i,
+    time: 1000 + i,
+  }));
+  history[2999] = { ...history[11], title: 'Revisited' };
+  localStorage.setItem('bl-history', JSON.stringify(history));
+  window.preconnects = [];
+  window.blTest.browser.preconnect = (url) => window.preconnects.push(url);
+  const original = Storage.prototype.getItem;
+  let reads = 0;
+  Storage.prototype.getItem = function (key) {
+    if (key === 'bl-history') reads++;
+    return original.call(this, key);
+  };
+  address.focus();
+  const start = performance.now();
+  const input = (value) => {
+    address.value = value;
+    address.dispatchEvent(new InputEvent('input', { inputType: 'insertText', bubbles: true }));
+  };
+  const text = 'bench-1';
+  for (let i = 1; i <= text.length; i++) input(text.slice(0, i));
+  const ms = Math.round(performance.now() - start);
+  const best = address.value;
+  const titles = [...document.querySelectorAll('#suggestions .suggestion-title')].map(
+    (row) => row.textContent,
+  );
+  Storage.prototype.getItem = original;
+  // The history in another window changed while the address bar stayed open.
+  localStorage.setItem('bl-history', JSON.stringify([history[123]]));
+  window.dispatchEvent(
+    new StorageEvent('storage', { key: 'bl-history', storageArea: localStorage }),
+  );
+  input('bench-1');
+  const updated = address.value;
+  address.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+  return { reads, ms, best, titles, updated };
+});
+check(
+  'one history read for seven keys with 3000 entries',
+  edit.reads === 1,
+  `${edit.reads} read(s), ${edit.ms} ms`,
+);
+check(
+  'repeat visits rank first with the latest title',
+  edit.best === 'bench-11.example' && edit.titles.includes('Revisited'),
+  JSON.stringify(edit),
+);
+check(
+  'another window changed the history during the edit',
+  edit.updated === 'bench-123.example',
+  edit.updated,
+);
+await page.waitForTimeout(450);
+check(
+  'no delayed connection after dismissal',
+  (await page.evaluate(() => window.preconnects.length)) === 0,
+);
+
+// A forced search bypasses visits even when its literal text occurs in a title.
+const targets = await page.evaluate(async () => {
+  const address = document.getElementById('address');
+  address.focus();
+  address.value = '?private';
+  address.dispatchEvent(new InputEvent('input', { inputType: 'insertText', bubbles: true }));
+  await new Promise((resolve) => setTimeout(resolve, 450));
+  return window.preconnects;
+});
+check(
+  'a forced search connects only to the search provider',
+  targets.length === 1 &&
+    targets[0] === (await page.evaluate(() => window.blTest.addressToLoad('?private'))),
+  targets.join(),
+);
+
 await browser.close();
 finish();

@@ -168,7 +168,7 @@ test('a downloaded split engine gets its chunks one after the other at once', as
 test('a cached split engine loads its chunks only after the delay', async () => {
   const requests = fakeHost();
   const running = Promise.resolve({ blSetDeferred: async () => {} });
-  const loading = loadDeferredCode(base(), split(false), running, 100);
+  const loading = loadDeferredCode(base(), split(false), running, { delayMs: 100 });
   await new Promise((resolve) => setTimeout(resolve, 50));
   assert.equal(requests.length, 0);
   await loading;
@@ -184,4 +184,70 @@ test('an unsplit engine requests no chunks', async () => {
   };
   await loadDeferredCode(base(), files, running);
   assert.equal(requests.length, 0);
+});
+
+test('a server adding a charset still delivers working main and deferred modules', async () => {
+  fakeHost({ wasmType: 'application/wasm; charset=utf-8' });
+  const files = loadEngineFiles(base());
+  assert.ok((await files.wasm) instanceof WebAssembly.Module);
+  const received = [];
+  const running = Promise.resolve({ blSetDeferred: async (chunk) => received.push(chunk) });
+  await loadDeferredCode(base(), split(true), running);
+  assert.deepEqual(received, [0, 1]);
+});
+
+test('a stopped cached engine cancels the delay and requests no chunks', {
+  timeout: 2000,
+}, async () => {
+  const requests = fakeHost();
+  const stop = new AbortController();
+  const loading = loadDeferredCode(base(), split(false), Promise.resolve({}), {
+    signal: stop.signal,
+    delayMs: 30000,
+  });
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  stop.abort();
+  await loading;
+  assert.deepEqual(requests, []);
+});
+
+test('stopping while a chunk is in transit aborts it and skips the remaining chunks', async () => {
+  const stop = new AbortController();
+  let requests = 0;
+  globalThis.fetch = async (_url, init) => {
+    requests++;
+    assert.equal(init.signal, stop.signal);
+    stop.abort();
+    throw init.signal.reason;
+  };
+  const running = Promise.resolve({ blSetDeferred: async () => assert.fail('engine stopped') });
+  await assert.rejects(loadDeferredCode(base(), split(true), running, { signal: stop.signal }), {
+    name: 'AbortError',
+  });
+  assert.equal(requests, 1);
+});
+
+test('a compiled chunk waiting for the engine is discarded on shutdown', async () => {
+  const requests = fakeHost();
+  const stop = new AbortController();
+  let start;
+  const running = new Promise((resolve) => {
+    start = resolve;
+  });
+  const loading = loadDeferredCode(base(), split(true), running, { signal: stop.signal });
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  stop.abort();
+  start({ blSetDeferred: async () => assert.fail('engine stopped') });
+  await loading;
+  assert.equal(requests.length, 1);
+});
+
+test('a stopped engine never reports late download progress to its replacement', async () => {
+  fakeHost();
+  const stop = new AbortController();
+  const events = [];
+  const files = loadEngineFiles(base(), (progress) => events.push(progress), stop.signal);
+  stop.abort();
+  await Promise.all([files.wasm, files.data]);
+  assert.deepEqual(events, []);
 });

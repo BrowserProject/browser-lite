@@ -48,6 +48,7 @@ export function filePath(path: string): string {
 export class OpenReader {
   #chunks: Uint8Array[] = [];
   #received = 0;
+  #headEnd = 0;
   #head: OpenHead | null = null;
 
   /** Adds bytes; returns the head once when it became complete with this chunk. */
@@ -55,11 +56,15 @@ export class OpenReader {
     this.#chunks.push(chunk);
     this.#received += chunk.length;
     if (this.#head || this.#received < 4) return null;
-    const start = concat(this.#chunks);
-    this.#chunks = [start];
-    const headEnd = 4 + new DataView(start.buffer, start.byteOffset).getUint32(0, true);
-    if (this.#received < headEnd) return null;
-    this.#head = JSON.parse(new TextDecoder().decode(start.subarray(4, headEnd))) as OpenHead;
+    // Read the length once. A large preferences header can span thousands of packets.
+    if (!this.#headEnd) {
+      const prefix = this.#chunks.length === 1 ? chunk : concat(this.#chunks);
+      this.#headEnd = 4 + new DataView(prefix.buffer, prefix.byteOffset).getUint32(0, true);
+    }
+    if (this.#received < this.#headEnd) return null;
+    const start = this.#chunks.length === 1 ? chunk : concat(this.#chunks);
+    this.#head = JSON.parse(new TextDecoder().decode(start.subarray(4, this.#headEnd))) as OpenHead;
+    this.#chunks = [start.subarray(this.#headEnd)];
     return this.#head;
   }
 
@@ -68,8 +73,10 @@ export class OpenReader {
     const head = this.#head;
     if (!head) throw new Error('Profile incomplete');
     const bytes = concat(this.#chunks);
-    let offset = 4 + new DataView(bytes.buffer, bytes.byteOffset).getUint32(0, true);
+    let offset = 0;
     const files = head.files.map(({ path, size }) => {
+      if (!Number.isSafeInteger(size) || size < 0 || size > bytes.length - offset)
+        throw new Error('Profile incomplete');
       offset += size;
       return { path, data: bytes.subarray(offset - size, offset) };
     });

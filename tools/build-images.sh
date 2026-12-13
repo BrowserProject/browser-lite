@@ -31,7 +31,10 @@ build() { # <target> <tag> [docker build args...]
 
 smoke() { # <tag> <with-site>
     local tag="$1" with_site="$2" name="bl-smoke-$$" port code
-    local args=(--read-only --cap-drop ALL -p 127.0.0.1::8080)
+    local RELAY_TOKEN
+    RELAY_TOKEN="$(openssl rand -hex 32)"
+    export RELAY_TOKEN
+    local args=(-e RELAY_TOKEN --read-only --cap-drop ALL -p 127.0.0.1::8080)
     [ -n "${BL_CPUSET:-}" ] && args+=(--cpuset-cpus "$BL_CPUSET")
     [ "$with_site" = 1 ] && args+=(--tmpfs "/data:uid=1000,gid=1000")
     bl_log "Testing $tag"
@@ -42,7 +45,7 @@ smoke() { # <tag> <with-site>
     local base="http://127.0.0.1:$port"
     timeout 30 sh -c "until curl -fs $base/healthz >/dev/null; do sleep 1; done" ||
         bl_die "$tag: /healthz does not answer"
-    code="$(curl -s -m 3 -o /dev/null -w '%{http_code}' -H 'Connection: Upgrade' -H 'Upgrade: websocket' \
+    code="$(printf 'Authorization: Bearer %s\n' "$RELAY_TOKEN" | curl -H @- -s -m 3 -o /dev/null -w '%{http_code}' -H 'Connection: Upgrade' -H 'Upgrade: websocket' \
         -H 'Sec-WebSocket-Version: 13' -H 'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==' "$base/wisp/" || true)"
     [ "$code" = 101 ] || bl_die "$tag: relay answers $code instead of 101 to a WebSocket upgrade"
     if [ "$with_site" = 1 ]; then
@@ -54,7 +57,9 @@ smoke() { # <tag> <with-site>
         wasm="${wasms[0]#"$site"/}"
         curl -fsI -H 'Accept-Encoding: br' "$base/$wasm" | grep -qi '^content-encoding: br' ||
             bl_die "$tag: $wasm not delivered with Brotli"
-        curl -fsS "$base/profile/info" | grep -q '"maxBytes"' || bl_die "$tag: /profile/info does not answer"
+        code="$(curl -s -o /dev/null -w '%{http_code}' "$base/profile/info")"
+        [ "$code" = 403 ] || bl_die "$tag: profile without credentials returned $code"
+        printf 'Authorization: Bearer %s\n' "$RELAY_TOKEN" | curl -H @- -fsS "$base/profile/info" | grep -q '"maxBytes"' || bl_die "$tag: /profile/info does not answer"
     fi
     docker stop -t 5 "$name" >/dev/null
     [ "$(docker inspect --format '{{.State.ExitCode}}' "$name")" = 0 ] ||

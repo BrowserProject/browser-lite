@@ -246,14 +246,21 @@ export interface EngineFiles {
   readonly downloaded: Promise<boolean>;
 }
 
-async function fetchEngineFile(url: string): Promise<Response> {
-  const response = await fetch(url, { credentials: 'same-origin' });
+async function fetchEngineFile(url: string, signal?: AbortSignal): Promise<Response> {
+  const response = await fetch(url, { credentials: 'same-origin', signal });
   if (!response.ok)
     throw new BrowserLiteError(
       'engine-load-failed',
       `Could not load ${url}: HTTP ${response.status}`,
     );
   return response;
+}
+
+// Streaming compilation requires the exact media type, without parameters.
+async function compileEngineFile(response: Response): Promise<WebAssembly.Module> {
+  return response.headers.get('Content-Type')?.toLowerCase() === 'application/wasm'
+    ? WebAssembly.compileStreaming(response)
+    : WebAssembly.compile(await response.arrayBuffer());
 }
 
 const PROGRESS_INTERVAL_MS = 100;
@@ -275,9 +282,10 @@ class DownloadProgress {
     base: string,
     /** Resolves to true when the files are downloaded, so their bytes are counted. */
     readonly counting: Promise<boolean>,
+    private readonly signal?: AbortSignal,
   ) {
     this.counting.then((counting) => {
-      if (counting) this.readTotal(`${base}manifest.json`);
+      if (counting && !signal?.aborted) this.readTotal(`${base}manifest.json`);
     });
   }
 
@@ -299,7 +307,7 @@ class DownloadProgress {
 
   /** The files are there, the engine starts. */
   done(): void {
-    if (this.finished) return;
+    if (this.finished || this.signal?.aborted) return;
     this.finished = true;
     this.emit({ phase: 'start', loaded: this.loaded, total: this.size() });
   }
@@ -312,7 +320,7 @@ class DownloadProgress {
   }
 
   private readTotal(url: string): void {
-    fetch(url, { credentials: 'same-origin' })
+    fetch(url, { credentials: 'same-origin', signal: this.signal })
       .then((response) => (response.ok ? response.json() : null))
       .then((manifest: { files?: Record<string, { size?: number }> } | null) => {
         const files = manifest?.files;
@@ -327,7 +335,7 @@ class DownloadProgress {
   private add(bytes: number): void {
     this.loaded += bytes;
     const now = performance.now();
-    if (this.finished || now - this.last < PROGRESS_INTERVAL_MS) return;
+    if (this.finished || this.signal?.aborted || now - this.last < PROGRESS_INTERVAL_MS) return;
     this.last = now;
     this.emit({ phase: 'download', loaded: this.loaded, total: this.size() });
   }
@@ -350,6 +358,7 @@ class DownloadProgress {
 export function loadEngineFiles(
   base: string,
   onProgress?: (progress: StartProgress) => void,
+  signal?: AbortSignal,
 ): EngineFiles {
   const scriptUrl = `${base}engine.js`;
   const loadedBefore = factories.has(scriptUrl);
@@ -365,21 +374,15 @@ export function loadEngineFiles(
         },
         () => false,
       );
-  const progress = onProgress && new DownloadProgress(onProgress, base, downloaded);
+  const progress = onProgress && new DownloadProgress(onProgress, base, downloaded, signal);
   const counted = async (response: Response) => {
-    if (progress && (await progress.counting)) progress.count(response);
+    if (progress && (await progress.counting) && !signal?.aborted) progress.count(response);
     return response;
   };
   const files: EngineFiles = {
     factory,
-    wasm: fetchEngineFile(`${base}engine.wasm`)
-      .then(counted)
-      .then(async (response) =>
-        response.headers.get('Content-Type')?.startsWith('application/wasm')
-          ? WebAssembly.compileStreaming(response)
-          : WebAssembly.compile(await response.arrayBuffer()),
-      ),
-    data: fetchEngineFile(`${base}engine.data`)
+    wasm: fetchEngineFile(`${base}engine.wasm`, signal).then(counted).then(compileEngineFile),
+    data: fetchEngineFile(`${base}engine.data`, signal)
       .then(counted)
       .then((response) => response.arrayBuffer()),
     downloaded,
@@ -422,12 +425,25 @@ export function provideEngineFiles(
 /** How long after the start a cached split engine waits before it loads its chunks. */
 export const DEFERRED_DELAY_MS = 5000;
 
-const idle = () =>
-  new Promise<void>((resolve) => {
-    if (typeof requestIdleCallback === 'function')
-      requestIdleCallback(() => resolve(), { timeout: 1000 });
-    else setTimeout(resolve, 50);
+// The timer would otherwise keep a destroyed engine alive until it fires.
+function waitForDeferred(signal?: AbortSignal, delayMs?: number): Promise<void> {
+  return new Promise((resolve) => {
+    const idle = delayMs === undefined && typeof requestIdleCallback === 'function';
+    const handle = idle
+      ? requestIdleCallback(done, { timeout: 1000 })
+      : setTimeout(done, delayMs ?? 50);
+    function done() {
+      signal?.removeEventListener('abort', cancel);
+      resolve();
+    }
+    function cancel() {
+      if (idle) cancelIdleCallback(handle);
+      else clearTimeout(handle);
+      done();
+    }
+    signal?.addEventListener('abort', cancel, { once: true });
   });
+}
 
 /**
  * Loads the chunks engine.deferred-<n>.wasm of a split engine (#238), one after the other, and
@@ -441,23 +457,25 @@ const idle = () =>
 export async function loadDeferredCode(
   base: string,
   files: Pick<EngineFiles, 'wasm' | 'downloaded'>,
-  running: Promise<EngineModule>,
-  delayMs = DEFERRED_DELAY_MS,
+  running: Promise<EngineModule | null>,
+  { signal, delayMs = DEFERRED_DELAY_MS }: { signal?: AbortSignal; delayMs?: number } = {},
 ): Promise<void> {
   const [section] = WebAssembly.Module.customSections(await files.wasm, 'bl.deferred');
   const chunks = section ? Number(new TextDecoder().decode(section)) : 0;
   const cached = chunks > 0 && !(await files.downloaded);
   if (cached) {
-    await running;
-    await new Promise((resolve) => setTimeout(resolve, delayMs));
+    if (!(await running) || signal?.aborted) return;
+    await waitForDeferred(signal, delayMs);
   }
   for (let chunk = 0; chunk < chunks; chunk++) {
-    if (cached) await idle();
-    const response = await fetchEngineFile(`${base}engine.deferred-${chunk}.wasm`);
-    const compiled = response.headers.get('Content-Type')?.startsWith('application/wasm')
-      ? await WebAssembly.compileStreaming(response)
-      : await WebAssembly.compile(await response.arrayBuffer());
-    await (await running).blSetDeferred?.(chunk, compiled);
+    if (signal?.aborted) return;
+    if (cached) await waitForDeferred(signal);
+    if (signal?.aborted) return;
+    const response = await fetchEngineFile(`${base}engine.deferred-${chunk}.wasm`, signal);
+    const compiled = await compileEngineFile(response);
+    const module = await running;
+    if (!module || signal?.aborted) return;
+    await module.blSetDeferred?.(chunk, compiled);
   }
 }
 
