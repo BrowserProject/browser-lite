@@ -64,6 +64,10 @@ export function readConfig(env: NodeJS.ProcessEnv): CliConfig {
         DEFAULT_POLICY.streamsPerConnection,
       ),
       streamsPerHost: limit('RELAY_STREAMS_PER_HOST', DEFAULT_POLICY.streamsPerHost),
+      lookupsPerConnection: limit(
+        'RELAY_LOOKUPS_PER_CONNECTION',
+        DEFAULT_POLICY.lookupsPerConnection,
+      ),
       idleTimeoutMs: limit('RELAY_IDLE_TIMEOUT', DEFAULT_POLICY.idleTimeoutMs / 1000, 0) * 1000,
     },
   };

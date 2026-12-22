@@ -58,7 +58,8 @@ relay), `path` (`/wisp/`), `allowedOrigins` (full origins, `'*'`, or a function;
 host of `Origin` equals `Host`; requests without `Origin` pass), `hosts` (host names besides IP
 addresses and `localhost`, `.suffix` for all names ending so; other `Host` headers get 403;
 default every host), `clientAddress(req)` (default the socket address; behind a proxy read the
-proxy's header), `policy`, `logger`.
+proxy's header), `dnsServers` (`address` or `address:port`; default those of the system),
+`policy`, `logger`.
 
 `RelayPolicy` (per relay instance, so several relays with different rules can run in one
 process):
@@ -69,6 +70,8 @@ process):
 | `ports` | `[80, 443, 8080, 8443]` | allowed target ports, or `'any'` |
 | `streamsPerConnection` | 256 | open streams per WebSocket |
 | `streamsPerHost` | 64 | open streams per WebSocket to one host name and port |
+| `lookupsPerConnection` | 64 | names one WebSocket may look up at the same time |
+| `lookupTimeoutMs` | 10000 | ends the lookup of a name |
 | `connectionsPerIp` | 16 | accepted WebSockets per client address, for IPv6 per /64 network (HTTP 429 beyond; clients refused for their token do not count); a `WispTransport` uses 3 by default |
 | `maxPayload` | 64 KiB + 5 | largest WebSocket message (the largest packet of `WispTransport`) |
 | `idleTimeoutMs` | 0 | close streams without traffic after this time; 0 never |
@@ -105,7 +108,7 @@ image (`SERVER_IMAGE:<version>` of `versions.env`, `Dockerfile` target `server`)
 | `RELAY_SECRET` | secret (at least 32 characters) for tokens made with `signToken`: audience `relay` for the relay, `profile` for the profile |
 | `RELAY_ALLOWED_ORIGINS` | allowed origins, comma separated, `*` for any; default same host |
 | `RELAY_TRUST_PROXY` | number of reverse proxies in front; the client address is read from `X-Forwarded-For` |
-| `RELAY_CONNECTIONS_PER_IP`, `RELAY_STREAMS_PER_CONNECTION`, `RELAY_STREAMS_PER_HOST` | limits of `RelayPolicy`, same defaults |
+| `RELAY_CONNECTIONS_PER_IP`, `RELAY_STREAMS_PER_CONNECTION`, `RELAY_STREAMS_PER_HOST`, `RELAY_LOOKUPS_PER_CONNECTION` | limits of `RelayPolicy`, same defaults |
 | `RELAY_IDLE_TIMEOUT` | `idleTimeoutMs` in seconds, default 0 (never) |
 | `RELAY_ALLOW_LOCAL` | `1`: local addresses and all ports, for tests only |
 
@@ -122,6 +125,11 @@ Threat model and production checklist: [docs/security.md](../../docs/security.md
   the name itself and connects only to the checked addresses (no DNS rebinding) with Happy
   Eyeballs like a browser (RFC 8305): families interleaved, the next address after 250 ms or as
   soon as an attempt fails, earlier attempts keep running.
+- Names are resolved with DNS queries of the relay's own (`node:dns` `Resolver`), not in the thread
+  pool of `dns.lookup`: a name without an answer ends after `lookupTimeoutMs` or with its stream
+  and holds nobody else up. Answers are cached for their TTL (at most 1000 names, 5 minutes).
+  `localhost` is always loopback; the system's hosts file counts only with
+  `allowPrivateAddresses`, its search domains never.
 - Only TCP streams and allowed ports; reasons for failed streams are sent to the client
   ([PROTOCOL.md](../transport-wisp/PROTOCOL.md)).
 - The origin check protects against cross-site WebSocket hijacking, not against DNS rebinding

@@ -60,12 +60,12 @@ reuses one on the same WebSocket.
 | 0x02 | closed normally (target closed, or client closed) | `closed` |
 | 0x01, 0x03 | unspecified error, network error (also: client ignored flow control) | `reset` |
 | 0x41 | invalid connect info (empty host, port 0, malformed CONNECT, invalid host name) | `invalid` |
-| 0x42 | host name not resolved | `name-not-resolved` |
+| 0x42 | host name not resolved (also: no answer within 10 s) | `name-not-resolved` |
 | 0x43 | target did not answer | `timeout` |
 | 0x44 | connection refused | `refused` |
 | 0x47 | timeout (also: stream idle longer than the policy allows) | `timeout` |
 | 0x48 | blocked by policy (address, port, stream type) | `blocked` |
-| 0x49 | throttled (too many streams on the connection or to the same target) | `throttled` |
+| 0x49 | throttled (too many streams on the connection or to the same target, too many names being looked up) | `throttled` |
 | 0x4a | address resolved but not reachable (extra, not in Wisp) | `unreachable` |
 | other | | `reset` |
 
@@ -107,7 +107,8 @@ ends before `onopen` was never sent to a relay (no connection).
   rebinding cannot slip a private address in between.
 - At most 256 streams per WebSocket, 64 of them to the same target (host name lower case without
   trailing dot, and port). Beyond that: 0x49. A stream the client closed counts until the server
-  has written what the client sent and closed the socket (at most 10 s).
+  has written what the client sent and closed the socket (at most 10 s). At most 64 names per
+  WebSocket are looked up at the same time, beyond that: 0x49.
 - Client data the target has not taken yet: at most 512 packets and 2 * 128 packets of the size
   limit per stream, at least 32 MiB per WebSocket (closed streams included). Beyond that the
   stream is closed with 0x03.

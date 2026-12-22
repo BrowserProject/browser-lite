@@ -6,6 +6,7 @@ import { hostCheck } from './hosts.js';
 import { clientKey, isPublicAddress, type RelayPolicy, resolvePolicy } from './policy.js';
 import { closeWebSocket, WispConnection } from './wisp/connection.js';
 import { SUBPROTOCOL } from './wisp/protocol.js';
+import { NameResolver, SYSTEM_HOSTS } from './wisp/resolver.js';
 
 /** Options of {@link createRelay}. */
 export interface RelayOptions {
@@ -36,6 +37,11 @@ export interface RelayOptions {
    * reverse proxy, derive it from a header the proxy sets.
    */
   clientAddress?(req: IncomingMessage): string;
+  /**
+   * DNS servers that resolve the targets' names, as `address` or `address:port`. Default: those
+   * of the system. Its hosts file only counts with `policy.allowPrivateAddresses`.
+   */
+  dnsServers?: string[];
   /** Limits and address rules; missing fields use the defaults of {@link RelayPolicy}. */
   policy?: Partial<RelayPolicy>;
   /** Where unexpected errors go. Default `console`. Never receives stream contents. */
@@ -118,6 +124,11 @@ export function createRelay(options: RelayOptions): Relay {
   const allowAddress = policy.allowPrivateAddresses
     ? (address: string) => net.isIP(address) !== 0
     : isPublicAddress;
+  const resolver = new NameResolver({
+    servers: options.dnsServers,
+    hostsFile: policy.allowPrivateAddresses ? SYSTEM_HOSTS : null,
+    timeoutMs: policy.lookupTimeoutMs,
+  });
   const sockets = new WebSocketServer({
     noServer: true,
     maxPayload: policy.maxPayload,
@@ -157,7 +168,7 @@ export function createRelay(options: RelayOptions): Relay {
       else perClient.delete(client);
     });
     sockets.handleUpgrade(req, socket, head, (ws) => {
-      const connection = new WispConnection(ws, { policy, allowAddress, logger });
+      const connection = new WispConnection(ws, { policy, allowAddress, resolver, logger });
       connections.add(connection);
       connection.closed.then(() => connections.delete(connection));
     });

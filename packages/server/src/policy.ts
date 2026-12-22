@@ -14,6 +14,13 @@ export interface RelayPolicy {
   /** Open streams per WebSocket connection to the same host name and port. Default 64. */
   streamsPerHost: number;
   /**
+   * Names one WebSocket connection may look up at the same time (streams to the same name count
+   * once). Default 64.
+   */
+  lookupsPerConnection: number;
+  /** Ends the lookup of a name after this many ms. Default 10000. */
+  lookupTimeoutMs: number;
+  /**
    * Accepted WebSocket connections per client address, for IPv6 per /64 network (what one client
    * usually gets). Default 16.
    */
@@ -34,6 +41,8 @@ export const DEFAULT_POLICY: Readonly<RelayPolicy> = Object.freeze({
   ports: [80, 443, 8080, 8443],
   streamsPerConnection: 256,
   streamsPerHost: 64,
+  lookupsPerConnection: 64,
+  lookupTimeoutMs: 10000,
   connectionsPerIp: 16,
   maxPayload: 64 * 1024 + 5,
   idleTimeoutMs: 0,
@@ -61,6 +70,8 @@ export function resolvePolicy(policy: Partial<RelayPolicy> = {}): RelayPolicy {
     ports: ports === 'any' ? 'any' : [...ports],
     streamsPerConnection: positiveInteger('streamsPerConnection', merged.streamsPerConnection),
     streamsPerHost: positiveInteger('streamsPerHost', merged.streamsPerHost),
+    lookupsPerConnection: positiveInteger('lookupsPerConnection', merged.lookupsPerConnection),
+    lookupTimeoutMs: positiveInteger('lookupTimeoutMs', merged.lookupTimeoutMs),
     connectionsPerIp: positiveInteger('connectionsPerIp', merged.connectionsPerIp),
     maxPayload: positiveInteger('maxPayload', merged.maxPayload),
     idleTimeoutMs: positiveInteger('idleTimeoutMs', merged.idleTimeoutMs, true),

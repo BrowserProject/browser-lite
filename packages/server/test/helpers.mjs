@@ -1,5 +1,6 @@
 // Shared helpers of the server tests (not a test file itself).
 import { spawn } from 'node:child_process';
+import dgram from 'node:dgram';
 import http from 'node:http';
 import net from 'node:net';
 import path from 'node:path';
@@ -47,6 +48,58 @@ export async function tcpServer(onConnection, options = {}) {
   const server = net.createServer(options, onConnection);
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   return { server, port: server.address().port };
+}
+
+const DNS_TYPES = { 1: 'A', 28: 'AAAA' };
+
+/**
+ * DNS server on 127.0.0.1. `answer(name, type)` returns the records `[{ address, ttl }]` for type
+ * 'A' or 'AAAA' (empty: no such record) or null for no answer at all. Resolves with
+ * { address, queries, close }, `queries` holding '<type> <name>' of every query.
+ */
+export async function dnsServer(answer) {
+  const queries = [];
+  const socket = dgram.createSocket('udp4');
+  socket.on('message', (query, from) => {
+    const labels = [];
+    let at = 12;
+    while (query[at]) {
+      labels.push(query.toString('latin1', at + 1, at + 1 + query[at]));
+      at += query[at] + 1;
+    }
+    const end = at + 5;
+    const name = labels.join('.').toLowerCase();
+    const type = DNS_TYPES[query.readUInt16BE(at + 1)];
+    queries.push(`${type} ${name}`);
+    const records = answer(name, type);
+    if (!records) return;
+    const header = Buffer.from(query.subarray(0, 12));
+    header.writeUInt16BE(0x8180, 2);
+    header.writeUInt16BE(records.length, 6);
+    header.writeUInt32BE(0, 8);
+    const parts = [header, query.subarray(12, end)];
+    for (const { address, ttl } of records) {
+      const data =
+        type === 'A'
+          ? Buffer.from(address.split('.').map(Number))
+          : Buffer.from(address.replaceAll(':', ''), 'hex');
+      // Name as a pointer to the question, type, class IN, TTL, length
+      const record = Buffer.alloc(12);
+      record.writeUInt16BE(0xc00c, 0);
+      record.writeUInt16BE(type === 'A' ? 1 : 28, 2);
+      record.writeUInt16BE(1, 4);
+      record.writeUInt32BE(ttl, 6);
+      record.writeUInt16BE(data.length, 10);
+      parts.push(record, data);
+    }
+    socket.send(Buffer.concat(parts), from.port, from.address);
+  });
+  await new Promise((resolve) => socket.bind(0, '127.0.0.1', resolve));
+  return {
+    address: `127.0.0.1:${socket.address().port}`,
+    queries,
+    close: () => new Promise((resolve) => socket.close(resolve)),
+  };
 }
 
 /** A port on 127.0.0.1 nothing listens on. */
