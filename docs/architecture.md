@@ -365,7 +365,9 @@ shows something shows the view as it is: a frame draws again each one its damage
 empties it when the canvases of the frame cover all of it where the view canvas is out of date. A
 frame whose tiles touch the hole of a video the host shows (see Media), in
 this frame or in the last whole one, is shown whole too, while videos elsewhere in the page leave
-the tiles alone (#550); other frames composite the whole view and empty the tiles (with a transparent bitmap of 1x1 pixels: after `transferFromImageBitmap(null)` Safari 18 keeps showing the tile's last frame, #463).
+the tiles alone (#550); other frames composite the whole view and empty the tiles (with a
+transparent bitmap of the tile's size: Safari 18 keeps showing the tile's last frame after
+`transferFromImageBitmap(null)`, and Samsung Internet what a smaller bitmap does not cover, #463, #764).
 A layer that only animates its opacity and transform (pulsing skeleton placeholders, Wikipedia's
 pulsating dot) is shown by the host browser itself once it stood still for about 20 frames
 (`HostLayers.cpp`, `view-host-layers.ts`, patches 0104 and 0117, #478, #518): a canvas of its own

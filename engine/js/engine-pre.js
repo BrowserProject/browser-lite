@@ -101,14 +101,19 @@ Module.blPutFrame = (context, pixels, width, height, x, y, w, h) => {
 // for the compositor. The Emscripten worker ignores messages without "cmd".
 if (ENVIRONMENT_IS_PTHREAD) {
   Module.blCanvases = new Map();
-  // Empties a canvas of a bitmaprenderer context and lets go of its last frame. With a transparent
-  // bitmap of 1x1 pixels, not transferFromImageBitmap(null): after that Safari 18 reads the canvas
-  // back empty but keeps showing its last frame on screen (damage tiles, DamageTiles.h).
+  // Empties a canvas of a bitmaprenderer context and lets go of its last frame, with a transparent
+  // bitmap of the canvas's own size: after transferFromImageBitmap(null) Safari 18 reads the canvas
+  // back empty but keeps showing its last frame on screen, and Samsung Internet replaces only the
+  // pixels a new bitmap covers (damage tiles, DamageTiles.h).
   let blankCanvas = null;
   Module.blEmptyBitmap = (context) => {
+    const { width, height } = context.canvas;
     if (!blankCanvas) {
-      blankCanvas = new OffscreenCanvas(1, 1);
+      blankCanvas = new OffscreenCanvas(width, height);
       blankCanvas.getContext('2d');
+    } else if (blankCanvas.width !== width || blankCanvas.height !== height) {
+      blankCanvas.width = width;
+      blankCanvas.height = height;
     }
     // A new transparent bitmap each time: the transfer takes it
     context.transferFromImageBitmap(blankCanvas.transferToImageBitmap());

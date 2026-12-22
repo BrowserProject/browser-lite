@@ -45,7 +45,7 @@ EM_JS(int, bl_js_has_worker_canvas, (int viewId), {
     return Module.blCanvases && Module.blCanvases.has(viewId) ? 1 : 0;
 });
 
-// A closed view's canvas gets a last frame of 1x1 pixels: the frame shown
+// The canvases of a closed view get a last frame of 1x1 pixels: the frame shown
 // before stays in this worker and in the GPU process until the canvas is
 // garbage collected, and this mostly idle worker rarely collects (about 15 MB
 // per closed view of 1000x700 pixels).
@@ -55,21 +55,18 @@ EM_JS(void, bl_js_forget_worker_canvas, (int viewId), {
         return;
     Module.blCanvases.delete(viewId);
     if (target.tiles)
-        target.tiles.canvases.forEach(function (tile) {
-            if (tile.bitmapContext)
-                Module.blEmptyBitmap(tile.bitmapContext);
-        });
+    function forget(shown) {
+        shown.canvas.width = 1;
+        shown.canvas.height = 1;
+        if (shown.ctx)
+            shown.ctx.fillRect(0, 0, 1, 1);
+        else if (shown.bitmapContext)
+            Module.blEmptyBitmap(shown.bitmapContext);
+    }
+        target.tiles.canvases.forEach(forget);
     if (target.layers)
-        target.layers.canvases.forEach(function (layer) {
-            if (layer.bitmapContext)
-                Module.blEmptyBitmap(layer.bitmapContext);
-        });
-    target.canvas.width = 1;
-    target.canvas.height = 1;
-    if (target.ctx)
-        target.ctx.fillRect(0, 0, 1, 1);
-    else if (target.bitmapContext)
-        Module.blEmptyBitmap(target.bitmapContext);
+        target.layers.canvases.forEach(forget);
+    forget(target);
     if (target.scratch) {
         target.scratch.width = 0;
         target.scratch.height = 0;
