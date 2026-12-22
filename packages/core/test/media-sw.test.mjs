@@ -161,7 +161,10 @@ test('answers the engine files in Safari with a request of its own', async () =>
     'lazy/icu/icudt78l/coll/de.res',
   ]) {
     assert.equal((await sw.fetch(ENGINE + file)).status, 200, file);
-    assert.deepEqual(sw.requested.pop(), {
+    // The end of the page's request ends it too
+    const { signal, ...request } = sw.requested.pop();
+    assert.ok(signal instanceof AbortSignal);
+    assert.deepEqual(request, {
       url: ENGINE + file,
       mode: 'cors',
       credentials: 'same-origin',

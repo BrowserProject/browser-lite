@@ -62,9 +62,9 @@
     /\/(engine\.(js|wasm|data|deferred-\d+\.wasm)|lazy\/(fonts|icu|dictionaries)\/.+)$/;
   if (/AppleWebKit/.test(navigator.userAgent) && !/Chrom/.test(navigator.userAgent))
     sw.addEventListener('fetch', (event) => {
-      const { url, method, mode, credentials } = event.request;
+      const { url, method, mode, credentials, signal } = event.request;
       if (method === 'GET' && ENGINE_FILE.test(new URL(url).pathname))
-        event.respondWith(fetch(url, { mode, credentials }));
+        event.respondWith(fetch(url, { mode, credentials, signal }));
     });
 
   sw.addEventListener('fetch', (event) => {

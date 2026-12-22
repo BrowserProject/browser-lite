@@ -19,8 +19,8 @@ importScripts('media-sw.js', 'download-sw.js');
   const CACHED = ['audioworklet', 'font', 'image', 'script', 'style', 'worker'];
   if (/AppleWebKit/.test(navigator.userAgent) && !/Chrom/.test(navigator.userAgent))
     sw.addEventListener('fetch', (event) => {
-      const { url, method, mode, credentials, destination } = event.request;
+      const { url, method, mode, credentials, destination, signal } = event.request;
       if (method === 'GET' && CACHED.includes(destination) && url.startsWith(`${location.origin}/`))
-        event.respondWith(fetch(url, { mode, credentials }));
+        event.respondWith(fetch(url, { mode, credentials, signal }));
     });
 }
