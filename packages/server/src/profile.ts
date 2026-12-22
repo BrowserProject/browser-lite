@@ -11,6 +11,7 @@ import path from 'node:path';
 import { pipeline, Readable } from 'node:stream';
 import { pathToFileURL } from 'node:url';
 import zlib from 'node:zlib';
+import { type Grant, grantOf } from './grant.js';
 import { securityHeaders } from './headers.js';
 import { hostCheck } from './hosts.js';
 
@@ -32,7 +33,7 @@ export interface ProfileStoreOptions {
    * `@browser-lite/server/token` with audience `'profile'`. The profile holds the user's
    * sign-ins: pass `() => true` only for a store reachable by its user alone.
    */
-  authorize(req: IncomingMessage, url: URL): boolean | Promise<boolean>;
+  authorize(req: IncomingMessage, url: URL): boolean | Grant | Promise<boolean | Grant>;
   /** Where warnings and unexpected errors go. Default `console`. */
   logger?: Pick<Console, 'warn' | 'error'>;
 }
@@ -514,7 +515,8 @@ export function createProfileStore(o: ProfileStoreOptions): ProfileStore {
     url: URL,
     route: string,
   ): Promise<void> {
-    if (!hostAllowed(req.headers.host) || !(await authorize(req, url))) throw new HttpError(403);
+    if (!hostAllowed(req.headers.host) || !grantOf(await authorize(req, url)))
+      throw new HttpError(403);
     if (!(await ready)) throw new HttpError(503);
     const method = req.method;
     if (route === 'open' && method === 'POST') return open(req, res);

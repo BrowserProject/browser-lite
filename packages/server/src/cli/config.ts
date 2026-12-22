@@ -68,6 +68,7 @@ export function readConfig(env: NodeJS.ProcessEnv): CliConfig {
         'RELAY_LOOKUPS_PER_CONNECTION',
         DEFAULT_POLICY.lookupsPerConnection,
       ),
+      expiryGraceMs: limit('RELAY_EXPIRY_GRACE', DEFAULT_POLICY.expiryGraceMs / 1000, 0) * 1000,
       idleTimeoutMs: limit('RELAY_IDLE_TIMEOUT', DEFAULT_POLICY.idleTimeoutMs / 1000, 0) * 1000,
     },
   };

@@ -7,7 +7,7 @@ import { createHash } from 'node:crypto';
 import http from 'node:http';
 import net from 'node:net';
 import { after, before, describe, test } from 'node:test';
-import { authorizeToken } from '@browser-lite/server/token';
+import { authorizeToken, signToken } from '@browser-lite/server/token';
 import { WispTransport } from '../dist/index.js';
 import {
   closedPort,
@@ -286,6 +286,29 @@ describe('with token', () => {
     assert.equal((await closeReason(failing, '127.0.0.1', echo.port)).reason, 'transport-down');
     failing.close();
     getter.close();
+  });
+
+  test('an expired token: a fresh one and a new WebSocket, without an error', async () => {
+    const secret = 'test-secret-0123456789abcdef0123456789';
+    const own = await startRelay({ authorize: authorizeToken({ secret, audience: 'relay' }) });
+    let calls = 0;
+    const client = new WispTransport({
+      connections: 1,
+      url: own.url,
+      token: () => signToken({ secret, ttlSeconds: ++calls === 1 ? 3 : 60, audience: 'relay' }),
+    });
+    const states = connectionLog(client);
+    const errors = [];
+    client.addEventListener('error', (event) => errors.push(event.reason));
+    try {
+      assert.equal((await echoOver(client, echo.port, 1000)).received, 1000);
+      assert.ok(await waitUntil(() => calls === 2, 8000), 'the token function runs again');
+      assert.equal((await echoOver(client, echo.port, 1000)).received, 1000);
+      assert.deepEqual([states, errors], [[], []]);
+    } finally {
+      client.close();
+      await own.stop();
+    }
   });
 
   test('2 MB echo, and large writes split into packets', async () => {

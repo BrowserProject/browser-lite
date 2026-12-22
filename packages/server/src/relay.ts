@@ -2,6 +2,7 @@ import type { IncomingMessage } from 'node:http';
 import net from 'node:net';
 import type { Duplex } from 'node:stream';
 import { type WebSocket, WebSocketServer } from 'ws';
+import { type Grant, grantOf } from './grant.js';
 import { hostCheck } from './hosts.js';
 import { clientKey, isPublicAddress, type RelayPolicy, resolvePolicy } from './policy.js';
 import { closeWebSocket, WispConnection } from './wisp/connection.js';
@@ -14,10 +15,10 @@ export interface RelayOptions {
   path?: string;
   /**
    * Decides whether a WebSocket upgrade may connect (required). Return `() => true` explicitly
-   * for an open relay. See `authorizeToken` in `@browser-lite/server/token`; WispTransport
+   * for an open relay, or a {@link Grant} for one that expires. See `authorizeToken` in `@browser-lite/server/token`; WispTransport
    * sends its token as the WebSocket subprotocol `bl-token.<base64url>`, never in the URL.
    */
-  authorize(req: IncomingMessage, url: URL): boolean | Promise<boolean>;
+  authorize(req: IncomingMessage, url: URL): boolean | Grant | Promise<boolean | Grant>;
   /**
    * Origins allowed to connect, as full origins (`'https://example.org'`, `'*'` for any) or a
    * function. Default: the host of the `Origin` header equals the `Host` header. Requests without
@@ -150,16 +151,17 @@ export function createRelay(options: RelayOptions): Relay {
     const client = clientKey(clientAddress(req));
     const isFull = () => (perClient.get(client) ?? 0) >= policy.connectionsPerIp;
     if (isFull()) return refuse(socket, '429 Too Many Requests');
-    let allowed = false;
+    let grant: Grant | null = null;
     try {
-      allowed = (await options.authorize(req, url)) === true;
+      grant = grantOf(await options.authorize(req, url));
     } catch (error) {
       logger.error('relay: authorize failed', error);
     }
     if (socket.destroyed) return;
-    if (!allowed) return sockets.handleUpgrade(req, socket, head, refuseToken);
+    if (!grant) return sockets.handleUpgrade(req, socket, head, refuseToken);
     // Only accepted clients count, and others may have connected meanwhile
     if (isFull()) return refuse(socket, '429 Too Many Requests');
+    const { expires } = grant;
     perClient.set(client, (perClient.get(client) ?? 0) + 1);
     waiting.delete(socket);
     socket.once('close', () => {
@@ -168,7 +170,13 @@ export function createRelay(options: RelayOptions): Relay {
       else perClient.delete(client);
     });
     sockets.handleUpgrade(req, socket, head, (ws) => {
-      const connection = new WispConnection(ws, { policy, allowAddress, resolver, logger });
+      const connection = new WispConnection(ws, {
+        policy,
+        allowAddress,
+        resolver,
+        logger,
+        expires,
+      });
       connections.add(connection);
       connection.closed.then(() => connections.delete(connection));
     });

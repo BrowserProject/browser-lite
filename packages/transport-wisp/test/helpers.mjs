@@ -19,10 +19,10 @@ export async function waitUntil(condition, ms) {
  * The real relay of @browser-lite/server on 127.0.0.1, local targets allowed. `port` 0 picks a
  * free port; pass the previous port to restart on it.
  */
-export async function startRelay({ port = 0, token, authorize } = {}) {
+export async function startRelay({ port = 0, token, authorize, policy } = {}) {
   const relay = createRelay({
     authorize: authorize ?? (token ? authorizeToken({ token }) : () => true),
-    policy: { allowPrivateAddresses: true, ports: 'any' },
+    policy: { allowPrivateAddresses: true, ports: 'any', ...policy },
   });
   const server = http.createServer((_req, res) => res.writeHead(404).end());
   server.on('upgrade', (req, socket, head) => {

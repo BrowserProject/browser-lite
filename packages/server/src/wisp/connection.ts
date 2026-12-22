@@ -40,6 +40,8 @@ export interface ConnectionOptions {
   allowAddress: (address: string) => boolean;
   resolver: NameResolver;
   logger: Pick<Console, 'warn' | 'error'>;
+  /** When the client's permission ends (ms since the epoch); undefined: never. */
+  expires: number | undefined;
 }
 
 // Name of a target as in Chrome's socket pools: lower case, without trailing dot
@@ -114,6 +116,7 @@ export class WispConnection {
     ws.on('error', () => ws.terminate());
     this.timers.push(
       setInterval(() => {
+        this.checkExpiry();
         if (this.streams.size && Date.now() - this.lastSend >= KEEPALIVE_MS)
           this.send(continuePacket(0, BUFFER_SIZE));
       }, KEEPALIVE_MS / 3),
@@ -134,6 +137,16 @@ export class WispConnection {
   close(): Promise<void> {
     if (this.ws.readyState === this.ws.OPEN) closeWebSocket(this.ws, 1001, 'relay shutting down');
     return this.closed;
+  }
+
+  // The client connects again with a fresh token. Open streams would break, so they get a grace
+  // time to end first
+  private checkExpiry(): void {
+    const { expires = Number.POSITIVE_INFINITY, policy } = this.options;
+    const late = Date.now() - expires;
+    if (this.ws.readyState !== this.ws.OPEN || late < 0) return;
+    if (!this.streams.size || late >= policy.expiryGraceMs)
+      closeWebSocket(this.ws, 4401, 'token expired');
   }
 
   private send(packet: Buffer): void {

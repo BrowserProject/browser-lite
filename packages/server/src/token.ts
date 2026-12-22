@@ -1,6 +1,9 @@
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import type { IncomingMessage } from 'node:http';
+import type { Grant } from './grant.js';
 import { TOKEN_SUBPROTOCOL } from './wisp/protocol.js';
+
+export type { Grant } from './grant.js';
 
 const MIN_TOKEN_LENGTH = 16;
 
@@ -53,14 +56,10 @@ export function signToken(o: {
 }
 
 /**
- * Checks signature, audience and expiry; returns the subject, or null for an invalid or expired
- * token or one made for another audience.
+ * Checks signature, audience and expiry; returns expiry and subject, or null for an invalid or
+ * expired token or one made for another audience.
  */
-export function verifyToken(
-  secret: string,
-  token: string,
-  audience: string,
-): { subject?: string } | null {
+export function verifyToken(secret: string, token: string, audience: string): Grant | null {
   checkSecret(secret);
   checkAudience(audience);
   if (typeof token !== 'string') return null;
@@ -73,9 +72,10 @@ export function verifyToken(
   } catch {
     return null;
   }
-  if (typeof claims?.exp !== 'number' || claims.exp * 1000 <= Date.now()) return null;
-  if (claims.aud !== audience) return null;
-  return typeof claims.sub === 'string' ? { subject: claims.sub } : {};
+  if (typeof claims?.exp !== 'number' || claims.aud !== audience) return null;
+  const expires = claims.exp * 1000;
+  if (expires <= Date.now()) return null;
+  return typeof claims.sub === 'string' ? { expires, subject: claims.sub } : { expires };
 }
 
 /**
@@ -95,13 +95,14 @@ function tokenOf(req: IncomingMessage): string | null {
 /**
  * An `authorize` function for `createRelay` and `createProfileStore` that accepts the static
  * `token`, a token signed with `secret` for `audience` (required with `secret`), or either when
- * both are given.
+ * both are given. A signed token gives its {@link Grant}, so the relay closes the connection some
+ * time after it expired.
  */
 export function authorizeToken(o: {
   token?: string;
   secret?: string;
   audience?: string;
-}): (req: IncomingMessage) => boolean {
+}): (req: IncomingMessage) => boolean | Grant {
   const { token, secret, audience } = o;
   if (token === undefined && secret === undefined)
     throw new TypeError('authorizeToken needs a token or a secret');
@@ -115,6 +116,6 @@ export function authorizeToken(o: {
     const given = tokenOf(req);
     if (given === null) return false;
     if (token !== undefined && equal(given, token)) return true;
-    return secret !== undefined && verifyToken(secret, given, audience as string) !== null;
+    return secret !== undefined && (verifyToken(secret, given, audience as string) ?? false);
   };
 }

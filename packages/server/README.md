@@ -20,7 +20,7 @@ import { authorizeToken } from '@browser-lite/server/token';
 
 const secret = process.env.RELAY_SECRET;
 // Your backend signs tokens after its own login, one per audience:
-// signToken({ secret, ttlSeconds: 60, audience: 'relay', subject: user })
+// signToken({ secret, ttlSeconds: 600, audience: 'relay', subject: user })
 const relay = createRelay({ authorize: authorizeToken({ secret, audience: 'relay' }) });
 const profile = createProfileStore({
   dir: '/var/lib/browser-lite',
@@ -54,7 +54,7 @@ its audience, so a relay token never opens the profile with the user's sign-ins.
 | `createProfileStore({ dir, authorize, path?, maxBytes?, hosts?, logger? })` | profile under `path` (default `/profile/`, protocol below); `handle(req, res)`, `close()`. `authorize(req, url)` is required like for the relay (the profile holds the sign-ins; `() => true` only for a store reachable by its user alone) |
 
 `RelayOptions`: `authorize(req, url)` (required, may be async; pass `() => true` for an open
-relay), `path` (`/wisp/`), `allowedOrigins` (full origins, `'*'`, or a function; default: the
+relay; a `Grant` `{ expires?, subject? }` allows until `expires`, ms since the epoch), `path` (`/wisp/`), `allowedOrigins` (full origins, `'*'`, or a function; default: the
 host of `Origin` equals `Host`; requests without `Origin` pass), `hosts` (host names besides IP
 addresses and `localhost`, `.suffix` for all names ending so; other `Host` headers get 403;
 default every host), `clientAddress(req)` (default the socket address; behind a proxy read the
@@ -74,6 +74,7 @@ process):
 | `lookupTimeoutMs` | 10000 | ends the lookup of a name |
 | `connectionsPerIp` | 16 | accepted WebSockets per client address, for IPv6 per /64 network (HTTP 429 beyond; clients refused for their token do not count); a `WispTransport` uses 3 by default |
 | `maxPayload` | 64 KiB + 5 | largest WebSocket message (the largest packet of `WispTransport`) |
+| `expiryGraceMs` | 600000 | how long open streams keep a connection whose grant expired; without streams it is closed at once (close code 4401, `WispTransport` connects again with a fresh token) |
 | `idleTimeoutMs` | 0 | close streams without traffic after this time; 0 never |
 
 `@browser-lite/server/static`: `serveStatic(req, res, root, { urlPath?, cacheControl?, corp?,
@@ -84,7 +85,7 @@ resolves false when it sent nothing), `coiHeaders({ corp? })` (COOP, COEP, CORP)
 `contentType(path)`.
 
 `@browser-lite/server/token`: `signToken({ secret, ttlSeconds, audience, subject? })` (claims
-`{ exp, aud, sub? }`), `verifyToken(secret, token, audience)` (`{ subject? }` or null),
+`{ exp, aud, sub? }`), `verifyToken(secret, token, audience)` (a `Grant` or null),
 `authorizeToken({ token?, secret?, audience? })` (the static token, or a token signed for
 `audience`, required with `secret`; read from the WebSocket subprotocol `bl-token.<base64url>`
 or `Authorization: Bearer`, never from the URL; static tokens need 16 characters, secrets 32).
@@ -109,7 +110,7 @@ image (`SERVER_IMAGE:<version>` of `versions.env`, `Dockerfile` target `server`)
 | `RELAY_ALLOWED_ORIGINS` | allowed origins, comma separated, `*` for any; default same host |
 | `RELAY_TRUST_PROXY` | number of reverse proxies in front; the client address is read from `X-Forwarded-For` |
 | `RELAY_CONNECTIONS_PER_IP`, `RELAY_STREAMS_PER_CONNECTION`, `RELAY_STREAMS_PER_HOST`, `RELAY_LOOKUPS_PER_CONNECTION` | limits of `RelayPolicy`, same defaults |
-| `RELAY_IDLE_TIMEOUT` | `idleTimeoutMs` in seconds, default 0 (never) |
+| `RELAY_EXPIRY_GRACE`, `RELAY_IDLE_TIMEOUT` | `expiryGraceMs` and `idleTimeoutMs` in seconds, default 600 and 0 (never) |
 | `RELAY_ALLOW_LOCAL` | `1`: local addresses and all ports, for tests only |
 
 Without `RELAY_TOKEN` and `RELAY_SECRET` relay and profile are open to everyone who reaches the
@@ -143,7 +144,7 @@ Threat model and production checklist: [docs/security.md](../../docs/security.md
 Exactly one browser profile: cookies, localStorage and small IndexedDBs (paths as in `/data` of
 the engine) and the prefs of the page (JSON values by name). Under `dir`:
 `profile.json` (id, active session, device), `files/<path>`, `prefs/<name>.json`, `tmp/`. Every
-file is written atomically (tmp, fsync, rename). On a full disk a request answers 507 and changes
+file is written atomically (tmp, fsync, rename). On a full disk writing answers 507 and changes
 neither the file nor `profile.json`. If the directory is not writable the server
 still runs and the endpoint answers 503. The paths below use the default `path`.
 

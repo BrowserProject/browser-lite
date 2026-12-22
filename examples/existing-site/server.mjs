@@ -145,7 +145,7 @@ async function handle(req, res) {
     }
     const token = signToken({
       secret: RELAY_SECRET,
-      ttlSeconds: 60,
+      ttlSeconds: 600,
       audience: 'relay',
       subject: user,
     });

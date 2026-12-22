@@ -14,7 +14,9 @@ echoes the token. Non-browser clients may send `Authorization: Bearer <token>` i
 upgrade is an HTTP status: 403 (origin or host name), 429 (too many connections from one client
 address), 503 (relay shutting down). A page cannot read that status, so a wrong or missing token
 completes the upgrade and closes at once with WebSocket close code 4401 (a server may do the same
-with 4403 for the origin), which the client reports as `unauthorized` (extra).
+with 4403 for the origin), which the client reports as `unauthorized` (extra). Later on 4401 means
+that the token expired: the server closes once no stream is open, at the latest 10 minutes after
+the expiry, and the client connects again with a fresh token like after any lost WebSocket.
 
 ## Packets
 

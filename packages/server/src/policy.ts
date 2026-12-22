@@ -26,6 +26,11 @@ export interface RelayPolicy {
    */
   connectionsPerIp: number;
   /**
+   * How long streams may keep a connection open whose grant (`authorize`) expired; without open
+   * streams it is closed at once. Default 600000 (10 minutes).
+   */
+  expiryGraceMs: number;
+  /**
    * Largest WebSocket message the relay accepts, in bytes. Default 64 KiB plus the 5 byte packet
    * header: the largest packet of WispTransport. Client data waiting for a slow target is limited
    * to 2 * 128 packets of this size per stream and at least 32 MiB per connection.
@@ -44,6 +49,7 @@ export const DEFAULT_POLICY: Readonly<RelayPolicy> = Object.freeze({
   lookupsPerConnection: 64,
   lookupTimeoutMs: 10000,
   connectionsPerIp: 16,
+  expiryGraceMs: 10 * 60 * 1000,
   maxPayload: 64 * 1024 + 5,
   idleTimeoutMs: 0,
 });
@@ -73,6 +79,7 @@ export function resolvePolicy(policy: Partial<RelayPolicy> = {}): RelayPolicy {
     lookupsPerConnection: positiveInteger('lookupsPerConnection', merged.lookupsPerConnection),
     lookupTimeoutMs: positiveInteger('lookupTimeoutMs', merged.lookupTimeoutMs),
     connectionsPerIp: positiveInteger('connectionsPerIp', merged.connectionsPerIp),
+    expiryGraceMs: positiveInteger('expiryGraceMs', merged.expiryGraceMs, true),
     maxPayload: positiveInteger('maxPayload', merged.maxPayload),
     idleTimeoutMs: positiveInteger('idleTimeoutMs', merged.idleTimeoutMs, true),
   };
