@@ -25,8 +25,8 @@ npm run dev -w @browser-lite/demo                         # http://localhost:517
 ```
 
 The Vite dev server sends the COOP/COEP headers, serves the engine under `/engine/` from
-`BL_ENGINE_DIR` (default `build/webcore/bin` of the repository) and `sw.js`, `media-sw.js` and
-`download-sw.js` of the core at the root, and forwards `/wisp/` and `/profile/` to `BL_SERVER` (default
+`BL_ENGINE_DIR` (default `build/webcore/bin` of the repository) and `sw.js` of the core with its
+parts at the root, and forwards `/wisp/` and `/profile/` to `BL_SERVER` (default
 `http://localhost:5001`). `tools/package-demo.sh <engine-dir> <out>` builds the folder for
 `SITE_DIR` of `browser-lite-server`: the Vite build with `VITE_ENGINE_BASE=engine/<hash>/` and
 the engine in `engine/<hash>/`. The engine is never bundled; the core loads it at runtime.

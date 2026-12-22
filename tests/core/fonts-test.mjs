@@ -54,7 +54,7 @@ const { url: siteURL } = await serve((req, res) => {
 
 const stack = await startStack();
 const browser = await launch();
-// A service worker would take the engine files past the routes in WebKit (media-sw.js)
+// A service worker would take the engine files past the routes in WebKit (cache-sw.js)
 const context = await browser.newContext({ serviceWorkers: 'block' });
 const tab = await context.newPage();
 watchErrors(tab);

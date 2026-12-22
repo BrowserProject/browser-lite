@@ -1,6 +1,6 @@
 // The site's own service worker. The media and download parts of browser-lite come first: they
-// answer only requests below bl-media/ and bl-download/ of this scope, in Safari also those for the
-// engine files, and messages with a field `bl`, and ignore the rest.
+// answer only requests below bl-media/ and bl-download/ of this scope and messages with a field
+// `bl`, and ignore the rest.
 importScripts('media-sw.js', 'download-sw.js');
 
 self.addEventListener('install', () => self.skipWaiting());
@@ -30,3 +30,7 @@ self.addEventListener('fetch', (event) => {
     Response.json({ worker: 'example-site', scope: registration.scope }, { headers: isolation }),
   );
 });
+
+// After the site's own fetch logic, which so keeps the first word: takes the engine and the files
+// of the site from the HTTP cache in Safari, which otherwise downloads them on every start.
+importScripts('cache-sw.js');

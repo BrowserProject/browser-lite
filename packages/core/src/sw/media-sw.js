@@ -4,7 +4,6 @@
 // `bl-media/` relative to the registration scope to the hidden <video> elements of the core:
 // the bytes come from the engine chunk by chunk (range requests through the transport), the
 // next chunk only when the media element reads, so a long video never sits in memory.
-// In Safari it also answers the requests for the engine files, from the HTTP cache or the network.
 // It adds its own fetch and message listeners and ignores everything else.
 
 (() => {
@@ -52,20 +51,6 @@
     else if (message.type === 'end') handler.onEnd();
     else handler.onError(message.data?.message || 'Media fetch failed');
   });
-
-  // Safari downloads a file again, without a look into its HTTP cache, once a worker with a fetch
-  // listener leaves the request to it: the whole engine on every start. So the worker answers there.
-  // A new request, because one of a page that was reloaded skips the cache too. Not in other
-  // browsers: they use their cache anyway, and Chromium's cache of compiled engine code needs its
-  // own path.
-  const ENGINE_FILE =
-    /\/(engine\.(js|wasm|data|deferred-\d+\.wasm)|lazy\/(fonts|icu|dictionaries)\/.+)$/;
-  if (/AppleWebKit/.test(navigator.userAgent) && !/Chrom/.test(navigator.userAgent))
-    sw.addEventListener('fetch', (event) => {
-      const { url, method, mode, credentials, signal } = event.request;
-      if (method === 'GET' && ENGINE_FILE.test(new URL(url).pathname))
-        event.respondWith(fetch(url, { mode, credentials, signal }));
-    });
 
   sw.addEventListener('fetch', (event) => {
     const url = new URL(event.request.url);

@@ -20,9 +20,9 @@ const DEMO_CSP = readConfig({}).siteCsp.replace(/connect-src [^;]+/, '$& ws://12
  * Starts page server and relay. app 'core': tests/core/host, app 'demo': apps/demo with the
  * browser profile on the server in a new empty folder (stack.profileDir). allowLocal lets the
  * relay reach local addresses (the test servers); without it, it runs like on the server.
- * A second device is a second Chromium context at the same stack. `front` ({ cacheControl,
- * latency }) puts the proxy of front-proxy.mjs in front of the page server, stack.engineRequests
- * then has the paths of the requests for engine files with their count.
+ * A second device is a second Chromium context at the same stack. `front` puts the proxy of
+ * front-proxy.mjs with these options in front of the page server, stack.engineRequests then has the
+ * paths of the requests for engine files with their count.
  */
 export async function startStack({
   app = 'core',

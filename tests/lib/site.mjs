@@ -19,6 +19,7 @@ export function coreSite(engine) {
     'sw.js': path.join(root, 'packages', 'core', 'dist', 'sw', 'sw.js'),
     'media-sw.js': path.join(root, 'packages', 'core', 'dist', 'sw', 'media-sw.js'),
     'download-sw.js': path.join(root, 'packages', 'core', 'dist', 'sw', 'download-sw.js'),
+    'cache-sw.js': path.join(root, 'packages', 'core', 'dist', 'sw', 'cache-sw.js'),
     packages: path.join(root, 'packages'),
     engine,
   };
