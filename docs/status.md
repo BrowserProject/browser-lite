@@ -61,6 +61,22 @@ Where the project stands, what was measured, what is open. Numbers like #142 ref
 - Branch hints from a profile (#747): 11.5 % less CPU for fixed work and 9 % less blocking on
   ten sites (desktop Chromium, code cache warm).
 
+- Safari on iPhone and iPad starts the demo again and again in one tab (#770). With Wikipedia and
+  the WebKit repository on GitHub in turn (BrowserStack, 2026-12-22) an iPhone 15 and an iPad 10
+  made 12 starts in a row without iOS ending the page, each with 4 GB of address space. Before, iOS
+  ended the iPhone's page at the 4th start and the 3rd had 2 GB. 12 starts from another page in
+  between, each demo in the back-forward cache, went the same way on the iPhone.
+- Later starts in Safari take the engine from the HTTP cache (#771): ready after 1.3 to 1.8 s
+  instead of 3.8 to 5.4 s on that iPhone, 10 requests for engine files at the second start and at
+  most 1 from the fourth on, engine.wasm downloaded once instead of at every start.
+- Lazy fonts, ICU files and dictionaries are requested once each (#772). A page in nine scripts
+  with 60 ms latency (Playwright, one run each): 78 requests in every browser, before 135 in
+  WebKit; the reads waited 0.4 instead of 2.6 s in WebKit, 0.1 instead of 0.5 s in Chromium and 0.3
+  instead of 0.6 s in Firefox; the longest engine step 0.78 instead of 1.59 s in WebKit, 0.61
+  instead of 0.77 s in Chromium, 0.55 instead of 0.58 s in Firefox.
+- A relay that is lost in a TLS handshake shows "No connection" and the page reloads by itself
+  (#773).
+
 - Safari on iPhone and iPad keeps the engine running on pages that ended it (#748, #749).
   With both changes in front of the engine of 172edb0, an iPhone 15 (BrowserStack, 2026-12-22)
   loaded the German Wikipedia article on Switzerland 7 of 7 times, before 0 of 6, and
@@ -2045,10 +2061,8 @@ browser (Safari keeps Cmd+L, T and W for itself).
   brings its session back when iOS ends the page (#526). Back from the cache the new engine's
   tabs are the ones on screen (#541: before, `destroy()` of the ended browser returned at once,
   so the old views' canvases stayed in the page, the old tab in front covered every tab and
-  pushed the new one below the screen, and only a reload helped). In Safari's back-forward
-  cache the left demo still holds two of the three 4 GB reservations of the process although
-  its engine ended (in Chromium and in Playwright's WebKit the memory is garbage at once); most likely the main
-  thread's pending `Atomics.waitAsync`, whose answer waits for the cached page's event loop.
+  pushed the new one below the screen, and only a reload helped). Since #770 a left engine gives
+  its memory back in Safari too, also in the back-forward cache.
 - beforeunload: the host tab asks on close once a view with a listener had input, even if its
   handler would not ask; listeners only in iframes do not ask on close.
 - WebAssembly: shared memory (threads) and JSPI (#153; `validate()` says false, so pages take
