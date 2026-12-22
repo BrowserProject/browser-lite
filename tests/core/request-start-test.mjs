@@ -7,6 +7,10 @@
 // - An entry still answers: a fresh one without a request, a stale one with a conditional request, a
 //   range from the stored pieces; also one stored a moment ago, and one of an earlier engine, whose
 //   list is read again when the host page loads anew.
+// - Responses do not wait for the task either: more requests to one HTTP/1.1 server than it gets
+//   connections (6) all arrive during the task, each connection goes on to the next one. And
+//   hundreds of small responses in pieces, whose last bytes arrive while the engine takes the
+//   response, are whole.
 // - After browser.storage.clearCaches() the same resource comes from the network, then from the
 //   new cache.
 //
@@ -31,7 +35,11 @@ timeLimit();
 const TASK_MS = 3000;
 const ARRIVAL_MS = 50;
 
+const MANY = 20;
+const MANY_BYTES = 20000;
+
 const SCRIPT = `
+const MANY = ${MANY};
 const busy = (ms) => { const end = performance.now() + ms; while (performance.now() < end); };
 const later = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 // A task that works, starts the requests and works on
@@ -77,6 +85,23 @@ window.run = async () => {
   }
   console.log('RESULT all=1');
 };
+window.many = async () => {
+  const [at, done] = await inTask(() => Promise.all(Array.from({ length: MANY }, async (_, i) => {
+    const response = await fetch('/many?' + i, { cache: 'no-store' });
+    const text = await response.text();
+    return response.status + ':' + text.length + ':' + text.slice(-2);
+  })));
+  console.log('RESULT many=' + at + '/' + [...new Set(await done)].join(','));
+};
+window.flood = async () => {
+  let whole = 0;
+  for (let round = 0; round < 40; round++) {
+    const texts = await Promise.all(Array.from({ length: 24 }, async (_, i) =>
+      (await fetch('/pieces?' + round + '-' + i, { cache: 'no-store' })).text()));
+    whole += texts.filter((text) => text === 'one two three').length;
+  }
+  console.log('RESULT flood=' + whole);
+};
 // Fetched before the task; in the task again: fresh, stale with an ETag, a range of a stored file
 window.cached = async (round) => {
   const read = async (url, init) => (await fetch(url, init)).text();
@@ -107,6 +132,7 @@ addEventListener('message', async () => {
 });
 </script>`;
 const arrivals = new Map();
+const manyArrivals = [];
 const counts = { fresh: 0, stale: 0, notModified: 0, file: 0 };
 const FILE = 'abcdefgh';
 const { url: siteURL } = await serve((req, res) => {
@@ -128,6 +154,18 @@ const { url: siteURL } = await serve((req, res) => {
           'Cache-Control': 'max-age=600',
         })
         .end('/* */');
+    case '/many':
+      manyArrivals.push(Date.now());
+      return res
+        .writeHead(200, { 'Content-Type': 'text/plain', 'Cache-Control': 'no-store' })
+        .end(`${'x'.repeat(MANY_BYTES - 1)}y`);
+    case '/pieces':
+      res.writeHead(200, { 'Content-Type': 'text/plain', 'Cache-Control': 'no-store' });
+      res.write('one ');
+      return setImmediate(() => {
+        res.write('two ');
+        setImmediate(() => res.end('three'));
+      });
     case '/fresh':
       counts.fresh++;
       return res
@@ -192,6 +230,20 @@ for (const [kind, name] of Object.entries(names)) {
     `${waited} ms, the task went on for ${TASK_MS} ms`,
   );
 }
+
+await evalPage(page, 'many()');
+const [manyAt, manyAnswers] = (await results.wait('many', 60000)).split('/');
+const inTime = manyArrivals.filter((at) => at - Number(manyAt) < TASK_MS / 2).length;
+check(
+  `${MANY} requests to one server arrive during the long task`,
+  inTime === MANY,
+  `${inTime} arrived`,
+);
+check('their responses are whole', manyAnswers === `200:${MANY_BYTES}:xy`, manyAnswers);
+
+await evalPage(page, 'flood()');
+const whole = await results.wait('flood', 90000);
+check('960 small responses in pieces are whole', whole === '960', String(whole));
 
 // Entries answer, whoever stored them
 const expected = 'fresh,stale,cde';
