@@ -190,13 +190,17 @@ test('onProgress without a manifest reports an unknown total', async () => {
   assert.equal(events.at(-1).total, 0);
 });
 
-/**
- * Resource timing of engine.js: `sizes` are the transferSize of its requests so far, 0 from the
- * HTTP cache.
- */
-function fakeTiming(t, sizes) {
+// Resource timing of engine.js as the browsers report it
+const LOADED = { transferSize: 1200, encodedBodySize: 900 };
+const FAILED = { transferSize: 0, encodedBodySize: 0 };
+const CACHED = { transferSize: 0, encodedBodySize: 900 };
+/** In Safari, answered by the service worker before the cache wrote the file to the disk. */
+const CACHED_BY_WORKER = { transferSize: 300, encodedBodySize: 0 };
+
+/** `entries`: the timing of the requests for engine.js so far. */
+function fakeTiming(t, entries) {
   t.mock.method(performance, 'getEntriesByName', (name) =>
-    name.endsWith('/engine.js') ? sizes.map((transferSize) => ({ transferSize })) : [],
+    name.endsWith('/engine.js') ? entries : [],
   );
 }
 
@@ -210,26 +214,30 @@ async function phases(url) {
 }
 
 test('files from the cache are not counted', async (t) => {
-  fakeHost();
-  fakeTiming(t, [0]);
-  const { files, events } = await phases(base());
-  assert.deepEqual(events, ['start']);
-  assert.equal(await files.downloaded, false);
+  for (const entry of [CACHED, CACHED_BY_WORKER]) {
+    fakeHost();
+    fakeTiming(t, [entry]);
+    const { files, events } = await phases(base());
+    assert.deepEqual(events, ['start']);
+    assert.equal(await files.downloaded, false);
+  }
 });
 
 test('engine.js loaded by a retry counts as downloaded', async (t) => {
   // The element failed, the request loaded it, the second element took it from the cache
-  fakeHost({ failures: { 'engine.js': ['offline'] } });
-  fakeTiming(t, [0, 900, 0]);
-  const { files, events } = await phases(base());
-  assert.ok(events.includes('download'));
-  assert.equal(await files.downloaded, true);
+  for (const last of [CACHED, CACHED_BY_WORKER]) {
+    fakeHost({ failures: { 'engine.js': ['offline'] } });
+    fakeTiming(t, [FAILED, LOADED, last]);
+    const { files, events } = await phases(base());
+    assert.ok(events.includes('download'));
+    assert.equal(await files.downloaded, true);
+  }
 });
 
 test('a start after a failed download counts the bytes again', async (t) => {
   const failures = { 'engine.wasm': [403] };
   fakeHost({ failures });
-  fakeTiming(t, [900]);
+  fakeTiming(t, [LOADED]);
   const url = base();
   await assert.rejects((await phases(url)).files.wasm);
   const second = await phases(url);
@@ -242,7 +250,7 @@ test('a start after a failed download counts the bytes again', async (t) => {
 
 test('a file that failed is counted also when engine.js came from the cache', async (t) => {
   fakeHost({ failures: { 'engine.data': [403] } });
-  fakeTiming(t, [0]);
+  fakeTiming(t, [CACHED]);
   const url = base();
   await assert.rejects((await phases(url)).files.data);
   assert.ok((await phases(url)).events.includes('download'));
@@ -250,7 +258,7 @@ test('a file that failed is counted also when engine.js came from the cache', as
 
 test('a start after a cancelled download counts the bytes again', async (t) => {
   fakeHost();
-  fakeTiming(t, [900]);
+  fakeTiming(t, [LOADED]);
   const url = base();
   const answer = globalThis.fetch;
   const stop = new AbortController();

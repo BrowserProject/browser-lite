@@ -26,9 +26,10 @@ bar test covers history reuse and invalidation. The profile and transport suites
 fragmented responses, stale writes, interrupted handshakes and silent connections.
 
 `threads-stop-test.mjs` checks that every engine thread leaves its waits at the end of the
-engine, `engine-cache-test.mjs` that later starts download no engine file again, and
-`lazy-files-test.mjs` that each lazy file is requested once. The last two count the requests with
-the proxy of `lib/front-proxy.mjs` (`front` option of `startStack`).
+engine, `engine-cache-test.mjs` that later starts download no engine file again and report no
+download, and `lazy-files-test.mjs` that each lazy file is requested once. Both count the requests
+with the proxy of `lib/front-proxy.mjs` (`front` option of `startStack`). `own-worker-test.mjs`
+starts the engine on a site whose own service worker adds the isolation headers.
 
 The HTTP cache tests simulate clearing during a read, store, open or cleanup, a 304
 racing a replacement and a delayed or failed deletion. Range tests count host reads.
