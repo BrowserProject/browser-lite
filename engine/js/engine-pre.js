@@ -171,14 +171,14 @@ if (ENVIRONMENT_IS_PTHREAD) {
     if (typeof blSockets !== 'undefined')
       blSockets.closeAll();
     const workers = [...PThread.unusedWorkers, ...Object.values(PThread.pthreads)];
-    for (const worker of workers) {
-      worker.onmessage = null;
-      worker.onerror = null;
-    }
     // Not before the module is instantiated: then no thread runs
     if (typeof _pthread_self === 'function')
       Module._bl__stop_threads();
     PThread.terminateAllThreads();
+    for (const worker of workers) {
+      worker.onmessage = null;
+      worker.onerror = null;
+    }
     ABORT = true;
     if (typeof _pthread_self === 'function')
       PThread.clearMailboxAwait(_pthread_self());
