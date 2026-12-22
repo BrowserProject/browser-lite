@@ -97,7 +97,7 @@ let leaked = false;
  * Starts the engine and resolves when it is ready. One browser per page at a time; destroy it
  * before creating the next.
  * @throws BrowserLiteError with code `invalid-options`, `not-cross-origin-isolated`,
- * `unsupported`, `already-running` or `engine-load-failed`.
+ * `unsupported`, `already-running`, `engine-missing` or `engine-load-failed`.
  */
 export async function createBrowser(options: BrowserOptions): Promise<Browser> {
   if (typeof location === 'undefined' || typeof document === 'undefined')

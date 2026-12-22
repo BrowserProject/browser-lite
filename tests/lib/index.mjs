@@ -34,5 +34,5 @@ export {
   waitFor,
 } from './results.mjs';
 export { buildDemo, coreSite, demoSite } from './site.mjs';
-export { startStack } from './stack.mjs';
+export { serveDemo, startStack } from './stack.mjs';
 export { evalPage, hostEvents, load, openHost, openView, selectView, waitEvent } from './host.mjs';

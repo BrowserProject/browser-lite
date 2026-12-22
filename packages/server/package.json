@@ -3,6 +3,15 @@
   "version": "0.1.0",
   "description": "Node server parts of browser-lite: Wisp relay, static files with COOP/COEP, tokens, profile store",
   "license": "BSD-2-Clause",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/BrowserProject/browser-lite.git",
+    "directory": "packages/server"
+  },
+  "homepage": "https://github.com/BrowserProject/browser-lite/tree/main/packages/server#readme",
+  "bugs": {
+    "url": "https://github.com/BrowserProject/browser-lite/issues"
+  },
   "type": "module",
   "exports": {
     ".": {
@@ -24,8 +33,13 @@
   },
   "files": [
     "dist",
+    "!dist/**/*.tsbuildinfo",
+    "src",
     "README.md"
   ],
+  "publishConfig": {
+    "access": "public"
+  },
   "sideEffects": false,
   "scripts": {
     "test": "node --disable-warning=ExperimentalWarning --test \"test/*.test.mjs\""

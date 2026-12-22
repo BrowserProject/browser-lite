@@ -21,7 +21,7 @@ import {
 } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { pins, root, version } from './pins.mjs';
+import { pins, readTable, root, sources, version } from './pins.mjs';
 
 const read = (file) => readFileSync(path.join(root, file), 'utf8');
 const run = (cmd, args, options = {}) =>
@@ -119,13 +119,6 @@ function licenseText(spec, reader) {
       .slice(Number(from) - 1, Number(to))
       .join('\n');
   return text;
-}
-
-function parseTable(file) {
-  return read(file)
-    .split('\n')
-    .filter((line) => line.trim() && !line.startsWith('#'))
-    .map((line) => line.trim().split(/\s+/));
 }
 
 // Output helpers: identical license texts are printed once
@@ -255,15 +248,8 @@ for (const [text, files] of headers) {
 }
 
 heading('4. Libraries');
-const sources = parseTable('deps/sources.txt').map(([name, type, ver, url, hash]) => ({
-  name,
-  type,
-  version: ver,
-  url,
-  hash,
-}));
 const licenses = new Map(
-  parseTable('tools/licenses.txt').map((t) => [
+  readTable('tools/licenses.txt').map((t) => [
     t[0],
     { spdx: t.slice(1, -1).join(' '), files: t.at(-1).split(',') },
   ]),

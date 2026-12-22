@@ -628,7 +628,7 @@ for (const [env, key] of [
   await tab.goto(`${stack.origin}/?debug=1&relay=&env=${encodeURIComponent(env)}&url=about:blank`);
   const refused = await tab
     .waitForFunction(
-      () => document.getElementById('boot').textContent.includes('Error at start'),
+      () => document.getElementById('boot').textContent.includes('could not start'),
       null,
       { timeout: TIMEOUT },
     )

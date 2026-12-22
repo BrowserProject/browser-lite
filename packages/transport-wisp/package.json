@@ -27,6 +27,9 @@
     "README.md",
     "PROTOCOL.md"
   ],
+  "publishConfig": {
+    "access": "public"
+  },
   "sideEffects": false,
   "scripts": {
     "test": "node --test \"test/*.test.mjs\""

@@ -44,7 +44,10 @@ export async function startRelay({ port = 0, token, authorize, policy } = {}) {
   };
 }
 
-/** TCP proxy in front of a port; `cut()` drops all its connections like an idle timeout. */
+/**
+ * TCP proxy in front of a port; `cut()` drops all its connections like an idle timeout,
+ * `freeze()` lets them stay open without passing anything on (new ones work).
+ */
 export async function startProxy(targetPort) {
   const sockets = new Set();
   const server = net.createServer((client) => {
@@ -66,6 +69,9 @@ export async function startProxy(targetPort) {
     connections: () => sockets.size / 2,
     cut() {
       for (const socket of sockets) socket.destroy();
+    },
+    freeze() {
+      for (const socket of sockets) socket.unpipe().pause();
     },
     close() {
       this.cut();
