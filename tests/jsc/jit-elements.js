@@ -49,9 +49,9 @@ function arithmetic(n) {
         s = (s + (a + (i & 7)) + (b + ((i + 1) & 7)) + ((c + ((i + 2) & 6)) | 0)) & 0xffff;
     sink = s;
 }
-// Compiled before timing
+// Compiled before timing. Enough iterations for a clock of whole milliseconds
 for (let i = 0; i < 300; i++) { elements(100); writes(100); arithmetic(100); }
-const [element, write, plain] = fastest([elements, writes, arithmetic], 1000000);
+const [element, write, plain] = fastest([elements, writes, arithmetic], 5000000);
 const ratios = [element / plain, write / plain];
 const limits = [1.9, 2.9];
 const text = ratios.map((r) => r.toFixed(2)).join(" ");
