@@ -664,6 +664,12 @@ svg.favicon {
   gap: var(--space-2);
   margin-top: var(--space-3);
 }
+/* Browsers without popovers (iOS 16) cannot run the engine, but show the message about it */
+@supports not selector(:popover-open) {
+  .bubble {
+    display: none;
+  }
+}
 #popup-bubble .popup-list {
   max-height: 40vh;
   margin: 0;

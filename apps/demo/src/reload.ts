@@ -1,3 +1,4 @@
+import { startSettings } from './settings.js';
 import { storage } from './util.js';
 
 const RESTART_KEY = 'bl-restart';
@@ -5,10 +6,14 @@ const RUNNING_KEY = 'bl-running';
 let reloading = false;
 let phase: 'starting' | 'running' = 'starting';
 
-/** The requested start page is now part of the session. */
+/**
+ * The tabs are open and in the session, also the one of `?url=`: without it in the address a reload
+ * of the demo brings all of them back (unless the settings do not restore the session).
+ */
 export function markTabsOpened(): void {
   phase = 'running';
   storage(RUNNING_KEY, phase, true);
+  if (startSettings().restoreSession) history.replaceState(history.state, '', addressWithoutUrl());
 }
 
 /** True while the demo reloads itself on purpose (no beforeunload question of the host). */

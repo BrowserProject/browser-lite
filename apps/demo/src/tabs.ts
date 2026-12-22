@@ -762,6 +762,9 @@ export function activate(tab: Tab): void {
     showActiveInStrip(tab.element);
     return;
   }
+  // The first tab of a start: what the user types into the address bar since then goes on there
+  const address = byId('address');
+  const typing = !active && document.activeElement === address;
   const now = Date.now();
   tab.lastActive = now;
   if (active) {
@@ -781,12 +784,11 @@ export function activate(tab: Tab): void {
   showPromptsOf(tab.view);
   showFindOf(tab.view);
   // The address bar shows the address of this tab, or the edit it kept
-  const address = byId('address');
-  if (document.activeElement === address) address.blur();
+  if (!typing && document.activeElement === address) address.blur();
   updateToolbar(tab);
   syncHostHistory();
   tab.updateTitle();
-  if (!enterAddress(tab)) focusPage();
+  if (!enterAddress(tab) && !typing) focusPage();
 }
 
 /** A restored or discarded tab loads its page, with back/forward like before. */
@@ -934,6 +936,7 @@ function removeTab(tab: Tab): void {
     syncHostHistory();
     return;
   }
+  leaveAddress(tab);
   active = null;
   // Like Chrome and Firefox: back to the tab it came from, else the right neighbour, else the left
   const next =

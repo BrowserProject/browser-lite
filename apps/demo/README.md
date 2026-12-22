@@ -34,7 +34,7 @@ the engine in `engine/<hash>/`. The engine is never bundled; the core loads it a
 
 | Parameter | |
 | --- | --- |
-| `url` | opens this address instead of the last session, read like text typed into the address bar; after a host restart the session comes back, with this address in front if startup was interrupted before tabs opened |
+| `url` | opens this address instead of the last session, read like text typed into the address bar. Once its tab is open the parameter leaves the address, so a reload brings all tabs back (unless the settings do not restore the session); after a host restart the session comes back, with this address in front if startup was interrupted before tabs opened |
 | `token` | access token, stored per relay host in localStorage (relay and profile of that host) and removed from the address; when the relay refuses the stored one (missing or old), the demo asks for the access code instead of showing lost connections (`access.ts`, #344) |
 | `log=1` | engine log in the console |
 | `gpu=0`, `compositing=0`, `safepointgc=0\|debug`, `httpcache=0`, `scripttimeout=<s>`, `fcdebug=<level>` | engine switches for debugging |
@@ -214,7 +214,8 @@ select popup) are in the same sheet.
   when the demo is reloaded or closed right after a scroll (#452) or the tab is closed right
   after one (#453). Session saves reuse the unchanged tabs' encoded back lists and skip
   unchanged snapshots. If storage fills up, the demo retries with just the tabs, titles,
-  active flag and pins. A broken back list leaves the tab's address restorable.
+  active flag and pins. A broken back list leaves the tab's address restorable. A tab on a `data:` or
+  `blob:` page is saved at the page of its back list before it.
   Dragging a tab with the mouse or a pen moves it along the strip like in Chrome and Firefox
   (`tab-drag.ts`): past 5 px it follows the pointer, takes the place of a neighbour once it
   covers half of it and slides into its place when released; a click only activates, the cross

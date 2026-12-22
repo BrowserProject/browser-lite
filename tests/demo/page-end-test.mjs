@@ -1,4 +1,5 @@
 // The demo page ended from outside (apps/demo/src/main.ts, reload.ts watchUnexpectedEnd):
+// - a reload after a start with ?url= brings all tabs back
 // - the host browser ends the page and loads it again, as iOS does with a page that uses too
 //   much memory (here a reload whose pagehide leaves the demo's running mark): the tabs come back, also when
 //   the address has ?url= (before only that tab came back); a second end within a minute starts
@@ -66,6 +67,18 @@ await page.click('#new-tab');
 await page.fill('#address', `${siteURL}two`);
 await page.press('#address', 'Enter');
 await waitLoaded('two');
+await page.waitForTimeout(1500);
+
+// A plain reload of the demo: all tabs, not only the one of ?url= again
+await page.reload({ timeout: TIMEOUT });
+await started();
+const reloaded = await titles();
+check(
+  'a reload after a start with ?url= brings all tabs back',
+  reloaded.length === 2 && reloaded.includes('one') && reloaded.includes('two'),
+  reloaded.join(', '),
+);
+check('and the tab in front loads', await waitLoaded('two'));
 await page.waitForTimeout(1500);
 
 // The page ends without pagehide and loads again at the same address (with ?url=), like after
