@@ -13,13 +13,14 @@ const isolation = {
 // browser-lite-server (relay under /wisp/), started separately
 const relay = process.env.RELAY_URL ?? 'http://127.0.0.1:5001';
 
-// The service worker of the core (package exports): sw.js loads media-sw.js and download-sw.js
-// next to itself
+// The service worker of the core (package exports): sw.js loads the other files next to
+// itself
 const require = createRequire(import.meta.url);
 const swFiles: Record<string, string> = {
   'sw.js': require.resolve('@browser-lite/core/sw/sw.js'),
   'media-sw.js': require.resolve('@browser-lite/core/sw/media-sw.js'),
   'download-sw.js': require.resolve('@browser-lite/core/sw/download-sw.js'),
+  'cache-sw.js': require.resolve('@browser-lite/core/sw/cache-sw.js'),
 };
 
 /**

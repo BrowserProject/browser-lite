@@ -174,7 +174,8 @@ ran before the messages of ports and workers posted before its deadline) comes a
     it), `CollationData.cpp` (ICU's collation data in memory once the first page loaded, #659),
     `LazyIdleLoad.cpp` (the files of `lazy-idle.txt` in memory one after the other while the
     pages' loads and the user are quiet, #703), `InterfaceObjects.cpp` (the interface objects of a
-    window read ahead in a realm of the engine's own in idle time, #709),
+    window read ahead in a realm of the engine's own in idle time, #709), `ThreadStop.cpp` (the
+    threads leave their waits at the end of the engine, #770),
     `FontPrefetch.cpp`
     (the fonts and dictionaries the rendered text outside Latin-1 needs, fetched side by side), `FontArrival.cpp`
     (fallback fonts the text went on without arrived: only the text that may take them is laid
@@ -271,8 +272,9 @@ The full list is `abi.json`; the rules behind it:
   The `commit` event reports `errorPage: '<kind>'`.
 - Crashes: a thread that traps or aborts writes its error with the stack into engine memory
   before the error event reaches the main thread; `Module.blCrashReason()` returns it.
-- Shutdown: `Module.blShutdown()` closes all transport streams, terminates all engine threads
-  and ends the main thread's wait for their messages, so the host can drop the module (a pending
+- Shutdown: `Module.blShutdown()` closes all transport streams, lets the engine threads leave
+  their waits (`src/ThreadStop.cpp`: Safari does not end a worker inside one, #770), terminates
+  them and ends the main thread's wait for their messages, so the host can drop the module (a pending
   wait keeps the page alive in Firefox, #291).
 
 Building: `tools/build-webcore.sh` ([docs/build.md](../docs/build.md)). Threads, storage, media

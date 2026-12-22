@@ -21,7 +21,9 @@
 //
 // The curl codes are the reasons for web addresses. What fails at the
 // transport is turned back into a code by CurlRequest (patch 0039) from the
-// socket error (Sockets.cpp). Other addresses get a page for the engine's own
+// socket error (Sockets.cpp). A connection that broke because the relay was lost during the
+// navigation looks like the server's fault to curl (a TLS handshake that ended, a reset): it gets
+// the page of the lost relay (relayLost). Other addresses get a page for the engine's own
 // codes (LoadErrorCode): a file: address without a file, an about: address
 // WebCore does not load. Any address gets one when WebCore refuses it before
 // the request (restricted port, address of only zeros) and when the engine
@@ -36,6 +38,7 @@
 
 #include "EngineConfig.h"
 #include "LoaderStrategy.h"
+#include "Sockets.h"
 #include "WebPlatformExtras.h"
 
 #include <JavaScriptCore/JSCInlines.h>
@@ -73,6 +76,23 @@ struct Reason {
 };
 
 constexpr auto notReachable = "This site can't be reached"_s;
+
+// Whether curl's error comes from the loss of the relay since the navigation started
+bool relayLost(const ResourceError& error, MonotonicTime start)
+{
+    if (error.domain() != "CurlErrorDomain"_s || lastTransportLoss() < start)
+        return false;
+    switch (error.errorCode()) {
+    case CURLE_SSL_CONNECT_ERROR:
+    case CURLE_GOT_NOTHING:
+    case CURLE_SEND_ERROR:
+    case CURLE_RECV_ERROR:
+    case CURLE_HTTP2:
+        return true;
+    default:
+        return false;
+    }
+}
 
 Reason reasonForCurl(int curlCode)
 {
@@ -118,7 +138,7 @@ Reason reasonForHTTPStatus(int status)
 }
 
 // None: no error page (cancelled, blocked, a download, ...). status: of the response, if any
-std::optional<Reason> reasonFor(const URL& url, const ResourceError& error, int status)
+std::optional<Reason> reasonFor(const URL& url, const ResourceError& error, int status, bool relayLost)
 {
     if (isRefusedAddress(error)) {
         if (static_cast<LoadErrorCode>(error.errorCode()) == LoadErrorCode::UnsafePort)
@@ -128,7 +148,7 @@ std::optional<Reason> reasonFor(const URL& url, const ResourceError& error, int 
     if (error.isCancellation())
         return std::nullopt;
     if (error.domain() == "CurlErrorDomain"_s && url.protocolIsInHTTPFamily())
-        return reasonForCurl(error.errorCode());
+        return reasonForCurl(relayLost ? CURLE_COULDNT_RESOLVE_PROXY : error.errorCode());
     if (error.domain() != loadErrorDomain)
         return std::nullopt;
     switch (static_cast<LoadErrorCode>(error.errorCode())) {
@@ -356,7 +376,8 @@ std::optional<Kind> show(LocalFrame& frame, const ResourceError& error)
         url = error.failingURL();
     // The request that failed (still the provisional one here): reload takes it again
     RefPtr failed = frame.loader().provisionalDocumentLoader();
-    auto reason = reasonFor(url, error, failed ? failed->response().httpStatusCode() : 0);
+    bool lost = failed && relayLost(error, failed->timing().startTime());
+    auto reason = reasonFor(url, error, failed ? failed->response().httpStatusCode() : 0, lost);
     if (!reason)
         return std::nullopt;
     static bool listening = false;
@@ -379,6 +400,12 @@ std::optional<Kind> show(LocalFrame& frame, const ResourceError& error)
     // Otherwise WebCore cancels an about: address it does not know (about:foo) again
     load.setIsHandledByAboutSchemeHandler(url.protocolIsAbout());
     frame.loader().load(WTF::move(load));
+    // The relay may be back before its loss arrived here: no online event follows then
+    if (lost) {
+        RunLoop::mainSingleton().dispatchAfter(1_s, [] {
+            reloadAfterReconnect(NetworkStateNotifier::singleton().onLine());
+        });
+    }
     return kind;
 }
 

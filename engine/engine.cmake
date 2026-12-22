@@ -80,6 +80,7 @@ add_executable(BrowserLiteEngine
     ${BL_ENGINE_SRC}/Spelling.cpp
     ${BL_ENGINE_SRC}/SpellingMenu.cpp
     ${BL_ENGINE_SRC}/Storage.cpp
+    ${BL_ENGINE_SRC}/ThreadStop.cpp
     ${BL_ENGINE_SRC}/TouchSelection.cpp
     ${BL_ENGINE_SRC}/UserContent.cpp
     ${BL_ENGINE_SRC}/ViewSource.cpp
@@ -262,6 +263,8 @@ target_link_options(BrowserLiteEngine PRIVATE
     "SHELL:-Wl,--wrap=access"
     # Growth of the memory under one lock (engine/src/MemoryWatch.cpp)
     "SHELL:-Wl,--wrap=sbrk"
+    # Waits a stopping engine can end (engine/src/ThreadStop.cpp)
+    "SHELL:-Wl,--wrap=emscripten_futex_wait"
 )
 
 # JS parts of the engine (--pre-js) in this order. If one changes, the engine

@@ -68,15 +68,10 @@ EM_JS(void, bl_load_deferred, (unsigned chunk), { blLoadDeferred(chunk); });
 [[gnu::used]] static void (*const s_loadDeferred)(unsigned) = bl_load_deferred;
 
 // The files of lazy/ that many sites need soon (engine/lazy-prefetch.txt in the data package):
-// fetched in the background, so a page finds them in the HTTP cache instead of waiting a round
-// trip for each
+// fetched into memory in the background, so a page does not wait a round trip for each
 static void prefetchCommonLazyFiles()
 {
-    std::string paths;
-    for (auto& path : BrowserLite::readLazyFileList("/usr/share/browser-lite/lazy-prefetch.txt"))
-        paths += (paths.empty() ? "" : "\n") + path;
-    if (!paths.empty())
-        BrowserLite::prefetchLazyFiles(paths.c_str());
+    BrowserLite::fetchLazyFiles(BrowserLite::readLazyFileList("/usr/share/browser-lite/lazy-prefetch.txt"), BrowserLite::LazyPriority::Normal);
 }
 
 // The fonts that load on demand (deps/recipes/lazyfonts.sh): files of lazy/fonts at /lazy/fonts,

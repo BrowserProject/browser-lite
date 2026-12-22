@@ -1,10 +1,10 @@
 // Fonts and line break dictionaries of the rendered text, fetched side by side. A font of
-// /lazy/fonts (LazyFiles.cpp) loads on its first read, synchronously, in the middle of the layout
-// that needs it; a page with many scripts (the language menu of bbc.com: Bengali, Gujarati,
+// /lazy/fonts (LazyFiles.cpp) loads on its first read, in the middle of the layout that waits
+// for it; a page with many scripts (the language menu of bbc.com: Bengali, Gujarati,
 // Korean, Myanmar, Thai, ...) waited one round trip after the other, 4 s at 150 ms before its
 // first paint. Before such a read waits, the text that has a renderer gets scanned and the files
-// its characters need start loading at once; the reads that follow find them on the way or in the
-// HTTP cache.
+// its characters need start loading at once; the reads that follow find them on the way or in
+// memory.
 #include "config.h"
 #include "FontPrefetch.h"
 
@@ -148,11 +148,11 @@ void prefetchFontsOfRenderedText(const char* path)
     // The dictionaries hold up the layout (ICU keeps a missing one), the fonts only up to the
     // wait limit (setLazyWaitLimit): the fonts come behind them. The file of this read is fetched
     // by the read itself.
-    std::string dictionaries;
-    std::string fontFiles;
-    auto add = [&](std::string& paths, const std::string& path) {
+    std::vector<std::string> dictionaries;
+    std::vector<std::string> fontFiles;
+    auto add = [&](std::vector<std::string>& paths, const std::string& path) {
         if (started.insert(path).second)
-            paths += (paths.empty() ? "" : "\n") + path;
+            paths.push_back(path);
     };
     WebView::forEach([&](WebView& view) {
         RefPtr frame = dynamicDowncast<LocalFrame>(view.page().mainFrame());
@@ -176,12 +176,12 @@ void prefetchFontsOfRenderedText(const char* path)
             }
         }
     });
-    if (!dictionaries.empty() || !fontFiles.empty())
-        debugLog("Fonts ahead: %s\n%s", dictionaries.c_str(), fontFiles.c_str());
-    if (!dictionaries.empty())
-        prefetchLazyFiles(dictionaries.c_str());
-    if (!fontFiles.empty())
-        prefetchLazyFiles(fontFiles.c_str(), true);
+    for (auto* paths : { &dictionaries, &fontFiles }) {
+        for (auto& path : *paths)
+            debugLog("Fonts ahead: %s", path.c_str());
+    }
+    fetchLazyFiles(dictionaries, LazyPriority::Normal);
+    fetchLazyFiles(fontFiles, LazyPriority::Low);
 }
 
 } // namespace BrowserLite
