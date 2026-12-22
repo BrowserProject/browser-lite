@@ -447,6 +447,8 @@ like any animation: all while they stay under WebKit's 30 MB cutoff, else the on
 0141, #561).
 A JPEG drawn at half its size or smaller decodes at 1/2, 1/4 or 1/8 (WebKit's subsampling level,
 libjpeg-turbo scales in the DCT, patch 0054), drawn larger later it decodes again (#270).
+Up to three threads (half the cores) decode the images of all pages, the frames of one image on the
+same one, also for `HTMLImageElement.decode()` (patches 0202 and 0203, #788).
 The decoded frame of an image that is the contents of a compositing layer stays while the layer
 holds it: the memory cache's pruning skips it, as dropping it frees nothing and the layer's next
 update would decode it again on the engine thread (patch 0086, #432).
