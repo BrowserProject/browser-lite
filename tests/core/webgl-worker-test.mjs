@@ -2,7 +2,7 @@
 // nested worker and of a shared worker gets WebGL 1 and WebGL 2 contexts on the worker's own
 // thread (engine/src/WorkerGraphics.cpp). The picture reaches the page through
 // transferToImageBitmap and through a canvas the page handed over with transferControlToOffscreen
-// (with layers since patch 0121, also for the page's own OffscreenCanvas), and a worker that ends
+// (also for the page's own OffscreenCanvas), and a worker that ends
 // releases its host contexts (patch 0120).
 //
 //   node tests/core/webgl-worker-test.mjs [engine-dir]

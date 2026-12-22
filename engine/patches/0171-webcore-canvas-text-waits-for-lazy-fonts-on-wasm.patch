@@ -1,5 +1,5 @@
 diff --git a/Source/WebCore/html/canvas/CanvasRenderingContext2DBase.cpp b/Source/WebCore/html/canvas/CanvasRenderingContext2DBase.cpp
-index 321eaa464c..a4f2c6b883 100644
+index 12abba4457..82b248efa8 100644
 --- a/Source/WebCore/html/canvas/CanvasRenderingContext2DBase.cpp
 +++ b/Source/WebCore/html/canvas/CanvasRenderingContext2DBase.cpp
 @@ -90,6 +90,9 @@
@@ -12,7 +12,7 @@ index 321eaa464c..a4f2c6b883 100644
  #include <JavaScriptCore/ConsoleTypes.h>
  #include <wtf/CheckedArithmetic.h>
  #include <wtf/NeverDestroyed.h>
-@@ -2890,6 +2893,10 @@ static bool canUseCachedShapedText(const TextRun& textRun)
+@@ -2917,6 +2920,10 @@ static bool canUseCachedShapedText(const TextRun& textRun)
  
  void CanvasRenderingContext2DBase::drawTextUnchecked(const TextRun& textRun, double x, double y, bool fill, std::optional<double> maxWidth)
  {
@@ -20,25 +20,26 @@ index 321eaa464c..a4f2c6b883 100644
 +    // browser-lite: fonts that load on demand wait like local ones (WasmPlatform.h)
 +    WasmPlatform::CanvasTextScope canvasTextScope;
 +#endif
-     auto* cachedShapedText = [&]() -> TextShapingResultAndDisplayList* {
-         if (!canUseCachedShapedText(textRun))
-             return nullptr;
-@@ -3076,6 +3083,10 @@ Ref<TextMetrics> CanvasRenderingContext2DBase::measureTextInternal(const TextRun
-     auto* fontProxy = this->fontProxy();
+     RefPtr fontProxy = this->fontProxy();
+     CheckedRef fontCascade = fontProxy->fontCascade();
+ 
+@@ -3106,7 +3113,10 @@ Ref<TextMetrics> CanvasRenderingContext2DBase::measureTextInternal(const TextRun
+ 
      if (!fontProxy->realized())
          return metrics;
+-
 +#if PLATFORM(WASM)
 +    // browser-lite: fonts that load on demand wait like local ones (WasmPlatform.h)
 +    WasmPlatform::CanvasTextScope canvasTextScope;
 +#endif
  
-     auto& font = *fontProxy;
-     auto& fontMetrics = font.metricsOfPrimaryFont();
+     GlyphOverflow glyphOverflow;
+     glyphOverflow.computeBounds = true;
 diff --git a/Source/WebCore/platform/wasm/WasmPlatform.cpp b/Source/WebCore/platform/wasm/WasmPlatform.cpp
-index d6bcd03625..34b7b3aefd 100644
+index 04320b9dad..7cf88a6af7 100644
 --- a/Source/WebCore/platform/wasm/WasmPlatform.cpp
 +++ b/Source/WebCore/platform/wasm/WasmPlatform.cpp
-@@ -101,6 +101,25 @@ unsigned hardwareConcurrency()
+@@ -92,6 +92,25 @@ unsigned hardwareConcurrency()
      return hardwareConcurrencyStorage;
  }
  
@@ -65,10 +66,10 @@ index d6bcd03625..34b7b3aefd 100644
  {
      static NeverDestroyed<ClipboardItems> items;
 diff --git a/Source/WebCore/platform/wasm/WasmPlatform.h b/Source/WebCore/platform/wasm/WasmPlatform.h
-index edb4cd0539..592adeb943 100644
+index 8d581ce3fe..14dcc1f7af 100644
 --- a/Source/WebCore/platform/wasm/WasmPlatform.h
 +++ b/Source/WebCore/platform/wasm/WasmPlatform.h
-@@ -91,6 +91,22 @@ WEBCORE_EXPORT String platform();
+@@ -90,6 +90,22 @@ WEBCORE_EXPORT String platform();
  WEBCORE_EXPORT void setHardwareConcurrency(unsigned);
  WEBCORE_EXPORT unsigned hardwareConcurrency();
  

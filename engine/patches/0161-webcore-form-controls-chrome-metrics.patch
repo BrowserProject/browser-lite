@@ -85,9 +85,9 @@ diff --git a/Source/WebCore/platform/wasm/SystemFontDatabaseWasm.cpp b/Source/We
 index 02c0095288..4e635fab72 100644
 --- a/Source/WebCore/platform/wasm/SystemFontDatabaseWasm.cpp
 +++ b/Source/WebCore/platform/wasm/SystemFontDatabaseWasm.cpp
-@@ -37,10 +37,22 @@ SystemFontDatabase& SystemFontDatabase::singleton()
-     return database.get();
- }
+@@ -30,10 +30,22 @@
+ 
+ namespace WebCore {
  
 -auto SystemFontDatabase::platformSystemFontShorthandInfo(FontShorthand) -> SystemFontShorthandInfo
 +auto SystemFontDatabase::platformSystemFontShorthandInfo(FontShorthand fontShorthand) -> SystemFontShorthandInfo

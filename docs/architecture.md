@@ -485,9 +485,7 @@ host, so a dedicated, nested or shared worker gets its host contexts on its own 
 shim is per thread. A worker's thread releases its host contexts with its last WebGL context
 (`WEBGL_lose_context`, patch 0120): the Web Worker runs other threads afterwards. Service workers
 have OffscreenCanvas but no WebGL (WebCore gives them no worker client). A canvas handed to an
-OffscreenCanvas (`transferControlToOffscreen`) shows each committed frame as its layer's contents
-(patch 0121: the first commit without a frame kept the layer's display pending and swallowed the
-flush of every later frame).
+OffscreenCanvas (`transferControlToOffscreen`) shows each committed frame as its layer's contents.
 
 ## Input
 

@@ -84,16 +84,15 @@ Pages see one browser: a WebKit browser on Linux like GNOME Web (Epiphany), that
 the WebKit version in `versions.env` (#667 in [decisions.md](decisions.md)).
 
 - User agent, the header and `navigator.userAgent`: WebKitGTK's `Mozilla/5.0 (X11; Linux x86_64)
-  AppleWebKit/605.1.15 (KHTML, like Gecko) Version/60.5 Safari/605.1.15` (its
-  `UserAgentGLib.cpp`; on a WebKit update the engine's default follows that file). Like
-  WebKitGTK the sites of WebKit's user agent quirks (`UserAgentQuirks.cpp`, #671) get the form it
-  gives them while site specific quirks are on: a Mac platform (PayPal, WhatsApp, Chase, Outlook,
-  Atlassian, DuckDuckGo, Yahoo and Taobao on desktops, ...), a `Chrome/300.0.0.0` token (Google
-  Docs, Bank of America, Typekit, SoundCloud, www.apple.com, ...) or Firefox's (Red Hat Bugzilla,
-  Bilibili); in the request header, `navigator.userAgent` and the site's workers, `platform`
-  stays. `appVersion` is the same without `Mozilla/`, `platform` is
-  `Linux x86_64`, `vendor` `Apple Computer, Inc.` (WebKit's on every port), `userAgentData`
-  does not exist.
+  AppleWebKit/605.1.15 (KHTML, like Gecko) Version/60.5 Safari/605.1.15` (its `UserAgentGLib.cpp`;
+  on a WebKit update the engine's default follows that file). Like WebKitGTK the sites of WebKit's
+  user agent quirks (`UserAgentQuirks.cpp`, #671) get the form it gives them while site specific
+  quirks are on: a Mac platform (PayPal, WhatsApp, Chase, Outlook, Atlassian, DuckDuckGo, Yahoo and
+  Taobao on desktops, ...), a `Chrome/300.0.0.0` token (Google Docs, Bank of America, Typekit,
+  SoundCloud, www.apple.com, Xbox Play, rts.ch, ...) or Firefox's (Red Hat Bugzilla, Bilibili,
+  GeForce NOW); in the request header, `navigator.userAgent` and the site's workers, `platform`
+  stays. `appVersion` is the same without `Mozilla/`, `platform` is `Linux x86_64`, `vendor`
+  `Apple Computer, Inc.` (WebKit's on every port), `userAgentData` does not exist.
 - APIs: what WebKit has. None that only Chromium or Firefox have: no `window.chrome`,
   `scheduler`, `navigator.vibrate`, `getBattery`, `keyboard`, `connection` and `deviceMemory`, no
   `EyeDropper`, `WebSocketStream`, `ImageDecoder`, File System Access pickers or

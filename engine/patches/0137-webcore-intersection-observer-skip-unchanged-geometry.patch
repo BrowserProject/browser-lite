@@ -21,11 +21,11 @@ index 203052dcdd..12e7df9b3f 100644
          element->resumeFromDocumentSuspension();
  
 diff --git a/Source/WebCore/page/IntersectionObserver.cpp b/Source/WebCore/page/IntersectionObserver.cpp
-index 40909799b3..9ba0c7728c 100644
+index 936e24a6da..25aa468e25 100644
 --- a/Source/WebCore/page/IntersectionObserver.cpp
 +++ b/Source/WebCore/page/IntersectionObserver.cpp
-@@ -248,11 +248,26 @@ bool IntersectionObserver::isObserving(const Element& element) const
-     return m_observationTargets.contains(element);
+@@ -270,11 +270,26 @@ Vector<GCReachableRef<Element>> IntersectionObserver::takeTargetsWaitingForFirst
+     return std::exchange(m_targetsWaitingForFirstObservation, { });
  }
  
 +static uint64_t intersectionGeometryVersion = 1;
@@ -50,8 +50,8 @@ index 40909799b3..9ba0c7728c 100644
 +
      target.ensureIntersectionObserverData().registrations.append({ *this, std::nullopt });
      bool hadObservationTargets = hasObservationTargets();
-     m_observationTargets.add(target);
-@@ -740,6 +755,12 @@ auto IntersectionObserver::updateObservations(const Frame& hostFrame) -> NeedNot
+     {
+@@ -771,6 +786,12 @@ auto IntersectionObserver::updateObservations(const Frame& hostFrame) -> NeedNot
      if (!timestamp)
          return NeedNotify::No;
  
@@ -65,10 +65,10 @@ index 40909799b3..9ba0c7728c 100644
  
      // Iterate on a copy of m_observationTargets, in case something in the loop mutates it.
 diff --git a/Source/WebCore/page/IntersectionObserver.h b/Source/WebCore/page/IntersectionObserver.h
-index 5dc74daa93..4444e8ea23 100644
+index 1da1eca083..9979e1026d 100644
 --- a/Source/WebCore/page/IntersectionObserver.h
 +++ b/Source/WebCore/page/IntersectionObserver.h
-@@ -118,6 +118,12 @@ public:
+@@ -123,6 +123,12 @@ public:
      enum class NeedNotify : bool { No, Yes };
      NeedNotify updateObservations(const Frame&);
  
@@ -81,9 +81,9 @@ index 5dc74daa93..4444e8ea23 100644
      std::optional<ReducedResolutionSeconds> nowTimestamp() const;
  
      void appendQueuedEntry(Ref<IntersectionObserverEntry>&&);
-@@ -161,6 +167,8 @@ private:
+@@ -184,6 +190,8 @@ private:
+ 
      Vector<Ref<IntersectionObserverEntry>> m_queuedEntries;
-     Vector<GCReachableRef<Element>> m_targetsWaitingForFirstObservation;
      IncludeObscuredInsets m_includeObscuredInsets { IncludeObscuredInsets::No };
 +    // browser-lite: geometryVersion() at the last update of the observations
 +    uint64_t m_geometryVersion { 0 };
@@ -183,7 +183,7 @@ index 128da985a9..ecaefb2ba0 100644
          for (auto& rootFrame : m_rootFrames) {
              ASSERT(rootFrame->isRootFrame());
 diff --git a/Source/WebCore/rendering/RenderLayer.cpp b/Source/WebCore/rendering/RenderLayer.cpp
-index 4c06f80b9b..ca77ab6772 100644
+index e50b796560..ecccd9415a 100644
 --- a/Source/WebCore/rendering/RenderLayer.cpp
 +++ b/Source/WebCore/rendering/RenderLayer.cpp
 @@ -87,6 +87,7 @@
@@ -194,7 +194,7 @@ index 4c06f80b9b..ca77ab6772 100644
  #include "LegacyRenderSVGForeignObject.h"
  #include "LegacyRenderSVGImage.h"
  #include "LegacyRenderSVGResourceClipper.h"
-@@ -4683,6 +4684,7 @@ bool RenderLayer::setAnchorScrollAdjustment(LayoutSize offset)
+@@ -4711,6 +4712,7 @@ bool RenderLayer::setAnchorScrollAdjustment(LayoutSize offset)
  
      // FIXME: Scroll offset should be adjusted in the scrolling tree so layers stay exactly in sync.
      m_anchorScrollAdjustment = offset;
