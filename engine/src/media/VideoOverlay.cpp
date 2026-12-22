@@ -49,7 +49,7 @@ struct CurrentFrame {
     Holes holes;
     bool punched { false };
     // The pixels of the target on the CPU: another address is a layer of an effect
-    void* pixels { nullptr };
+    const void* pixels { nullptr };
 };
 
 static thread_local CurrentFrame* s_frame;
@@ -61,7 +61,7 @@ static HashMap<int, Holes>& shownHoles()
     return holes;
 }
 
-static void* topLayerPixels(SkCanvas& canvas)
+static const void* topLayerPixels(SkCanvas& canvas)
 {
     SkImageInfo info;
     size_t rowBytes;
@@ -126,7 +126,12 @@ void initialize()
 
 Frame::Frame(int viewId, SkCanvas& target, Kind kind)
 {
-    s_frame = new CurrentFrame { viewId, &target, kind, { }, false, topLayerPixels(target) };
+    s_frame = new CurrentFrame { viewId, &target, kind, { }, false, nullptr };
+}
+
+Frame::Frame(int viewId, SkCanvas& target, const void* pixels)
+{
+    s_frame = new CurrentFrame { viewId, &target, Kind::Whole, { }, false, pixels };
 }
 
 bool Frame::punched() const

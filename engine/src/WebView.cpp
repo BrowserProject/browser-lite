@@ -1025,7 +1025,7 @@ bool WebView::renderFrame(IntRect* dirtyOut)
     // Videos the host shows behind the canvas clear their holes into the frame
     std::optional<VideoOverlay::Frame> videoFrame;
     if (!m_gpuSurface)
-        videoFrame.emplace(m_id, *canvas);
+        videoFrame.emplace(m_id, *canvas, m_pixels.span().data());
     Region painted;
     for (auto& rect : damage.rects()) {
         FloatRect device = rect;

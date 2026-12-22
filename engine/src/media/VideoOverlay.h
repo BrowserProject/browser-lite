@@ -33,6 +33,8 @@ public:
     // the tile shows it marks the frame as one to show whole. Holes outside the tile do not count.
     enum class Kind : bool { Whole, Part };
     Frame(int viewId, SkCanvas& target, Kind = Kind::Whole);
+    // Painted on the CPU into these pixels
+    Frame(int viewId, SkCanvas& target, const void* pixels);
     ~Frame();
     // The frame was shown: placements that changed since the last shown frame go to the host. painted:
     // the device pixels drawn anew, null for all; videos elsewhere in the view keep their holes.
