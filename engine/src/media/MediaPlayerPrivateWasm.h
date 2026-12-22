@@ -166,6 +166,7 @@ private:
     // play or pause for the host <video>, numbered (m_playCommand)
     void sendPlaying(bool);
     void startOverlay();
+    bool hasOverlay() const { return m_overlay || m_paintsHole; }
     void updateOverlayBuffer();
     void setHostHasFrame(bool);
     // A reader of frames (canvas, WebGL, VideoFrame) in overlay mode: the host copies frames
@@ -231,6 +232,8 @@ private:
     // Overlay (#232): the contents of the composited video layer, a hole punch buffer once the
     // host has a frame; null when frames are copied
     RefPtr<WebCore::CoordinatedPlatformLayerBufferProxy> m_overlay;
+    // Overlay without WebGL (#768): painting the video clears its hole
+    bool m_paintsHole { false };
     bool m_overlayRefused { false };
     bool m_hostCopiesFrames { true };
     // The host <video> has shown a frame since the last load (its readyState reached

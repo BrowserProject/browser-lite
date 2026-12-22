@@ -8,6 +8,7 @@
 #include "HttpCache.h"
 #include "MediaSourceWasm.h"
 #include "VideoFrameWasm.h"
+#include "VideoOverlay.h"
 #if ENABLE(MEDIA_STREAM)
 #include "MediaStreamWasm.h"
 #endif
@@ -391,7 +392,7 @@ void MediaPlayerPrivateWasm::load(const String& urlString)
     m_hostQuality = std::nullopt;
     send("create"_s, makeString("{\"muted\":"_s, muted ? "true"_s : "false"_s, ",\"volume\":"_s, volume,
         ",\"rate\":"_s, m_rate, ",\"preload\":\""_s, preloadName(m_preload), "\",\"hidden\":"_s, m_pageIsVisible ? "false"_s : "true"_s,
-        ",\"overlay\":"_s, m_overlay ? "true"_s : "false"_s, '}'));
+        ",\"overlay\":"_s, hasOverlay() ? "true"_s : "false"_s, '}'));
     setNetworkState(MediaPlayer::NetworkState::Loading);
 }
 
@@ -433,7 +434,7 @@ void MediaPlayerPrivateWasm::load(const URL& url, const LoadOptions&, MediaSourc
     startOverlay();
     m_hostQuality = std::nullopt;
     send("create"_s, makeString("{\"mse\":true,\"muted\":"_s, muted ? "true"_s : "false"_s, ",\"volume\":"_s, volume, ",\"rate\":"_s, m_rate,
-        ",\"hidden\":"_s, m_pageIsVisible ? "false"_s : "true"_s, ",\"overlay\":"_s, m_overlay ? "true"_s : "false"_s, '}'));
+        ",\"hidden\":"_s, m_pageIsVisible ? "false"_s : "true"_s, ",\"overlay\":"_s, hasOverlay() ? "true"_s : "false"_s, '}'));
     setNetworkState(MediaPlayer::NetworkState::Loading);
     if (RefPtr existing = client.mediaSourcePrivate(); existing && existing->platformType() == MediaPlatformType::Wasm) {
         // Reuse (e.g. after a player change): the host starts over
@@ -581,7 +582,7 @@ bool MediaPlayerPrivateWasm::hasAvailableVideoFrame() const
 {
     BL_IF_STREAM(return !!m_stream->currentFrame())
     // Overlay: the host <video> shows the frame itself once it has one
-    return m_frame || (m_overlay && m_readyState >= MediaPlayer::ReadyState::HaveCurrentData);
+    return m_frame || (hasOverlay() && m_readyState >= MediaPlayer::ReadyState::HaveCurrentData);
 }
 
 void MediaPlayerPrivateWasm::play()
@@ -728,6 +729,12 @@ void MediaPlayerPrivateWasm::paint(GraphicsContext& context, const FloatRect& re
 #endif
     if (context.paintingDisabled())
         return;
+    // The CPU paints the view: the hole, once the host has a frame (as in updateOverlayBuffer)
+    if (hasOverlay() && VideoOverlay::isPainting()) {
+        if (m_hostHasFrame)
+            VideoOverlay::paint(m_id, *context.platformContext(), rect);
+        return;
+    }
     // Overlay: canvas.drawImage(video) and snapshots paint the video into a context
     framesWanted();
     if (!m_frame)
@@ -749,20 +756,25 @@ RefPtr<NativeImage> MediaPlayerPrivateWasm::nativeImageForCurrentTime()
 
 void MediaPlayerPrivateWasm::framesWanted()
 {
-    if (!m_overlay)
+    if (!hasOverlay())
         return;
     m_framesWantedUntil = MonotonicTime::now() + 2_s;
     if (!std::exchange(m_hostCopiesFrames, true))
         send("frames"_s, "{\"copy\":true}"_s);
 }
 
-// Overlay only where the compositor punches the holes (#232); once refused, frames stay copied
+// Overlay only where the compositor punches the holes (#232) or shows what the CPU painted (#768);
+// once refused, frames stay copied
 void MediaPlayerPrivateWasm::startOverlay()
 {
-    if (m_overlay || m_overlayRefused || !engineConfig().videoOverlay || !Compositor::composites())
+    if (hasOverlay() || m_overlayRefused || !engineConfig().videoOverlay || !Compositor::isRunning())
         return;
-    m_overlay = CoordinatedPlatformLayerBufferProxy::create();
     m_hostCopiesFrames = false;
+    if (!Compositor::composites()) {
+        m_paintsHole = true;
+        return;
+    }
+    m_overlay = CoordinatedPlatformLayerBufferProxy::create();
     updateOverlayBuffer();
     if (RefPtr player = m_player.get())
         player->renderingModeChanged();
@@ -773,6 +785,11 @@ void MediaPlayerPrivateWasm::startOverlay()
 // damage tiles stay possible over it (an endless loading spinner over a video that never loads)
 void MediaPlayerPrivateWasm::updateOverlayBuffer()
 {
+    if (m_paintsHole) {
+        if (RefPtr player = m_player.get())
+            player->repaint();
+        return;
+    }
     if (!m_overlay)
         return;
     if (m_hostHasFrame)
@@ -789,10 +806,11 @@ void MediaPlayerPrivateWasm::setHostHasFrame(bool value)
 
 void MediaPlayerPrivateWasm::overlayRefused()
 {
-    if (!m_overlay)
+    if (!hasOverlay())
         return;
     debugLog("Media %d: no overlay, frames are copied", m_id);
     m_overlay = nullptr;
+    m_paintsHole = false;
     m_overlayRefused = true;
     m_hostCopiesFrames = true;
     send("overlay"_s, "{\"overlay\":false}"_s);
@@ -834,7 +852,7 @@ void MediaPlayerPrivateWasm::hostFrame(uint8_t* pixels, int width, int height)
     m_frame = NativeImage::create(SkImages::RasterFromData(info, SkData::MakeFromMalloc(pixels, rowBytes * height), rowBytes));
     send("frame"_s);
     // Overlay: frames only for their readers, the host shows the video itself
-    if (m_overlay) {
+    if (hasOverlay()) {
         if (m_hostCopiesFrames && MonotonicTime::now() > m_framesWantedUntil) {
             m_hostCopiesFrames = false;
             send("frames"_s, "{\"copy\":false}"_s);
@@ -851,7 +869,7 @@ void MediaPlayerPrivateWasm::hostFrame(uint8_t* pixels, int width, int height)
 std::optional<VideoFrameMetadata> MediaPlayerPrivateWasm::videoFrameMetadata()
 {
     // Overlay: the frames the host showed, mostly without a copy
-    if ((!m_frame && !m_overlay) || m_presentedFrames == m_lastMetadataFrame)
+    if ((!m_frame && !hasOverlay()) || m_presentedFrames == m_lastMetadataFrame)
         return std::nullopt;
     m_lastMetadataFrame = m_presentedFrames;
     VideoFrameMetadata metadata;

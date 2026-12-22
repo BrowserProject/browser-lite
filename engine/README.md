@@ -145,8 +145,9 @@ ran before the messages of ports and workers posted before its deadline) comes a
     small change goes only into the host canvases of the tiles it touches, none on a video hole
     of `VideoOverlay.cpp`, or of a region fitted to damage that keeps coming there; all drawn in
     one framebuffer size, `Gpu::FrameSize::SharedByTiles`, each in its top left corner; emptied with a
-    transparent bitmap, `Module.blEmptyBitmap` in `engine-pre.js`, since Safari 18 keeps showing a
-    canvas after `transferFromImageBitmap(null)`), `HostLayers.cpp` (layers that only animate
+    transparent bitmap of the canvas's size, `Module.blEmptyBitmap` in `engine-pre.js`, since Safari
+    18 keeps showing a canvas after `transferFromImageBitmap(null)` and Samsung Internet the pixels
+    a smaller one does not cover; dropped canvases shrink first, `Module.blReleaseCanvas`), `HostLayers.cpp` (layers that only animate
     their opacity and transform get host canvases whose animation the host runs; plain layers
     drawn after one over it go into a cover canvas above it; patch 0132 starts the animations a
     layer gets in one commit on one clock reading, so they share a timeline), `ScrollingWasm.cpp`
@@ -192,8 +193,8 @@ ran before the messages of ports and workers posted before its deadline) comes a
     `PlatformResources.cpp` (WebCore's own images: broken image icon, text area corner)
   - `media/`: `<video>`/`<audio>`, MSE, MediaStream (as many cameras and microphones as the host
     has, its device opened before `getUserMedia` resolves, #647), MediaRecorder, WebCodecs, VideoFrame,
-    `VideoOverlay.cpp` (holes of videos the host shows behind the canvas, punched only once the
-    host's video has a frame), `MediaMenu.cpp` (the video and audio of the context menu and its
+    `VideoOverlay.cpp` (holes of videos the host shows behind the canvas, punched by the compositor
+    or, without WebGL, by the painting on the CPU, only once the host's video has a frame), `MediaMenu.cpp` (the video and audio of the context menu and its
     Loop, Show controls, the host player for Copy video frame and Picture in picture through the
     polyfill's window), frame counts of
     `getVideoPlaybackQuality()` from the host element,

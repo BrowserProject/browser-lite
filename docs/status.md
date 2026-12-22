@@ -1,4 +1,4 @@
-# Status (2026-12-13)
+# Status (2026-12-22)
 
 Where the project stands, what was measured, what is open. Numbers like #142 refer to
 [decisions.md](decisions.md); real sites are in [compatibility.md](compatibility.md).
@@ -17,8 +17,29 @@ Where the project stands, what was measured, what is open. Numbers like #142 ref
 - [Device checks](compatibility.md#device-checks-2026-12-13) cover seven BrowserStack
   configurations. The iPhone stack overflow on GitHub is fixed (#748, #749).
 
+## Verification on 2026-12-22
+
+Real devices on BrowserStack, demo builds of the working tree:
+
+- Galaxy S25, Samsung Internet 30: BBC News, 20min.ch and example.com one after another show no
+  pieces of the page before, also after rotating to landscape and back (#764), and load their phone
+  layouts (#765).
+- Moto G71 and Pixel 9, Chrome: text of the keyboard, plain keys, Backspace and Enter give the value
+  and the one submit of the same field in Chrome (#766). The plain keys came from WebDriver, not from
+  a hardware keyboard.
+- Firefox without WebGL (Playwright, 4 CPUs, a VP8 clip of 1280x720 that gives 36 frames per second,
+  two runs of 6 s): 11.5 and 10.8 dropped frames per second before, 0.2 and 0.5 now, and no frame
+  copied instead of 24 per second (#768). A video with opacity still copies its frames and drops a
+  third or more.
+- Windows Firefox on BrowserStack, which has no WebGL: a VP8 clip of 1280x720 at 60 frames per second
+  plays with 60.2 frames and 0.2 dropped per second (#768). YouTube dropped two thirds there before;
+  its video was not measured again.
+- iPhone 15, iOS 27: a bitmap of the canvas's size empties a canvas, `null` still does not (#764).
+
 ## What works
 
+- Every window of the demo brings back its own tabs after a reload, also a `data:` page opened with
+  `?url=` and a page that had not answered yet (#767).
 - The relay survives malformed frames of refused clients and drops them after a second. Only
   accepted clients count against the limit per address (#750).
 - Names whose DNS server never answers no longer hold up other lookups. IPv6 addresses alone wait

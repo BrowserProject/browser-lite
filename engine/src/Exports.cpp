@@ -712,7 +712,7 @@ EMSCRIPTEN_KEEPALIVE void bl_set_visible(int id, int visible)
 }
 
 // flags: 1 = dark color scheme (prefers-color-scheme), 2 = touch screen,
-// 4 = mobile device (primary pointer coarse without hover), 8 = reduced motion
+// 4 = mobile device (primary pointer coarse), 8 = reduced motion
 // (prefers-reduced-motion), 16 = more contrast, 32 = less contrast (prefers-contrast)
 EMSCRIPTEN_KEEPALIVE void bl_set_screen(int left, int top, int width, int height, int availableLeft, int availableTop, int availableWidth, int availableHeight, int flags)
 {

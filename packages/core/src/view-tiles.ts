@@ -148,7 +148,7 @@ export class ViewTiles {
    */
   drawOver(context: CanvasRenderingContext2D, ratio: number): void {
     for (const { canvas, x, y, width, height } of this.tiles.values()) {
-      // An emptied canvas holds 1x1 pixels
+      // The canvas may hold a frame larger than itself
       const w = Math.min(width, canvas.width);
       const h = Math.min(height, canvas.height);
       context.drawImage(canvas, 0, 0, w, h, x / ratio, y / ratio, w / ratio, h / ratio);
