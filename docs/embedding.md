@@ -137,7 +137,8 @@ base-uri 'none'; form-action 'self'; frame-ancestors 'self'
 - `worker-src 'self'`: engine threads and the service worker (redundant with `script-src 'self'`,
   but clearer); `script-src 'self'`: `engine.js` and the audio worklet.
 - `connect-src 'self'`: fetching the engine files and the Wisp WebSocket (same-origin `ws:` is
-  covered in Chromium); add the relay origin (`wss://relay.example.com`) when it runs elsewhere.
+  covered in Chromium); add the relay origin (`wss://relay.example.com`, and with `https://` to
+  tell a refusal from a lost connection) when it runs elsewhere.
 - `media-src 'self' blob:`: required. Hidden media elements play `bl-media/` URLs of the service
   worker (`'self'`) and MediaSource object URLs (`blob:`); without it Chromium refuses both.
 - `frame-src 'self'`: the hidden frame of a download that streams into the host browser's

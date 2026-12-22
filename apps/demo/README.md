@@ -56,6 +56,19 @@ slots), `checkMemory()` (discards a background tab, returns the
 new view id or 0), `memoryUsed()`, `gpu(action)`, `profile`, `settings()`, `addressToURL(text)`,
 `transport`, `relay`, `options`.
 
+## Content Security Policy
+
+The demo runs under the policy of [docs/embedding.md](../../docs/embedding.md#content-security-policy)
+(without the import map) with two directives of its own, `tests/demo/csp-test.mjs` checks both:
+
+```
+img-src 'self' blob: data:; frame-src 'self' blob:
+```
+
+`img-src` is for the favicons (`blob:` and `data:`) and the marks in the style sheet (`data:`),
+`blob:` in `frame-src` for the PDF of the print preview. A relay on another origin (`?relay=`)
+needs its address in `connect-src`.
+
 ## Look and behaviour
 
 Vanilla TypeScript and one style sheet in the visual language of Material 3 (#345). Its design
