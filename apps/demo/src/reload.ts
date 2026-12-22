@@ -7,14 +7,20 @@ const MISSING_ENGINE_KEY = 'bl-missing-engine';
 let reloading = false;
 let phase: 'starting' | 'running' = 'starting';
 
-/**
- * The tabs are open and in the session, also the one of `?url=`: without it in the address a reload
- * of the demo brings all of them back (unless the settings do not restore the session).
- */
+/** The tabs of the start are open. */
 export function markTabsOpened(): void {
   phase = 'running';
   storage(RUNNING_KEY, phase, true);
-  if (startSettings().restoreSession) history.replaceState(history.state, '', addressWithoutUrl());
+}
+
+/**
+ * The saved session holds the tabs, also the one of `?url=`: without it in the address a reload of
+ * the demo brings all of them back (unless the settings do not restore the session).
+ */
+export function leaveStartUrl(): void {
+  if (phase !== 'running' || !startSettings().restoreSession) return;
+  if (new URL(location.href).searchParams.has('url'))
+    history.replaceState(history.state, '', addressWithoutUrl());
 }
 
 /** True while the demo reloads itself on purpose (no beforeunload question of the host). */

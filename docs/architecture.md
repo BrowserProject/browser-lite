@@ -265,6 +265,8 @@ start ([apps/demo](../apps/demo/README.md), #565). Restore without loading on th
 uses the same recovery as a repeated crash: the saved tabs wait for activation behind a new tab
 (#727). If the host ended the demo before the
 first tabs opened, the start address goes in front of the recovered session once (#717).
+Every window of the demo restores its own tabs (sessionStorage), a new one those of the window that
+saved last (localStorage, #767).
 The demo caches the encoded history of each unchanged tab. If the whole session will not
 fit, a compact save keeps the tab list and active tab without dropping live history (#738).
 During a provisional load, the completed document that still matches the current history

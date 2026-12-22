@@ -26,7 +26,7 @@ import { compactLayout } from './layout.js';
 import { debug } from './params.js';
 import { printing, showPreview } from './print-preview.js';
 import { focusPrompt, showPromptsOf } from './prompts.js';
-import { uiReloading } from './reload.js';
+import { leaveStartUrl, uiReloading } from './reload.js';
 import { runtime } from './runtime.js';
 import { type SessionEntry, type SessionTab, saveSession, sessionEntry } from './session.js';
 import { searchEngine, searchURL, settings, startSettings } from './settings.js';
@@ -184,15 +184,21 @@ export class Tab implements SessionTab {
     return this.element.querySelector(selector) as T;
   }
 
-  /** Back/forward for the session: the one to load until the tab's document commits. */
-  get sessionHistory(): SessionHistory | null {
-    const waiting = this.pending ?? this.restoring;
-    return waiting ? waiting.history : this.history;
+  /** What the session keeps until the tab's first document, or the one it restores, commits. */
+  private get waiting(): { url: string; history: SessionHistory | null } | null {
+    const { pendingURL } = this.view;
+    const first = isBlank(this.url) && pendingURL ? { url: pendingURL, history: null } : null;
+    return this.pending ?? this.restoring ?? first;
   }
 
-  /** Address for the session: the one to load until the tab's document commits. */
+  /** Back/forward for the session. */
+  get sessionHistory(): SessionHistory | null {
+    return this.waiting ? this.waiting.history : this.history;
+  }
+
+  /** Address for the session. */
   get sessionURL(): string {
-    return (this.pending ?? this.restoring)?.url ?? this.url;
+    return this.waiting?.url ?? this.url;
   }
 
   get isActive(): boolean {
@@ -1008,7 +1014,8 @@ export function discardForMemory(): Tab | null {
 
 /** Saves the session, but not after a crash: the last good state stays for the restart. */
 export function persistSession(): void {
-  if (!runtime.stopped && runtime.browser?.state === 'ready') saveSession(list, active);
+  if (runtime.stopped || runtime.browser?.state !== 'ready') return;
+  if (saveSession(list, active)) leaveStartUrl();
 }
 
 /**

@@ -35,7 +35,7 @@ the engine in `engine/<hash>/`. The engine is never bundled; the core loads it a
 
 | Parameter | |
 | --- | --- |
-| `url` | opens this address instead of the last session, read like text typed into the address bar. Once its tab is open the parameter leaves the address, so a reload brings all tabs back (unless the settings do not restore the session); after a host restart the session comes back, with this address in front if startup was interrupted before tabs opened |
+| `url` | opens this address instead of the last session, read like text typed into the address bar. Once the session holds its tab the parameter leaves the address, so a reload brings all tabs back (unless the settings do not restore the session); after a host restart the session comes back, with this address in front if startup was interrupted before tabs opened |
 | `token` | access token, stored per relay host in localStorage (relay and profile of that host) and removed from the address; when the relay refuses the stored one (missing or old), the demo asks for the access code instead of showing lost connections (`access.ts`, #344); a server that answers but accepts no connection (its limit per address, or no relay there) is named in the status line |
 | `log=1` | engine log in the console |
 | `gpu=0`, `compositing=0`, `safepointgc=0\|debug`, `httpcache=0`, `scripttimeout=<s>`, `fcdebug=<level>` | engine switches for debugging |
@@ -372,7 +372,8 @@ Settings, bookmarks, permission decisions, the zoom per site (pref `site-zoom`, 
 default zoom) and the extensions' data are prefs of the profile on the server
 (`@browser-lite/profile`, so they follow to other devices; "Delete site data" also clears the
 permissions and the zoom per site); history, the downloads list, the session and the access
-tokens stay in localStorage of this device. Pages store in the OPFS namespace `browserlite`.
+tokens stay in localStorage of this device. A window also keeps its session in sessionStorage: a
+reload or restart brings back its own tabs, a new window those of the window that saved last. Pages store in the OPFS namespace `browserlite`.
 
 The prefs of the server only arrive in `storage.beforeStart`, after the engine options are fixed:
 the engine starts with the settings of the last start on this device, takes changed user agent,

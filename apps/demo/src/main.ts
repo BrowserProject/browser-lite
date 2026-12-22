@@ -81,6 +81,7 @@ import {
   openNewTab,
   openTab,
   openURL,
+  persistSession,
   printTab,
   reloadTab,
   restoredTab,
@@ -397,6 +398,7 @@ async function start(restarted: boolean, keepSession = takeRestart()): Promise<v
   hideMessage();
   openStartTabs(restarted);
   markTabsOpened();
+  persistSession();
   if (profile.status === 'local') showNotice(profile.statusText);
 }
 

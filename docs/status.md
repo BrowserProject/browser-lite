@@ -38,6 +38,9 @@ Real devices on BrowserStack, demo builds of the working tree:
 
 ## What works
 
+- Every window of the demo brings back its own tabs after a reload, also a `data:` page opened with
+  `?url=` and a page that had not answered yet (#767).
+
 - A relay link that goes silent during a download is noticed after 10 s and replaced. A server
   that answers but accepts no connection is reported as `refused` instead of offline, without
   the reason, which a page cannot read (#755).
