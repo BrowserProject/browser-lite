@@ -200,8 +200,7 @@ check(
 await page.keyboard.press('Escape');
 check(
   'Esc closes, focus back in the page',
-  (await settingsClosed()) &&
-    (await waitFor(async () => (await focused()) === 'page', 10000)),
+  (await settingsClosed()) && (await waitFor(async () => (await focused()) === 'page', 10000)),
   await focused(),
 );
 
