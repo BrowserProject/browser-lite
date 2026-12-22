@@ -913,15 +913,19 @@ bytes, so text outside Latin-1 had half the room.
 Read-only files outside `/data`: `engine.data` (Noto Sans regular and bold, fontconfig with its
 cache, CA list) in memory, and `/lazy`, files of `lazy/` next to the engine that load on first
 use: `/lazy/icu`, the ICU data beyond the core linked into `engine.wasm` (`engine/icu-core.txt`,
-#228), `/lazy/fonts`, Noto Serif, Mono, the italics, more scripts, symbols, Chinese,
-Japanese, Korean and emoji (#229), and `/lazy/dictionaries`, the spell checker's (#624). `LazyFiles.cpp` lists them from an index (sizes, so `stat`
+#228), `/lazy/fonts`, Arimo, Tinos and Cousine for Arial, Times and Courier (#781), Noto Serif,
+Mono, the italics, more scripts, symbols, mathematics, Chinese, Japanese, Korean and emoji (#229), and `/lazy/dictionaries`, the spell checker's (#624). `LazyFiles.cpp` lists them from an index (sizes, so `stat`
 needs no request) and fetches a file whole with a synchronous request on its first read, so only
 pages that need a locale, collation, dictionary, charset converter or font download it.
 fontconfig's cache in `engine.data` already describes every font of `/lazy/fonts`, so finding a
 font for a character reads no font file; a family is matched with the bindings fontconfig stores
 for its names instead of a match per name (patch 0176, #645); Chinese, Japanese and Korean are cut into the slices of
 Google Fonts (most frequent characters first, about 30 KB each with Brotli), emoji into the
-Unicode emoji groups and the symbol fonts into Unicode blocks. Files usually needed together are
+Unicode emoji groups and the symbol fonts into Unicode blocks. The text families (`fonts/text`)
+are cut by script, the Latin letters with their punctuation first (about 18 KB with Brotli). A
+family is its first file, the others join it like `@font-face` rules with a `unicode-range`
+(`FontCache::fontRangesWithSlices`, patch 0198), so Greek or Polish text keeps its family instead
+of falling back to Noto Sans. Files usually needed together are
 a group (a CJK font's most frequent slices, the data of an ICU locale): the first read fetches the
 others in parallel. Once the engine runs it fetches the files of `engine/lazy-prefetch.txt` and
 the ICU groups of the user's languages in the background (#240). Once the first page loaded, ICU's

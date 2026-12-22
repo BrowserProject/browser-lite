@@ -31,9 +31,25 @@ dict-en-us-dic      file e7f163f   https://raw.githubusercontent.com/LibreOffice
 dict-en-us-license  file e7f163f   https://raw.githubusercontent.com/LibreOffice/dictionaries/e7f163feb2beaf526135132d8716e68e19d2716e/en/README_en_US.txt 168b4c01cb841f766a72f310b065c04d09cff46376c37a81d799593ce751c371
 dictionaries        none -         -                                                                                                              -
 # Fonts the engine loads on demand (recipe lazyfonts, which also takes notosans, notoserif and
-# notosansmono): Noto for more scripts, Chinese, Japanese,
-# Korean and emoji, the slices of Google Fonts for Chinese, Japanese and Korean, the emoji groups
-# of Unicode, fonttools to cut them
+# notosansmono): fonts with the metrics of Arial, Times New Roman and Courier New (the current
+# releases have no reserved font name, so their slices may keep the name), Noto for more scripts,
+# symbols, mathematics, Chinese, Japanese, Korean and emoji, the slices of Google Fonts for Chinese,
+# Japanese and Korean, the emoji groups of Unicode, fonttools to cut them
+font-arimo-regular       file 22e482e   https://raw.githubusercontent.com/googlefonts/arimo/22e482e2ce0ebb2e6f88ba49d029d60f558d5d67/fonts/ttf/Arimo-Regular.ttf 41b22bc8f0b51f932825d37bc55b5eb6ba67dfe599a626e4aff2b43b624f9f8c
+font-arimo-bold          file 22e482e   https://raw.githubusercontent.com/googlefonts/arimo/22e482e2ce0ebb2e6f88ba49d029d60f558d5d67/fonts/ttf/Arimo-Bold.ttf d7a8b187cf8444d4cfee102e8eae9e3043682fd5106d5d33ed677fe268a0e2ba
+font-arimo-italic        file 22e482e   https://raw.githubusercontent.com/googlefonts/arimo/22e482e2ce0ebb2e6f88ba49d029d60f558d5d67/fonts/ttf/Arimo-Italic.ttf ffdf690e4357a392e4edcc3df0b3adb0302920f75e54f2e6eec355afbe7edcba
+font-arimo-bold-italic   file 22e482e   https://raw.githubusercontent.com/googlefonts/arimo/22e482e2ce0ebb2e6f88ba49d029d60f558d5d67/fonts/ttf/Arimo-BoldItalic.ttf 77c967d49d4ef4a63c39fbcd1e27892102e503e35a20983cb058430c4f268b34
+font-arimo-license       file 22e482e   https://raw.githubusercontent.com/googlefonts/arimo/22e482e2ce0ebb2e6f88ba49d029d60f558d5d67/OFL.txt c46fda6859efb80c0a3c1faa868908a3d2fcb26eb7fd9602d73bebeec21bca3a
+font-tinos-regular       file 4106aab   https://raw.githubusercontent.com/googlefonts/tinos/4106aab86ddefe26d58a69745e04ae9479d22993/fonts/ttf/Tinos-Regular.ttf 60a0e8ef0c04dd5dd69ffe91025fa2ae5836cbd35600a82ba031977557e2cb61
+font-tinos-bold          file 4106aab   https://raw.githubusercontent.com/googlefonts/tinos/4106aab86ddefe26d58a69745e04ae9479d22993/fonts/ttf/Tinos-Bold.ttf 393269dbab8899f938db19783eca5eac92eb431f7ae0ab45b8349ca895f1a06b
+font-tinos-italic        file 4106aab   https://raw.githubusercontent.com/googlefonts/tinos/4106aab86ddefe26d58a69745e04ae9479d22993/fonts/ttf/Tinos-Italic.ttf 5942266ed398b155d7dc23e36833e7ec6be988f2439bdbeb8ef1bede808eaa91
+font-tinos-bold-italic   file 4106aab   https://raw.githubusercontent.com/googlefonts/tinos/4106aab86ddefe26d58a69745e04ae9479d22993/fonts/ttf/Tinos-BoldItalic.ttf a5de79f0fe863ea0954757acb3d47b3ccd0a930ce3dd5b97230cd3866790a06e
+font-tinos-license       file 4106aab   https://raw.githubusercontent.com/googlefonts/tinos/4106aab86ddefe26d58a69745e04ae9479d22993/OFL.txt cb3382d4643e8b02c12e322c220a3c76a5020d667e4fd4e7c75e744cca6caa6b
+font-cousine-regular     file c0fbdb4   https://raw.githubusercontent.com/googlefonts/cousine/c0fbdb438443968c884a5c13f5f9bee916a7f89b/fonts/ttf/Cousine-Regular.ttf 5a57f0184000371cb22fe3fcea4c500354cab1a69efaf7beaf3e6eca6ecfefea
+font-cousine-bold        file c0fbdb4   https://raw.githubusercontent.com/googlefonts/cousine/c0fbdb438443968c884a5c13f5f9bee916a7f89b/fonts/ttf/Cousine-Bold.ttf 331215ec6445f41e98d8971251bb6237e722907f4101faae990583accfe79545
+font-cousine-italic      file c0fbdb4   https://raw.githubusercontent.com/googlefonts/cousine/c0fbdb438443968c884a5c13f5f9bee916a7f89b/fonts/ttf/Cousine-Italic.ttf afb869eee8643d09915c3286edb61dad66278ceb1511c79b474ce21548421bcd
+font-cousine-bold-italic file c0fbdb4   https://raw.githubusercontent.com/googlefonts/cousine/c0fbdb438443968c884a5c13f5f9bee916a7f89b/fonts/ttf/Cousine-BoldItalic.ttf 7f804549c941ceaac0a9635389ed09c4bbc86e4bfe37589191dacd1b5b0e26a5
+font-cousine-license     file c0fbdb4   https://raw.githubusercontent.com/googlefonts/cousine/c0fbdb438443968c884a5c13f5f9bee916a7f89b/OFL.txt b81c4d4dc0a9f72c9155e78187316e016e2012a8102468804173dc61468b906d
 font-arabic         file 31c6198   https://raw.githubusercontent.com/notofonts/notofonts.github.io/31c61988e76a48706c4a96a872fc3178dbd82121/fonts/NotoSansArabic/unhinted/ttf/NotoSansArabic-Regular.ttf bd86ca02f087d7f3c3788ba458fb6b73744c7639ed276b8d870dba6def6c40d0
 font-hebrew         file 31c6198   https://raw.githubusercontent.com/notofonts/notofonts.github.io/31c61988e76a48706c4a96a872fc3178dbd82121/fonts/NotoSansHebrew/unhinted/ttf/NotoSansHebrew-Regular.ttf 04272f5600d0ec816d31d0df73b23aa8d3501ea359ebe820da31c11ffcf00853
 font-devanagari     file 31c6198   https://raw.githubusercontent.com/notofonts/notofonts.github.io/31c61988e76a48706c4a96a872fc3178dbd82121/fonts/NotoSansDevanagari/unhinted/ttf/NotoSansDevanagari-Regular.ttf 9c7d935139ea6a1e6ad9dbac4f6d27ece1e04bca8123c8888d00a0f9df4724cd
@@ -56,6 +72,7 @@ font-ethiopic       file 31c6198   https://raw.githubusercontent.com/notofonts/n
 font-thaana         file 31c6198   https://raw.githubusercontent.com/notofonts/notofonts.github.io/31c61988e76a48706c4a96a872fc3178dbd82121/fonts/NotoSansThaana/unhinted/ttf/NotoSansThaana-Regular.ttf 7543935bdcef770c9d3dd54222651b29040e5ec82f3bc58542392b2c7a9cbd3c
 font-symbols        file 31c6198   https://raw.githubusercontent.com/notofonts/notofonts.github.io/31c61988e76a48706c4a96a872fc3178dbd82121/fonts/NotoSansSymbols/unhinted/ttf/NotoSansSymbols-Regular.ttf 6eea9cb4cd39269ea9f95ba5c2735f80ae74049dfc9e1a7c932a5cfc8f0c3030
 font-symbols2       file 31c6198   https://raw.githubusercontent.com/notofonts/notofonts.github.io/31c61988e76a48706c4a96a872fc3178dbd82121/fonts/NotoSansSymbols2/unhinted/ttf/NotoSansSymbols2-Regular.ttf c4a0a80f0041ce4be81e2478faad22776d23edb98ae3f0d19bd37044820ecf9d
+font-math           file 31c6198   https://raw.githubusercontent.com/notofonts/notofonts.github.io/31c61988e76a48706c4a96a872fc3178dbd82121/fonts/NotoSansMath/unhinted/ttf/NotoSansMath-Regular.ttf b127e84699212b6b2ef50aff58e0ebebeec04ffe6db1b9eb9e209c8c3d97b4aa
 font-cjk-sc         file 2.004     https://raw.githubusercontent.com/notofonts/noto-cjk/f8d157532fbfaeda587e826d4cd5b21a49186f7c/Sans/SubsetOTF/SC/NotoSansSC-Regular.otf faa6c9df652116dde789d351359f3d7e5d2285a2b2a1f04a2d7244df706d5ea9
 font-cjk-tc         file 2.004     https://raw.githubusercontent.com/notofonts/noto-cjk/f8d157532fbfaeda587e826d4cd5b21a49186f7c/Sans/SubsetOTF/TC/NotoSansTC-Regular.otf 5bab0cb3c1cf89dde07c4a95a4054b195afbcfe784d69d75c340780712237537
 font-cjk-jp         file 2.004     https://raw.githubusercontent.com/notofonts/noto-cjk/f8d157532fbfaeda587e826d4cd5b21a49186f7c/Sans/SubsetOTF/JP/NotoSansJP-Regular.otf dff723ba59d57d136764a04b9b2d03205544f7cd785a711442d6d2d085ac5073

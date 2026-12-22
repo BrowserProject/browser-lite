@@ -315,9 +315,9 @@ Where the project stands, what was measured, what is open. Numbers like #142 ref
   16px, a text field, button and select 24, 24 and 22 px tall like Chrome with the same font
   (before 28, 31 and 34), 13 px checkboxes and radios with Chrome's margins, and borders in
   Chrome's #767676 (4.5:1 on white; Adwaita's were #cdcdcd, 1.6:1, so empty checkboxes and
-  fields were hard to see). Left: the engine ships only Noto Sans, whose taller line makes them
-  3 px taller than Chrome's with Arial, and a text field's default width follows its font's
-  metrics (173 px here, 185 in Chrome with Arial).
+  fields were hard to see). Left: they keep Noto Sans, whose taller line makes them 3 px taller
+  than Chrome's with Arial, and a text field's default width follows its font's metrics (173 px
+  here, 185 in Chrome with Arial).
   Words end where they end in Chrome on Linux (#572): one Ctrl+Backspace on "hello world, "
   leaves "hello world" and on "user@example.com" "user@example." (before, "hello " and
   "user@"), Ctrl+Arrow stops at punctuation, and a double click on "example" selects "example",
@@ -587,8 +587,9 @@ Where the project stands, what was measured, what is open. Numbers like #142 ref
   idle time once the first page loaded, so the first page that walks over all of them no longer
   waits for the host to compile about 2000 functions of the bindings (91 to 103 ms, now 21 to 29
   ms, #709).
-- **Fonts**: Noto for about 20 scripts, symbols, Chinese, Japanese, Korean and color emoji
-  (COLRv1), loaded on demand in small slices (#229). Text with an emoji and VS16 keeps its font
+- **Fonts**: Arial, Helvetica, Times and Courier with the widths and line heights of desktop
+  browsers (#781), Noto for about 20 scripts, symbols, mathematics (#777), Chinese, Japanese,
+  Korean and color emoji (COLRv1), loaded on demand in small slices (#229). Text with an emoji and VS16 keeps its font
   when the font cache is purged under memory pressure, before the next paint of it could abort
   the engine (github.com/lovasoa after an emoji page, #434).
 - **Profile on the server**: cookies, localStorage and small IndexedDBs plus app prefs, only the

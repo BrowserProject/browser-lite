@@ -3,13 +3,16 @@
 // engine download and every page byte take the slow link; the relay reaches the sites directly.
 //
 //   node tests/bench/slow-start.mjs --site <dir> [--runs 3] [--rtt 150] [--down 5000] [--up 1000]
-//                                   [--url <address>] [--cores <list>] [--seconds 120]
+//                                   [--url <address> | --font <CSS font family>]
+//                                   [--cores <list>] [--seconds 120]
 //
 // --site is a folder of tools/package-demo.sh (Brotli files and the engine under engine/<hash>/
 // like on the server). Without --url a local test page loads (text and an image, served from
-// 127.0.0.1 through the relay). --cores runs Chromium with taskset on these CPUs (for example
-// 0,1). Times are milliseconds from the navigation of the demo: `ready` (the browser started),
-// `firstPaint` and `loaded` of the page; `engineKB` is what the engine files transferred.
+// 127.0.0.1 through the relay) in the font of --font (sans-serif). --cores runs Chromium with
+// taskset on these CPUs (for example 0,1). Times are milliseconds from the navigation of the demo:
+// `ready` (the browser started), `firstPaint` and `loaded` of the page; `lazyWait` is how long the
+// engine waited for fonts and other lazy files up to the first paint, `engineKB` what the engine
+// files transferred.
 import { spawnSync } from 'node:child_process';
 import { parseArgs } from 'node:util';
 import { SWIFTSHADER, launchProfile } from '../lib/browser.mjs';
@@ -25,6 +28,7 @@ const { values: options } = parseArgs({
     down: { type: 'string', default: '5000' },
     up: { type: 'string', default: '1000' },
     url: { type: 'string' },
+    font: { type: 'string', default: 'sans-serif' },
     cores: { type: 'string' },
     seconds: { type: 'string', default: '120' },
   },
@@ -34,7 +38,7 @@ if (!options.site) {
   process.exit(2);
 }
 
-const PAGE = `<!doctype html><title>Bench</title><style>body{font:16px sans-serif;margin:40px}</style>
+const PAGE = `<!doctype html><title>Bench</title><style>body{font:16px ${options.font};margin:40px}</style>
 <h1>Slow start</h1><p>${'A page with some text for the first paint. '.repeat(40)}</p>
 <img src="image.svg" width="200" height="100">`;
 const IMAGE =
@@ -76,14 +80,23 @@ const RECORD = () => {
 };
 
 async function visit(page) {
+  let lazyWait = 0;
+  let painted = false;
+  const onConsole = (message) => {
+    const wait = /\[lazy\] \S+ \d+ bytes in (\d+) ms/.exec(message.text());
+    if (wait && !painted) lazyWait += Number(wait[1]);
+  };
+  page.on('console', onConsole);
   await page.goto(demo);
   const end = Date.now() + Number(options.seconds) * 1000;
   let times = {};
   while (Date.now() < end) {
     times = await page.evaluate(() => window.benchTimes);
+    painted ||= Boolean(times.firstPaint);
     if (times.loaded && times.firstPaint) break;
     await page.waitForTimeout(200);
   }
+  page.off('console', onConsole);
   const engineKB = await page.evaluate(
     () =>
       performance
@@ -91,7 +104,7 @@ async function visit(page) {
         .filter((entry) => /\/engine\/[^?]*\/(engine\.|lazy\/)/.test(entry.name))
         .reduce((sum, entry) => sum + entry.transferSize, 0) / 1024,
   );
-  return { ...times, engineKB };
+  return { ...times, lazyWait, engineKB };
 }
 
 const args = [...SWIFTSHADER];
@@ -127,11 +140,11 @@ const median = (values) => {
   return sorted.length ? Math.round(sorted[Math.floor(sorted.length / 2)]) : '-';
 };
 console.log(`\nlink: rtt ${options.rtt} ms, ${options.down}/${options.up} kbit; page ${target}`);
-console.log('visit    ready  firstPaint  loaded  engineKB');
+console.log('visit    ready  firstPaint  loaded  lazyWait  engineKB');
 for (const [name, list] of Object.entries(rows)) {
   const cell = (key, width) => String(median(list.map((row) => row[key]))).padStart(width);
   console.log(
-    `${name.padEnd(7)}${cell('ready', 7)}${cell('firstPaint', 12)}${cell('loaded', 8)}${cell('engineKB', 10)}`,
+    `${name.padEnd(7)}${cell('ready', 7)}${cell('firstPaint', 12)}${cell('loaded', 8)}${cell('lazyWait', 10)}${cell('engineKB', 10)}`,
   );
 }
 shaper.close();

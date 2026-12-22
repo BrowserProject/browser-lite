@@ -105,9 +105,10 @@ the WebKit version in `versions.env` (#667 in [decisions.md](decisions.md)).
   every port; limits and extensions are those of the host's GPU.
 - `hardwareConcurrency` is 4 or 8 like in every WebKit; screen and window geometry are the
   host's (#634).
-- Fonts: Noto as the generic families; Arial, Helvetica, Times, Times New Roman, Courier and
-  Courier New resolve to Noto like Linux's metric aliases (with Liberation there); names of Apple
-  and Windows fonts are unknown.
+- Fonts: Noto as the generic families. Arial and Helvetica are Arimo, Times and Times New Roman
+  Tinos, Courier and Courier New Cousine: the fonts Linux's metric aliases name first, with the
+  widths and line heights every desktop browser has (Linux systems usually have their twin
+  Liberation, #781). Names of other Apple and Windows fonts are unknown.
 - Network: the TLS ClientHello, HTTP/2 settings and request headers of WebKitGTK
   ([architecture.md](architecture.md#network)).
 

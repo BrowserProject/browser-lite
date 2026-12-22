@@ -2,8 +2,7 @@
 # fontconfig configuration for the WASM file system.
 # Emscripten's --preload-file cannot handle symlinks, so the wanted rules are
 # copied from conf.avail into conf.d as regular files, plus own rules (Noto as
-# default, substitutes for Arial/Helvetica/Times/Courier like Linux's metric aliases,
-# the ui-* generic families). Not 49-sansserif: it appends
+# default, the metric aliases of Helvetica, Times and Courier, the ui-* generic families). Not 49-sansserif: it appends
 # sans-serif to unknown families, which our strong alias makes Noto Sans, so a
 # stack like "SFMono-Regular, Menlo, monospace" never got past its first name.
 build() {
@@ -41,12 +40,11 @@ build() {
     <prefer><family>Noto Sans Mono</family></prefer>
   </alias>
   <alias binding="same"><family>system-ui</family><prefer><family>Noto Sans</family></prefer></alias>
-  <alias binding="same"><family>Arial</family><accept><family>Noto Sans</family></accept></alias>
-  <alias binding="same"><family>Helvetica</family><accept><family>Noto Sans</family></accept></alias>
-  <alias binding="same"><family>Times</family><accept><family>Noto Serif</family></accept></alias>
-  <alias binding="same"><family>Times New Roman</family><accept><family>Noto Serif</family></accept></alias>
-  <alias binding="same"><family>Courier</family><accept><family>Noto Sans Mono</family></accept></alias>
-  <alias binding="same"><family>Courier New</family><accept><family>Noto Sans Mono</family></accept></alias>
+  <!-- 30-metric-aliases gives Arial, Times New Roman and Courier New their fonts with the same
+       metrics, these three only weakly -->
+  <alias binding="same"><family>Helvetica</family><accept><family>Arimo</family></accept></alias>
+  <alias binding="same"><family>Times</family><accept><family>Tinos</family></accept></alias>
+  <alias binding="same"><family>Courier</family><accept><family>Cousine</family></accept></alias>
   <!-- browser-lite: the generic families of CSS Fonts 4. Names of fonts a Linux system does not
        have (Apple and Windows fonts) stay unknown, so stacks go on to their next family and
        pages see the fonts of a Linux system (#667) -->

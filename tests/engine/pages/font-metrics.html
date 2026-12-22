@@ -1,0 +1,66 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Font metrics</title>
+<!-- Arial, Helvetica, Times (New Roman) and Courier (New) have the widths and line heights they have
+     in every desktop browser (deps/recipes/fontconfig-conf.sh), and text in another script stays in
+     its family although the files of a family are cut by script (patch 0198) -->
+<style>
+  span { white-space: nowrap; font-size: 16px }
+  p { width: 300px; margin: 0; font: 14px/normal Arial }
+</style>
+<div id="out"></div>
+<p id="paragraph">Wir verwenden Cookies und Daten, um Dienste zu erbringen und zu betreiben, Ausfälle zu prüfen und Maßnahmen gegen Spam, Betrug oder Missbrauch zu ergreifen.</p>
+<script>
+const box = (family, text, style = '') => {
+  const span = document.createElement('span');
+  span.style.cssText = style;
+  span.style.fontFamily = family;
+  span.textContent = text;
+  document.getElementById('out').replaceChildren(span);
+  const { width, height } = span.getBoundingClientRect();
+  return { width, height };
+};
+const failures = [];
+const near = (name, value, expected, limit) => {
+  if (Math.abs(value - expected) > limit) failures.push(`${name}:${value.toFixed(1)}`);
+};
+// Chromium 142 with Liberation Sans, Serif and Mono
+const PANGRAM = 'The quick brown fox jumps over the lazy dog 0123456789';
+for (const [family, width, height] of [
+  ['Arial', 410.03, 18],
+  ['Helvetica', 410.03, 18],
+  ['Times', 376.38, 18],
+  ['"Times New Roman"', 376.38, 18],
+  ['Courier', 518.48, 18],
+  ['"Courier New"', 518.48, 18],
+]) {
+  const size = box(family, PANGRAM);
+  near(`${family}-width`, size.width, width, 1);
+  near(`${family}-height`, size.height, height, 1);
+}
+near('paragraph', document.getElementById('paragraph').offsetHeight, 66, 4);
+// Quotes, dashes and the euro sign come with the Latin letters, the other scripts from files of
+// their own: what follows the family in a stack, a font as wide as another or not, changes nothing
+const SCRIPTS = {
+  punctuation: '\u201e\u201c\u2019\u2013\u2014\u2026\u2022\u20ac',
+  polish: '\u0142\u0105\u017c\u0119\u015b',
+  greek: '\u0393\u03b5\u03b9\u03b1',
+  cyrillic: '\u041f\u0440\u0438\u0432\u0435\u0442',
+  vietnamese: '\u1ebf\u1ec7\u1ed3',
+};
+for (const [name, text] of Object.entries(SCRIPTS)) {
+  for (const style of ['', 'font-weight: bold', 'font-style: italic']) {
+    const width = (family) => box(family, text.repeat(8), style).width;
+    for (const family of ['"Times New Roman"', 'Arial', '"Courier New"', '"Noto Serif"', '"Noto Sans Mono"']) {
+      if (Math.abs(width(`${family}, "Noto Sans"`) - width(`${family}, "Noto Sans Mono"`)) > 0.1)
+        failures.push(`${name}-in-${family}-${style}`);
+    }
+  }
+}
+// A letter with a combining accent is the letter with the accent, whose slice has no lone accents
+for (const family of ['Arial', '"Times New Roman"', '"Noto Serif"'])
+  near(`accent-in-${family}`, box(family, 'e\u0301a\u0308'.repeat(8)).width, box(family, '\u00e9\u00e4'.repeat(8)).width, 0.1);
+near('cyrillic-mono', box('Courier', SCRIPTS.cyrillic.repeat(9)).width, 518.48, 1);
+near('cyrillic-mono-italic', box('"Noto Sans Mono"', SCRIPTS.cyrillic.repeat(9), 'font-style: italic').width, 518.4, 1);
+console.log('FONT-METRICS done=' + (failures.length ? failures.join(',').replace(/ /g, '_') : 'ok'));
+</script>

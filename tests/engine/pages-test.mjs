@@ -156,6 +156,8 @@ const CASES = [
   { name: 'lazy', wait: 'LAZY done', env: { BL_FALLBACK_FONT_WAIT: '-1' } },
   { name: 'svg-use', size: [400, 40], wait: 'SVGUSE done' },
   { name: 'font-stacks', wait: 'FONTS done' },
+  { name: 'font-metrics', size: [800, 600], wait: 'FONT-METRICS done' },
+  { name: 'symbols', wait: 'SYMBOLS done', env: { BL_FALLBACK_FONT_WAIT: '-1' } },
   { name: 'computed-style', wait: 'COMPUTED done' },
   { name: 'localized-strings', wait: 'L10N done' },
   { name: 'absent-properties', wait: 'ABSENT done' },
@@ -186,13 +188,13 @@ const CASES = [
   { name: 'online-events', wait: 'ONLINE done' },
   { name: 'select-styles', size: [400, 220], check: 'check-select-styles.mjs' },
   {
-    name: 'form-controls',
-  {
     name: 'control-painting',
     size: [200, 320],
     wait: 'PAINTING done',
     check: 'check-control-painting.mjs',
   },
+  {
+    name: 'form-controls',
     size: [300, 200],
     wait: 'CONTROLS done',
     check: 'check-form-controls.mjs',

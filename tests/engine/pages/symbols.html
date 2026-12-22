@@ -1,0 +1,32 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Symbols</title>
+<!-- Arrows, mathematical operators and letters have a glyph (Noto Sans Math next to the symbol
+     fonts, deps/recipes/lazyfonts.sh): before, 748 of them showed the box of a missing glyph -->
+<script>
+const canvas = document.createElement('canvas');
+canvas.width = canvas.height = 32;
+const context = canvas.getContext('2d', { willReadFrequently: true });
+const draw = (codePoint) => {
+  context.clearRect(0, 0, 32, 32);
+  context.font = '16px sans-serif';
+  context.fillText(String.fromCodePoint(codePoint), 4, 22);
+  return context.getImageData(0, 0, 32, 32).data.join();
+};
+// Noncharacters: no font has them
+const missing = new Set([draw(0x10fffe), draw(0xfdd0)]);
+const failures = [];
+for (const [first, last] of [
+  [0x2190, 0x22ff],
+  [0x27c0, 0x27ff],
+  [0x2900, 0x2aff],
+  [0x2b00, 0x2b4f],
+  [0x1d400, 0x1d41f],
+]) {
+  const boxes = [];
+  for (let c = first; c <= last; c++)
+    if (missing.has(draw(c))) boxes.push(c.toString(16));
+  if (boxes.length) failures.push(`${boxes.length}-of-${first.toString(16)}:${boxes.slice(0, 5).join('/')}`);
+}
+console.log('SYMBOLS done=' + (failures.length ? failures.join(',') : 'ok'));
+</script>
