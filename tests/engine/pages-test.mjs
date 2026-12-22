@@ -11,6 +11,11 @@
 //   svg-use.html   load events of <use> elements of an external sprite (patch 0051)
 //   font-stacks.html  unknown families skipped in a stack, also 200 in a row, Apple and system
 //                  names mapped, also before another generic family (patch 0176)
+//   font-metrics.html  Arial, Times and Courier have the widths and line heights of every desktop
+//                  browser, text in other scripts stays in its family (patch 0198)
+//   symbols.html   arrows, mathematical operators and letters have a glyph
+//   control-painting.html  focus rings follow border-radius (patch 0194), appearance: none hides
+//                  the clear button of a search field (patch 0195): check-control-painting.mjs
 //   computed-style.html  getComputedStyle() without a renderer: selectors match exactly (patch 0069)
 //   localized-strings.html  UI strings with placeholders filled: validation messages (patch 0076)
 //   absent-properties.html  missing properties of module namespaces and named properties are not
@@ -182,6 +187,12 @@ const CASES = [
   { name: 'select-styles', size: [400, 220], check: 'check-select-styles.mjs' },
   {
     name: 'form-controls',
+  {
+    name: 'control-painting',
+    size: [200, 320],
+    wait: 'PAINTING done',
+    check: 'check-control-painting.mjs',
+  },
     size: [300, 200],
     wait: 'CONTROLS done',
     check: 'check-form-controls.mjs',

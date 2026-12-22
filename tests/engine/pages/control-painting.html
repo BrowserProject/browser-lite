@@ -1,0 +1,22 @@
+<!doctype html>
+<title>Control painting</title>
+<!-- What check-control-painting.mjs reads from the frame: the automatic focus ring follows
+     border-radius (patch 0194), and appearance: none on the clear button of a search field hides it
+     and leaves its room to the text (patch 0195). -->
+<style>
+  body { margin: 0; background: #fff; }
+  .ring { position: absolute; left: 20px; width: 80px; height: 40px; background: #0a0; }
+  input { position: absolute; left: 20px; width: 160px; height: 24px; box-sizing: border-box; margin: 0; padding: 0 4px; border: 1px solid #000; font: 16px sans-serif; color: #000; }
+  .none::-webkit-search-cancel-button { appearance: none; }
+  .own::-webkit-search-cancel-button { appearance: none; width: 16px; height: 16px; background: #f00; }
+</style>
+<div class="ring" style="top: 20px; border-radius: 20px; outline: auto #00f"></div>
+<div class="ring" style="top: 90px; outline: auto #00f"></div>
+<input type="search" value="a" style="top: 160px">
+<input type="search" value="a" style="top: 200px" class="none">
+<input type="search" value="a" style="top: 240px" class="own">
+<input type="search" value="a" style="top: 280px" dir="rtl">
+<script>
+// The frame has to be there first, also on a busy machine
+onload = () => requestAnimationFrame(() => requestAnimationFrame(() => console.log('PAINTING done=ok')));
+</script>
