@@ -6,6 +6,8 @@ export interface CliConfig {
   port: number;
   host: string;
   siteDir: string | null;
+  /** Content Security Policy of the site's pages. */
+  siteCsp: string | undefined;
   profileDir: string | null;
   profileMaxBytes: number;
   /** Host names of relay and profile besides IP addresses and localhost. */
@@ -21,6 +23,22 @@ export interface CliConfig {
   /** Limits of the relay. */
   limits: Partial<RelayPolicy>;
 }
+
+// The policy of docs/embedding.md with what the demo's own UI needs: icons of pages and in its style
+// sheet (img-src), the PDF of the print preview (frame-src blob:)
+const BROWSER_CSP = [
+  "default-src 'none'",
+  "script-src 'self' 'wasm-unsafe-eval'",
+  "worker-src 'self'",
+  "connect-src 'self'",
+  "media-src 'self' blob:",
+  "frame-src 'self' blob:",
+  "img-src 'self' blob: data:",
+  "style-src 'self'",
+  "base-uri 'none'",
+  "form-action 'self'",
+  "frame-ancestors 'self'",
+].join('; ');
 
 const list = (value: string | undefined) =>
   (value ?? '')
@@ -59,6 +77,7 @@ export function readConfig(env: NodeJS.ProcessEnv): CliConfig {
     port,
     host: env.HOST || (env.RELAY_TOKEN || env.RELAY_SECRET ? '0.0.0.0' : '127.0.0.1'),
     siteDir: env.SITE_DIR ? path.resolve(env.SITE_DIR) : null,
+    siteCsp: env.SITE_CSP === 'off' ? undefined : env.SITE_CSP || BROWSER_CSP,
     profileDir: env.PROFILE_DIR ? path.resolve(env.PROFILE_DIR) : null,
     profileMaxBytes: integer('PROFILE_MAX_MB', env.PROFILE_MAX_MB, 64, 1) * 1024 * 1024,
     hosts: list(env.ALLOWED_HOSTS),

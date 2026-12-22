@@ -78,9 +78,9 @@ process):
 | `idleTimeoutMs` | 0 | close streams without traffic after this time; 0 never |
 
 `@browser-lite/server/static`: `serveStatic(req, res, root, { urlPath?, cacheControl?, corp?,
-useAsDictionary? })` (GET/HEAD, `.br`/`.gz` next to the file, or `<file>.<sha256 hex>.dcz` when
+contentSecurityPolicy?, useAsDictionary? })` (GET/HEAD, `.br`/`.gz` next to the file, or `<file>.<sha256 hex>.dcz` when
 the browser offers that dictionary (`Available-Dictionary`, Compression Dictionary Transport),
-ETag/304, single byte ranges; `useAsDictionary(urlPath)` gives the `Use-As-Dictionary` header;
+ETag/304, single byte ranges; `contentSecurityPolicy` goes with HTML files; `useAsDictionary(urlPath)` gives the `Use-As-Dictionary` header;
 resolves false when it sent nothing), `coiHeaders({ corp? })` (COOP, COEP, CORP),
 `contentType(path)`.
 
@@ -102,6 +102,7 @@ image (`SERVER_IMAGE:<version>` of `versions.env`, `Dockerfile` target `server`)
 | --- | --- |
 | `PORT`, `HOST` | default `5001`, `127.0.0.1` without credentials or `0.0.0.0` with a token or secret |
 | `SITE_DIR` | directory of the built site (for example `tools/package-demo.sh`); `/engine/` is cached as immutable, so every engine version needs its own folder below it, and so are files of `/assets/` with a content hash in their name like Vite writes them (`index-Vc6q4Bex.js`); every file of `/engine/<hash>/` is a dictionary for the same path of the next engine (`.dcz` deltas of `tools/engine-deltas.mjs`) |
+| `SITE_CSP` | `Content-Security-Policy` of the site's HTML files; default the policy of [embedding.md](../../docs/embedding.md#content-security-policy) with the additions of the demo, `off` sends none |
 | `PROFILE_DIR` | directory of the profile; without it `/profile/` answers 404 |
 | `PROFILE_MAX_MB` | limit of the profile, default 64 |
 | `ALLOWED_HOSTS` | host names of relay and profile besides IP addresses and `localhost`, comma separated (`.ts.net` matches all names ending so); other `Host` headers get 403 (DNS rebinding) |

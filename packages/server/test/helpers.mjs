@@ -212,6 +212,7 @@ export async function startCli(env = {}) {
       RELAY_ALLOWED_ORIGINS: '',
       RELAY_TRUST_PROXY: '',
       SITE_DIR: '',
+      SITE_CSP: '',
       PROFILE_DIR: '',
       PROFILE_MAX_MB: '',
       ALLOWED_HOSTS: '',

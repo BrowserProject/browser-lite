@@ -265,6 +265,26 @@ describe('site', () => {
     );
   });
 
+  test('Content Security Policy of the pages: default, own and off', async () => {
+    const policyOf = async (port, urlPath = '/') =>
+      (await request(port, urlPath)).headers['content-security-policy'];
+    const policy = await policyOf(cli.port);
+    for (const part of ["default-src 'none'", "script-src 'self' 'wasm-unsafe-eval'"])
+      assert.ok(policy.split('; ').includes(part), policy);
+    assert.equal(await policyOf(cli.port, '/a.js'), undefined);
+    for (const [value, expected] of [
+      ["default-src 'self'", "default-src 'self'"],
+      ['off', undefined],
+    ]) {
+      const own = await startCli({ SITE_DIR: site, SITE_CSP: value });
+      try {
+        assert.equal(await policyOf(own.port), expected);
+      } finally {
+        await stopCli(own);
+      }
+    }
+  });
+
   test('brotli, HEAD and immutable engine files', async () => {
     const plain = await request(cli.port, '/a.js');
     const br = await request(cli.port, '/a.js', { headers: { 'Accept-Encoding': 'gzip, br' } });

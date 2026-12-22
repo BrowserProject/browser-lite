@@ -101,7 +101,12 @@ export function createApp(config: CliConfig, logger: Pick<Console, 'warn' | 'err
     if (profile && (await profile.handle(req, res))) return;
     if (
       config.siteDir &&
-      (await serveStatic(req, res, config.siteDir, { urlPath, cacheControl, useAsDictionary }))
+      (await serveStatic(req, res, config.siteDir, {
+        urlPath,
+        cacheControl,
+        contentSecurityPolicy: config.siteCsp,
+        useAsDictionary,
+      }))
     )
       return;
     res.writeHead(404, { 'Content-Type': 'text/plain' }).end('browser-lite\n');

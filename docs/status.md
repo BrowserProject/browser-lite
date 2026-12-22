@@ -19,6 +19,13 @@ Where the project stands, what was measured, what is open. Numbers like #142 ref
 
 ## What works
 
+- The relay survives malformed frames of refused clients and drops them after a second (#750), and
+  names without an answer no longer hold up other lookups (#751). Connections end after their
+  token expired (#752). A full disk leaves the profile as it was. `/readyz` and `METRICS_ADDRESS`
+  show the state of a server (#753), the demo's pages come with a Content Security Policy (#754):
+  its UI and a PDF in a frame load under it without a violation (Chromium, 2026-12-22); not yet
+  checked with a running engine.
+
 - A pending navigation keeps the displayed page's actual scroll position, even when
   layout clamped a restored offset on a shorter page (#746).
 
