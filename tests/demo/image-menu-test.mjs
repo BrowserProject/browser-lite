@@ -99,6 +99,12 @@ watchErrors(page);
 const results = collect(page);
 await page.goto(stack.app({ url: siteURL }));
 check('page ready', (await results.wait('ready', TIMEOUT)) === '1');
+// Until the first paint the start screen lies over the view and takes the click
+await page.waitForFunction(
+  () => window.blTest.flags.firstPaint && document.getElementById('boot').hidden,
+  null,
+  { timeout: TIMEOUT },
+);
 const hostDownloads = [];
 page.on('download', (download) => hostDownloads.push(download));
 
