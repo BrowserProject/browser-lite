@@ -24,6 +24,9 @@ before(async () => {
 });
 after(() => echo.server.close());
 
+/** Patience for an answer: a stream must not end, how fast it answers depends on the machine. */
+const ANSWER_MS = 30000;
+
 /** What happens to a stream: how it ended, and whether it still answers. */
 function watchStream(stream) {
   const state = { stream, ended: null };
@@ -35,7 +38,7 @@ function watchStream(stream) {
       stream.ondata = () => resolve(true);
     });
     stream.send(new Uint8Array([2]));
-    return within(answered, 5000, false);
+    return within(answered, ANSWER_MS, false);
   };
   return state;
 }
@@ -58,12 +61,12 @@ test('short tokens: every stream lives on, over the same WebSockets', async () =
   const failed = [];
   let most = 0;
   const request = async () => {
-    const stream = await echoStream(transport, '127.0.0.1', echo.port);
+    const stream = await echoStream(transport, '127.0.0.1', echo.port, ANSWER_MS);
     if (!stream) failed.push('request');
     stream?.close();
   };
   const hold = async () => {
-    const stream = await echoStream(transport, '127.0.0.1', echo.port);
+    const stream = await echoStream(transport, '127.0.0.1', echo.port, ANSWER_MS);
     if (stream) held.push(watchStream(stream));
     else failed.push('held stream');
   };

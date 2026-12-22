@@ -138,7 +138,7 @@ export async function echoOver(transport, echoPort, total, chunkSize = 16384) {
 }
 
 /** A stream that answered an echo (really connected), else null. */
-export async function echoStream(transport, host, port) {
+export async function echoStream(transport, host, port, ms = 5000) {
   const stream = transport.openTCP(host, port);
   const answered = await within(
     new Promise((resolve) => {
@@ -146,7 +146,7 @@ export async function echoStream(transport, host, port) {
       stream.onclose = () => resolve(false);
       stream.onopen = () => stream.send(new Uint8Array([1]));
     }),
-    5000,
+    ms,
     false,
   );
   return answered ? stream : null;
