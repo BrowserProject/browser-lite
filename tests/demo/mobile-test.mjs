@@ -339,9 +339,12 @@ check(
 );
 check('tab overview: close buttons of 44 px', ...(await touchSize('.overview-close')));
 // Safari 18 aligns the content of buttons at the start in its own style sheet; a layer stands in
-// for it here, below the demo's unlayered rules like a browser style sheet
-const safariButtons = await tab.addStyleTag({
-  content: '@layer safari18 { button { align-items: flex-start } }',
+// for it here, below the demo's unlayered rules like a browser style sheet (constructed, the
+// demo's Content Security Policy refuses style elements)
+await tab.evaluate(() => {
+  const sheet = new CSSStyleSheet();
+  sheet.replaceSync('@layer safari18 { button { align-items: flex-start } }');
+  document.adoptedStyleSheets = [sheet];
 });
 const previews = await tab.evaluate(() =>
   [...document.querySelectorAll('.overview-open')].map((open) => {
@@ -356,7 +359,9 @@ check(
   previews.length === 2 && previews.every(({ preview, inner }) => Math.abs(preview - inner) < 1),
   JSON.stringify(previews),
 );
-await safariButtons.evaluate((node) => node.remove());
+await tab.evaluate(() => {
+  document.adoptedStyleSheets = [];
+});
 await screenshot(tab, 'mobile-tabs');
 await tab.locator('.overview-card', { hasText: 'Page two' }).locator('.overview-open').tap();
 const switched = await tab

@@ -511,6 +511,14 @@ check(
 await tab.locator('#tab-list .tab.active .title').click();
 await go(siteURL + 'print');
 check('page to print', await waitLoaded('Page print'));
+// The demo's Content Security Policy lets the page show a blob: URL but not fetch it
+await tab.evaluate(() => {
+  const create = URL.createObjectURL;
+  URL.createObjectURL = (blob) => {
+    if (blob.type === 'application/pdf') window.printedPdf = blob;
+    return create.call(URL, blob);
+  };
+});
 await tab.evaluate(() => window.blTest.eval('window.print()'));
 const preview = tab.locator('#print-preview:not([hidden]) iframe');
 const previewShown = await preview.waitFor({ state: 'attached', timeout: 20000 }).then(
@@ -519,8 +527,7 @@ const previewShown = await preview.waitFor({ state: 'attached', timeout: 20000 }
 );
 const pdf = previewShown
   ? await tab.evaluate(async () => {
-      const src = document.querySelector('#print-preview iframe').src;
-      const text = new TextDecoder('latin1').decode(await (await fetch(src)).arrayBuffer());
+      const text = new TextDecoder('latin1').decode(await window.printedPdf.arrayBuffer());
       return { header: text.slice(0, 5), pages: (text.match(/\/Type\s*\/Page\b/g) || []).length };
     })
   : null;
