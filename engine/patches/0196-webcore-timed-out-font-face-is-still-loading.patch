@@ -1,0 +1,14 @@
+diff --git a/Source/WebCore/css/FontFace.cpp b/Source/WebCore/css/FontFace.cpp
+index 51434e9b0d09a5b2b29fc324e754dc637b9c3b2f..2fc1b2bba6d6032b72aa358f92bce6fc62493eab 100644
+--- a/Source/WebCore/css/FontFace.cpp
++++ b/Source/WebCore/css/FontFace.cpp
+@@ -381,7 +381,8 @@ auto FontFace::status() const -> LoadStatus
+     case CSSFontFace::Status::Loading:
+         return LoadStatus::Loading;
+     case CSSFontFace::Status::TimedOut:
+-        return LoadStatus::Error;
++        // Only the block period is over: the font goes on loading and its promise is still pending
++        return LoadStatus::Loading;
+     case CSSFontFace::Status::Success:
+         return LoadStatus::Loaded;
+     case CSSFontFace::Status::Failure:
