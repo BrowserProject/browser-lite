@@ -82,6 +82,8 @@ ran before the messages of ports and workers posted before its deadline) comes a
 - `js/`: JavaScript parts of the engine
   - `engine-pre.js`: module hooks of the engine (canvases, file writes, crash reason, shutdown,
     after which the ended workers no longer hold the module and its memory)
+  - `clock.js` (`--js-library`): the monotonic clock, which reads `performance.timeOrigin` once per
+    thread instead of at every call
   - `engine-memory.js` (`--js-library`): the engine's memory, with a maximum of 2 or 1 GB when
     4 GB of address space are not free (iOS Safari has room for three such memories per process);
     with the full 4 GB in a 64 bit address space it sets `BL_MEMORY_RESERVE=0`
