@@ -213,6 +213,8 @@ if (chromiumOnly('long press of a finger (CDP Input.dispatchTouchEvent)')) {
   const phoneResults = collect(tab);
   await tab.goto(stack.app({ url: `${siteURL}a` }));
   check('phone: first page', (await phoneResults.wait('ready')) === 'A');
+  // The title arrives after the page's own message, the list needs it
+  await tab.waitForFunction(() => window.blTest.view().title === 'Page A', null, { timeout: 10000 });
   phoneResults.delete('ready');
   await tab.evaluate((url) => window.blTest.load(url), `${siteURL}b`);
   check('phone: second page', (await phoneResults.wait('ready')) === 'B');
