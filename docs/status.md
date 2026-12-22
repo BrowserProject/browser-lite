@@ -38,6 +38,8 @@ Real devices on BrowserStack, demo builds of the working tree:
 
 ## What works
 
+- A start on a slow device keeps its storage: the lock is given up only when another tab holds it
+  (#774).
 - Every window of the demo brings back its own tabs after a reload, also a `data:` page opened with
   `?url=` and a page that had not answered yet (#767).
 - The relay survives malformed frames of refused clients and drops them after a second. Only
