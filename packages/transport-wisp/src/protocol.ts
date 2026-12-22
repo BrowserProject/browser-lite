@@ -5,6 +5,8 @@ export const CONNECT = 0x01;
 export const DATA = 0x02;
 export const CONTINUE = 0x03;
 export const CLOSE = 0x04;
+/** An extra of browser-lite on stream 0: the relay asks for a fresh token, the client sends it. */
+export const TOKEN = 0x10;
 export const STREAM_TCP = 0x01;
 export const CLOSE_VOLUNTARY = 0x02;
 

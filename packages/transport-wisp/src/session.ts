@@ -9,6 +9,7 @@ import {
   DATA,
   encodePacket,
   STREAM_TCP,
+  TOKEN,
 } from './protocol.js';
 import { type StreamLink, WispStream } from './stream.js';
 
@@ -165,6 +166,17 @@ export class WispSession extends EventTarget {
     for (const byte of new TextEncoder().encode(token)) binary += String.fromCharCode(byte);
     const encoded = btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
     return [SUBPROTOCOL, TOKEN_SUBPROTOCOL + encoded];
+  }
+
+  // The token of this WebSocket expired (PROTOCOL.md). Without an answer the relay asks again
+  private async renewToken(): Promise<void> {
+    const { ws, token } = this;
+    try {
+      const fresh = typeof token === 'function' ? await token() : (token ?? '');
+      if (this.ws === ws) this.sendPacket(TOKEN, 0, new TextEncoder().encode(fresh));
+    } catch {
+      // The provider could not fetch one
+    }
   }
 
   private closeStreams(): void {
@@ -367,7 +379,12 @@ export class WispSession extends EventTarget {
   private handlePacket(packet: Uint8Array): void {
     if (packet.length < 5) return;
     const view = new DataView(packet.buffer, packet.byteOffset, packet.byteLength);
-    const stream = this.streams.get(view.getUint32(1, true));
+    const streamId = view.getUint32(1, true);
+    if (packet[0] === TOKEN && streamId === 0) {
+      void this.renewToken();
+      return;
+    }
+    const stream = this.streams.get(streamId);
     if (!stream) return;
     switch (packet[0]) {
       case DATA:

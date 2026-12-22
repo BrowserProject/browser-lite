@@ -19,17 +19,28 @@ Where the project stands, what was measured, what is open. Numbers like #142 ref
 
 ## What works
 
+- The relay survives malformed frames of refused clients and drops them after a second. Only
+  accepted clients count against the limit per address (#750).
+- Names whose DNS server never answers no longer hold up other lookups. IPv6 addresses alone wait
+  for the IPv4 ones, tested with an answer after 800 ms and a lost first query (#751).
+- A relay connection ends after its token expired, unless the transport sends a fresh one over it.
+  With permissions of 2 s and a link with a delay of 150 ms no stream ends, and the transport keeps
+  its 3 WebSockets. Clients that vanish with open streams free their places within 60 s, one that
+  reads 60 KB/s without acknowledging still gets all of 12 MB (#752).
+- `/readyz` and `METRICS_ADDRESS` show the state of a server (#753). A full disk leaves the profile
+  as it was.
+- `browser-lite-server` sends the pages a Content Security Policy, and the demo suite runs under it
+  (#754). On 2026-12-22 the whole suite in Firefox and half of it in Chromium showed no violation by
+  the demo itself, only by two tests, since changed. WebKit 26.6 also lets `connect-src 'self'` open
+  the relay of the same origin.
 - A relay link that goes silent during a download is noticed after 10 s and replaced. A server
   that answers but accepts no connection is reported as `refused` instead of offline, without
   the reason, which a page cannot read (#755).
-
 - Engine downloads that break off are tried three times. After a failed start the demo offers
   Try again with the progress of the download, and it reloads once when its engine folder is
   gone (#756).
-
 - Release files and the server image carry a build provenance attestation, and a weekly run
   compares the pinned versions with upstream (#757). No release has used the attestation yet.
-
 - Views have a name for screen readers that says their content cannot be read (#758).
 
 - A pending navigation keeps the displayed page's actual scroll position, even when

@@ -352,8 +352,7 @@ describe('with token', () => {
         (await closeReason(transport, '127.0.0.1', await closedPort())).reason,
         'refused',
       );
-      // "127.1" is another name that getaddrinfo also resolves to 127.0.0.1
-      const other = await echoStream(transport, '127.1', echo.port);
+      const other = await echoStream(transport, 'another-name.localhost', echo.port);
       assert.ok(other);
       other.close();
       held.pop()?.close();

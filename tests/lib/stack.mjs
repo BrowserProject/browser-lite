@@ -4,11 +4,17 @@
 import fs from 'node:fs';
 import { createProfileStore, createRelay } from '@browser-lite/server';
 import { serveStatic } from '@browser-lite/server/static';
+import { readConfig } from '../../packages/server/dist/cli/config.js';
 import { VERBOSE, engineDir } from './env.mjs';
 import { frontProxy } from './front-proxy.mjs';
 import { serve } from './pages.mjs';
 import { startServer, stopProcess, tempDir } from './processes.mjs';
 import { coreSite, demoSite } from './site.mjs';
+
+// The demo runs under the default policy of the command, which only allows a relay of its own
+// origin. The port of the relay is open, it starts after the page. The host page of the core has an
+// inline import map and tests add their own content, so it gets none
+const DEMO_CSP = readConfig({}).siteCsp.replace(/connect-src [^;]+/, '$& ws://127.0.0.1:*');
 
 /**
  * Starts page server and relay. app 'core': tests/core/host, app 'demo': apps/demo with the
@@ -31,6 +37,7 @@ export async function startStack({
   if (!fs.existsSync(site)) throw new Error(`site folder ${site} missing`);
   const page = await startServer({
     SITE_DIR: site,
+    SITE_CSP: demo ? DEMO_CSP : 'off',
     ...(profileDir ? { PROFILE_DIR: profileDir } : {}),
   });
   const proxy = front && (await frontProxy(page.port, front));

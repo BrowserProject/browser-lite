@@ -1,7 +1,7 @@
 import type { LookupAddress } from 'node:dns';
-import dns from 'node:dns/promises';
 import net from 'node:net';
 import { Reason } from './protocol.js';
+import type { NameResolver } from './resolver.js';
 
 /** A failed connection attempt with the Wisp close reason to report. */
 export class ConnectError extends Error {
@@ -49,22 +49,16 @@ export function interleaveFamilies(addresses: LookupAddress[]): LookupAddress[] 
 /**
  * Resolves the host name and keeps only the addresses `allowAddress` accepts. The socket later
  * connects to exactly these addresses, so DNS rebinding between check and connect is impossible.
+ * Rejects when `signal` aborts.
  */
 export async function allowedAddresses(
   hostname: string,
   allowAddress: (address: string) => boolean,
+  resolver: NameResolver,
+  signal: AbortSignal,
 ): Promise<LookupAddress[]> {
-  const family = net.isIP(hostname);
-  let addresses: LookupAddress[];
-  if (family) {
-    addresses = [{ address: hostname, family }];
-  } else {
-    try {
-      addresses = await dns.lookup(hostname, { all: true });
-    } catch {
-      throw new ConnectError(Reason.unreachableHost, 'name not resolved');
-    }
-  }
+  const addresses = await resolver.resolve(hostname, signal);
+  if (!addresses.length) throw new ConnectError(Reason.unreachableHost, 'name not resolved');
   const allowed = addresses.filter(({ address }) => allowAddress(address));
   if (!allowed.length) throw new ConnectError(Reason.blocked, 'address not allowed');
   return allowed;
