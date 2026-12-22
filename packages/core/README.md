@@ -116,6 +116,7 @@ can resolve and copy them; how to serve them or load the parts into the site's o
 | `keepSessionCookies` | `false` | Session cookies survive a restart |
 | `engine` | | `gpu`, `compositing`, `safepointGC`, `httpCache`, `scriptTimeoutSeconds`, `extraCA` (PEM), `log`, `env` (experimental `BL_*`, `JSC_*`, `FC_*` switches; keys the core sets are rejected, but `BL_MEMORY_PRESSURE_MB` and `BL_MEMORY_RELEASE_MB` override the values the core picks for the host: a budget of 512 MB on iPhone and iPad, caches released from 512 instead of 192 MB on hosts with 8 GB of memory or more) |
 | `onProgress` | none | Progress of the start for a loading indicator: `{ phase, loaded, total }`, `download` with the uncompressed bytes of `engine.wasm` and `engine.data` (total from `manifest.json`, 0 when unknown) only when the files do not come from the cache, then `start` |
+| `viewLabel` | the page's title and that its content is not available to screen readers | Name of a view for assistive technology, from the title of its page: `(title) => string` ([Accessibility](../../docs/embedding.md#accessibility)) |
 | `debug` | `false` | Enables `browser.debug` (with `memoryLimit(megabytes)`, a limit of the engine memory like in a 32 bit browser, and `framesShown()`, the frames the engine put on screen) and the engine test hooks; never with foreign scripts on the page |
 
 ## Handlers and events

@@ -92,8 +92,12 @@ export interface Config {
   log: boolean;
   env: Record<string, string>;
   onProgress: BrowserOptions['onProgress'];
+  viewLabel: (title: string) => string;
   debug: boolean;
 }
+
+const defaultViewLabel = (title: string) =>
+  `${title || 'Web page'} (page content is not available to screen readers)`;
 
 function invalid(message: string): never {
   throw new BrowserLiteError('invalid-options', message);
@@ -313,6 +317,8 @@ export function resolveConfig(options: BrowserOptions, pageUrl: string): Config 
     invalid('engine.scriptTimeoutSeconds must be a number >= 0');
   if (options.onProgress !== undefined && typeof options.onProgress !== 'function')
     invalid('onProgress must be a function');
+  if (options.viewLabel !== undefined && typeof options.viewLabel !== 'function')
+    invalid('viewLabel must be a function');
   const extraCA = optionalString(engine.extraCA, 'engine.extraCA');
   if (extraCA !== undefined && !extraCA.includes('-----BEGIN CERTIFICATE-----'))
     invalid('engine.extraCA must hold PEM certificates');
@@ -346,6 +352,7 @@ export function resolveConfig(options: BrowserOptions, pageUrl: string): Config 
     log: optionalBoolean(engine.log, 'engine.log') ?? false,
     env: env(engine.env),
     onProgress: options.onProgress,
+    viewLabel: options.viewLabel ?? defaultViewLabel,
     debug: optionalBoolean(options.debug, 'debug') ?? false,
   };
 }

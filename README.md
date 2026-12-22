@@ -94,7 +94,8 @@ Before production: [docs/security.md](docs/security.md).
 
 JavaScript is slower than in a normal browser (big news sites take 10 to 60 s to load). No DRM,
 no WebGPU, no shared-memory WebAssembly. Some sites block the relay's datacenter IP. Everything
-the pages do runs in your origin: no third-party scripts on the browser page. More in
+the pages do runs in your origin: no third-party scripts on the browser page. Screen readers cannot
+read the pages yet ([Accessibility](docs/embedding.md#accessibility)). More in
 [docs/status.md](docs/status.md) and [docs/compatibility.md](docs/compatibility.md).
 
 ## Try the demo

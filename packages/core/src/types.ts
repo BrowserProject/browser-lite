@@ -232,6 +232,12 @@ export interface BrowserOptions {
    * they do not come from the cache), then `phase: 'start'` once they are there.
    */
   onProgress?: (progress: StartProgress) => void;
+  /**
+   * Name of a view for assistive technology, from the title of its page ('' without one). The
+   * canvas is an image for it (role `img`): the content of the pages is not exposed yet, so the
+   * default says that after the title.
+   */
+  viewLabel?: (title: string) => string;
   /** Enables `browser.debug` and the engine test hooks. Never with foreign scripts on the page. */
   debug?: boolean;
 }

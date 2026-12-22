@@ -276,6 +276,15 @@ pages. `defaultServices()` is `[audio(), media(), capture(), devices()]`. `webrt
 its connections bypass the relay and reveal the device's IP address. With an iframe setup also
 delegate the matching `allow=` features.
 
+## Accessibility
+
+The pages are pixels in a canvas: screen readers and other assistive technology cannot read or
+operate their content. Zoom, find in page, the keyboard and the host's `prefers-*` settings work.
+The accessibility tree of the engine is planned as an engine feature. Until then a view is
+an image (role `img`) named after the title of its page and this limit; `viewLabel` of
+`createBrowser` replaces the text, for example in another language. Offer a way to open the
+address in the host browser, and do not make the view the only way to content people need.
+
 ## Extensions
 
 Features of your own (or of others) that hook into requests, pages and your UI: an extension is
