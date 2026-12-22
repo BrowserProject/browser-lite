@@ -247,6 +247,24 @@ check(
   `${data}, ${await titles()}`,
 );
 
+// Its entry cannot be restored with the back list of a later page: the others keep their place
+await page.evaluate((url) => window.blTest.load(url), `${siteURL}one`);
+await waitLoaded('one');
+await titlesAre(page, 'one');
+await page.evaluate((url) => window.blTest.load(url), `${siteURL}two`);
+await waitLoaded('two');
+await titlesAre(page, 'two');
+await page.evaluate(() => window.blTest.view().go(-1));
+await titlesAre(page, 'one');
+await page.waitForTimeout(1500);
+await page.reload({ timeout: TIMEOUT });
+await started();
+check(
+  'behind a data: page a reload opens the page that was shown',
+  await titlesAre(page, 'one'),
+  String(await titles()),
+);
+
 // Reloaded before the page answers
 await page.goto(stack.app({ url: `${siteURL}slow` }));
 await started();

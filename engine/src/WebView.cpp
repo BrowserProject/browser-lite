@@ -2426,8 +2426,12 @@ void WebView::restoreHistory(const String& data)
     auto array = object ? object->getArray("entries"_s) : nullptr;
     if (!frame || !array || !array->length())
         return;
+    int requested = object->getInteger("index"_s).value_or(0);
+    int position = -1;
+    size_t index = 0;
     Vector<Ref<HistoryItem>> items;
     for (auto& entry : *array) {
+        ++position;
         auto item = entry->asObject();
         if (!item)
             continue;
@@ -2438,11 +2442,13 @@ void WebView::restoreHistory(const String& data)
         Ref historyItem = HistoryItem::create(m_page->historyItemClient(), url.string(), item->getString("title"_s));
         // Restored when the page of the entry has loaded, like after back and forward
         historyItem->setScrollPosition({ item->getInteger("scrollX"_s).value_or(0), item->getInteger("scrollY"_s).value_or(0) });
+        // Entries left out above move the others up
+        if (position <= requested)
+            index = items.size();
         items.append(WTF::move(historyItem));
     }
     if (items.isEmpty())
         return;
-    size_t index = std::min<size_t>(std::max(object->getInteger("index"_s).value_or(0), 0), items.size() - 1);
     Ref current = items[index];
     static_cast<BackForwardList&>(m_page->backForward().client()).restore(WTF::move(items), index);
     // Like back/forward: loads the entry without creating a new one
