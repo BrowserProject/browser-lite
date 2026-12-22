@@ -18,9 +18,7 @@
 #include <WebCore/CookieStoreGetOptions.h>
 #include <WebCore/Document.h>
 #include <WebCore/NetworkStorageSession.h>
-#include <WebCore/RegistrableDomain.h>
 #include <WebCore/SameSiteInfo.h>
-#include <WebCore/SecurityOrigin.h>
 #include <WebCore/StorageSessionProvider.h>
 #include <cmath>
 #include <wtf/WallTime.h>
@@ -103,10 +101,7 @@ private:
 
 SameSiteInfo sameSiteInfo(const Document& document, const URL& url)
 {
-    // The page of a worker counts as a top document, its top origin is in firstPartyForCookies
-    // (also a blob: URL, whose origin is its creator's; empty for a new window without an address)
-    RegistrableDomain topSite { SecurityOrigin::create(document.firstPartyForCookies())->data() };
-    return { document.isSameSiteForCookies(url) && (topSite.isEmpty() || topSite.matches(url)), false, true };
+    return { document.isSameSiteForCookies(url), false, true };
 }
 
 Ref<CookieJar> createCookieJar()

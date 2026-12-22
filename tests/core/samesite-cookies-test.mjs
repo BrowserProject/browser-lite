@@ -52,6 +52,9 @@ const readCookies = async (kind) => {
   await report(kind + '-store', await attempt(async () =>
     (await cookieStore.getAll()).map((cookie) => cookie.name + '=').join('; ')));
 };`;
+// A shared worker of the page: its requests belong to the site of the page's top frame
+const SHARED_WORKER = `
+const shared = (kind) => new SharedWorker('/shared-worker.js?' + kind);`;
 // What a page of another site can start
 const REQUESTS = `
 const target = (kind) => SITE + 'cookies?' + kind;
@@ -91,7 +94,8 @@ const { server, url: siteURL } = await serve((req, res) => {
       return html(
         `<script>${REPORT}readCookies('${kind}-dom');
         fetch('/cookies?${kind}-inner');
-        new WebSocket(location.origin.replace('http', 'ws') + '/cookies?${kind}-socket')</script>`,
+        new WebSocket(location.origin.replace('http', 'ws') + '/cookies?${kind}-socket');
+        ${SHARED_WORKER}shared('${kind}-shared')</script>`,
         kind === 'link' ? { 'Set-Cookie': cookies('l-') } : {},
       );
     // In a frame of the other site: reads and writes cookies by script
@@ -101,7 +105,11 @@ const { server, url: siteURL } = await serve((req, res) => {
         for (const cookie of ${JSON.stringify(cookies('f-'))}) document.cookie = cookie;
         await attempt(() => cookieStore.set('f-store', '1'));
         await readCookies('frame-dom');
-      })()</script>`);
+      })();${SHARED_WORKER}shared('frame-shared')</script>`);
+    case '/shared-worker.js':
+      return res.writeHead(200, { 'Content-Type': 'text/javascript' }).end(`
+        fetch('/cookies?${kind}', { credentials: 'include' });
+        new WebSocket(location.origin.replace('http', 'ws') + '/cookies?${kind}-socket');`);
     case '/redirect':
       return res.writeHead(302, { Location: decodeURIComponent(kind) }).end();
     case '/requests':
@@ -155,6 +163,12 @@ await load(host, `${siteURL}cookies?own-page`);
 await expectCookies('a typed address gets every cookie', 'own-page', ALL);
 await expectCookies('a request of the site gets every cookie', 'own-page-inner', ALL);
 await expectCookies('a WebSocket of the site gets every cookie', 'own-page-socket', ALL);
+await expectCookies('a shared worker of the site gets every cookie', 'own-page-shared', ALL);
+await expectCookies(
+  'a WebSocket of a shared worker gets every cookie',
+  'own-page-shared-socket',
+  ALL,
+);
 
 // Another site
 await load(host, `${otherURL}requests`);
@@ -173,6 +187,12 @@ for (const kind of [
 await expectCookies('document.cookie in a cross-site frame', 'frame-dom', CROSS_SITE);
 await expectCookies('cookieStore in a cross-site frame', 'frame-dom-store', CROSS_SITE);
 await expectCookies('a cross-site frame writes no Strict or Lax cookie', 'frame-dom:f', CROSS_SITE);
+await expectCookies('a shared worker of a cross-site frame', 'frame-shared', CROSS_SITE);
+await expectCookies(
+  'a WebSocket of a shared worker of a cross-site frame',
+  'frame-shared-socket',
+  CROSS_SITE,
+);
 await waitFor(() => seen.has('requests-done'), 30000);
 
 // The user leaves the other site by a link and by a form
