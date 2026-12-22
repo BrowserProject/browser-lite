@@ -103,6 +103,10 @@ const MEMORY_FULL = 'Memory is almost full: close tabs, or the browser may crash
 const MEMORY_FULL_PAGE =
   'Memory is almost full: this page uses most of it, the browser may crash and restart';
 
+// At the connection limit of the server (many windows, or many people behind one address)
+const REFUSED =
+  'The server accepts no more connections: close other windows of browser-lite. Trying again…';
+
 const testState: TestState = { transport: null, options: null };
 /** Relay connection of the running browser: a restart closes it and opens a new one. */
 let transport: WispTransport | null = null;
@@ -275,9 +279,14 @@ async function launch(
 ): Promise<Browser | null> {
   const token = tokenFor(relayUrl.host);
   transport = new WispTransport({ url: relayUrl, ...(token ? { token } : {}) });
-  // A missing or old token is no lost connection: ask for the access code
+  // A refusal is no lost connection: a missing or old token asks for the access code, a server
+  // at its limit is named (again with every retry)
   transport.addEventListener('error', (event) => {
     if ((event as WispErrorEvent).reason === 'unauthorized') askForAccessCode();
+    else setStatus(REFUSED);
+  });
+  transport.addEventListener('connectedchange', () => {
+    if (byId('status').textContent === REFUSED) setStatus('');
   });
   testState.transport = transport;
   const options = browserOptions(settings, transport, openProfile);

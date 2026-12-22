@@ -77,10 +77,11 @@ ends before `onopen` was never sent to a relay (no connection).
 - **Keepalive**: while streams are open and the server sent nothing for 3 s, it sends CONTINUE on
   stream 0 (buffer remaining 128). The client only counts it as a sign of life. It shows the
   client that the relay is alive even while its own upload sits in buffers it cannot see.
-- **Probe**: Wisp has no ping. If nothing arrives for 10 s after the client sent something and its
-  WebSocket buffer is empty, the client sends CONNECT with an empty host and port 0 on a fresh
+- **Probe**: Wisp has no ping. If nothing arrives for 10 s while streams are open (also in the
+  middle of a download) and its WebSocket buffer is empty, the client sends CONNECT with an empty host and port 0 on a fresh
   stream id. The server answers at once with CLOSE 0x41, before any other check and without
-  logging. Without an answer within 5 s the client drops the WebSocket and reconnects. While the
+  logging. Without an answer within 5 s the client drops the WebSocket and reconnects (later in a
+  hidden tab, whose timers fire once a minute). While the
   WebSocket buffer drains the connection counts as alive; if it does not drain for 10 s, it is
   dead.
 - **Acknowledgements**: the client sends CONTINUE on stream 0 with the bytes it received on this
@@ -97,6 +98,10 @@ ends before `onopen` was never sent to a relay (no connection).
   again for every connect. After close code 4401 or 4403 before the first CONTINUE the client
   dispatches an `error` event (reason `unauthorized`) and doubles the delay per refusal in a row
   (4 s, 8 s, ... at most 60 s).
+- **Refusal**: after the second upgrade in a row that failed without opening, the client sends
+  `HEAD` to the URL of the relay over HTTP. An answer below 500 means a relay that refuses
+  (429 or 403): reason `refused`, with the same delays. No answer, one the page may not read
+  (another origin without CORS) or a 5xx counts as offline.
 
 ## Server rules
 

@@ -40,6 +40,7 @@ URL ([PROTOCOL.md](PROTOCOL.md)).
 | Member | |
 | --- | --- |
 | `connected` | false while the relay cannot be reached; event `connectedchange` on every change |
+| event `error` | `reason` `unauthorized` (the relay refused the token) or `refused` (it answers but accepts no connection: its limit per address, or a wrong origin or host); the retries slow down |
 | `openTCP(host, port)` | a `TransportStream`; `onclose` gets a `CloseReason` |
 | `preconnect()` | opens the WebSockets now (`createBrowser` calls it while the engine loads) |
 | `close()` | closes all streams (`transport-down`) and stops reconnecting |
@@ -48,7 +49,7 @@ Behaviour:
 
 - The WebSockets open with `preconnect()` or the first streams. After that each one always
   reconnects: a dropped connection is replaced at once, otherwise it retries every 2 s.
-  Repeated token refusals back off up to 60 s. The token provider and the Wisp handshake
+  Repeated refusals back off up to 60 s. The token provider and the Wisp handshake
   each have 15 s. A late token is ignored. Closing the transport stops waiting for a token,
   but the provider owns cancellation of its own fetch.
   `connected` is true while one WebSocket is.
@@ -58,5 +59,8 @@ Behaviour:
   trips of data on the way and a small response does not queue behind large downloads
   ([PROTOCOL.md](PROTOCOL.md)); other Wisp servers ignore it.
 - Dead connections (sleep, network change, `online` event of the page) are detected with a probe
-  and replaced.
+  and replaced: with open streams after 10 s without a packet, also in the middle of a download.
+  Without open streams no timer runs.
+- A page cannot read the status of a refused WebSocket. `refused` therefore needs a relay whose
+  plain HTTP answer the page may read (same origin, or CORS), else the transport is only offline.
 - Uses the `WebSocket` of `globalThis` at construction time.

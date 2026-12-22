@@ -21,12 +21,14 @@ export interface WispTransportOptions {
 }
 
 /** Why a {@link WispTransport} dispatched `error`. */
-export type WispErrorReason = 'unauthorized';
+export type WispErrorReason = 'unauthorized' | 'refused';
 
 /**
- * Event `error` of a {@link WispTransport}: 'unauthorized' when the relay refused the token
- * (WebSocket close code 4401 or 4403). The transport keeps retrying with growing delays and
- * asks the token function again for every attempt.
+ * Event `error` of a {@link WispTransport}: `unauthorized` when the relay refused the token
+ * (WebSocket close code 4401 or 4403), `refused` when it answers but accepts no WebSocket of this
+ * page: too many connections from its address, or an origin or host name it does not allow (a
+ * page cannot read which). The transport keeps retrying with growing delays and asks the token
+ * function again for every attempt.
  */
 export class WispErrorEvent extends Event {
   constructor(readonly reason: WispErrorReason) {

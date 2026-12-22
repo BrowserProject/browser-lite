@@ -1,5 +1,6 @@
 import type { TransportStream } from '@browser-lite/core';
-import { WispErrorEvent, type WispTransportOptions } from './api.js';
+import { WispErrorEvent, type WispErrorReason, type WispTransportOptions } from './api.js';
+import { LinkWatch } from './link-watch.js';
 import {
   CLOSE,
   CONNECT,
@@ -19,8 +20,6 @@ const RECONNECT_DELAY_MS = 2000;
 const MAX_RECONNECT_DELAY_MS = 60000;
 /** Close codes of a relay that refuses the token after the upgrade. */
 const UNAUTHORIZED = new Set([4401, 4403]);
-const SILENCE_MS = 10000;
-const PROBE_TIMEOUT_MS = 5000;
 // Acknowledgement of the received bytes (CONTINUE on stream 0, PROTOCOL.md): after this many
 // bytes, or this long after the first unacknowledged one
 const ACK_BYTES = 32 * 1024;
@@ -29,7 +28,7 @@ const ACK_DELAY_MS = 5;
 /**
  * One WebSocket to a Wisp v1 relay with its TCP streams: flow control, reconnect, dead connection
  * probe. Dispatches `connectedchange` when {@link connected} changes and a {@link WispErrorEvent}
- * `error` when the relay refuses the token. The WebSocket is opened with {@link preconnect} or
+ * `error` when the relay refuses the token or the connection. The WebSocket is opened with {@link preconnect} or
  * the first stream; after that the session keeps reconnecting until {@link close}.
  * {@link WispTransport} spreads its streams over several sessions.
  */
@@ -43,20 +42,22 @@ export class WispSession extends EventTarget {
   private isClosed = false;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private lastDrop = 0;
-  /** Refused tokens in a row: the retries slow down. */
-  private authFailures = 0;
-  // Is the connection still alive? (expectAnswer)
+  /** Handshakes failed in a row, and refusals of the relay in a row: those slow the retries down. */
+  private failures = 0;
+  private refusals = 0;
+  /** Bytes given to the current WebSocket. */
   private sent = 0;
   /** Bytes received on the current WebSocket, and how many of them were acknowledged. */
   private receivedBytes = 0;
   private ackedBytes = 0;
   private ackTimer: ReturnType<typeof setTimeout> | null = null;
-  private watchdog: ReturnType<typeof setTimeout> | null = null;
-  private probeTimer: ReturnType<typeof setTimeout> | null = null;
+  private readonly watch: LinkWatch;
   private cancelPending: (() => void) | null = null;
   private drop: (() => void) | null = null;
   private readonly link: StreamLink;
-  private readonly onOnline = () => this.probe();
+  private readonly onOnline = () => {
+    if (this.drop && this.ws?.readyState === OPEN) this.watch.check();
+  };
 
   constructor(
     private readonly url: URL,
@@ -72,6 +73,14 @@ export class WispSession extends EventTarget {
       },
       forget: (streamId) => this.streams.delete(streamId),
     };
+    this.watch = new LinkWatch({
+      active: () => this.streams.size > 0,
+      drained: () => this.sent - this.buffered(),
+      buffered: () => this.buffered(),
+      // Wisp has no ping: the relay answers a CONNECT to an empty target with CLOSE at once
+      ask: () => this.sendPacket(CONNECT, this.nextStreamId++, Uint8Array.of(STREAM_TCP, 0, 0)),
+      drop: () => this.drop?.(),
+    });
     // After a network change the old connection is often dead without closing
     if (typeof globalThis.addEventListener === 'function')
       globalThis.addEventListener('online', this.onOnline);
@@ -197,6 +206,7 @@ export class WispSession extends EventTarget {
       this.ws = ws;
       this.sent = 0;
       this.receivedBytes = this.ackedBytes = 0;
+      let opened = false;
       let handshake = false;
       let closed = false;
       const onClosed = () => {
@@ -206,7 +216,7 @@ export class WispSession extends EventTarget {
         if (this.ws === ws) {
           this.ready = null;
           this.cancelPending = this.drop = null;
-          this.cancelProbe();
+          this.watch.stop();
           if (this.ackTimer) clearTimeout(this.ackTimer);
           this.ackTimer = null;
         }
@@ -220,6 +230,7 @@ export class WispSession extends EventTarget {
           this.connect().catch(() => {});
         } else {
           this.setConnected(false);
+          if (!opened) void this.lookForRefusal();
         }
       };
       // Give up at once, without waiting for the WebSocket to close
@@ -235,7 +246,7 @@ export class WispSession extends EventTarget {
         if (typeof event.data === 'string') return drop();
         const packet = new Uint8Array(event.data);
         if (handshake) {
-          this.cancelProbe();
+          this.watch.heard();
           this.receivedBytes += packet.byteLength;
           this.acknowledge();
           this.handlePacket(packet);
@@ -245,7 +256,7 @@ export class WispSession extends EventTarget {
         const view = new DataView(event.data);
         if (packet.length >= 9 && packet[0] === CONTINUE && view.getUint32(1, true) === 0) {
           handshake = true;
-          this.authFailures = 0;
+          this.failures = this.refusals = 0;
           clearTimeout(timeout);
           this.bufferSize = view.getUint32(5, true);
           this.cancelPending = null;
@@ -257,9 +268,12 @@ export class WispSession extends EventTarget {
           this.setConnected(true);
         }
       };
+      ws.onopen = () => {
+        opened = true;
+      };
       ws.onclose = (event?: CloseEvent) => {
         if (!this.isClosed && this.ws === ws && !handshake && UNAUTHORIZED.has(event?.code ?? 0))
-          this.unauthorized();
+          this.refused('unauthorized');
         onClosed();
       };
       // Node (undici) only reports error, no close, for a refused handshake
@@ -267,20 +281,40 @@ export class WispSession extends EventTarget {
     });
   }
 
-  private unauthorized(): void {
-    this.authFailures++;
+  // A page cannot read why an upgrade failed. A relay that still answers HTTP refuses it (429 or
+  // 403, PROTOCOL.md); no answer or a 5xx (a proxy without its relay) means it cannot be reached.
+  // Not after the first failure: the relay may only have restarted in between.
+  private async lookForRefusal(): Promise<void> {
+    if (++this.failures < 2) return;
+    const url = new URL(this.url);
+    url.protocol = url.protocol === 'wss:' ? 'https:' : 'http:';
+    const status = await fetch(url, {
+      method: 'HEAD',
+      cache: 'no-store',
+      signal: AbortSignal.timeout(HANDSHAKE_TIMEOUT_MS),
+    }).then(
+      (response) => response.status,
+      () => 0,
+    );
+    if (this.isClosed || this.drop) return;
+    if (status > 0 && status < 500) this.refused('refused');
+    else this.refusals = 0;
+  }
+
+  private refused(reason: WispErrorReason): void {
+    this.refusals++;
     // The error event of the browser may have scheduled the retry already: use the new delay
     if (this.reconnectTimer) {
       clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;
       this.scheduleReconnect();
     }
-    this.dispatchEvent(new WispErrorEvent('unauthorized'));
+    this.dispatchEvent(new WispErrorEvent(reason));
   }
 
   private scheduleReconnect(): void {
     if (this.isClosed || this.reconnectTimer) return;
-    const delay = Math.min(RECONNECT_DELAY_MS * 2 ** this.authFailures, MAX_RECONNECT_DELAY_MS);
+    const delay = Math.min(RECONNECT_DELAY_MS * 2 ** this.refusals, MAX_RECONNECT_DELAY_MS);
     this.reconnectTimer = setTimeout(() => {
       this.reconnectTimer = null;
       this.connect().catch(() => {});
@@ -300,7 +334,7 @@ export class WispSession extends EventTarget {
     const packet = encodePacket(type, streamId, payload);
     ws.send(packet);
     this.sent += packet.byteLength;
-    if (type !== CLOSE) this.expectAnswer();
+    if (type !== CLOSE) this.watch.start();
     return true;
   }
 
@@ -325,47 +359,8 @@ export class WispSession extends EventTarget {
     this.sent += packet.byteLength;
   }
 
-  // The next write needs its own silence interval even when the previous timer has
-  // not yet fired. A reply can only answer writes made before it.
-  private cancelProbe(): void {
-    if (this.watchdog) clearTimeout(this.watchdog);
-    if (this.probeTimer) clearTimeout(this.probeTimer);
-    this.watchdog = this.probeTimer = null;
-  }
-
-  // Wisp has no ping. If nothing at all comes back 10 s after sending (half open connection, for
-  // example after sleep), the transport asks: a CONNECT to an empty target must be answered by
-  // the relay with CLOSE at once. If that does not come either, the connection is dead: close it
-  // (the streams end with transport-down) and reconnect. The question would queue behind
-  // everything still in the WebSocket buffer (slow upload): while that drains the connection
-  // lives, and the question is only sent once it is empty. What already sits in the buffer of the
-  // operating system is invisible to the page: for that our relay sends a CONTINUE on stream 0 at
-  // least every 3 s while streams are open.
-  private expectAnswer(): void {
-    if (this.watchdog || this.probeTimer) return;
-    const drained = this.drained();
-    this.watchdog = setTimeout(() => {
-      this.watchdog = null;
-      this.probe(drained);
-    }, SILENCE_MS);
-  }
-
-  // Bytes the WebSocket has handed to the network so far
-  private drained(): number {
-    return this.sent - (this.ws?.bufferedAmount ?? 0);
-  }
-
-  // drained: state before the silence (expectAnswer)
-  private probe(drained = -1): void {
-    const ws = this.ws;
-    if (this.probeTimer || !this.drop || ws?.readyState !== OPEN) return;
-    if (ws.bufferedAmount > 0) {
-      if (this.drained() > drained) this.expectAnswer();
-      else this.drop(); // nothing drained for 10 s
-      return;
-    }
-    this.probeTimer = setTimeout(this.drop, PROBE_TIMEOUT_MS);
-    this.sendPacket(CONNECT, this.nextStreamId++, Uint8Array.of(STREAM_TCP, 0, 0));
+  private buffered(): number {
+    return this.ws?.bufferedAmount ?? 0;
   }
 
   private handlePacket(packet: Uint8Array): void {

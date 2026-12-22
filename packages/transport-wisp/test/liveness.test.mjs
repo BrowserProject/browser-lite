@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { WebSocketServer } from 'ws';
 import { WispTransport } from '../dist/index.js';
-import { waitUntil, within } from './helpers.mjs';
+import { startProxy, startRelay, tcpServer, waitUntil, within } from './helpers.mjs';
 
 const INVALID = 0x41;
 const HANDSHAKE = Uint8Array.of(0x03, 0, 0, 0, 0, 128, 0, 0, 0);
@@ -98,6 +98,45 @@ test('dead connection probe', async () => {
   } finally {
     transport.close();
     server.close();
+  }
+});
+
+// The link stops passing anything on while the response of a stream arrives, after the request was
+// answered: nothing is sent any more, so only the missing keepalives of the relay show it
+test('a link that freezes in the middle of a download is replaced', async () => {
+  const relay = await startRelay();
+  const proxy = await startProxy(relay.port);
+  const target = await tcpServer((socket) => {
+    const timer = setInterval(() => socket.write(new Uint8Array(4096)), 50);
+    socket.on('error', () => {});
+    socket.on('close', () => clearInterval(timer));
+  });
+  const transport = new WispTransport({ connections: 1, url: proxy.url });
+  const download = () => {
+    const stream = transport.openTCP('127.0.0.1', target.port);
+    const state = { bytes: 0, closed: null };
+    stream.onopen = () => stream.send(new Uint8Array([1]));
+    stream.ondata = (data) => {
+      state.bytes += data.length;
+    };
+    state.closed = new Promise((resolve) => {
+      stream.onclose = resolve;
+    });
+    return state;
+  };
+  try {
+    const first = download();
+    assert.ok(await waitUntil(() => first.bytes > 20000, 10000), 'the download runs');
+    proxy.freeze();
+    assert.equal(await within(first.closed, 30000, 'still open'), 'transport-down');
+    const second = download();
+    assert.ok(await waitUntil(() => second.bytes > 20000, 10000), 'a new link carries on');
+    assert.equal(transport.connected, true);
+  } finally {
+    transport.close();
+    proxy.close();
+    target.server.close();
+    await relay.stop();
   }
 });
 
