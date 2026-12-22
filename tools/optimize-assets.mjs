@@ -7,8 +7,12 @@
 //   node tools/optimize-assets.mjs [--strip-only] <folder>
 import { readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
+import { promisify } from 'node:util';
 import zlib from 'node:zlib';
 import { withoutSections } from './wasm-binary.mjs';
+
+const brotli = promisify(zlib.brotliCompress);
+const gzip = promisify(zlib.gzip);
 
 const args = process.argv.slice(2);
 const stripOnly = args[0] === '--strip-only';
@@ -38,8 +42,8 @@ function* files(folder) {
 
 const mb = (n) => `${(n / 1024 / 1024).toFixed(1)} MB`;
 
-for (const file of [...files(dir)]) {
-  if (file.endsWith('.br') || file.endsWith('.gz')) continue;
+// Returns the data to compress, null for files that only get their name section removed
+function strip(file) {
   let data = readFileSync(file);
   if (file.endsWith('.wasm')) {
     const [stripped, removed] = stripNameSection(data);
@@ -49,16 +53,34 @@ for (const file of [...files(dir)]) {
       data = stripped;
     }
   }
-  if (stripOnly || statSync(file).size < 1024) continue;
-  const br = zlib.brotliCompressSync(data, {
-    params: {
-      [zlib.constants.BROTLI_PARAM_QUALITY]: 11,
-      [zlib.constants.BROTLI_PARAM_LGWIN]: 24,
-      [zlib.constants.BROTLI_PARAM_SIZE_HINT]: data.length,
-    },
-  });
-  const gz = zlib.gzipSync(data, { level: 9 });
+  return stripOnly || data.length < 1024 ? null : data;
+}
+
+async function compress(file) {
+  const data = strip(file);
+  if (!data) return;
+  const [br, gz] = await Promise.all([
+    brotli(data, {
+      params: {
+        [zlib.constants.BROTLI_PARAM_QUALITY]: 11,
+        [zlib.constants.BROTLI_PARAM_LGWIN]: 24,
+        [zlib.constants.BROTLI_PARAM_SIZE_HINT]: data.length,
+      },
+    }),
+    gzip(data, { level: 9 }),
+  ]);
   writeFileSync(`${file}.br`, br);
   writeFileSync(`${file}.gz`, gz);
   console.log(`${file}: ${mb(data.length)} -> br ${mb(br.length)}, gz ${mb(gz.length)}`);
 }
+
+// zlib runs in the four threads of Node's pool. The largest file takes as long as all others
+// together, so it starts first
+const queue = [...files(dir)]
+  .filter((file) => !file.endsWith('.br') && !file.endsWith('.gz'))
+  .sort((a, b) => statSync(b).size - statSync(a).size);
+await Promise.all(
+  Array.from({ length: 4 }, async () => {
+    for (let file = queue.shift(); file; file = queue.shift()) await compress(file);
+  }),
+);

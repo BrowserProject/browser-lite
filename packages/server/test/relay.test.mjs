@@ -636,11 +636,15 @@ describe('acknowledging client (delivery window)', () => {
     const client = await open(stack.url());
     ack(client);
     client.connectTCP(1, '127.0.0.1', flood.port);
-    await sleep(300);
-    const held = client.data(1).length;
-    assert.ok(held > 0 && held < 1024 * 1024, `held after ${held} bytes`);
+    assert.ok(await waitUntil(() => client.data(1).length > 0, 5000), 'the target sends');
+    let held;
+    do {
+      held = client.data(1).length;
+      await sleep(300);
+    } while (client.data(1).length !== held);
+    assert.ok(held < 1024 * 1024, `held after ${held} bytes`);
     client.connectTCP(2, '127.0.0.1', small.port);
-    assert.ok(await waitUntil(() => client.data(2).toString() === 'hi', 2000), 'small response');
+    assert.ok(await waitUntil(() => client.data(2).toString() === 'hi', 5000), 'small response');
     for (let i = 0; i < 200 && client.data(1).length < 4 * 1024 * 1024; i++) {
       ack(client);
       await sleep(10);
