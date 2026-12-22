@@ -1005,7 +1005,10 @@ counts as dropped as well (`media-quality.ts`), so adaptive players lower the qu
 copies fall behind (#538). A hole the compositor cannot punch
 straight into the framebuffer (opacity, blend mode, color filter, perspective, inside the
 offscreen surface of an effect) is refused and that player goes back to copied frames painted
-into the tiles (#217), as do all players with `BL_VIDEO_OVERLAY=0` or without compositing. When a page
+into the tiles (#217), as do all players with `BL_VIDEO_OVERLAY=0` or without compositing. Without
+WebGL 2 the engine thread paints the view on the CPU, and painting the video clears the same hole
+there (`VideoOverlay::paint`; refused inside a layer of an effect), so a playing video needs no
+painting at all; a scroll that moves the hole paints it again for its new place (#768). When a page
 is left, the engine ends its players at the commit while the view still shows its last frame: the
 core keeps the host `<video>`, paused, until a frame without the hole is shown or the view is hidden
 (#769). Copied

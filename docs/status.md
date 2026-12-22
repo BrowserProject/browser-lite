@@ -27,6 +27,13 @@ Real devices on BrowserStack, demo builds of the working tree:
 - Moto G71 and Pixel 9, Chrome: text of the keyboard, plain keys, Backspace and Enter give the value
   and the one submit of the same field in Chrome (#766). The plain keys came from WebDriver, not from
   a hardware keyboard.
+- Firefox without WebGL (Playwright, 4 CPUs, a VP8 clip of 1280x720 that gives 36 frames per second,
+  two runs of 6 s): 11.5 and 10.8 dropped frames per second before, 0.2 and 0.5 now, and no frame
+  copied instead of 24 per second (#768). A video with opacity still copies its frames and drops a
+  third or more.
+- Windows Firefox on BrowserStack, which has no WebGL: a VP8 clip of 1280x720 at 60 frames per second
+  plays with 60.2 frames and 0.2 dropped per second (#768). YouTube dropped two thirds there before;
+  its video was not measured again.
 - iPhone 15, iOS 27: a bitmap of the canvas's size empties a canvas, `null` still does not (#764).
 
 ## What works

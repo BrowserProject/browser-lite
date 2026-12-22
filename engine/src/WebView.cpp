@@ -24,6 +24,7 @@
 #include "ServiceWorkerWasm.h"
 #include "Spelling.h"
 #include "UserContent.h"
+#include "VideoOverlay.h"
 #include "VisitedLinks.h"
 #include "WebPlatformExtras.h"
 #include "WebCodecsWasm.h"
@@ -486,6 +487,7 @@ WebView::~WebView()
 {
     viewsByID().remove(m_id);
     ScreenGeometry::forgetView(m_id);
+    VideoOverlay::forgetView(m_id);
     forgetWorkerCanvas(m_id);
     if (m_page) {
         if (RefPtr frame = m_page->localMainFrame())
@@ -725,6 +727,7 @@ void WebView::scrollDamage(const IntSize& delta, const IntRect& rectToScroll, co
 void WebView::applyPendingScrolls(IntRect& presented)
 {
     const size_t stride = static_cast<size_t>(m_pixelSize.width()) * 4;
+    auto videoHoles = m_gpuSurface ? Vector<IntRect> { } : VideoOverlay::holes(m_id);
     for (auto& [delta, area] : std::exchange(m_pendingScrolls, { })) {
         IntRect deviceArea = area;
         deviceArea.scale(m_deviceScaleFactor);
@@ -763,6 +766,15 @@ void WebView::applyPendingScrolls(IntRect& presented)
                 copyRow(y);
         }
         presented.unite(deviceArea);
+        // The holes of videos moved along: painted again, they tell the host their new place
+        for (auto& hole : videoHoles) {
+            if (!hole.intersects(deviceArea))
+                continue;
+            hole.move(dx, dy);
+            FloatRect moved = hole;
+            moved.scale(1 / m_deviceScaleFactor);
+            m_damage.unite(enclosingIntRect(moved));
+        }
     }
 }
 
@@ -1016,7 +1028,15 @@ bool WebView::renderFrame(IntRect* dirtyOut)
     auto restorePaintBehavior = makeScopeExit([&] {
         view->setPaintBehavior(paintBehavior);
     });
+    // Videos the host shows behind the canvas clear their holes into the frame
+    std::optional<VideoOverlay::Frame> videoFrame;
+    if (!m_gpuSurface)
+        videoFrame.emplace(m_id, *canvas);
+    Region painted;
     for (auto& rect : damage.rects()) {
+        FloatRect device = rect;
+        device.scale(m_deviceScaleFactor);
+        painted.unite(enclosingIntRect(device));
         canvas->save();
         canvas->scale(m_deviceScaleFactor, m_deviceScaleFactor);
         canvas->clipRect(SkRect::MakeXYWH(rect.x(), rect.y(), rect.width(), rect.height()));
@@ -1025,6 +1045,8 @@ bool WebView::renderFrame(IntRect* dirtyOut)
         view->paint(context, rect);
         canvas->restore();
     }
+    if (videoFrame)
+        videoFrame->shown(&painted);
 
     m_page->didCompleteRenderingUpdateDisplay();
     m_page->didCompleteRenderingFrame();

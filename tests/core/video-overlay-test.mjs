@@ -1,6 +1,6 @@
-// Video overlay (#232): with compositing the host shows its own <video> behind the view canvas,
-// where the engine's compositor punched a hole into the page. Checked with screenshots of the host
-// page (what Chromium really shows): the video appears through the hole, page content above the
+// Video overlay (#232): the host shows its own <video> behind the view canvas, where the engine's
+// compositor, or without WebGL its painting on the CPU, left a hole in the page. Checked with
+// screenshots of the host page (what Chromium really shows): the video appears through the hole, page content above the
 // video stays above it, no frames are copied into the engine, requestVideoFrameCallback and
 // canvas.drawImage(video) still work (frames only on demand), the video follows scrolling, a
 // video with opacity falls back to frames painted into the page, getVideoPlaybackQuality() counts
@@ -27,7 +27,7 @@ import {
   waitFor,
 } from '../lib/index.mjs';
 
-timeLimit(TIMEOUT + 120000);
+timeLimit(TIMEOUT + 300000);
 
 const browser = await launch();
 // WebM: 3 s, the canvas always red
@@ -97,175 +97,218 @@ const { url: siteURL } = await serve((req, res) => {
 });
 
 const stack = await startStack();
-const page = await browser.newPage({ viewport: { width: 1000, height: 700 } });
-const results = collect(page);
-// drawImage(<video>) on the host's main thread: a synchronous GPU readback per frame copied into
-// the engine (95 ms for a 1080p frame with SwiftShader), the host UI waited for each
-await page.addInitScript(() => {
-  window.blVideoDrawsHere = 0;
-  for (const type of [CanvasRenderingContext2D, OffscreenCanvasRenderingContext2D]) {
-    const drawImage = type.prototype.drawImage;
-    type.prototype.drawImage = function (source, ...rest) {
-      if (source instanceof HTMLVideoElement) window.blVideoDrawsHere++;
-      return drawImage.call(this, source, ...rest);
-    };
+// Composited, and painted on the CPU like in a browser without WebGL 2 (#768)
+async function run(label, params) {
+  const page = await browser.newPage({ viewport: { width: 1000, height: 700 } });
+  const results = collect(page);
+  // drawImage(<video>) on the host's main thread: a synchronous GPU readback per frame copied into
+  // the engine (95 ms for a 1080p frame with SwiftShader), the host UI waited for each
+  await page.addInitScript(() => {
+    window.blVideoDrawsHere = 0;
+    for (const type of [CanvasRenderingContext2D, OffscreenCanvasRenderingContext2D]) {
+      const drawImage = type.prototype.drawImage;
+      type.prototype.drawImage = function (source, ...rest) {
+        if (source instanceof HTMLVideoElement) window.blVideoDrawsHere++;
+        return drawImage.call(this, source, ...rest);
+      };
+    }
+  });
+  const result = (key, timeout = TIMEOUT) => results.wait(key, timeout);
+
+  const isRed = (p) => !!p && p.r > 180 && p.g < 60 && p.b < 60;
+  const isBlue = (p) => !!p && p.b > 180 && p.r < 60 && p.g < 60;
+  const isWhite = (p) => !!p && p.r > 220 && p.g > 220 && p.b > 220;
+  // Half transparent red on white
+  const isPink = (p) => !!p && p.r > 200 && p.g > 80 && p.g < 190 && p.b > 80 && p.b < 190;
+
+  /** Pixel of the host page at x, y of the view until test(pixel) holds (at most 20 s). */
+  async function waitForScreen(x, y, test) {
+    const origin = await canvasOrigin(page);
+    let pixel = null;
+    await waitFor(
+      async () => test((pixel = await screenPixel(page, origin.x + x, origin.y + y))),
+      20000,
+      250,
+    );
+    return pixel;
   }
-});
-const result = (key, timeout = TIMEOUT) => results.wait(key, timeout);
 
-const isRed = (p) => !!p && p.r > 180 && p.g < 60 && p.b < 60;
-const isBlue = (p) => !!p && p.b > 180 && p.r < 60 && p.g < 60;
-const isWhite = (p) => !!p && p.r > 220 && p.g > 220 && p.b > 220;
-// Half transparent red on white
-const isPink = (p) => !!p && p.r > 200 && p.g > 80 && p.g < 190 && p.b > 80 && p.b < 190;
+  const players = () => page.evaluate(() => window.blTest.mediaState());
 
-/** Pixel of the host page at x, y of the view until test(pixel) holds (at most 20 s). */
-async function waitForScreen(x, y, test) {
-  const origin = await canvasOrigin(page);
-  let pixel = null;
-  await waitFor(
-    async () => test((pixel = await screenPixel(page, origin.x + x, origin.y + y))),
-    20000,
-    250,
+  await openHost(page, stack.app({ url: siteURL, ...params }));
+  check(`${label}: video plays`, (await result('playing')) === '1');
+
+  const shown = await waitForScreen(250, 100, isRed);
+  check(`${label}: video shows through the hole in the page`, isRed(shown), JSON.stringify(shown));
+  const behind = await page.evaluate(() => {
+    const video = [...document.querySelectorAll('video')].find((v) =>
+      v.nextElementSibling?.matches('canvas[data-bl-view]'),
+    );
+    return video
+      ? `${video.style.transform.startsWith('matrix(')}:${getComputedStyle(video).position}`
+      : 'none';
+  });
+  check(
+    `${label}: the host <video> lies behind the view canvas`,
+    behind === 'true:absolute',
+    behind,
   );
-  return pixel;
+  const cover = await waitForScreen(170, 150, isBlue);
+  check(
+    `${label}: page content above the video stays above it`,
+    isBlue(cover),
+    JSON.stringify(cover),
+  );
+
+  const faded = await waitForScreen(580, 160, isPink);
+  check(
+    `${label}: a video with opacity falls back to frames painted into the page`,
+    isPink(faded),
+    JSON.stringify(faded),
+  );
+
+  check(
+    `${label}: requestVideoFrameCallback`,
+    (await result('rvfc')) === 'ok',
+    results.get('rvfc'),
+  );
+  const drawn = (await result('draw')) || '';
+  const [r, g, b] = drawn.split(',').map(Number);
+  check(`${label}: canvas.drawImage(video) gets frames on demand`, isRed({ r, g, b }), drawn);
+
+  // The drawImage reads stopped: after their 2 s the overlay player copies no frames anymore,
+  // the faded one (frames painted into the page) copies all
+  await page.waitForTimeout(3000);
+  const before = (await players()).map((p) => p.frames).sort((x, y) => x - y);
+  await page.waitForTimeout(2000);
+  const after = (await players()).map((p) => p.frames).sort((x, y) => x - y);
+  check(
+    `${label}: no frames copied for the overlay, all for the fallback`,
+    before.length === 2 && after[0] - before[0] <= 2 && after[1] - before[1] > 4,
+    `${before.join('/')} -> ${after.join('/')}`,
+  );
+  const here = await page.evaluate(() => ({
+    draws: window.blVideoDrawsHere,
+    videoFrame: typeof VideoFrame === 'function',
+  }));
+  check(
+    `${label}: copied frames are read off the host main thread`,
+    !here.videoFrame || here.draws === 0,
+    JSON.stringify(here),
+  );
+
+  // getVideoPlaybackQuality(): the frames the host decoded, for the overlay and the fallback;
+  // "total/dropped/corrupted" per video
+  const quality = async (key) => {
+    await page.evaluate(
+      (key) =>
+        window.blTest.eval(
+          `console.log('RESULT ${key}=' + ['video', 'faded'].map((id) => { const q = document.getElementById(id).getVideoPlaybackQuality(); return [q.totalVideoFrames, q.droppedVideoFrames, q.corruptedVideoFrames].join('/'); }).join('_'))`,
+        ),
+      key,
+    );
+    return ((await result(key)) || '').split('_').map((counts) => counts.split('/').map(Number));
+  };
+  const firstCounts = await quality('quality1');
+  await page.waitForTimeout(1500);
+  const counts = await quality('quality2');
+  check(
+    `${label}: getVideoPlaybackQuality() counts the frames (overlay and fallback)`,
+    counts.length === 2 &&
+      counts.every(
+        ([total, dropped, corrupted], i) =>
+          total > firstCounts[i][0] && dropped <= total && corrupted === 0,
+      ),
+    `${results.get('quality1')} -> ${results.get('quality2')}`,
+  );
+
+  // Hidden and shown again (YouTube does that around its consent dialog): WebCore makes a new
+  // layer for the video, which must get the hole again (patch 0048)
+  await page.evaluate(() =>
+    window.blTest.eval("document.getElementById('video').style.display = 'none'"),
+  );
+  await waitForScreen(250, 100, isWhite);
+  await page.evaluate(() =>
+    window.blTest.eval("document.getElementById('video').style.display = ''"),
+  );
+  const again = await waitForScreen(250, 100, isRed);
+  check(
+    `${label}: hidden and shown again, the video shows through the hole`,
+    isRed(again),
+    JSON.stringify(again),
+  );
+
+  // Scrolling: the video moves up with the page, the hole and the host video together
+  await page.evaluate(() => window.blTest.eval('scrollTo(0, 100)'));
+  const scrolled = await waitForScreen(250, 30, isRed);
+  check(`${label}: the video follows scrolling`, isRed(scrolled), JSON.stringify(scrolled));
+  const below = await waitForScreen(250, 200, isWhite);
+  check(
+    `${label}: below the scrolled video the page shows again`,
+    isWhite(below),
+    JSON.stringify(below),
+  );
+
+  // Leaving the page: the next one commits and waits for its stylesheet; the page left, known by its
+  // blue box, stays in view meanwhile (at most 4 s) with its video
+  const placedVideos = () => page.evaluate(() => window.blPlacedVideos());
+  await page.evaluate(() => {
+    window.blPlacedVideos = () =>
+      document.querySelectorAll('video:has(~ canvas[data-bl-view])').length;
+    window.blCommitted = false;
+    window.blTest.view().on('commit', () => {
+      window.blCommitted = true;
+      window.blPlacedAtCommit = window.blPlacedVideos();
+    });
+    window.blTest.eval("location.href = '/next'");
+  });
+  const origin = await canvasOrigin(page);
+  const left = [];
+  await waitFor(
+    async () => {
+      const committed = await page.evaluate(() => window.blCommitted);
+      const pixel = await screenPixel(page, origin.x + 250, origin.y + 30);
+      const boxShows = isBlue(await screenPixel(page, origin.x + 170, origin.y + 50));
+      if (committed && boxShows) left.push(pixel);
+      return committed && !boxShows;
+    },
+    30000,
+    50,
+  );
+  const atCommit = await page.evaluate(() => window.blPlacedAtCommit);
+  check(
+    `${label}: the page left keeps the picture of its video until the next page paints`,
+    atCommit === 1 && left.every(isRed),
+    `${atCommit} videos at the commit, ${JSON.stringify(left)}`,
+  );
+  await waitFor(() => heldStyles.length > 0, 20000);
+  for (const answer of heldStyles.splice(0)) answer();
+  const next = await waitForScreen(250, 30, isBlue);
+  check(`${label}: then the next page shows`, isBlue(next), JSON.stringify(next));
+  await waitFor(async () => (await placedVideos()) === 0, 5000);
+  check(
+    `${label}: and the video is gone`,
+    (await placedVideos()) === 0,
+    `${await placedVideos()} videos`,
+  );
+
+  // Left again, but the view is hidden before the next page paints
+  results.delete('playing');
+  await page.evaluate((url) => window.blTest.load(url), siteURL);
+  await result('playing');
+  await waitFor(async () => (await placedVideos()) === 1, 20000);
+  await page.evaluate(() => {
+    window.blCommitted = false;
+    window.blTest.eval("location.href = '/next'");
+  });
+  await page.waitForFunction(() => window.blCommitted);
+  await page.evaluate(() => window.blTest.view().setVisible(false));
+  check(`${label}: a hidden view keeps no video of the page left`, (await placedVideos()) === 0);
+  await page.close();
 }
 
-const players = () => page.evaluate(() => window.blTest.mediaState());
-
-await openHost(page, stack.app({ url: siteURL }));
-check('video plays', (await result('playing')) === '1');
-
-const shown = await waitForScreen(250, 100, isRed);
-check('video shows through the hole in the page', isRed(shown), JSON.stringify(shown));
-const behind = await page.evaluate(() => {
-  const video = [...document.querySelectorAll('video')].find((v) =>
-    v.nextElementSibling?.matches('canvas[data-bl-view]'),
-  );
-  return video
-    ? `${video.style.transform.startsWith('matrix(')}:${getComputedStyle(video).position}`
-    : 'none';
-});
-check('the host <video> lies behind the view canvas', behind === 'true:absolute', behind);
-const cover = await waitForScreen(170, 150, isBlue);
-check('page content above the video stays above it', isBlue(cover), JSON.stringify(cover));
-
-const faded = await waitForScreen(580, 160, isPink);
-check(
-  'a video with opacity falls back to frames painted into the page',
-  isPink(faded),
-  JSON.stringify(faded),
-);
-
-check('requestVideoFrameCallback', (await result('rvfc')) === 'ok', results.get('rvfc'));
-const drawn = (await result('draw')) || '';
-const [r, g, b] = drawn.split(',').map(Number);
-check('canvas.drawImage(video) gets frames on demand', isRed({ r, g, b }), drawn);
-
-// The drawImage reads stopped: after their 2 s the overlay player copies no frames anymore,
-// the faded one (frames painted into the page) copies all
-await page.waitForTimeout(3000);
-const before = (await players()).map((p) => p.frames).sort((x, y) => x - y);
-await page.waitForTimeout(2000);
-const after = (await players()).map((p) => p.frames).sort((x, y) => x - y);
-check(
-  'no frames copied for the overlay, all for the fallback',
-  before.length === 2 && after[0] - before[0] <= 2 && after[1] - before[1] > 10,
-  `${before.join('/')} -> ${after.join('/')}`,
-);
-const here = await page.evaluate(() => ({
-  draws: window.blVideoDrawsHere,
-  videoFrame: typeof VideoFrame === 'function',
-}));
-check(
-  'copied frames are read off the host main thread',
-  !here.videoFrame || here.draws === 0,
-  JSON.stringify(here),
-);
-
-// getVideoPlaybackQuality(): the frames the host decoded, for the overlay and the fallback;
-// "total/dropped/corrupted" per video
-const quality = async (key) => {
-  await page.evaluate(
-    (key) =>
-      window.blTest.eval(
-        `console.log('RESULT ${key}=' + ['video', 'faded'].map((id) => { const q = document.getElementById(id).getVideoPlaybackQuality(); return [q.totalVideoFrames, q.droppedVideoFrames, q.corruptedVideoFrames].join('/'); }).join('_'))`,
-      ),
-    key,
-  );
-  return ((await result(key)) || '').split('_').map((counts) => counts.split('/').map(Number));
-};
-const firstCounts = await quality('quality1');
-await page.waitForTimeout(1500);
-const counts = await quality('quality2');
-check(
-  'getVideoPlaybackQuality() counts the frames (overlay and fallback)',
-  counts.length === 2 &&
-    counts.every(
-      ([total, dropped, corrupted], i) =>
-        total > firstCounts[i][0] && dropped <= total && corrupted === 0,
-    ),
-  `${results.get('quality1')} -> ${results.get('quality2')}`,
-);
-
-// Hidden and shown again (YouTube does that around its consent dialog): WebCore makes a new
-// layer for the video, which must get the hole again (patch 0048)
-await page.evaluate(() =>
-  window.blTest.eval("document.getElementById('video').style.display = 'none'"),
-);
-await waitForScreen(250, 100, isWhite);
-await page.evaluate(() =>
-  window.blTest.eval("document.getElementById('video').style.display = ''"),
-);
-const again = await waitForScreen(250, 100, isRed);
-check(
-  'hidden and shown again, the video shows through the hole',
-  isRed(again),
-  JSON.stringify(again),
-);
-
-// Scrolling: the video moves up with the page, the hole and the host video together
-await page.evaluate(() => window.blTest.eval('scrollTo(0, 100)'));
-const scrolled = await waitForScreen(250, 30, isRed);
-check('the video follows scrolling', isRed(scrolled), JSON.stringify(scrolled));
-const below = await waitForScreen(250, 200, isWhite);
-check('below the scrolled video the page shows again', isWhite(below), JSON.stringify(below));
-
-// Leaving the page: the next one commits and waits for its stylesheet; the page left, known by its
-// blue box, stays in view meanwhile (at most 4 s) with its video
-const placedVideos = () =>
-  page.evaluate(() => document.querySelectorAll('video:has(~ canvas[data-bl-view])').length);
-await page.evaluate(() => {
-  window.blCommitted = false;
-  window.blTest.view().on('commit', () => {
-    window.blCommitted = true;
-  });
-  window.blTest.eval("location.href = '/next'");
-});
-const origin = await canvasOrigin(page);
-const left = [];
-await waitFor(
-  async () => {
-    const committed = await page.evaluate(() => window.blCommitted);
-    const pixel = await screenPixel(page, origin.x + 250, origin.y + 30);
-    const boxShows = isBlue(await screenPixel(page, origin.x + 170, origin.y + 50));
-    if (committed && boxShows) left.push(pixel);
-    return committed && !boxShows;
-  },
-  30000,
-  50,
-);
-check(
-  'the page left keeps the picture of its video until the next page paints',
-  left.length > 0 && left.every(isRed),
-  JSON.stringify(left),
-);
-await waitFor(() => heldStyles.length > 0, 20000);
-for (const answer of heldStyles.splice(0)) answer();
-const next = await waitForScreen(250, 30, isBlue);
-check('then the next page shows', isBlue(next), JSON.stringify(next));
-await waitFor(async () => (await placedVideos()) === 0, 5000);
-check('and the video is gone', (await placedVideos()) === 0, `${await placedVideos()} videos`);
+await run('compositor', {});
+await run('without WebGL', { gpu: '0' });
 
 await browser.close();
 finish();

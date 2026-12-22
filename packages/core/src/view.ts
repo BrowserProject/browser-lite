@@ -164,7 +164,7 @@ export class ViewImpl implements View {
       const offscreen = this.canvas.transferControlToOffscreen();
       worker.postMessage({ blCanvas: offscreen, viewId: id }, [offscreen]);
     } else {
-      this.context2d = this.canvas.getContext('2d', { alpha: false });
+      this.context2d = this.canvas.getContext('2d');
     }
     const ime = createImeField(this, this.lifetime.signal);
     this.ime = ime.field;

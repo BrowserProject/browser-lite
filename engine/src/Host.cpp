@@ -21,15 +21,16 @@ EM_JS(int, bl_js_present_in_worker, (int viewId, const uint8_t* pixels, int widt
     if (!target)
         return 0;
     // After the GPU path (GpuRaster.cpp) the canvas already has a
-    // bitmaprenderer: then go through a scratch canvas, always the whole frame
+    // bitmaprenderer: then go through a scratch canvas, always the whole frame.
+    // With alpha: a frame has holes where the host shows a video (VideoOverlay.h)
     if (!target.ctx && !target.bitmapContext)
-        target.ctx = target.canvas.getContext("2d", { alpha: false });
+        target.ctx = target.canvas.getContext("2d");
     if (target.ctx)
         Module.blPutFrame(target.ctx, pixels, width, height, x, y, w, h);
     else {
         if (!target.scratch) {
             target.scratch = new OffscreenCanvas(width, height);
-            target.scratchCtx = target.scratch.getContext("2d", { alpha: false });
+            target.scratchCtx = target.scratch.getContext("2d");
         }
         Module.blPutFrame(target.scratchCtx, pixels, width, height, 0, 0, width, height);
         if (target.canvas.width != width)
@@ -54,7 +55,6 @@ EM_JS(void, bl_js_forget_worker_canvas, (int viewId), {
     if (!target)
         return;
     Module.blCanvases.delete(viewId);
-    if (target.tiles)
     function forget(shown) {
         shown.canvas.width = 1;
         shown.canvas.height = 1;
@@ -63,6 +63,7 @@ EM_JS(void, bl_js_forget_worker_canvas, (int viewId), {
         else if (shown.bitmapContext)
             Module.blEmptyBitmap(shown.bitmapContext);
     }
+    if (target.tiles)
         target.tiles.canvases.forEach(forget);
     if (target.layers)
         target.layers.canvases.forEach(forget);

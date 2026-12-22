@@ -193,8 +193,8 @@ ran before the messages of ports and workers posted before its deadline) comes a
     `PlatformResources.cpp` (WebCore's own images: broken image icon, text area corner)
   - `media/`: `<video>`/`<audio>`, MSE, MediaStream (as many cameras and microphones as the host
     has, its device opened before `getUserMedia` resolves, #647), MediaRecorder, WebCodecs, VideoFrame,
-    `VideoOverlay.cpp` (holes of videos the host shows behind the canvas, punched only once the
-    host's video has a frame), `MediaMenu.cpp` (the video and audio of the context menu and its
+    `VideoOverlay.cpp` (holes of videos the host shows behind the canvas, punched by the compositor
+    or, without WebGL, by the painting on the CPU, only once the host's video has a frame), `MediaMenu.cpp` (the video and audio of the context menu and its
     Loop, Show controls, the host player for Copy video frame and Picture in picture through the
     polyfill's window), frame counts of
     `getVideoPlaybackQuality()` from the host element,

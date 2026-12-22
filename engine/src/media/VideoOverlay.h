@@ -5,6 +5,8 @@
 // goes ("place"). A hole the compositor cannot punch straight into the view (inside an offscreen
 // surface of an effect, with opacity, a blend mode, a color filter or perspective) is refused:
 // the player goes back to copied frames.
+// Without WebGL no compositor draws the page: there the engine thread paints it on the CPU and the
+// video clears its hole into those pixels (#768). Then a playing video needs no painting either.
 #pragma once
 
 #include <wtf/Vector.h>
@@ -13,6 +15,8 @@ class SkCanvas;
 
 namespace WebCore {
 class FloatRect;
+class IntRect;
+class Region;
 }
 
 namespace BrowserLite::VideoOverlay {
@@ -20,8 +24,8 @@ namespace BrowserLite::VideoOverlay {
 // Registers the compositor callback; before the compositor starts
 void initialize();
 
-// One composited frame of a view (compositor thread): holes punched into target while it lives
-// are placements of this frame
+// One frame of a view, composited (compositor thread) or painted on the CPU (engine thread): holes
+// punched into target while it lives are placements of this frame
 class Frame {
 public:
     // Part: a damage tile (DamageTiles.h), which places no video: a hole punched into it where
@@ -29,19 +33,25 @@ public:
     enum class Kind : bool { Whole, Part };
     Frame(int viewId, SkCanvas& target, Kind = Kind::Whole);
     ~Frame();
-    // The frame was shown: placements that changed since the last shown frame go to the host
-    void shown();
+    // The frame was shown: placements that changed since the last shown frame go to the host. painted:
+    // the device pixels drawn anew, null for all; videos elsewhere keep their holes.
+    void shown(const WebCore::Region* painted = nullptr);
     // A part with a hole in it
     bool punched() const;
 };
 
-// Where the last whole frame shown punched holes, in device pixels of the view and clipped to it
-// (compositor thread). A damage tile there shows a whole frame instead: through a hole of its own
+// Whether this thread paints a frame of a view on the CPU now, not a canvas of a page or a snapshot
+bool isPainting();
+// Then: clears rect of the canvas for the video; a hole that is refused goes to the player
+void paint(int playerId, SkCanvas&, const WebCore::FloatRect&);
+
+// Where the last frame shown punched holes, in device pixels of the view and clipped to it (on the
+// thread that shows it). A damage tile there shows a whole frame instead: through a hole of its own
 // it would show that frame's content over the video, and without one the host would keep the
 // video where it no longer is (placements change only with whole frames).
-Vector<WebCore::FloatRect> holes(int viewId);
+Vector<WebCore::IntRect> holes(int viewId);
 
-// The view is gone: forget its placements (compositor thread)
+// The view is gone: forget its placements (on the thread that shows it)
 void forgetView(int viewId);
 
 } // namespace BrowserLite::VideoOverlay
