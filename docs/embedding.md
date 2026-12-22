@@ -98,6 +98,10 @@ instantiates and loads its workers meanwhile, only its `main()` waits for them);
 compiles while it downloads (#218 in [decisions.md](decisions.md)), the chunks are requested
 one after the other once it is there. A failed start, crash or shutdown cancels remaining
 file fetches and deferred work. The engine.js script can be reused on retry (#729).
+A download that breaks off or meets a server error is tried three times within a few seconds. A
+404 throws `engine-missing` at once: the page is older than the engine folders of the server,
+reload it once so that the current page starts the current engine (the demo's `startFailed` in
+`apps/demo/src/main.ts` does this and offers Try again for everything else).
 Preload hints in the page start two of them with the HTML instead
 of after your script (the demo injects them in `apps/demo/vite.config.ts`, two round trips
 earlier):
@@ -113,7 +117,8 @@ cache, so every start compiles the engine again (#237, `tests/demo/code-cache-te
 On a slow network the first visit takes a while (about 25 s until the engine runs at 5 Mbit/s
 and 150 ms, `tests/bench/slow-start.mjs`): show the `onProgress` of `createBrowser` (#226). It counts only a download, because
 counting a copy of the body costs 0.1 to 0.2 s also when the files come from the cache; the
-files count as cached when `engine.js` came from the cache.
+files count as cached when `engine.js` came from the cache, unless an earlier start in the page
+failed to load one of them.
 
 ## Content Security Policy
 
@@ -133,7 +138,8 @@ base-uri 'none'; form-action 'self'; frame-ancestors 'self'
 - `worker-src 'self'`: engine threads and the service worker (redundant with `script-src 'self'`,
   but clearer); `script-src 'self'`: `engine.js` and the audio worklet.
 - `connect-src 'self'`: fetching the engine files and the Wisp WebSocket (same-origin `ws:` is
-  covered in Chromium); add the relay origin (`wss://relay.example.com`) when it runs elsewhere.
+  covered in Chromium); add the relay origin (`wss://relay.example.com`, and with `https://` to
+  tell a refusal from a lost connection) when it runs elsewhere.
 - `media-src 'self' blob:`: required. Hidden media elements play `bl-media/` URLs of the service
   worker (`'self'`) and MediaSource object URLs (`blob:`); without it Chromium refuses both.
 - `frame-src 'self'`: the hidden frame of a download that streams into the host browser's
@@ -200,8 +206,13 @@ page (#227).
   relay that is open (the command: `ALLOWED_HOSTS`).
 - `allowedOrigins`: by default only pages whose `Origin` host equals the relay's `Host`. Set it
   to exactly the origin users open when the relay runs on another host or behind a proxy (opening
-  `127.0.0.1` against a `localhost` origin fails). The relay answers 403 without a valid token or
-  with a wrong `Origin`.
+  `127.0.0.1` against a `localhost` origin fails).
+- What a refusal looks like: a wrong `Origin` or host name gets HTTP 403, too many connections
+  from one address 429. A wrong or missing token completes the upgrade (101) and closes with
+  code 4401, because a page cannot read an HTTP status. `WispTransport` dispatches `error` with
+  the `reason` `unauthorized` for the token and `refused` for the others, also when the server
+  answers HTTP but runs no relay at that URL: ask for a new sign in or tell the user, instead of
+  showing the browser as offline.
 - `clientAddress(req)`: behind a reverse proxy return the client address from the proxy's header
   (the command: `RELAY_TRUST_PROXY`), otherwise all clients share the limit `connectionsPerIp`.
 - The relay connects only to public addresses and the ports 80, 443, 8080 and 8443 by default
@@ -266,6 +277,15 @@ back to the view when it closes (`view.focus()`, as `pageDialogs` does).
 pages. `defaultServices()` is `[audio(), media(), capture(), devices()]`. `webrtc()` is opt-in:
 its connections bypass the relay and reveal the device's IP address. With an iframe setup also
 delegate the matching `allow=` features.
+
+## Accessibility
+
+The pages are pixels in a canvas: screen readers and other assistive technology cannot read or
+operate their content. Zoom, find in page, the keyboard and the host's `prefers-*` settings work.
+The accessibility tree of the engine is planned as an engine feature. Until then a view is
+an image (role `img`) named after the title of its page and this limit; `viewLabel` of
+`createBrowser` replaces the text, for example in another language. Offer a way to open the
+address in the host browser, and do not make the view the only way to content people need.
 
 ## Extensions
 
@@ -397,8 +417,9 @@ folder. Stored data in OPFS and the HTTP cache stay.
   3 GB (512 MB on iPhone and iPad: iOS ends the whole page instead of failing a growth, at about
   1 GB of engine memory with three heavy tabs); `critical` only when memory is short.
 - Threads: at least 12 Web Workers (a pool of 8 plus 4 spare), more when pages start workers.
-- CPU: JavaScript runs in an interpreter; large news sites take 10 to 60 s to load
-  ([status.md](status.md)).
+- CPU: JavaScript starts in an interpreter and hot code is compiled to WebAssembly
+  ([jit.md](jit.md)), still slower than in the host browser; large news sites take 10 to 60 s to
+  load ([status.md](status.md)).
 - Disk: the OPFS namespace plus the HTTP cache (at most 400 MB or a quarter of the quota).
 - Network: everything of the pages goes through the relay as TLS.
 - Your page's main thread: the relay transport runs there, every packet of the engine waits for

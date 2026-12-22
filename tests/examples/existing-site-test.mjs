@@ -1,5 +1,5 @@
 // examples/existing-site in Chromium with a real engine: server.mjs with the engine, sign-in and
-// relay tokens (403 without, never in the URL), the browser in a section of a page renders a test
+// relay tokens (4401 without, never in the URL), the browser in a section of a page renders a test
 // page, a video plays through the media part of the site's own service worker, the iframe page and
 // the page with a strict Content Security Policy render.
 //

@@ -289,6 +289,10 @@ try {
     await waitFor((url) => window.blHost.events.includes(`navigation:${url}`), PAGE_URL),
   );
   check('title event', await waitFor(() => window.blTest.view()?.title === 'Core smoke'));
+  check(
+    'the view is an image named after its page for assistive technology',
+    (await page.getByRole('img', { name: /^Core smoke \(/ }).count()) === 1,
+  );
   check('load event', await waitFor(() => window.blHost.events.includes('load')));
   check(
     'page renders (pagePixel red)',

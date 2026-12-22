@@ -1,0 +1,43 @@
+name: Upstream
+
+# Once a week (or by hand): known vulnerabilities of the npm packages (npm audit) and the pins of
+# versions.env and deps/sources.txt against the newest upstream releases
+# (tools/check-upstream.mjs). Red means something to look at, the summary of the run names it.
+# Nothing is changed.
+
+on:
+  schedule:
+    - cron: "23 5 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: upstream
+  cancel-in-progress: true
+
+jobs:
+  check:
+    name: npm audit and pins
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+      - name: Node version from versions.env
+        run: grep '^NODE_VERSION=' versions.env >> "$GITHUB_ENV"
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+      - name: npm audit
+        run: |
+          status=0
+          report="$(npm audit --package-lock-only 2>&1)" || status=$?
+          printf '## npm audit\n\n```\n%s\n```\n\n' "$report" | tee -a "$GITHUB_STEP_SUMMARY"
+          exit "$status"
+      - name: Pins against upstream releases
+        if: ${{ !cancelled() }}
+        shell: bash # with pipefail
+        run: node tools/check-upstream.mjs | tee -a "$GITHUB_STEP_SUMMARY"
