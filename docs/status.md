@@ -63,12 +63,14 @@ Where the project stands, what was measured, what is open. Numbers like #142 ref
 
 - Safari on iPhone and iPad starts the demo again and again in one tab (#770). With Wikipedia and
   the WebKit repository on GitHub in turn (BrowserStack, 2026-12-22) an iPhone 15 and an iPad 10
-  made 12 starts in a row without iOS ending the page, each with 4 GB of address space. Before, iOS
+  made 13 starts in a row without iOS ending the page, each with 4 GB of address space. Before, iOS
   ended the iPhone's page at the 4th start and the 3rd had 2 GB. 12 starts from another page in
   between, each demo in the back-forward cache, went the same way on the iPhone.
-- Later starts in Safari take the engine from the HTTP cache (#771): ready after 1.3 to 1.8 s
-  instead of 3.8 to 5.4 s on that iPhone, 10 requests for engine files at the second start and at
-  most 1 from the fourth on, engine.wasm downloaded once instead of at every start.
+- Later starts in Safari take the engine from the HTTP cache (#771): ready after 1.7 to
+  1.8 s (one of 12 after 4.4 s) instead of 3.8 to 5.4 s on that iPhone, engine.wasm downloaded once
+  instead of at every start, at most one engine file requested from the fifth start on. Chromium is
+  untouched: with its code cache ready after a median 1.45 s, before 1.74 s (9 starts each, noisy
+  host).
 - Lazy fonts, ICU files and dictionaries are requested once each (#772). A page in nine scripts
   with 60 ms latency (Playwright, one run each): 78 requests in every browser, before 135 in
   WebKit; the reads waited 0.4 instead of 2.6 s in WebKit, 0.1 instead of 0.5 s in Chromium and 0.3

@@ -1,8 +1,7 @@
 // Synchronous requests of the engine threads for a chunk of deferred code (deferred.js), often in
-// the middle of a layout. Safari runs timers and
-// animation frames of the worker while such a request waits (iOS 27), other browsers do not. A
-// timer of the page then changed the render tree under the layout, which ended the engine. In
-// Safari the calls wait until the request is over.
+// the middle of a layout. Safari runs timers and animation frames of the worker while such a request
+// waits (iOS 27), other browsers do not. A timer of the page then changed the render tree under the
+// layout, which ended the engine. In Safari the calls wait until the request is over.
 
 var blSendSync = (request) => request.send();
 
