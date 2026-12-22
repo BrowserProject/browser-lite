@@ -46,7 +46,7 @@ EM_JS(bool, bl_lazy_fetch, (const char* path, uint8_t* buffer, size_t size, doub
             request.open('GET', url, false);
             request.timeout = Math.max(1, Math.round(timeout));
             request.responseType = 'arraybuffer';
-            request.send();
+            blSendSync(request);
             if (request.status != 200)
                 return false;
             data = new Uint8Array(request.response);

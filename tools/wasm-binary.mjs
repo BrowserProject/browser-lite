@@ -224,3 +224,117 @@ export function functionSizes(bytes) {
   }
   return sizes;
 }
+
+function skipLEB(bytes, offset) {
+  while (bytes[offset] & 0x80) offset++;
+  return offset + 1;
+}
+
+function skipMemoryArgument(bytes, offset) {
+  const [align, at] = readLEB(bytes, offset);
+  return skipLEB(bytes, align & 0x40 ? skipLEB(bytes, at) : at);
+}
+
+/** Offset after the instruction at `offset` (MVP, threads, SIMD, bulk memory, tail calls). */
+function skipInstruction(bytes, offset) {
+  const opcode = bytes[offset++];
+  const lebs = (count) => {
+    while (count--) offset = skipLEB(bytes, offset);
+    return offset;
+  };
+  if (opcode >= 0x28 && opcode <= 0x3e) return skipMemoryArgument(bytes, offset);
+  if (opcode === 0x43) return offset + 4;
+  if (opcode === 0x44) return offset + 8;
+  if (opcode === 0x0e || opcode === 0x1c) {
+    const [count, at] = readLEB(bytes, offset);
+    offset = at;
+    return lebs(opcode === 0x0e ? count + 1 : count);
+  }
+  if (opcode === 0x11 || opcode === 0x13) return lebs(2);
+  if (
+    (opcode >= 0x02 && opcode <= 0x04) ||
+    [0x0c, 0x0d, 0x10, 0x12, 0x14, 0x15, 0x3f, 0x40, 0x41, 0x42, 0xd0, 0xd2].includes(opcode) ||
+    (opcode >= 0x20 && opcode <= 0x26)
+  )
+    return lebs(1);
+  if (opcode === 0xfc || opcode === 0xfd || opcode === 0xfe) {
+    let code;
+    [code, offset] = readLEB(bytes, offset);
+    if (opcode === 0xfe) return code === 3 ? offset + 1 : skipMemoryArgument(bytes, offset);
+    if (opcode === 0xfc) {
+      if (code > 17) throw new Error(`Unknown instruction 0xfc ${code}`);
+      return lebs(code < 8 ? 0 : [8, 10, 12, 14].includes(code) ? 2 : 1);
+    }
+    if (code <= 11 || code === 92 || code === 93) return skipMemoryArgument(bytes, offset);
+    if (code === 12 || code === 13) return offset + 16;
+    if (code >= 21 && code <= 34) return offset + 1;
+    if (code >= 84 && code <= 91) return skipMemoryArgument(bytes, offset) + 1;
+    return offset;
+  }
+  if (
+    [0x00, 0x01, 0x05, 0x0b, 0x0f, 0x1a, 0x1b, 0xd1].includes(opcode) ||
+    (opcode >= 0x45 && opcode <= 0xc4)
+  )
+    return offset;
+  throw new Error(`Unknown instruction 0x${opcode.toString(16)}`);
+}
+
+/**
+ * The defined functions with their conditional branches: { index, name, params (count), locals
+ * (count), start (of the body, its local declarations), code (first instruction), end, branches
+ * (offsets of every `if` and `br_if`) }.
+ */
+export function* functionBranches(bytes) {
+  const names = functionNames(bytes);
+  const types = functionTypes(bytes);
+  const imported = wasmImports(bytes).filter((entry) => entry.kind === 'function').length;
+  const typeOf = [];
+  for (const section of wasmSections(bytes)) {
+    if (section.id !== 3 && section.id !== 10) continue;
+    let [count, offset] = readLEB(bytes, section.payload);
+    if (section.id === 3) {
+      while (count--) {
+        let type;
+        [type, offset] = readLEB(bytes, offset);
+        typeOf.push(type);
+      }
+      continue;
+    }
+    for (let i = 0; i < count; i++) {
+      const [size, start] = readLEB(bytes, offset);
+      const end = start + size;
+      let [groups, code] = readLEB(bytes, start);
+      let locals = 0;
+      while (groups--) {
+        let n;
+        [n, code] = readLEB(bytes, code);
+        locals += n;
+        code++;
+      }
+      const branches = [];
+      for (let at = code; at < end; at = skipInstruction(bytes, at))
+        if (bytes[at] === 0x04 || bytes[at] === 0x0d) branches.push(at);
+      yield {
+        index: imported + i,
+        name: names.get(imported + i),
+        params: types[typeOf[i]].params.length,
+        locals,
+        start,
+        code,
+        end,
+        branches,
+      };
+      offset = end;
+    }
+  }
+}
+
+/** A custom section (id 0) with `payload` (Buffer or string). */
+export function customSection(name, payload) {
+  const body = Buffer.concat([
+    encodeLEB(Buffer.byteLength(name)),
+    Buffer.from(name),
+    Buffer.from(payload),
+  ]);
+  return Buffer.concat([Buffer.from([0]), encodeLEB(body.length), body]);
+}

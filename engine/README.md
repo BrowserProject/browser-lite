@@ -76,6 +76,8 @@ ran before the messages of ports and workers posted before its deadline) comes a
 - `lazy-idle.txt`: files of `lazy/` that load into memory in idle time once the first page loaded,
   so canvas text and `Intl` names inside a long task read them without a request (data package,
   #703).
+- `branch-hints.txt`: branches that nearly always go one way, written by `tools/branch-hints.mjs`
+  ([docs/build.md](../docs/build.md#branch-hints)).
 - `hot-functions.txt`: the functions that stay in `engine.wasm` when it is split, written by
   `tools/hot-functions.mjs` ([docs/build.md](../docs/build.md#split-engine)).
 - `js/`: JavaScript parts of the engine

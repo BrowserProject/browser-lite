@@ -268,6 +268,8 @@ target_link_options(BrowserLiteEngine PRIVATE
 # is linked again.
 set(BL_PRE_JS
     engine-pre.js
+    # Synchronous requests of the engine threads
+    sync-requests.js
     # Deferred engine code of a split engine.wasm (tools/split-engine.mjs)
     deferred.js
     # Web workers for new threads (engine/src/main.cpp)
@@ -344,11 +346,14 @@ if (BROWSER_LITE_SPLIT_ENGINE)
     add_custom_command(TARGET BrowserLiteEngine POST_BUILD
         COMMAND node ${BROWSER_LITE_ENGINE_DIR}/../tools/split-engine.mjs
             $<TARGET_FILE_DIR:BrowserLiteEngine>/engine.wasm ${BROWSER_LITE_ENGINE_DIR}/hot-functions.txt
+            ${BROWSER_LITE_ENGINE_DIR}/branch-hints.txt
         VERBATIM
     )
     set_property(TARGET BrowserLiteEngine APPEND PROPERTY LINK_DEPENDS
         ${BROWSER_LITE_ENGINE_DIR}/hot-functions.txt
+        ${BROWSER_LITE_ENGINE_DIR}/branch-hints.txt
         ${BROWSER_LITE_ENGINE_DIR}/../tools/split-engine.mjs
+        ${BROWSER_LITE_ENGINE_DIR}/../tools/branch-hints-file.mjs
         ${BROWSER_LITE_ENGINE_DIR}/../tools/hot-functions-file.mjs
         ${BROWSER_LITE_ENGINE_DIR}/../tools/wasm-binary.mjs
     )

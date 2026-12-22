@@ -138,6 +138,18 @@ node tools/hot-functions.mjs build/webcore/bin   # writes engine/hot-functions.t
 node tools/hot-functions.mjs build/webcore/bin --add https://example.com/   # only adds
 ```
 
+### Branch hints
+
+The split also writes `engine/branch-hints.txt` into the modules (WebAssembly branch hinting,
+section `metadata.code.branch_hint`): for each `if` and `br_if` that nearly always goes one way,
+as counted on common pages, V8 moves the unlikely code out of the way and keeps the register
+spills there. A hint never changes what the code does, a function whose number of branches changed
+goes without hints until the list is renewed (after a WebKit update, about 10 minutes):
+
+```bash
+node tools/branch-hints.mjs build/webcore/bin   # writes engine/branch-hints.txt, then link again
+```
+
 ## Packaging
 
 - `tools/package-engine.sh [--no-notices] <engine-dir> <out>` packs an engine folder for

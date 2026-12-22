@@ -17,7 +17,10 @@
 // engine.wasm gets the custom section "bl.deferred" with the number of chunks. The input stays
 // next to them as engine.full.wasm (with names, for tools/hot-functions.mjs).
 //
-//   node tools/split-engine.mjs <engine.wasm> <hot-functions.txt>   (BL_SPLIT_KEEP=1 keeps the work files)
+// Last, engine.wasm and the chunks get the branch hints of the third argument
+// (tools/branch-hints-file.mjs).
+//
+//   node tools/split-engine.mjs <engine.wasm> <hot-functions.txt> [branch-hints.txt]   (BL_SPLIT_KEEP=1 keeps the work files)
 import { spawn, spawnSync } from 'node:child_process';
 import {
   copyFileSync,
@@ -30,9 +33,10 @@ import {
 } from 'node:fs';
 import path from 'node:path';
 import readline from 'node:readline';
+import { readBranchHints, withBranchHints } from './branch-hints-file.mjs';
 import { nameHash, readHotList } from './hot-functions-file.mjs';
 import {
-  encodeLEB,
+  customSection,
   functionNames,
   functionSizes,
   functionTypes,
@@ -61,9 +65,9 @@ const FEATURES = [
   '--enable-call-indirect-overlong',
 ];
 
-const [input, listFile] = process.argv.slice(2);
+const [input, listFile, hintsFile] = process.argv.slice(2);
 if (!input || !listFile) {
-  console.error('Usage: split-engine.mjs <engine.wasm> <hot-functions.txt>');
+  console.error('Usage: split-engine.mjs <engine.wasm> <hot-functions.txt> [branch-hints.txt]');
   process.exit(2);
 }
 const dir = path.dirname(input);
@@ -143,15 +147,6 @@ const callArgs = (params) => params.map((_, index) => ` (local.get ${index})`).j
 
 function limits({ min, max, shared }) {
   return `${min}${max === undefined ? '' : ` ${max}`}${shared ? ' shared' : ''}`;
-}
-
-function customSection(name, text) {
-  const payload = Buffer.concat([
-    encodeLEB(Buffer.byteLength(name)),
-    Buffer.from(name),
-    Buffer.from(text),
-  ]);
-  return Buffer.concat([Buffer.from([0]), encodeLEB(payload.length), payload]);
 }
 
 /** Writes `wat`, assembles it and returns the path of the binary. */
@@ -369,14 +364,21 @@ async function main() {
   for (const name of readdirSync(dir))
     if (/^engine\.deferred.*\.wasm$/.test(name)) rmSync(path.join(dir, name));
   copyFileSync(input, path.join(dir, 'engine.full.wasm'));
+  const branchHints = hintsFile ? readBranchHints(hintsFile) : new Map();
+  let hints = 0;
+  const hinted = (bytes) => {
+    const result = withBranchHints(bytes, branchHints);
+    hints += result.hints;
+    return result.bytes;
+  };
   for (const [chunk, bytes] of outputs.entries())
-    writeFileSync(path.join(dir, `engine.deferred-${chunk}.wasm`), bytes);
-  writeFileSync(file('engine.wasm'), primary);
+    writeFileSync(path.join(dir, `engine.deferred-${chunk}.wasm`), hinted(bytes));
+  writeFileSync(file('engine.wasm'), hinted(primary));
   renameSync(file('engine.wasm'), input);
   const mb = (bytes) => `${(bytes / 1e6).toFixed(1)} MB`;
   const deferredBytes = outputs.reduce((sum, bytes) => sum + bytes.length, 0);
   console.log(
-    `split-engine: ${keep.size} of ${names.size - importedFunctions} functions kept (${reached.size} reached from the main thread); engine.wasm ${mb(primary.length)}, ${chunks.length} chunks engine.deferred-<n>.wasm ${mb(deferredBytes)} (from ${mb(full.length)})`,
+    `split-engine: ${keep.size} of ${names.size - importedFunctions} functions kept (${reached.size} reached from the main thread); engine.wasm ${mb(primary.length)}, ${chunks.length} chunks engine.deferred-<n>.wasm ${mb(deferredBytes)} (from ${mb(full.length)}), ${hints} branch hints`,
   );
 }
 

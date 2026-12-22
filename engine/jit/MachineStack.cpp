@@ -32,6 +32,9 @@ namespace JSC {
 //   deeper JS frames probing every 16 levels took 8 to 11 ms, and 60 to 1000 ms under V8's
 //   sampling profiler, which walks the whole stack at every sample. Without WebAssembly SIMD the
 //   frame's module fails and the recursion probes.
+// - Safari: its optimizing tier makes the frames of the recursion 84 bytes, so the probe found
+//   room where there was none and the stack overflowed (GitHub and Wikipedia on an iPhone 15).
+//   There the recursion runs frames of 32 KB like the one above, whose size every tier keeps.
 EM_JS(int, probeMachineStack, (int bytes), {
     const fits = (probe, argument) => {
         try {
@@ -88,39 +91,39 @@ EM_JS(int, probeMachineStack, (int bytes), {
         // 6016 vectors of 16 bytes: V8 compiles the frame on its first call, in about 2 ms instead
         // of the 3.5 to 7 ms of 12032 values of 8 bytes. Nested smaller frames would compile
         // faster, but Firefox did not fail them where the recursion fails, not even two of 47 KB.
+        // With n > 0 a(n) nests n + 1 of them.
+        const large = (size) => {
+            const body = [0, 0x20, 0, 0x45, 0x04, 0x7f, 0x41, 1, 0x05];
+            for (let k = 0; k < size / 16; k++)
+                body.push(0x41, 0, 0xfd, 0, 4, ...leb(k * 16));
+            body.push(0x20, 0, 0x41, 1, 0x6b, 0x10, 0, 0xfd, 0x11);
+            for (let k = 0; k < size / 16; k++)
+                body.push(0xfd, 0x6e);
+            body.push(0xfd, 0x1b, 0, 0x0b, 0x0b);
+            return body;
+        };
         const frameBytes = 94 * 1024;
-        const frame = [0, 0x20, 0, 0x45, 0x04, 0x7f, 0x41, 1, 0x05];
-        for (let k = 0; k < frameBytes / 16; k++)
-            frame.push(0x41, 0, 0xfd, 0, 4, ...leb(k * 16));
-        frame.push(0x41, 0, 0x10, 0, 0xfd, 0x11);
-        for (let k = 0; k < frameBytes / 16; k++)
-            frame.push(0xfd, 0x6e);
-        frame.push(0xfd, 0x1b, 0, 0x0b, 0x0b);
 
+        const agent = typeof navigator == 'undefined' ? "" : navigator.userAgent;
+        const safari = agent.includes('AppleWebKit') && !agent.includes('Chrom');
+        const levelBytes = 32 * 1024;
+        const { a: nest } = new WebAssembly.Instance(
+            new WebAssembly.Module(module(safari ? large(levelBytes) : recursion))).exports;
         stack = home.blMachineStack = {
-            recursion: new WebAssembly.Instance(new WebAssembly.Module(module(recursion))).exports.a,
+            recursion: safari ? (n) => nest(Math.ceil(n * 313 / levelBytes) - 1) : nest,
             frame: null,
             instance: null,
             // How long the test of the frame took (tests/core/stack-test.mjs)
             calibrationMs: null,
         };
-        // Safari can start with room for only 321 recursive calls even on an idle
-        // worker. The 94 KB check alone needs 308. Give that same probe a chance
-        // to tier up before the first script, without changing the required depth.
-        if (!fits(stack.recursion, 1024)) {
-            const deadline = performance.now() + 12;
-            for (let i = 1; i <= 1024; i++) {
-                if (!fits(stack.recursion, 48))
-                    break;
-                if (!(i % 32) && (fits(stack.recursion, 1024) || performance.now() >= deadline))
-                    break;
-            }
-        }
+        // The test of the frame counts in frames of the small recursion
+        if (safari)
+            return fits(stack.recursion, Math.ceil(bytes / 313)) ? 1 : 0;
         const frames = (size) => Math.ceil(size / 313);
         // b(n): n + 1 nested frames like the recursion's, each storing its n at address 0, the
         // innermost calling a(0) of the frame
         const descent = nested(1, [0x41, 0, 0x20, 0, 0x36, 2, 0], [0x41, 0, 0x10, 0]);
-        WebAssembly.instantiate(module(frame, descent)).then(({ instance }) => {
+        WebAssembly.instantiate(module(large(frameBytes), descent)).then(({ instance }) => {
             // Kept: the other threads find the code V8 compiled for it (prepareMachineStackProbes)
             stack.instance = instance;
             const { a: probe, b: descend, m: memory } = instance.exports;

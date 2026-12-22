@@ -49,7 +49,7 @@ function blReadChunkOnce(chunk) {
     // A request that never ends would stop the thread for good (allowed in workers); blRetry tries
     // again
     request.timeout = BL_CHUNK_READ_TIMEOUT_MS;
-    request.send();
+    blSendSync(request);
     if (request.status !== 200) throw new Error(`${url}: HTTP ${request.status}`);
     bytes = new Uint8Array(request.response);
   } else {

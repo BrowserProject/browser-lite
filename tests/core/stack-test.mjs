@@ -232,8 +232,7 @@ await evalPage(page, "console.log('RESULT stillAlive=' + [4, 5].join())");
 check('the page keeps running after the worker', (await results.wait('stillAlive')) === '4,5');
 
 // The probes of the engine threads (engine/jit/MachineStack.cpp): the engine thread and the
-// worker's at least. WebKit makes large frames without checking them, so there the frame stays
-// untrusted (#500). A thread that waits (the compositor between frames) does not answer.
+// worker's at least. A thread that waits (the compositor between frames) does not answer.
 const probeOf = (worker) =>
   Promise.race([
     worker
@@ -247,14 +246,16 @@ const probeOf = (worker) =>
 const probes = (await Promise.all(page.workers().map(probeOf))).filter(
   (probe) => probe?.calibrationMs != null,
 );
-check('two engine threads tested their probe', probes.length >= 2, probes.length);
-if (BROWSER !== 'webkit')
+// Safari's probe has no such test (engine/jit/MachineStack.cpp)
+if (BROWSER !== 'webkit') {
+  check('two engine threads tested their probe', probes.length >= 2, probes.length);
   check(
     'every thread trusts the probe by a frame',
     probes.every((probe) => probe.frame),
     probes.length,
   );
-const slowest = Math.max(...probes.map((probe) => probe.calibrationMs));
-check('the test of the probe took at most 20 ms', slowest <= 20, `${slowest.toFixed(1)} ms`);
+  const slowest = Math.max(...probes.map((probe) => probe.calibrationMs));
+  check('the test of the probe took at most 20 ms', slowest <= 20, `${slowest.toFixed(1)} ms`);
+}
 await browser.close();
 finish();

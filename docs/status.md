@@ -15,7 +15,7 @@ Where the project stands, what was measured, what is open. Numbers like #142 ref
   80 tabs, ending with one document and 256 MiB of Wasm memory, the same as after warmup.
   Both hosts saved all 616857600 bytes with the expected SHA256.
 - [Device checks](compatibility.md#device-checks-2026-12-13) cover seven BrowserStack
-  configurations. The iPhone stack overflow on GitHub remains open.
+  configurations. The iPhone stack overflow on GitHub is fixed (#748, #749).
 
 ## What works
 
@@ -57,6 +57,14 @@ Where the project stands, what was measured, what is open. Numbers like #142 ref
 - After a crash the demo can restore tabs without loading the last page again (#727).
   Deep block layouts still overflow Safari's machine stack on iPhone and iPad.
   See [device checks](compatibility.md) for the reproducer.
+
+- Branch hints from a profile (#747): 11.5 % less CPU for fixed work and 9 % less blocking on
+  ten sites (desktop Chromium, code cache warm).
+
+- Safari on iPhone and iPad keeps the engine running on pages that ended it (#748, #749).
+  With both changes in front of the engine of 172edb0, an iPhone 15 (BrowserStack, 2026-12-22)
+  loaded the German Wikipedia article on Switzerland 7 of 7 times, before 0 of 6, and
+  the WebKit repository on GitHub 8 of 8 times, before 2 of 3.
 
 - Startup checks WebAssembly SIMD before downloading the engine (#725). On an iPhone 13
   running iOS 16, Safari rejected the first vector type of engine.wasm (BrowserStack,
@@ -2100,8 +2108,8 @@ browser (Safari keeps Cmd+L, T and W for itself).
 ## Test coverage
 
 - Safari on iPad 10 and iPhone 15 (BrowserStack, 2026-12-12): a first script sometimes
-  failed with a RangeError before registering its click handler. Warming the recursive stack
-  probe (#726) let the page run on both devices. This was separate from the abort below.
+  failed with a RangeError before registering its click handler. The probe took cold frames for
+  a full stack; frames of a known size do not depend on the tier (#749).
 
 - The core tests for closed views return only the view id across Playwright (#721).
   On 2026-12-12 the closed view test in Firefox and Chromium measured the JS heap
@@ -2114,7 +2122,7 @@ browser (Safari keeps Cmd+L, T and W for itself).
   article (BrowserStack, 2026-12-12, engine e8e995f48701). After Restart the article
   rendered, as it did on three more loads and in a fresh device session. The console
   reported maximum call stack errors before the abort, also seen on an iPhone 15 without
-  a crash. The cause is open.
+  a crash. Probably timers during a synchronous request (#748) or the stack probe (#749).
 
 - `jsc` shell (2026-12-07): WebKit's `JSTests/stress/intl-datetimeformat-language-change-mid-construction.js`
   aborts in about one of ten runs without the JIT and one of three with it (#692): a GC that the
