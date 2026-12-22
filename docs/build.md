@@ -174,10 +174,16 @@ node tools/branch-hints.mjs build/webcore/bin   # writes engine/branch-hints.txt
 `.github/workflows/ci.yml` runs on pushes to `main` and on pull requests; the job list with
 names is in the file. In short: lint and style, the JavaScript job (`npm run check`, unit
 tests, engine JS parts in node, demo build), the toolchain image, WebKit fetch and patch check,
-dependencies, JSC with its tests, the engine with node tests, browser suites in Chromium (the
-core suites, the DOM tests of the packages, the examples, the demo suites), and the
-informational compatibility job with real sites ([compatibility.md](compatibility.md)). After a
-green run on `main`, `.github/workflows/deploy.yml` builds the container and deploys the demo.
+dependencies, JSC with its tests, the engine with node tests, browser suites in Chromium and
+Firefox (the core suites, the DOM tests of the packages, the examples, the demo suites; Firefox
+reports without blocking), and the informational compatibility job with real sites
+([compatibility.md](compatibility.md)). After a green run on `main`,
+`.github/workflows/deploy.yml` builds and tests the images and publishes the one of the demo; the
+server fetches it itself ([apps/demo/deploy/README.md](../apps/demo/deploy/README.md)).
+
+`.github/workflows/upstream.yml` runs once a week: `npm audit` and `tools/check-upstream.mjs`,
+which compares `versions.env` and `deps/sources.txt` with the newest upstream releases. A red run
+is a list of what to look at (its summary), it changes and blocks nothing.
 
 Costs and caches:
 
