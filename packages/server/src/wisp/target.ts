@@ -57,10 +57,7 @@ export async function allowedAddresses(
   resolver: NameResolver,
   signal: AbortSignal,
 ): Promise<LookupAddress[]> {
-  const family = net.isIP(hostname);
-  const addresses = family
-    ? [{ address: hostname, family }]
-    : await resolver.resolve(hostname, signal);
+  const addresses = await resolver.resolve(hostname, signal);
   if (!addresses.length) throw new ConnectError(Reason.unreachableHost, 'name not resolved');
   const allowed = addresses.filter(({ address }) => allowAddress(address));
   if (!allowed.length) throw new ConnectError(Reason.blocked, 'address not allowed');

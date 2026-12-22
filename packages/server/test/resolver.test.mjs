@@ -9,7 +9,7 @@ import path from 'node:path';
 import { after, before, test } from 'node:test';
 import { NameResolver } from '../dist/wisp/resolver.js';
 import { dnsServer, sleep, startRelays, tcpServer } from './helpers.mjs';
-import { CLOSE, DATA, open } from './wisp-client.mjs';
+import { CLOSE, CONTINUE, DATA, open } from './wisp-client.mjs';
 
 const UNREACHABLE_HOST = 0x42;
 const BLOCKED = 0x48;
@@ -197,6 +197,31 @@ test('a bound of names one connection may look up at a time', async () => {
   } finally {
     await client.close();
     await other.close();
+    await stack.close();
+  }
+});
+
+test('only names that need a DNS query count against that bound', async () => {
+  const stack = await startRelays([relay({ lookupsPerConnection: 1 })]);
+  const client = await open(stack.url());
+  try {
+    client.connectTCP(1, 'known.test', echo.port);
+    client.send(DATA, 1, Buffer.from('x'));
+    assert.ok(await client.waitFor((p) => p.type === DATA && p.streamId === 1));
+    const targets = ['a.localhost', 'b.localhost', 'known.test', '127.0.0.1', 'two.test'];
+    // One segment, so the relay reads all of them before the first one connects
+    client.ws._socket.cork();
+    for (const [i, name] of targets.entries()) {
+      client.connectTCP(i + 2, name, echo.port);
+      client.send(DATA, i + 2, Buffer.from('x'));
+    }
+    client.ws._socket.uncork();
+    for (const [i, name] of targets.entries()) {
+      const answer = await client.waitFor((p) => p.type !== CONTINUE && p.streamId === i + 2);
+      assert.equal(answer?.type, DATA, name);
+    }
+  } finally {
+    await client.close();
     await stack.close();
   }
 });

@@ -110,7 +110,7 @@ ends before `onopen` was never sent to a relay (no connection).
 - At most 256 streams per WebSocket, 64 of them to the same target (host name lower case without
   trailing dot, and port). Beyond that: 0x49. A stream the client closed counts until the server
   has written what the client sent and closed the socket (at most 10 s). At most 64 names per
-  WebSocket are looked up at the same time, beyond that: 0x49.
+  WebSocket are looked up with DNS queries at the same time, beyond that: 0x49.
 - Client data the target has not taken yet: at most 512 packets and 2 * 128 packets of the size
   limit per stream, at least 32 MiB per WebSocket (closed streams included). Beyond that the
   stream is closed with 0x03.

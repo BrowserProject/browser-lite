@@ -1,4 +1,4 @@
-import net from 'node:net';
+import type net from 'node:net';
 import type { WebSocket } from 'ws';
 import type { RelayMetrics } from '../metrics.js';
 import { portAllowed, type RelayPolicy } from '../policy.js';
@@ -62,7 +62,7 @@ export function closeWebSocket(ws: WebSocket, code: number, reason: string): voi
 class Stream {
   /** The connected socket to the target. */
   socket: net.Socket | null = null;
-  /** The name of the target is being looked up. */
+  /** The name of the target is being looked up with DNS queries. */
   resolving = false;
   /** Aborts resolving and connecting when the stream closes before. */
   readonly connecting = new AbortController();
@@ -224,7 +224,7 @@ export class WispConnection {
 
   /** Close reason for a CONNECT the policy does not allow, null if it may connect. */
   private check(request: ConnectRequest | null): number | null {
-    const { policy } = this.options;
+    const { policy, resolver } = this.options;
     if (!request?.hostname || !request.port) return Reason.invalid;
     const { streamType, hostname, port } = request;
     if (streamType !== STREAM_TCP) return Reason.blocked;
@@ -240,8 +240,8 @@ export class WispConnection {
       if (other.resolving) lookups.add(other.name);
     }
     if (sameTarget >= policy.streamsPerHost) return Reason.throttled;
-    const needsLookup = !net.isIP(name) && !lookups.has(name);
-    return needsLookup && lookups.size >= policy.lookupsPerConnection ? Reason.throttled : null;
+    const full = lookups.size >= policy.lookupsPerConnection;
+    return full && !lookups.has(name) && !resolver.known(name) ? Reason.throttled : null;
   }
 
   private connect(streamId: number, payload: Buffer): void {
@@ -276,7 +276,7 @@ export class WispConnection {
   private async open(stream: Stream): Promise<void> {
     const { allowAddress, resolver } = this.options;
     const { signal } = stream.connecting;
-    stream.resolving = true;
+    stream.resolving = !resolver.known(stream.name);
     const addresses = await allowedAddresses(stream.name, allowAddress, resolver, signal);
     stream.resolving = false;
     const socket = await connectSocket(stream.port, addresses, signal);

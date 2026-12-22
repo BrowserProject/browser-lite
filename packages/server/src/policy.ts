@@ -14,8 +14,8 @@ export interface RelayPolicy {
   /** Open streams per WebSocket connection to the same host name and port. Default 64. */
   streamsPerHost: number;
   /**
-   * Names one WebSocket connection may look up at the same time (streams to the same name count
-   * once). Default 64.
+   * Names one WebSocket connection may look up with DNS queries at the same time (streams to the
+   * same name count once, cached names not at all). Default 64.
    */
   lookupsPerConnection: number;
   /** Ends the lookup of a name after this many ms. Default 10000. */

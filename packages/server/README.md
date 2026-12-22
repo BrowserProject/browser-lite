@@ -70,7 +70,7 @@ process):
 | `ports` | `[80, 443, 8080, 8443]` | allowed target ports, or `'any'` |
 | `streamsPerConnection` | 256 | open streams per WebSocket |
 | `streamsPerHost` | 64 | open streams per WebSocket to one host name and port |
-| `lookupsPerConnection` | 64 | names one WebSocket may look up at the same time |
+| `lookupsPerConnection` | 64 | names one WebSocket may look up with DNS queries at the same time (cached ones do not count) |
 | `lookupTimeoutMs` | 10000 | ends the lookup of a name |
 | `connectionsPerIp` | 16 | accepted WebSockets per client address, for IPv6 per /64 network (HTTP 429 beyond; clients refused for their token do not count); a `WispTransport` uses 3 by default |
 | `maxPayload` | 64 KiB + 5 | largest WebSocket message (the largest packet of `WispTransport`) |

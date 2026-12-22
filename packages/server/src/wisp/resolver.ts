@@ -68,6 +68,18 @@ export class NameResolver {
 
   constructor(private readonly options: ResolverOptions) {}
 
+  /** Addresses of a name (or address) that needs no DNS query, null for every other one. */
+  known(name: string): LookupAddress[] | null {
+    const family = net.isIP(name);
+    if (family) return [{ address: name, family }];
+    if (name === 'localhost' || name.endsWith('.localhost')) return LOOPBACK;
+    const { hostsFile } = this.options;
+    const listed = hostsFile ? fromHosts(hostsFile, name) : [];
+    if (listed.length) return listed;
+    const cached = this.cache.get(name);
+    return cached && cached.expires > Date.now() ? cached.addresses : null;
+  }
+
   /**
    * Addresses of a name in lower case without trailing dot, IPv6 first; empty when there are
    * none or no answer came in time. Rejects when `signal` aborts, which ends the lookup unless
@@ -75,12 +87,8 @@ export class NameResolver {
    */
   async resolve(name: string, signal: AbortSignal): Promise<LookupAddress[]> {
     signal.throwIfAborted();
-    if (name === 'localhost' || name.endsWith('.localhost')) return LOOPBACK;
-    const { hostsFile } = this.options;
-    const listed = hostsFile ? fromHosts(hostsFile, name) : [];
-    if (listed.length) return listed;
-    const cached = this.cache.get(name);
-    if (cached && cached.expires > Date.now()) return cached.addresses;
+    const known = this.known(name);
+    if (known) return known;
     const lookup = this.lookups.get(name) ?? this.start(name);
     lookup.waiting++;
     const aborted = new Promise<never>((_, reject) =>
