@@ -4,7 +4,8 @@ name: Release
 # built and tested for the tagged commit on main (artifact engine-dist), packs the npm packages
 # and creates the GitHub release with browser-lite-engine-<version>.tar.gz (engine, manifest,
 # third party notices), the package tarballs and SHA256SUMS. Pushes the server image
-# (Dockerfile target server) as SERVER_IMAGE:<version>.
+# (Dockerfile target server) as SERVER_IMAGE:<version>. All of them get a build provenance
+# attestation (gh attestation verify, docs/build.md).
 # Tag only a commit of main whose CI push run is green and at most 14 days old (artifact
 # engine-dist is kept 14 days; a CI run cancelled by a newer push leaves none).
 
@@ -16,6 +17,10 @@ permissions:
   contents: write
   actions: read
   packages: write
+  # Attestations: signing with the identity of the workflow, storing them, the image's record
+  id-token: write
+  attestations: write
+  artifact-metadata: write
 
 concurrency:
   group: release-${{ github.ref }}
@@ -103,12 +108,28 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
       - name: Push the server image
+        id: image
         env:
           VERSION: ${{ steps.version.outputs.version }}
         run: |
           source versions.env
           docker tag "$SERVER_IMAGE:$GITHUB_SHA" "$SERVER_IMAGE:$VERSION"
           docker push "$SERVER_IMAGE:$VERSION"
+          digest="$(docker image inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' "$SERVER_IMAGE:$VERSION" |
+            sed -n "s|^$SERVER_IMAGE@||p")"
+          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::No digest of the pushed image"; exit 1; }
+          echo "name=$SERVER_IMAGE" >> "$GITHUB_OUTPUT"
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+      - name: Attest the release files
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-checksums: build/release/SHA256SUMS
+      - name: Attest the server image
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-name: ${{ steps.image.outputs.name }}
+          subject-digest: ${{ steps.image.outputs.digest }}
+          push-to-registry: true
       - name: Create the GitHub release
         env:
           GH_TOKEN: ${{ github.token }}

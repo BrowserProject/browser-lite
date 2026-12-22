@@ -19,10 +19,10 @@ export async function waitUntil(condition, ms) {
  * The real relay of @browser-lite/server on 127.0.0.1, local targets allowed. `port` 0 picks a
  * free port; pass the previous port to restart on it.
  */
-export async function startRelay({ port = 0, token, authorize } = {}) {
+export async function startRelay({ port = 0, token, authorize, policy } = {}) {
   const relay = createRelay({
     authorize: authorize ?? (token ? authorizeToken({ token }) : () => true),
-    policy: { allowPrivateAddresses: true, ports: 'any' },
+    policy: { allowPrivateAddresses: true, ports: 'any', ...policy },
   });
   const server = http.createServer((_req, res) => res.writeHead(404).end());
   server.on('upgrade', (req, socket, head) => {
@@ -44,7 +44,10 @@ export async function startRelay({ port = 0, token, authorize } = {}) {
   };
 }
 
-/** TCP proxy in front of a port; `cut()` drops all its connections like an idle timeout. */
+/**
+ * TCP proxy in front of a port; `cut()` drops all its connections like an idle timeout,
+ * `freeze()` lets them stay open without passing anything on (new ones work).
+ */
 export async function startProxy(targetPort) {
   const sockets = new Set();
   const server = net.createServer((client) => {
@@ -66,6 +69,9 @@ export async function startProxy(targetPort) {
     connections: () => sockets.size / 2,
     cut() {
       for (const socket of sockets) socket.destroy();
+    },
+    freeze() {
+      for (const socket of sockets) socket.unpipe().pause();
     },
     close() {
       this.cut();

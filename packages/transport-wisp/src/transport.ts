@@ -4,7 +4,7 @@ import { WispSession } from './session.js';
 
 const DEFAULT_CONNECTIONS = 3;
 const MAX_CONNECTIONS = 8;
-/** Refused tokens of several WebSockets at once are one `error`. */
+/** Refusals of several WebSockets at once are one `error`. */
 const ERROR_INTERVAL_MS = 1000;
 
 /**
@@ -12,10 +12,10 @@ const ERROR_INTERVAL_MS = 1000;
  * ({@link WispTransportOptions.connections}), each with flow control, reconnect and a dead
  * connection probe; a new stream goes to the connected WebSocket with the fewest streams.
  * Dispatches `connectedchange` when {@link connected} changes and a {@link WispErrorEvent}
- * `error` when the relay refuses the token. The WebSockets open with {@link preconnect} or the
- * first streams; after that the transport keeps reconnecting until {@link close}, also after the
- * browser was destroyed: close it when it is no longer used. Uses the `WebSocket` of
- * `globalThis` at construction time.
+ * `error` when the relay refuses the token or the server opens no WebSocket. The WebSockets open
+ * with {@link preconnect} or the first streams; after that the transport keeps reconnecting until
+ * {@link close}, also after the browser was destroyed: close it when it is no longer used. Uses
+ * the `WebSocket` of `globalThis` at construction time.
  */
 export class WispTransport extends EventTarget implements Transport {
   private readonly sessions: WispSession[];
@@ -41,9 +41,12 @@ export class WispTransport extends EventTarget implements Transport {
       const session = new WispSession(url, o.token, WebSocketClass);
       session.addEventListener('connectedchange', () => this.updateConnected());
       session.addEventListener('error', (event) => {
+        const { reason } = event as WispErrorEvent;
+        // With one WebSocket at the relay the pages load, refused further ones only retry
+        if (reason === 'refused' && this.isConnected) return;
         if (Date.now() - this.lastError < ERROR_INTERVAL_MS) return;
         this.lastError = Date.now();
-        this.dispatchEvent(new WispErrorEvent((event as WispErrorEvent).reason));
+        this.dispatchEvent(new WispErrorEvent(reason));
       });
       return session;
     });

@@ -49,18 +49,28 @@ export function showMessage(
   showBoot(...nodes);
 }
 
+/** Message of a start, with the line of {@link showStartNote}. */
+function showStartMessage(text: string, details: string[] = []): void {
+  showMessage(text, details);
+  if (note) showStartNote(note);
+}
+
+/** The engine starts, nothing is downloading (yet). */
+export function showStarting(): void {
+  if (!asking()) showStartMessage('Starting engine…');
+}
+
 /** Progress of the start: a bar while the engine downloads, then "Starting engine". */
 export function showStartProgress({ phase, loaded, total }: StartProgress): void {
   if (asking()) return;
   if (phase === 'start') {
-    showMessage('Starting engine…', note ? [note] : []);
+    showStarting();
     return;
   }
   let bar = box.querySelector('progress');
   if (!bar) {
-    showMessage('Downloading the browser engine…', [
+    showStartMessage('Downloading the browser engine…', [
       'Only on the first visit and after updates, then it starts from the cache.',
-      ...(note ? [note] : []),
     ]);
     bar = document.createElement('progress');
     card.append(bar);

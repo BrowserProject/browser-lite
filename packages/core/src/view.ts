@@ -151,6 +151,8 @@ export class ViewImpl implements View {
   ) {
     this.canvas = document.createElement('canvas');
     this.canvas.setAttribute('data-bl-view', String(id));
+    this.canvas.setAttribute('role', 'img');
+    this.showLabel();
     // position:relative: video overlays (#232) lie before the canvas, underneath it
     this.canvas.style.cssText =
       'display:block;position:relative;outline:none;touch-action:none;' +
@@ -200,6 +202,11 @@ export class ViewImpl implements View {
     if (options.history?.entries?.length) this.restoreHistory(options.history);
     else if (options.html) this.loadHTML(options.html.html, options.html.baseURL);
     else if (options.url) this.load(options.url);
+  }
+
+  /** Assistive technology sees no more of the page than this name of its picture. */
+  private showLabel(): void {
+    this.canvas.setAttribute('aria-label', this.host.config.viewLabel(this.title));
   }
 
   /** @internal True while calls into the engine are allowed. */
@@ -716,6 +723,7 @@ export class ViewImpl implements View {
         return;
       case 'title':
         this.title = String(data.title ?? '');
+        this.showLabel();
         this.emit('title', { title: this.title, url: String(data.url ?? this.url) });
         return;
       case 'progress':
