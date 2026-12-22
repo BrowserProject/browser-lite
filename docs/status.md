@@ -19,12 +19,18 @@ Where the project stands, what was measured, what is open. Numbers like #142 ref
 
 ## What works
 
-- The relay survives malformed frames of refused clients and drops them after a second (#750), and
-  names without an answer no longer hold up other lookups (#751). Connections end after their
-  token expired (#752). A full disk leaves the profile as it was. `/readyz` and `METRICS_ADDRESS`
-  show the state of a server (#753), the demo's pages come with a Content Security Policy (#754):
-  its UI and a PDF in a frame load under it without a violation (Chromium, 2026-12-22); not yet
-  checked with a running engine.
+- The relay survives malformed frames of refused clients and drops them after a second. Only
+  accepted clients count against the limit per address (#750).
+- Names whose DNS server never answers no longer hold up other lookups. IPv6 addresses alone wait
+  for the IPv4 ones, tested with an answer after 800 ms and a lost first query (#751).
+- A relay connection ends after its token expired, once nothing is open or on the way. A client
+  that read nothing for 4 s still got a finished response of 8 MB, before it was cut off (#752).
+- `/readyz` and `METRICS_ADDRESS` show the state of a server (#753). A full disk leaves the profile
+  as it was.
+- `browser-lite-server` sends the pages a Content Security Policy, and the demo suite runs under it
+  (#754). On 2026-12-22 the whole suite in Firefox and half of it in Chromium showed no violation by
+  the demo itself, only by two tests, since changed. WebKit 26.6 also lets `connect-src 'self'` open
+  the relay of the same origin.
 
 - A pending navigation keeps the displayed page's actual scroll position, even when
   layout clamped a restored offset on a shorter page (#746).
