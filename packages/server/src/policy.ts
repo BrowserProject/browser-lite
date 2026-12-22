@@ -26,8 +26,9 @@ export interface RelayPolicy {
    */
   connectionsPerIp: number;
   /**
-   * How long streams may keep a connection open whose grant (`authorize`) expired; without open
-   * streams it is closed at once. Default 600000 (10 minutes).
+   * How long a connection stays whose grant (`authorize`) expired while it has open streams or
+   * data the client has not received. Then its streams end; data already on the way is still
+   * delivered. Default 600000 (10 minutes).
    */
   expiryGraceMs: number;
   /**

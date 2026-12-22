@@ -1,24 +1,35 @@
 // A connection does not outlive its token for long: closed with 4401 once the token expired and
-// no stream is open, at the latest after the grace time; static tokens never expire.
+// no stream is open and everything is delivered, at the latest after the grace time; static tokens
+// never expire.
 import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
 import { authorizeToken, signToken } from '../dist/token.js';
 import { sleep, startRelays, tcpServer, within } from './helpers.mjs';
-import { CLOSE, DATA, open, withToken } from './wisp-client.mjs';
+import { CLOSE, CONTINUE, DATA, open, withToken } from './wisp-client.mjs';
 
 const SECRET = 'test-secret-0123456789abcdef0123456789';
+const NETWORK_ERROR = 0x03;
 const STATIC = 'static-token-0123456789';
+/** Mostly more than the operating system takes, less than what makes the relay hold the target. */
+const RESPONSE = 8 * 1024 * 1024;
 
 let echo;
+let sender;
 let stack;
 before(async () => {
   echo = await tcpServer((socket) => socket.on('error', () => {}).pipe(socket));
+  sender = await tcpServer((socket) =>
+    socket.on('error', () => {}).end(Buffer.alloc(RESPONSE, 'x')),
+  );
   const policy = { allowPrivateAddresses: true, ports: 'any' };
+  const soon = () => ({ expires: Date.now() + 1000 });
   stack = await startRelays([
     {
       authorize: authorizeToken({ token: STATIC, secret: SECRET, audience: 'relay' }),
       policy: { ...policy, expiryGraceMs: 4000 },
     },
+    { path: '/soon/', authorize: soon, policy },
+    { path: '/no-grace/', authorize: soon, policy: { ...policy, expiryGraceMs: 0 } },
     { path: '/expired/', authorize: () => ({ expires: Date.now() - 1 }) },
     { path: '/invalid/', authorize: () => ({ expires: 'tomorrow' }) },
     { path: '/subject/', authorize: () => ({ subject: 'user' }) },
@@ -27,6 +38,7 @@ before(async () => {
 after(async () => {
   await stack.close();
   echo.server.close();
+  sender.server.close();
 });
 
 const connect = (ttlSeconds) =>
@@ -58,6 +70,60 @@ test('an open stream keeps it until it closes, or until the grace time is over',
   assert.equal(await within(short.closed, 2500, 'open'), 4401);
   assert.equal(await within(long.closed, 8000, 'open'), 4401);
   assert.ok(Date.now() - started > 4000, 'not before the grace time');
+});
+
+// A client that reads nothing for 4 s: the response waits in the relay when its stream is closed
+for (const [name, urlPath] of [
+  ['before the grace time ends', '/soon/'],
+  ['after the grace time', '/no-grace/'],
+]) {
+  test(`a response on its way still arrives, ${name}`, async () => {
+    const client = await open(stack.url(urlPath));
+    client.connectTCP(1, '127.0.0.1', sender.port);
+    client.ws.pause();
+    await sleep(4000);
+    client.ws.resume();
+    assert.equal(await within(client.closed, 8000, 'open'), 4401);
+    assert.equal(client.data(1).length, RESPONSE);
+  });
+}
+
+/** A client that acknowledges what it received when told to, with a stream to the echo server. */
+async function acknowledging(urlPath) {
+  const client = await open(stack.url(urlPath));
+  let received = 9;
+  client.ws.on('message', (data) => {
+    received += data.length;
+  });
+  const acknowledge = () => {
+    const total = Buffer.alloc(4);
+    total.writeUInt32LE(received);
+    client.send(CONTINUE, 0, total);
+  };
+  acknowledge();
+  client.connectTCP(1, '127.0.0.1', echo.port);
+  client.send(DATA, 1, Buffer.from('x'));
+  assert.ok(await client.waitFor((p) => p.type === DATA && p.streamId === 1));
+  return { client, acknowledge };
+}
+
+test('a client that acknowledges is closed once it has everything', async () => {
+  const { client, acknowledge } = await acknowledging('/soon/');
+  client.send(CLOSE, 1, Buffer.from([2]));
+  await sleep(3000);
+  assert.equal(client.closeCode, null, 'something is still on its way');
+  acknowledge();
+  assert.equal(await within(client.closed, 3000, 'open'), 4401);
+});
+
+test('after the grace time streams end and new ones are refused', async () => {
+  const { client, acknowledge } = await acknowledging('/no-grace/');
+  assert.equal(await client.closeReason(1), NETWORK_ERROR);
+  client.connectTCP(2, '127.0.0.1', echo.port);
+  assert.equal(await client.closeReason(2), NETWORK_ERROR);
+  assert.equal(client.closeCode, null, 'something is still on its way');
+  acknowledge();
+  assert.equal(await within(client.closed, 3000, 'open'), 4401);
 });
 
 test('a grant that expired or is invalid is refused', async () => {

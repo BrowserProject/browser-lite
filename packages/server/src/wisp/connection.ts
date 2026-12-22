@@ -31,6 +31,8 @@ const SEND_BUFFER = 8 * 1024 * 1024;
 const CLOSE_TIMEOUT_MS = 10000;
 /** How long a client may take to answer the closing handshake of the WebSocket. */
 const CLOSE_HANDSHAKE_MS = 1000;
+/** After the grace time of an expired connection, one whose client takes nothing for so long ends. */
+const STALLED_MS = 30000;
 /** Packets a stream may have unwritten; more means the client ignores flow control. */
 const QUEUE_LIMIT = BUFFER_SIZE * 4;
 /** Unwritten client bytes of all streams of a connection (draining ones too), at least. */
@@ -53,10 +55,15 @@ const targetName = (hostname: string) => hostname.toLowerCase().replace(/\.$/, '
 const validHostname = (hostname: string) =>
   hostname.length <= 253 && /^[\x21-\x7e]+$/.test(hostname);
 
-/** Closes a WebSocket and drops it when the client does not answer soon. */
-export function closeWebSocket(ws: WebSocket, code: number, reason: string): void {
+/** Closes a WebSocket and drops it when the client does not answer within `timeoutMs`. */
+export function closeWebSocket(
+  ws: WebSocket,
+  code: number,
+  reason: string,
+  timeoutMs = CLOSE_HANDSHAKE_MS,
+): void {
   ws.close(code, reason);
-  setTimeout(() => ws.terminate(), CLOSE_HANDSHAKE_MS).unref();
+  setTimeout(() => ws.terminate(), timeoutMs).unref();
 }
 
 class Stream {
@@ -99,6 +106,8 @@ export class WispConnection {
   private readonly held = new Set<Stream>();
   /** Bytes on the way to a client that acknowledges them (window.ts). */
   private readonly window = new DeliveryWindow();
+  /** After the grace time: the fewest bytes left to deliver so far, and since when. */
+  private left = { bytes: Number.POSITIVE_INFINITY, since: 0 };
   private readonly timers: NodeJS.Timeout[] = [];
   private resumeTimer: NodeJS.Timeout | null = null;
   /** Resolves when the WebSocket is closed and every stream is cleaned up. */
@@ -142,14 +151,25 @@ export class WispConnection {
     return this.closed;
   }
 
-  // The client connects again with a fresh token. Open streams would break, so they get a grace
-  // time to end first
+  private expiredFor(ms: number): boolean {
+    const { expires = Number.POSITIVE_INFINITY } = this.options;
+    return Date.now() - expires >= ms;
+  }
+
+  // The client connects again with a fresh token. Closing would break open streams and lose what
+  // the client has not received yet: it gets a grace time first, and after it still what is on
+  // the way as long as it takes any of it
   private checkExpiry(): void {
-    const { expires = Number.POSITIVE_INFINITY, policy } = this.options;
-    const late = Date.now() - expires;
-    if (this.ws.readyState !== this.ws.OPEN || late < 0) return;
-    if (!this.streams.size || late >= policy.expiryGraceMs)
-      closeWebSocket(this.ws, 4401, 'token expired');
+    if (this.ws.readyState !== this.ws.OPEN || !this.expiredFor(0)) return;
+    const graceOver = this.expiredFor(this.options.policy.expiryGraceMs);
+    if (graceOver)
+      for (const stream of [...this.streams.values()]) this.fail(stream, Reason.networkError);
+    if (this.streams.size) return;
+    const bytes = this.window.active ? this.window.inFlight : this.ws.bufferedAmount;
+    const now = Date.now();
+    if (graceOver && bytes < this.left.bytes) this.left = { bytes, since: now };
+    if (!bytes || (graceOver && now - this.left.since >= STALLED_MS))
+      closeWebSocket(this.ws, 4401, 'token expired', CLOSE_TIMEOUT_MS);
   }
 
   private send(packet: Buffer): void {
@@ -226,6 +246,7 @@ export class WispConnection {
   private check(request: ConnectRequest | null): number | null {
     const { policy, resolver } = this.options;
     if (!request?.hostname || !request.port) return Reason.invalid;
+    if (this.expiredFor(policy.expiryGraceMs)) return Reason.networkError;
     const { streamType, hostname, port } = request;
     if (streamType !== STREAM_TCP) return Reason.blocked;
     if (!validHostname(hostname)) return Reason.invalid;

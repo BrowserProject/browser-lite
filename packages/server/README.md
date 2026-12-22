@@ -74,7 +74,7 @@ process):
 | `lookupTimeoutMs` | 10000 | ends the lookup of a name |
 | `connectionsPerIp` | 16 | accepted WebSockets per client address, for IPv6 per /64 network (HTTP 429 beyond; clients refused for their token do not count); a `WispTransport` uses 3 by default |
 | `maxPayload` | 64 KiB + 5 | largest WebSocket message (the largest packet of `WispTransport`) |
-| `expiryGraceMs` | 600000 | how long open streams keep a connection whose grant expired; without streams it is closed at once (close code 4401, `WispTransport` connects again with a fresh token) |
+| `expiryGraceMs` | 600000 | how long open streams and data the client has not received keep a connection whose grant expired; without them it is closed at once (close code 4401, `WispTransport` connects again with a fresh token). Afterwards its streams end, and only what is on the way is still delivered |
 | `idleTimeoutMs` | 0 | close streams without traffic after this time; 0 never |
 
 `@browser-lite/server/static`: `serveStatic(req, res, root, { urlPath?, cacheControl?, corp?,
