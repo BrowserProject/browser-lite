@@ -911,7 +911,8 @@ memory and gets the `storage-locked` warning. With `storage.persistent: false`, 
 Cookies live in curl's `CookieJarDB` (SQLite). A public suffix is no cookie domain, except for the
 host that is itself one (`github.io`, `httpbin.org`): like Chrome and Firefox (RFC 6265 5.3) its
 cookies without a Domain attribute, or with one naming exactly that host, are kept host-only
-(patch 0129, #533); before, every cookie of such a host was dropped.
+(patch 0129, #533); before, every cookie of such a host was dropped. The search for the cookies of a
+request stays a prepared statement (patch 0204, #789).
 
 localStorage and sessionStorage hold 5 MiB of UTF-16 code units of keys and values per origin,
 whatever the width of the characters, like Chrome and Firefox (patch 0140, #556); WebKit counted
