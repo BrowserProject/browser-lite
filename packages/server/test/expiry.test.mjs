@@ -20,6 +20,8 @@ let stack;
 /** What `authorize` of /renew/ was asked with, and what it answers from the second time on. */
 const asked = [];
 let answer = () => true;
+/** Whether /session/ knows the user. */
+let signedIn = true;
 before(async () => {
   echo = await tcpServer((socket) => socket.on('error', () => {}).pipe(socket));
   sender = await tcpServer((socket) =>
@@ -36,6 +38,15 @@ before(async () => {
         return asked.length === 1 ? { expires: Date.now() + 1000 } : answer();
       },
       policy: { ...policy, expiryGraceMs: 4000 },
+    },
+    // Like a session middleware, which keeps what it found on the request
+    {
+      path: '/session/',
+      authorize: (req) => {
+        req.session ??= { user: signedIn };
+        return req.session.user && { expires: Date.now() + 1000 };
+      },
+      policy: { ...policy, expiryGraceMs: 2000 },
     },
     // Time for the relay to read a whole response before
     {
@@ -134,6 +145,27 @@ test('without a token of its own the first request is authorized again', async (
   await sleep(5500);
   assert.equal(client.closeCode, null);
   assert.deepEqual(asked, [undefined, undefined]);
+  await client.close();
+});
+
+test('a renewal does not see what authorize stored on the request before', async () => {
+  const client = await connect('', '/session/');
+  acknowledge(client);
+  assert.ok(await echoes(client, 1));
+  const renew = setInterval(() => client.send(TOKEN, 0, Buffer.alloc(0)), 500);
+  await sleep(2500);
+  assert.ok(await echoes(client, 2), 'renewed while signed in');
+  signedIn = false;
+  assert.equal(await within(client.closed, 8000), 4401);
+  clearInterval(renew);
+});
+
+test('a short grace time leaves several questions', async () => {
+  asked.length = 0;
+  answer = () => false;
+  const client = await connect('first', '/renew/');
+  acknowledge(client);
+  assert.ok(await waitUntil(() => questions(client) >= 3, 5000), `${questions(client)} questions`);
   await client.close();
 });
 

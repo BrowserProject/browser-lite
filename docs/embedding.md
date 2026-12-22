@@ -205,7 +205,9 @@ page (#227).
   `WispTransport` sends the token as a WebSocket subprotocol, never in the URL.
   When a token expired, the relay asks the transport for a fresh one over the same connection and
   calls `authorize` again, so a user your backend signs no token for is out at the latest
-  `expiryGraceMs` later, and nobody else notices. The token may live as short as you like.
+  `expiryGraceMs` later, and nobody else notices. The token may live as short as you like, but
+  every connection (three per open browser) fetches one each time it expires, also in an idle tab:
+  a few minutes keep the load on the token endpoint low.
   `authorize` sees the request of the upgrade again: a grant read from a cookie that itself holds
   the expiry cannot be renewed that way, pass a token instead.
   Token lookup and the handshake each have a 15 s deadline. Cancel the provider's own

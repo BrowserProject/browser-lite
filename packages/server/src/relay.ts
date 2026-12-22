@@ -118,12 +118,23 @@ function refuseToken(ws: WebSocket): void {
   closeWebSocket(ws, 4401, 'unauthorized');
 }
 
-/** The request of an upgrade as if it had been sent with this token; empty: unchanged. */
-function withToken(req: IncomingMessage, token: string): IncomingMessage {
-  if (!token) return req;
-  const offered = `${SUBPROTOCOL}, ${TOKEN_SUBPROTOCOL}${Buffer.from(token).toString('base64url')}`;
-  const headers = { ...req.headers, 'sec-websocket-protocol': offered };
-  return Object.create(req, { headers: { value: headers } });
+/**
+ * Makes requests for the renewals of a connection: the upgrade as it arrived, with another token
+ * (empty: the one it came with). What `authorize` stored on the request is hidden, because a
+ * session middleware that finds its earlier result there does not look the session up again.
+ */
+function renewals(req: IncomingMessage): (token: string) => IncomingMessage {
+  const arrived = new Set(Object.keys(req));
+  return (token) => {
+    const added = Object.keys(req).filter((key) => !arrived.has(key));
+    const hidden = Object.fromEntries(
+      added.map((key) => [key, { value: undefined, writable: true, configurable: true }]),
+    );
+    if (!token) return Object.create(req, hidden);
+    const offered = `${SUBPROTOCOL}, ${TOKEN_SUBPROTOCOL}${Buffer.from(token).toString('base64url')}`;
+    const headers = { ...req.headers, 'sec-websocket-protocol': offered };
+    return Object.create(req, { ...hidden, headers: { value: headers } });
+  };
 }
 
 /**
@@ -189,6 +200,7 @@ export function createRelay(options: RelayOptions): Relay {
     const client = clientKey(clientAddress(req));
     const isFull = () => (perClient.get(client) ?? 0) >= policy.connectionsPerIp;
     if (isFull()) return refuse(socket, 'address-limit');
+    const renewal = renewals(req);
     const grant = await authorize(req, url);
     if (socket.destroyed) return;
     if (!grant) {
@@ -212,7 +224,7 @@ export function createRelay(options: RelayOptions): Relay {
         metrics,
         logger,
         grant,
-        renew: (token) => authorize(withToken(req, token), url),
+        renew: (token) => authorize(renewal(token), url),
       });
       connections.add(connection);
       connection.closed.then(() => connections.delete(connection));

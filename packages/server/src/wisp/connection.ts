@@ -33,7 +33,7 @@ const PING_MS = 30000;
  * the ping, so with minutes of data on the way a slow one would seem dead.
  */
 const PING_BYTES = 256 * 1024;
-/** How often a client is asked for a fresh token until it sends one that is valid. */
+/** How often a client is asked for a fresh token until it sends one, more often in a short grace time. */
 const RENEW_MS = 15000;
 /** Payload of the last ping: its pong tells that everything sent before has arrived. */
 const LAST_PING = 'last';
@@ -118,6 +118,7 @@ export class WispConnection {
   /** The client was asked for a fresh token and has not sent one yet. */
   private asked = false;
   private askedAt = Number.NEGATIVE_INFINITY;
+  private readonly renewMs: number;
   /** The permission is over: no stream opens any more, what is on the way still arrives. */
   private ended = false;
   /** Streams whose target is not read while the client does not keep up. */
@@ -133,6 +134,7 @@ export class WispConnection {
     private readonly ws: WebSocket,
     private readonly options: ConnectionOptions,
   ) {
+    this.renewMs = Math.min(RENEW_MS, options.policy.expiryGraceMs / 4);
     this.streamQueueBytes = 2 * BUFFER_SIZE * options.policy.maxPayload;
     this.connectionQueueBytes = Math.max(CONNECTION_QUEUE_BYTES, this.streamQueueBytes);
     this.expires = expiryOf(options.grant);
@@ -168,7 +170,7 @@ export class WispConnection {
     if (now < this.expires) return;
     if (now >= this.expires + this.options.policy.expiryGraceMs) {
       this.end();
-    } else if (this.window.active && now - this.askedAt >= RENEW_MS) {
+    } else if (this.window.active && now - this.askedAt >= this.renewMs) {
       this.asked = true;
       this.askedAt = now;
       this.send(tokenRequestPacket());
