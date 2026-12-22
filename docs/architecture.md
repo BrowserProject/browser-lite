@@ -1013,7 +1013,8 @@ offscreen surface of an effect) is refused and that player goes back to copied f
 into the tiles (#217), as do all players with `BL_VIDEO_OVERLAY=0` or without compositing. Without
 WebGL 2 the engine thread paints the view on the CPU, and painting the video clears the same hole
 there (`VideoOverlay::paint`; refused inside a layer of an effect), so a playing video needs no
-painting at all; a scroll that moves the hole paints it again for its new place (#768). When a page
+painting at all; a scroll that moves the hole paints it again for its new place, and one that ends
+up outside the view is released (#768). When a page
 is left, the engine ends its players at the commit while the view still shows its last frame: the
 core keeps the host `<video>`, paused, until a frame without the hole is shown or the view is hidden
 (#769). Copied

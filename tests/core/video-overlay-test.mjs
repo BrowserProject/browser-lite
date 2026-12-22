@@ -249,12 +249,54 @@ async function run(label, params) {
     JSON.stringify(below),
   );
 
-  // Leaving the page: the next one commits and waits for its stylesheet; the page left, known by its
-  // blue box, stays in view meanwhile (at most 4 s) with its video
+  // Scrolled out of the view (by less than its height, which moves the pixels painted on the CPU) and
+  // below a view that gets shorter: without the compositor, which places it there, the video goes
   const placedVideos = () => page.evaluate(() => window.blPlacedVideos());
   await page.evaluate(() => {
     window.blPlacedVideos = () =>
       document.querySelectorAll('video:has(~ canvas[data-bl-view])').length;
+  });
+  const placedIs = async (count) => {
+    await waitFor(async () => (await placedVideos()) === count, 10000);
+    return (await placedVideos()) === count;
+  };
+  const outside = params.gpu === '0' ? 0 : 1;
+  await page.evaluate(() => window.blTest.eval('scrollTo(0, 400)'));
+  await waitForScreen(170, 50, isWhite);
+  await page.waitForTimeout(300);
+  check(
+    `${label}: a video scrolled out of the view is not left behind it`,
+    await placedIs(outside),
+    `${await placedVideos()} videos`,
+  );
+  await page.evaluate(() =>
+    window.blTest.eval("document.getElementById('video').style.top = '400px'; scrollTo(0, 0)"),
+  );
+  const lower = await waitForScreen(250, 460, isRed);
+  check(
+    `${label}: back in the view it shows again`,
+    isRed(lower) && (await placedIs(1)),
+    JSON.stringify(lower),
+  );
+  await page.setViewportSize({ width: 1000, height: 350 });
+  await page.waitForTimeout(300);
+  check(
+    `${label}: nor one below a view that got shorter`,
+    await placedIs(outside),
+    `${await placedVideos()} videos`,
+  );
+  await page.setViewportSize({ width: 1000, height: 700 });
+  const grown = await waitForScreen(250, 460, isRed);
+  check(`${label}: in a view that grows again it shows`, isRed(grown), JSON.stringify(grown));
+  await page.evaluate(() =>
+    window.blTest.eval("document.getElementById('video').style.top = '40px'; scrollTo(0, 100)"),
+  );
+  await waitForScreen(170, 50, isBlue);
+  await waitForScreen(250, 30, isRed);
+
+  // Leaving the page: the next one commits and waits for its stylesheet; the page left, known by its
+  // blue box, stays in view meanwhile (at most 4 s) with its video
+  await page.evaluate(() => {
     window.blCommitted = false;
     window.blTest.view().on('commit', () => {
       window.blCommitted = true;

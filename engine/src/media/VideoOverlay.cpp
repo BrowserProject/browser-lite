@@ -159,13 +159,36 @@ static String placementJSON(int viewId, const Placement& placement)
         "],\"rect\":["_s, x, ',', y, ',', width, ',', height, "]}"_s);
 }
 
+Vector<IntRect> moveHoles(int viewId, const IntRect& area, const IntSize& delta)
+{
+    Vector<IntRect> moved;
+    auto it = shownHoles().find(viewId);
+    if (it == shownHoles().end())
+        return moved;
+    for (auto& hole : it->value.values()) {
+        auto inside = intersection(hole.rect, area);
+        if (inside.isEmpty())
+            continue;
+        bool whole = inside == hole.rect;
+        inside.move(delta);
+        inside.intersect(area);
+        // The box of what moved and of what stayed outside the area
+        hole.rect = whole ? inside : unionRect(hole.rect, inside);
+        moved.append(hole.rect);
+    }
+    return moved;
+}
+
 void Frame::shown(const Region* painted)
 {
     auto viewId = s_frame->viewId;
+    auto size = s_frame->target->getBaseLayerSize();
+    IntRect view { 0, 0, size.width(), size.height() };
     auto& shown = shownHoles().add(viewId, Holes { }).iterator->value;
-    // Holes no longer in the view (scrolled away, removed, refused)
+    // Holes no longer in the view (scrolled away, removed, refused, below a view that got smaller)
     shown.removeIf([&](auto& entry) {
-        if (s_frame->holes.contains(entry.key) || (painted && !painted->contains(entry.value.rect)))
+        auto rect = intersection(entry.value.rect, view);
+        if (s_frame->holes.contains(entry.key) || (painted && !rect.isEmpty() && !painted->contains(rect)))
             return false;
         notifyMedia(entry.key, "place"_s, makeString("{\"view\":"_s, viewId, '}'));
         return true;

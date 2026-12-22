@@ -727,7 +727,6 @@ void WebView::scrollDamage(const IntSize& delta, const IntRect& rectToScroll, co
 void WebView::applyPendingScrolls(IntRect& presented)
 {
     const size_t stride = static_cast<size_t>(m_pixelSize.width()) * 4;
-    auto videoHoles = m_gpuSurface ? Vector<IntRect> { } : VideoOverlay::holes(m_id);
     for (auto& [delta, area] : std::exchange(m_pendingScrolls, { })) {
         IntRect deviceArea = area;
         deviceArea.scale(m_deviceScaleFactor);
@@ -766,14 +765,9 @@ void WebView::applyPendingScrolls(IntRect& presented)
                 copyRow(y);
         }
         presented.unite(deviceArea);
-        // The holes of videos moved along: painted again, they tell the host their new place
-        for (auto& hole : videoHoles) {
-            if (!hole.intersects(deviceArea))
-                continue;
-            hole.move(dx, dy);
-            FloatRect moved = hole;
-            moved.scale(1 / m_deviceScaleFactor);
-            m_damage.unite(enclosingIntRect(moved));
+        for (FloatRect hole : VideoOverlay::moveHoles(m_id, deviceArea, { dx, dy })) {
+            hole.scale(1 / m_deviceScaleFactor);
+            m_damage.unite(enclosingIntRect(hole));
         }
     }
 }

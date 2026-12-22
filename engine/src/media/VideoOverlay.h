@@ -16,6 +16,7 @@ class SkCanvas;
 namespace WebCore {
 class FloatRect;
 class IntRect;
+class IntSize;
 class Region;
 }
 
@@ -34,7 +35,7 @@ public:
     Frame(int viewId, SkCanvas& target, Kind = Kind::Whole);
     ~Frame();
     // The frame was shown: placements that changed since the last shown frame go to the host. painted:
-    // the device pixels drawn anew, null for all; videos elsewhere keep their holes.
+    // the device pixels drawn anew, null for all; videos elsewhere in the view keep their holes.
     void shown(const WebCore::Region* painted = nullptr);
     // A part with a hole in it
     bool punched() const;
@@ -50,6 +51,10 @@ void paint(int playerId, SkCanvas&, const WebCore::FloatRect&);
 // it would show that frame's content over the video, and without one the host would keep the
 // video where it no longer is (placements change only with whole frames).
 Vector<WebCore::IntRect> holes(int viewId);
+
+// The pixels of area moved by delta in the frame painted on the CPU, and the holes in them along (out
+// of the area: gone). Returns where they are now: painted again, they tell the host their new place.
+Vector<WebCore::IntRect> moveHoles(int viewId, const WebCore::IntRect& area, const WebCore::IntSize& delta);
 
 // The view is gone: forget its placements (on the thread that shows it)
 void forgetView(int viewId);
