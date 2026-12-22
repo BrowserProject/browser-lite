@@ -23,6 +23,7 @@ import {
   timeLimit,
   waitFor,
   watchErrors,
+  withCaptureDevices,
 } from '../lib/index.mjs';
 
 timeLimit();
@@ -65,15 +66,7 @@ const stack = await startStack();
 const browser = await launch();
 const context = await browser.newContext();
 const page = await context.newPage();
-// Exercise the startup paths for the first and subsequent devices even on a
-// machine without a camera or microphone.
-await page.addInitScript(() => {
-  navigator.mediaDevices.enumerateDevices = async () => [
-    { kind: 'audioinput', deviceId: 'mic' },
-    { kind: 'videoinput', deviceId: 'front' },
-    { kind: 'videoinput', deviceId: 'back' },
-  ];
-});
+await withCaptureDevices(page);
 watchErrors(page);
 const results = collect(page);
 

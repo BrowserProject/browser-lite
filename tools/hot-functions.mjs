@@ -6,7 +6,8 @@
 // ran as hot, the other functions of the build as cold. Run it after changes that add or rename
 // much engine code (a WebKit update), or when tests/core/deferred-test.mjs finds the start
 // needing a chunk: functions newer than the list stay in engine.wasm. The start includes a page
-// with text in other scripts whose fonts are held back (#255: the text goes on without them).
+// with text in other scripts whose fonts are held back (#255: the text goes on without them) and a
+// host with cameras and a microphone.
 // Each part also runs on an emulated iPhone (touch, mobile pages, the demo's iPhone identity),
 // whose code a desktop never runs: without it an iPhone's first start waited 1.3 s for a chunk (#342).
 // --add runs only that page and the given urls and marks what ran as hot in the existing list.
@@ -22,6 +23,7 @@ import {
   startStack,
   TIMEOUT,
   tempDir,
+  withCaptureDevices,
 } from '../tests/lib/index.mjs';
 import { nameHash, readHotList, writeHotList } from './hot-functions-file.mjs';
 import { functionNames, wasmImports } from './wasm-binary.mjs';
@@ -134,6 +136,7 @@ async function scenario(stack, profile, pages, options = {}) {
 }
 
 async function record(context, stack, pages, { holdFonts = false, phone = false }) {
+  await withCaptureDevices(context);
   if (holdFonts) await context.route(/\/lazy\/fonts\/(scripts|cjk|emoji)\//, () => {});
   const page = context.pages()[0] || (await context.newPage());
   const cdp = await context.newCDPSession(page);

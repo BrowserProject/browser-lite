@@ -88,3 +88,16 @@ export async function emulateTouchPoints(context) {
       Object.defineProperty(Navigator.prototype, 'maxTouchPoints', { get: () => 5 }),
     );
 }
+
+/**
+ * A microphone and two cameras in every page of a page or context, also on a machine without any:
+ * the engine sets up the devices of the host at its start.
+ */
+export const withCaptureDevices = (target) =>
+  target.addInitScript(() => {
+    navigator.mediaDevices.enumerateDevices = async () => [
+      { kind: 'audioinput', deviceId: 'mic' },
+      { kind: 'videoinput', deviceId: 'front' },
+      { kind: 'videoinput', deviceId: 'back' },
+    ];
+  });
