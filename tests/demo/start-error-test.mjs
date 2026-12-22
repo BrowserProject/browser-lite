@@ -36,7 +36,10 @@ async function openDemo(answer) {
   const page = await context.newPage();
   let count = 0;
   let loads = 0;
-  page.on('domcontentloaded', () => loads++);
+  // Not domcontentloaded: Firefox also reports it for the empty page of a new tab
+  page.on('request', (request) => {
+    if (request.isNavigationRequest() && request.frame() === page.mainFrame()) loads++;
+  });
   await page.route(/\/engine\.wasm$/, (route) => answer(route, ++count));
   const text = () => page.evaluate(() => document.getElementById('boot').textContent);
   const boot = (want) =>
@@ -117,7 +120,11 @@ async function openDemo(answer) {
   const demo = await openDemo((route, count) => (count === 1 ? route.abort() : route.continue()));
   await demo.page.goto(stack.app({ url: `${siteURL}two` }));
   check('a download that broke off once starts', await demo.started());
-  check('with the second try', demo.count() === 2 && demo.loads() === 1);
+  check(
+    'with the second try',
+    demo.count() === 2 && demo.loads() === 1,
+    `${demo.count()} ${demo.loads()}`,
+  );
   await demo.context.close();
 }
 
