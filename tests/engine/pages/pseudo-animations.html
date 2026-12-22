@@ -109,15 +109,19 @@ addEventListener('load', async () => {
 
 // Costs: an animation frame of the ::after of 200 elements, each matched against 600 rules like those
 // of a large site, against a class change of the 200 elements that styles them and their ::after again
-// The fastest of 27 runs, the least disturbed by other work of the engine
+// The fastest of 9 samples, the least disturbed by other work of the engine. A sample takes several
+// runs, because the clock of a page counts whole milliseconds
 function fastest(run) {
+  const RUNS = 5;
   const times = [];
-  for (let i = 0; i < 27; i++) {
+  for (let sample = 0; sample < 9; sample++) {
     document.body.offsetHeight;
     const start = performance.now();
-    run(i);
-    document.body.offsetHeight;
-    times.push(performance.now() - start);
+    for (let i = 0; i < RUNS; i++) {
+      run(sample * RUNS + i);
+      document.body.offsetHeight;
+    }
+    times.push((performance.now() - start) / RUNS);
   }
   return Math.min(...times);
 }
@@ -135,6 +139,7 @@ function measure() {
   const frameCost = fastest(step);
   const restyle = fastest(() => { for (const slot of slots) slot.classList.toggle('flip'); });
   console.log(`PSEUDOANIM frame=${frameCost.toFixed(2)}ms restyle=${restyle.toFixed(2)}ms`);
-  if (frameCost / restyle > 0.3) results.push(`a ::after animation frame costs ${Math.round((frameCost / restyle) * 100)}% of restyling its elements`);
+  // About 10 %, without patch 0181 75 %
+  if (frameCost / restyle > 0.45) results.push(`a ::after animation frame costs ${Math.round((frameCost / restyle) * 100)}% of restyling its elements`);
 }
 </script>
