@@ -163,7 +163,13 @@ test('slow uploads, stalled lines and relay keepalives', async () => {
         this.readyState = 1;
         this.deliver(HANDSHAKE);
       }, 10);
-      this.timer = setInterval(() => this.transfer(this.rate / 10), 100);
+      // By the clock: the ticks come late on a busy machine
+      let last = Date.now();
+      this.timer = setInterval(() => {
+        const now = Date.now();
+        this.transfer((this.rate * (now - last)) / 1000);
+        last = now;
+      }, 100);
       if (this.hidden) this.keepalive = setInterval(() => this.deliver(HANDSHAKE), 3000);
     }
     deliver(packet) {
