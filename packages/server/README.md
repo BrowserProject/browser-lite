@@ -143,7 +143,8 @@ Threat model and production checklist: [docs/security.md](../../docs/security.md
 Exactly one browser profile: cookies, localStorage and small IndexedDBs (paths as in `/data` of
 the engine) and the prefs of the page (JSON values by name). Under `dir`:
 `profile.json` (id, active session, device), `files/<path>`, `prefs/<name>.json`, `tmp/`. Every
-file is written atomically (tmp, fsync, rename). If the directory is not writable the server
+file is written atomically (tmp, fsync, rename). On a full disk a request answers 507 and changes
+neither the file nor `profile.json`. If the directory is not writable the server
 still runs and the endpoint answers 503. The paths below use the default `path`.
 
 | Request | |
