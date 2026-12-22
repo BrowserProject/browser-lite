@@ -190,6 +190,82 @@ test('onProgress without a manifest reports an unknown total', async () => {
   assert.equal(events.at(-1).total, 0);
 });
 
+/**
+ * Resource timing of engine.js: `sizes` are the transferSize of its requests so far, 0 from the
+ * HTTP cache.
+ */
+function fakeTiming(t, sizes) {
+  t.mock.method(performance, 'getEntriesByName', (name) =>
+    name.endsWith('/engine.js') ? sizes.map((transferSize) => ({ transferSize })) : [],
+  );
+}
+
+/** Loads the files of `url` and returns the phases onProgress reported. */
+async function phases(url) {
+  const events = [];
+  const files = loadEngineFiles(url, (progress) => events.push(progress.phase));
+  await Promise.allSettled([files.wasm, files.data]);
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  return { files, events };
+}
+
+test('files from the cache are not counted', async (t) => {
+  fakeHost();
+  fakeTiming(t, [0]);
+  const { files, events } = await phases(base());
+  assert.deepEqual(events, ['start']);
+  assert.equal(await files.downloaded, false);
+});
+
+test('engine.js loaded by a retry counts as downloaded', async (t) => {
+  // The element failed, the request loaded it, the second element took it from the cache
+  fakeHost({ failures: { 'engine.js': ['offline'] } });
+  fakeTiming(t, [0, 900, 0]);
+  const { files, events } = await phases(base());
+  assert.ok(events.includes('download'));
+  assert.equal(await files.downloaded, true);
+});
+
+test('a start after a failed download counts the bytes again', async (t) => {
+  const failures = { 'engine.wasm': [403] };
+  fakeHost({ failures });
+  fakeTiming(t, [900]);
+  const url = base();
+  await assert.rejects((await phases(url)).files.wasm);
+  const second = await phases(url);
+  assert.ok(second.events.includes('download'));
+  assert.equal(await second.files.downloaded, true);
+  const third = await phases(url);
+  assert.deepEqual(third.events, ['start'], 'now the files are in the cache');
+  assert.equal(await third.files.downloaded, false);
+});
+
+test('a file that failed is counted also when engine.js came from the cache', async (t) => {
+  fakeHost({ failures: { 'engine.data': [403] } });
+  fakeTiming(t, [0]);
+  const url = base();
+  await assert.rejects((await phases(url)).files.data);
+  assert.ok((await phases(url)).events.includes('download'));
+});
+
+test('a start after a cancelled download counts the bytes again', async (t) => {
+  fakeHost();
+  fakeTiming(t, [900]);
+  const url = base();
+  const answer = globalThis.fetch;
+  const stop = new AbortController();
+  globalThis.fetch = (_url, { signal }) =>
+    new Promise((_resolve, reject) => {
+      signal.addEventListener('abort', () => reject(signal.reason));
+    });
+  const files = loadEngineFiles(url, () => {}, stop.signal);
+  await files.factory;
+  stop.abort();
+  await Promise.allSettled([files.wasm, files.data]);
+  globalThis.fetch = answer;
+  assert.ok((await phases(url)).events.includes('download'));
+});
+
 // A split engine.wasm (#238): the smallest module with the custom section bl.deferred, 2 chunks
 const SPLIT_WASM = new Uint8Array([
   0,

@@ -26,7 +26,7 @@ import { initBookmarkBubble } from './bookmark-bubble.js';
 import { onBookmarksChange } from './bookmarks.js';
 import { dialogHandler } from './dialogs.js';
 import { addDownload } from './downloads.js';
-import { hideMessage, showMessage, showStartProgress } from './engine-message.js';
+import { hideMessage, showMessage, showStarting, showStartProgress } from './engine-message.js';
 import {
   openOnStart,
   restartAfterCrash,
@@ -288,7 +288,10 @@ function startFailed(error: unknown, restarted: boolean, keepSession: boolean): 
   }
   console.error(error);
   // Like after a crash the toolbar starts it again too
-  setCrashRestart(() => void start(restarted, keepSession));
+  setCrashRestart(() => {
+    showStarting();
+    void start(restarted, keepSession);
+  });
   showMessage(
     'The browser engine could not start.',
     [(error as Error).message],

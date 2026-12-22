@@ -117,7 +117,8 @@ cache, so every start compiles the engine again (#237, `tests/demo/code-cache-te
 On a slow network the first visit takes a while (about 25 s until the engine runs at 5 Mbit/s
 and 150 ms, `tests/bench/slow-start.mjs`): show the `onProgress` of `createBrowser` (#226). It counts only a download, because
 counting a copy of the body costs 0.1 to 0.2 s also when the files come from the cache; the
-files count as cached when `engine.js` came from the cache.
+files count as cached when `engine.js` came from the cache, unless an earlier start in the page
+failed to load one of them.
 
 ## Content Security Policy
 

@@ -1,8 +1,9 @@
-// A start that fails: the message offers Try again, which starts the engine in the same page; a
+// A start that fails: the message offers Try again, which starts the engine in the same page and
+// shows the progress of its download; a
 // download that breaks off once is tried again without a message; an engine folder that is gone
 // from the server (404, a page of an older release) reloads the page once, so the page of the
 // current release starts its engine with the session, and only a second 404 shows the message; a
-// server at its connection limit is named in the status line until it has room again.
+// server that accepts no connection is named in the status line until it does again.
 //
 //   node tests/demo/start-error-test.mjs [engine-dir]
 import { WebSocket } from 'ws';
@@ -81,8 +82,27 @@ async function openDemo(answer) {
   check('a failed download ends in the message', await demo.failed(), await demo.text());
   check('after three tries', demo.count() === 3, demo.count());
   broken = false;
-  await demo.page.getByRole('button', { name: 'Try again' }).click();
+  // Every title of the message from the click on
+  await demo.page.evaluate(() => {
+    const boot = document.getElementById('boot');
+    const title = () => boot.querySelector('.title')?.textContent;
+    window.bootTitles = [];
+    new MutationObserver(() => window.bootTitles.push(title())).observe(boot, {
+      childList: true,
+      subtree: true,
+    });
+    boot.querySelector('button').click();
+    window.titleAfterClick = title();
+  });
+  const shown = await demo.page.evaluate(() => window.titleAfterClick);
+  check('Try again replaces the message at once', shown === 'Starting engine…', shown);
   check('Try again starts the engine in the same page', await demo.started());
+  const phases = await demo.page.evaluate(() => window.bootTitles);
+  check(
+    'with the progress of the download',
+    phases.some((title) => title.startsWith('Downloading')),
+    phases.join('|'),
+  );
   check('without a reload', demo.loads() === 1, demo.loads());
   check(
     'and opens the address of the page',
@@ -148,14 +168,14 @@ async function openDemo(answer) {
   await page.goto(`${url}?url=about:blank`);
   const status = () => page.evaluate(() => document.getElementById('status').textContent);
   check(
-    'a server at its limit is named',
-    await waitFor(async () => (await status()).includes('no more connections'), TIMEOUT),
+    'a server that accepts no connection is named',
+    await waitFor(async () => (await status()).includes('accepts no connection'), TIMEOUT),
     await status(),
   );
   other.close();
   check(
-    'until it has room',
-    await waitFor(async () => !(await status()).includes('no more connections'), TIMEOUT),
+    'until it does',
+    await waitFor(async () => !(await status()).includes('accepts no connection'), TIMEOUT),
   );
 }
 

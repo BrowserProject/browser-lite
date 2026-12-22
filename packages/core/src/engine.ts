@@ -231,6 +231,12 @@ export function checkEngine(module: EngineModule): void {
 
 const factories = new Map<string, Promise<Factory>>();
 
+/**
+ * Per engine folder what an earlier start in this page tells about the HTTP cache: true when
+ * engine.wasm and engine.data arrived, false when one of them failed.
+ */
+const inCache = new Map<string, boolean>();
+
 /** Requests of the engine files, started before anything else of the start. */
 export interface EngineFiles {
   /** engine.js loaded (createBrowserLiteEngine). */
@@ -240,9 +246,9 @@ export interface EngineFiles {
   /** engine.data (fonts, certificates, fontconfig). */
   readonly data: Promise<ArrayBuffer>;
   /**
-   * True when the files came over the network this time, false when they came from the HTTP
-   * cache: engine.js was loaded into this page before, or its resource timing shows no transfer
-   * (same release, same folder).
+   * True when the files come over the network this time, false when they come from the HTTP cache.
+   * An earlier start in this page tells ({@link inCache}), else the resource timing of engine.js
+   * does (same release, same folder).
    */
   readonly downloaded: Promise<boolean>;
 }
@@ -254,12 +260,23 @@ async function compileEngineFile(response: Response): Promise<WebAssembly.Module
     : WebAssembly.compile(await response.arrayBuffer());
 }
 
+/** Resolves to true when engine.js came over the network into this page. */
+async function scriptDownloaded(scriptUrl: string, factory: Promise<Factory>): Promise<boolean> {
+  await factory;
+  // After a retry the last request found the file in the cache, an earlier one loaded it
+  const entries = performance.getEntriesByName(
+    scriptUrl,
+    'resource',
+  ) as PerformanceResourceTiming[];
+  return !entries.length || entries.some((entry) => entry.transferSize > 0);
+}
+
 const PROGRESS_INTERVAL_MS = 100;
 
 /**
  * Counts the bytes of engine.wasm and engine.data for {@link StartProgress}. Only for a download:
- * reading a copy of the body costs about 0.1 to 0.2 s even when the files come from the cache, so
- * the files count as cached when engine.js came from the cache (same release, same folder).
+ * reading a copy of the body costs about 0.1 to 0.2 s even when the files come from the cache
+ * ({@link EngineFiles.downloaded}).
  */
 class DownloadProgress {
   /** Per file the bytes so far and its unencoded Content-Length, 0 when unknown. */
@@ -351,10 +368,10 @@ class DownloadProgress {
 
 /**
  * Requests engine.js, engine.wasm and engine.data at once, one request each (more only after a
- * failure, {@link loadEngineFile}): the start then runs
- * the storage lock and beforeStart while they load. engine.wasm compiles while it streams (the
- * host's code cache applies); without the type application/wasm it compiles after the download.
- * With `onProgress` a download is counted ({@link DownloadProgress}).
+ * failure, {@link loadEngineFile}): the start then runs the storage lock and beforeStart while
+ * they load. engine.wasm compiles while it streams (the host's code cache applies); without the
+ * type application/wasm it compiles after the download. With `onProgress` a download is counted
+ * ({@link DownloadProgress}).
  */
 export function loadEngineFiles(
   base: string,
@@ -362,19 +379,12 @@ export function loadEngineFiles(
   signal?: AbortSignal,
 ): EngineFiles {
   const scriptUrl = `${base}engine.js`;
-  const loadedBefore = factories.has(scriptUrl);
   const factory = loadEngineFactory(scriptUrl);
-  const downloaded = loadedBefore
-    ? Promise.resolve(false)
-    : factory.then(
-        () => {
-          const entry = performance.getEntriesByName(scriptUrl, 'resource').at(-1) as
-            | PerformanceResourceTiming
-            | undefined;
-          return !entry || entry.transferSize > 0;
-        },
-        () => false,
-      );
+  const cached = inCache.get(base);
+  const downloaded =
+    cached === undefined
+      ? scriptDownloaded(scriptUrl, factory).catch(() => false)
+      : Promise.resolve(!cached);
   const progress = onProgress && new DownloadProgress(onProgress, base, downloaded, signal);
   const load = <T>(name: string, read: (response: Response) => Promise<T>) => {
     const url = base + name;
@@ -396,11 +406,16 @@ export function loadEngineFiles(
   };
   // A failure counts where the start waits for the file
   for (const file of Object.values(files)) file.catch(() => {});
-  if (progress)
-    Promise.all([files.wasm, files.data]).then(
-      () => progress.done(),
-      () => {},
-    );
+  Promise.all([files.wasm, files.data]).then(
+    () => {
+      inCache.set(base, true);
+      progress?.done();
+    },
+    (error: unknown) => {
+      // A cancelled start tells nothing
+      if (error instanceof BrowserLiteError) inCache.set(base, false);
+    },
+  );
   return files;
 }
 
