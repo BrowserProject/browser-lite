@@ -6,13 +6,14 @@ import vm from 'node:vm';
 const source = fs.readFileSync(new URL('../dist/sw/media-sw.js', import.meta.url), 'utf8');
 
 // The service worker in a sandbox with fake clients that answer like the core media service
-function worker(scope, pages) {
-  const listeners = {};
+function worker(scope, pages, userAgent = 'Mozilla/5.0 Firefox/160.0') {
+  const listeners = { fetch: [] };
   const self = {
     registration: { scope },
     location: { origin: new URL(scope).origin },
     addEventListener: (type, listener) => {
-      listeners[type] = listener;
+      if (type === 'fetch') listeners.fetch.push(listener);
+      else listeners[type] = listener;
     },
     clients: {
       get: async (id) => pages.find((page) => page.id === id),
@@ -22,8 +23,14 @@ function worker(scope, pages) {
       },
     },
   };
+  const requested = [];
   const globals = {
     self,
+    navigator: { userAgent },
+    fetch: (url, init) => {
+      requested.push({ url, ...init });
+      return Promise.resolve(new Response('file'));
+    },
     URL,
     Response,
     Headers,
@@ -38,16 +45,18 @@ function worker(scope, pages) {
     listeners.message({ data, source: client, waitUntil: (promise) => waits.push(promise) });
   const fetch = (url, headers = {}, clientId = '') => {
     let response = null;
-    listeners.fetch({
+    const event = {
       request: new Request(url, { headers }),
       clientId,
       respondWith(promise) {
         response = promise;
       },
-    });
+    };
+    // The first answer ends the event
+    for (const listener of listeners.fetch) if (!response) listener(event);
     return response;
   };
-  return { message, fetch, self, waits };
+  return { message, fetch, self, waits, requested };
 }
 
 function page(id, instance, file, log) {
@@ -134,4 +143,37 @@ test('a page that is not controlled gets claimed on request', async () => {
   sw.message({ bl: 'claim' }, null);
   await Promise.all(sw.waits);
   assert.equal(sw.self.claimed, 1);
+});
+
+const SAFARI =
+  'Mozilla/5.0 (iPhone; CPU iPhone OS 18_7 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/27.0 Mobile/15E148 Safari/604.1';
+const CHROME =
+  'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/152.0.0.0 Safari/537.36';
+const ENGINE = 'https://site.example/engine/0123456789ab/';
+
+test('answers the engine files in Safari with a request of its own', async () => {
+  const sw = worker('https://site.example/app/', [], SAFARI);
+  for (const file of [
+    'engine.js',
+    'engine.wasm',
+    'engine.data',
+    'engine.deferred-12.wasm',
+    'lazy/icu/icudt78l/coll/de.res',
+  ]) {
+    assert.equal((await sw.fetch(ENGINE + file)).status, 200, file);
+    assert.deepEqual(sw.requested.pop(), {
+      url: ENGINE + file,
+      mode: 'cors',
+      credentials: 'same-origin',
+    });
+  }
+  assert.equal(sw.fetch('https://site.example/app/main.js'), null);
+  assert.equal(sw.fetch('https://site.example/engine.html'), null);
+});
+
+test('leaves the engine files to other browsers', () => {
+  for (const userAgent of [CHROME, undefined]) {
+    const sw = worker('https://site.example/', [], userAgent);
+    assert.equal(sw.fetch(`${ENGINE}engine.wasm`), null);
+  }
 });

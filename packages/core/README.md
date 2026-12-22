@@ -90,7 +90,8 @@ run for untrusted events: a text field of yours inserts nothing unless you do it
 `sw.js`, `media-sw.js` and `download-sw.js` are package exports (`@browser-lite/core/sw/sw.js`,
 `@browser-lite/core/sw/media-sw.js`, `@browser-lite/core/sw/download-sw.js`), so a build step
 can resolve and copy them; how to serve them or load the parts into the site's own worker:
-[Service worker](../../docs/embedding.md#service-worker).
+[Service worker](../../docs/embedding.md#service-worker). In Safari `media-sw.js` also answers the
+requests for the engine files, which would otherwise be downloaded on every start.
 
 ## Options of createBrowser
 

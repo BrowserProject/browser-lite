@@ -1,6 +1,6 @@
 // The site's own service worker. The media and download parts of browser-lite come first: they
-// answer only requests below bl-media/ and bl-download/ of this scope and messages with a field
-// `bl`, and ignore the rest.
+// answer only requests below bl-media/ and bl-download/ of this scope, in Safari also those for the
+// engine files, and messages with a field `bl`, and ignore the rest.
 importScripts('media-sw.js', 'download-sw.js');
 
 self.addEventListener('install', () => self.skipWaiting());

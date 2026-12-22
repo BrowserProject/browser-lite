@@ -14,4 +14,13 @@ importScripts('media-sw.js', 'download-sw.js');
   sw.addEventListener('activate', () => {
     sw.clients.claim().catch(() => {});
   });
+  // Safari takes the site's own files from its HTTP cache only when the worker answers them, like
+  // the engine files (media-sw.js). A site with a worker of its own decides that there.
+  const CACHED = ['audioworklet', 'font', 'image', 'script', 'style', 'worker'];
+  if (/AppleWebKit/.test(navigator.userAgent) && !/Chrom/.test(navigator.userAgent))
+    sw.addEventListener('fetch', (event) => {
+      const { url, method, mode, credentials, destination } = event.request;
+      if (method === 'GET' && CACHED.includes(destination) && url.startsWith(`${location.origin}/`))
+        event.respondWith(fetch(url, { mode, credentials }));
+    });
 }

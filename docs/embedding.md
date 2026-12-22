@@ -162,6 +162,11 @@ into the host browser's downloads (`download-sw.js`); the core never registers o
   `bl-download/` relative to the scope and messages with a `bl` field, and touch no lifecycle.
   Your own fetch logic must leave those URLs alone and keep COOP/COEP/CORP on the responses it
   produces.
+- Safari does not look into its HTTP cache for a request that a worker with a `fetch` listener
+  leaves alone, so there `media-sw.js` also answers the requests for the engine files (`engine.*`
+  and `lazy/`) and `sw.js` those for the scripts, styles, fonts and images of the site (#771).
+  Your own worker does the same for your files with
+  `event.respondWith(fetch(event.request.url))`.
 - A download (`Download.save()`, every download without a `download` listener) opens a hidden
   frame on `<scope>bl-download/...`; the worker answers its navigation with an attachment whose
   body streams the bytes the page posts (sandboxed, never shown), so the host browser saves the
