@@ -18,11 +18,7 @@ const ERROR_INTERVAL_MS = 1000;
  * the `WebSocket` of `globalThis` at construction time.
  */
 export class WispTransport extends EventTarget implements Transport {
-  /** The sessions new streams go to. */
   private readonly sessions: WispSession[];
-  /** All sessions not closed yet, also replaced ones and replacements that still connect. */
-  private readonly alive = new Set<WispSession>();
-  private readonly createSession: () => WispSession;
   private isConnected = true;
   private lastError = 0;
 
@@ -41,8 +37,19 @@ export class WispTransport extends EventTarget implements Transport {
     if (!Number.isInteger(count) || count < 1 || count > MAX_CONNECTIONS)
       throw new TypeError(`WispTransport: connections must be 1 to ${MAX_CONNECTIONS}`);
     const WebSocketClass = globalThis.WebSocket;
-    this.createSession = () => new WispSession(url, o.token, WebSocketClass);
-    this.sessions = Array.from({ length: count }, () => this.addSession());
+    this.sessions = Array.from({ length: count }, () => {
+      const session = new WispSession(url, o.token, WebSocketClass);
+      session.addEventListener('connectedchange', () => this.updateConnected());
+      session.addEventListener('error', (event) => {
+        const { reason } = event as WispErrorEvent;
+        // With one WebSocket at the relay the pages load, refused further ones only retry
+        if (reason === 'refused' && this.isConnected) return;
+        if (Date.now() - this.lastError < ERROR_INTERVAL_MS) return;
+        this.lastError = Date.now();
+        this.dispatchEvent(new WispErrorEvent(reason));
+      });
+      return session;
+    });
   }
 
   /** False while the relay cannot be reached (pages see `navigator.onLine` false). */
@@ -70,51 +77,7 @@ export class WispTransport extends EventTarget implements Transport {
 
   /** Closes the WebSockets and all streams; the transport does not reconnect anymore. */
   close(): void {
-    // Also visits one that replaces another meanwhile
-    for (const session of this.alive) session.close();
-  }
-
-  private addSession(): WispSession {
-    const session = this.createSession();
-    this.alive.add(session);
-    session.addEventListener('closed', () => this.alive.delete(session));
-    session.addEventListener('expiring', () => this.replace(session));
-    session.addEventListener('connectedchange', () => this.updateConnected());
-    session.addEventListener('error', (event) => {
-      const { reason } = event as WispErrorEvent;
-      // With one WebSocket at the relay the pages load, refused further ones only retry
-      if (reason === 'refused' && this.isConnected) return;
-      if (Date.now() - this.lastError < ERROR_INTERVAL_MS) return;
-      this.lastError = Date.now();
-      this.dispatchEvent(new WispErrorEvent(reason));
-    });
-    return session;
-  }
-
-  // New streams go to the old session until the new one is connected, so none waits or fails
-  private replace(old: WispSession): void {
-    const next = this.preparedSession();
-    next.addEventListener('ready', () => this.moveTo(next, old));
-    old.addEventListener('closed', () => {
-      if (!this.sessions.includes(old)) return;
-      // One that failed (no room for a second WebSocket) would wait for its next retry
-      if (next.connected) return this.moveTo(next, old);
-      next.close();
-      this.moveTo(this.preparedSession(), old);
-    });
-  }
-
-  private preparedSession(): WispSession {
-    const session = this.addSession();
-    session.preconnect();
-    return session;
-  }
-
-  private moveTo(next: WispSession, old: WispSession): void {
-    const index = this.sessions.indexOf(old);
-    if (index < 0) return;
-    this.sessions[index] = next;
-    old.finish();
+    for (const session of this.sessions) session.close();
   }
 
   // Connected while one WebSocket is

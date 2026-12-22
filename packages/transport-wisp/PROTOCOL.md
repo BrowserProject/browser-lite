@@ -33,6 +33,7 @@ All integers little endian.
 | 0x02 | DATA | bytes |
 | 0x03 | CONTINUE | buffer remaining (u32): packets the client may still send on the stream |
 | 0x04 | CLOSE | reason (u8) |
+| 0x10 | TOKEN | token (UTF-8), only on stream 0 (extra: Expiry, below) |
 
 Stream id 0 belongs to the connection, streams use ids from 1. The client picks the ids and never
 reuses one on the same WebSocket.
@@ -93,16 +94,14 @@ ends before `onopen` was never sent to a relay (no connection).
   with at most 64 KiB on the way), at least 128 KiB, at most 16 MiB; a held target is read again
   once three quarters of the window are free. Otherwise everything waits in the buffers of the
   operating system, and a small response queues behind the large ones of the other streams.
-- **Expiry**: when the token of a WebSocket expired, the server sends CONTINUE on stream 0 with
-  buffer remaining 0: no room for new streams. The client opens another WebSocket with a fresh
-  token, uses the old one until the new one had its first CONTINUE, opens new streams only there
-  from then on and closes the old one after its last stream. So no stream meets the end. Until the
-  grace time is over (`expiryGraceMs`, 10 minutes) the server serves the old WebSocket as before.
-  Then it ends the open streams and refuses new ones (0x03), and closes with 4401 once everything
-  is delivered. Only a client that sends acknowledgements is told, others could take the 0 as the
-  credit of every new stream. For those the server closes as soon as no stream is open and
-  everything is delivered. It asks for the delivery with a WebSocket ping, whose pong comes after
-  everything sent before.
+- **Expiry**: when the token of a WebSocket expired, the server sends TOKEN without a payload on
+  stream 0. The client answers with TOKEN and a fresh token (empty if it uses none), and the server
+  authorizes the request of the upgrade again with it. A valid one renews the WebSocket: the
+  streams go on, and no other WebSocket is needed. Without one the server asks again every 15 s and
+  serves the client as before until the grace time is over (`expiryGraceMs`, 10 minutes). Then it
+  ends the open streams, refuses new ones (0x03) and closes with 4401 once everything is delivered,
+  which the pong of a last WebSocket ping tells. Only a client that sends acknowledgements is asked,
+  others may not know the packet. TOKEN from a client that was not asked is ignored.
 - **Reason 0x4a** (see above).
 - **Reconnect**: a dropped WebSocket is replaced at once once; if that fails the client is offline
   (`connected` false) and retries every 2 s until it succeeds or is closed. The token is fetched

@@ -1,12 +1,13 @@
-// A connection does not outlive its token for long: closed with 4401 once the token expired and
-// no stream is open and everything is delivered, at the latest after the grace time. A client that
-// acknowledges is asked to leave by itself. Static tokens never expire.
+// When a relay connection ends: once its grant has been expired for the grace time, whatever is
+// open on it, and with everything delivered that is on the way. A client that acknowledges is
+// asked for a fresh token before. Static tokens never expire.
 import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
 import { authorizeToken, signToken } from '../dist/token.js';
-import { sleep, startRelays, tcpServer, within } from './helpers.mjs';
-import { CLOSE, CONTINUE, DATA, open, withToken } from './wisp-client.mjs';
+import { sleep, startRelays, tcpServer, waitUntil, within } from './helpers.mjs';
+import { CONTINUE, DATA, open, withToken } from './wisp-client.mjs';
 
+const TOKEN = 0x10;
 const SECRET = 'test-secret-0123456789abcdef0123456789';
 const NETWORK_ERROR = 0x03;
 const STATIC = 'static-token-0123456789';
@@ -16,23 +17,29 @@ const RESPONSE = 8 * 1024 * 1024;
 let echo;
 let sender;
 let stack;
+/** What `authorize` of /renew/ was asked with, and what it answers from the second time on. */
+const asked = [];
+let answer = () => true;
 before(async () => {
   echo = await tcpServer((socket) => socket.on('error', () => {}).pipe(socket));
   sender = await tcpServer((socket) =>
     socket.on('error', () => {}).end(Buffer.alloc(RESPONSE, 'x')),
   );
   const policy = { allowPrivateAddresses: true, ports: 'any' };
-  const soon = () => ({ expires: Date.now() + 1000 });
+  const signed = authorizeToken({ token: STATIC, secret: SECRET, audience: 'relay' });
   stack = await startRelays([
+    { authorize: signed, policy: { ...policy, expiryGraceMs: 3000 } },
     {
-      authorize: authorizeToken({ token: STATIC, secret: SECRET, audience: 'relay' }),
+      path: '/renew/',
+      authorize: (req) => {
+        asked.push(req.headers['sec-websocket-protocol']);
+        return asked.length === 1 ? { expires: Date.now() + 1000 } : answer();
+      },
       policy: { ...policy, expiryGraceMs: 4000 },
     },
-    { path: '/soon/', authorize: soon, policy },
-    { path: '/no-grace/', authorize: soon, policy: { ...policy, expiryGraceMs: 0 } },
     // Time for the relay to read a whole response before
     {
-      path: '/no-grace-later/',
+      path: '/no-grace/',
       authorize: () => ({ expires: Date.now() + 5000 }),
       policy: { ...policy, expiryGraceMs: 0 },
     },
@@ -47,106 +54,112 @@ after(async () => {
   sender.server.close();
 });
 
-const connect = (ttlSeconds) =>
-  open(stack.url(), {
-    protocols: withToken(
-      ttlSeconds ? signToken({ secret: SECRET, ttlSeconds, audience: 'relay' }) : STATIC,
-    ),
-  });
+const signed = (ttlSeconds) => signToken({ secret: SECRET, ttlSeconds, audience: 'relay' });
+const connect = (token, urlPath) => open(stack.url(urlPath), { protocols: withToken(token) });
 
-test('without open streams the connection ends soon after the token', async () => {
-  const client = await connect(3);
-  const fixed = await connect();
-  assert.ok(client.ws && fixed.ws);
-  assert.equal(await within(client.closed, 6000, 'open'), 4401);
+/** Tells the relay that the first packet arrived, as WispTransport does. */
+function acknowledge(client) {
+  const total = Buffer.alloc(4);
+  total.writeUInt32LE(9);
+  client.send(CONTINUE, 0, total);
+}
+
+const isQuestion = (p) => p.type === TOKEN && p.streamId === 0;
+const questions = (client) => client.packets.filter(isQuestion).length;
+
+async function echoes(client, streamId) {
+  client.connectTCP(streamId, '127.0.0.1', echo.port);
+  client.send(DATA, streamId, Buffer.from('x'));
+  return (await client.waitFor((p) => p.type === DATA && p.streamId === streamId)) !== null;
+}
+
+test('a connection is served until the grace time is over, then its streams end', async () => {
+  const [idle, busy, fixed] = [
+    await connect(signed(3)),
+    await connect(signed(3)),
+    await connect(STATIC),
+  ];
+  assert.ok(await echoes(busy, 1));
+  await sleep(3500);
+  assert.ok(await echoes(busy, 2), 'still served');
+  assert.equal(await within(busy.closed, 6000, 'open'), 4401);
+  assert.equal(await busy.closeReason(1), NETWORK_ERROR);
+  assert.equal(await within(idle.closed, 2000, 'open'), 4401);
+  assert.equal(questions(idle) + questions(busy), 0, 'they acknowledge nothing: not asked');
   assert.equal(fixed.closeCode, null, 'a static token has no expiry');
   await fixed.close();
 });
 
-test('an open stream keeps it until it closes, or until the grace time is over', async () => {
-  const [short, long] = [await connect(3), await connect(3)];
-  const started = Date.now();
-  for (const client of [short, long]) client.connectTCP(1, '127.0.0.1', echo.port);
-  await sleep(3500);
-  long.connectTCP(2, '127.0.0.1', echo.port);
-  long.send(DATA, 2, Buffer.from('still served'));
-  assert.ok(await long.waitFor((p) => p.type === DATA && p.streamId === 2));
-  assert.equal(short.closeCode, null);
-  short.send(CLOSE, 1, Buffer.from([2]));
-  assert.equal(await within(short.closed, 2500, 'open'), 4401);
-  assert.equal(await within(long.closed, 8000, 'open'), 4401);
-  assert.ok(Date.now() - started > 4000, 'not before the grace time');
+test('a fresh token renews the connection with its streams', async () => {
+  asked.length = 0;
+  answer = () => true;
+  const client = await connect('first', '/renew/');
+  acknowledge(client);
+  assert.ok(await echoes(client, 1));
+  client.send(TOKEN, 0, Buffer.from('unasked'));
+  assert.ok(await client.waitFor(isQuestion), 'the relay asks');
+  client.send(TOKEN, 0, Buffer.from('second'));
+  client.send(TOKEN, 0, Buffer.from('third'));
+  await sleep(6000);
+  assert.equal(client.closeCode, null);
+  assert.equal(await client.closeReason(1, 0), null);
+  assert.equal(questions(client), 1);
+  assert.deepEqual(asked, [withToken('first').join(','), withToken('second').join(', ')]);
+  await client.close();
 });
 
-// A client that reads nothing meanwhile: the response waits in the relay when its stream is closed
-for (const [name, urlPath, ms] of [
-  ['before the grace time ends', '/soon/', 4000],
-  ['after the grace time', '/no-grace-later/', 7000],
+for (const [name, reply] of [
+  ['a refused token', () => false],
+  ['a token that expired', () => ({ expires: Date.now() - 1 })],
 ]) {
-  test(`a response on its way still arrives, ${name}`, async () => {
-    const client = await open(stack.url(urlPath));
-    client.connectTCP(1, '127.0.0.1', sender.port);
-    client.ws.pause();
-    await sleep(ms);
-    client.ws.resume();
+  test(`${name} renews nothing`, async () => {
+    asked.length = 0;
+    answer = reply;
+    const client = await connect('first', '/renew/');
+    acknowledge(client);
+    assert.ok(await client.waitFor(isQuestion));
+    client.send(TOKEN, 0, Buffer.from('second'));
+    assert.ok(await waitUntil(() => asked.length === 2, 2000));
     assert.equal(await within(client.closed, 8000, 'open'), 4401);
-    assert.equal(client.data(1).length, RESPONSE);
   });
 }
 
-/** A client that acknowledges what it received when told to, with a stream to the echo server. */
-async function acknowledging(urlPath) {
-  const client = await open(stack.url(urlPath));
-  let received = 9;
-  client.ws.on('message', (data) => {
-    received += data.length;
-  });
-  const acknowledge = () => {
-    const total = Buffer.alloc(4);
-    total.writeUInt32LE(received);
-    client.send(CONTINUE, 0, total);
-  };
-  acknowledge();
-  client.connectTCP(1, '127.0.0.1', echo.port);
-  client.send(DATA, 1, Buffer.from('x'));
-  assert.ok(await client.waitFor((p) => p.type === DATA && p.streamId === 1));
-  return { client, acknowledge };
-}
-
-const leave = (p) => p.type === CONTINUE && p.streamId === 0 && p.payload.readUInt32LE(0) === 0;
-
-test('a client that acknowledges is asked to move and served until it leaves', async () => {
-  const { client } = await acknowledging('/soon/');
-  assert.ok(await client.waitFor(leave), 'no room for new streams');
-  client.send(CLOSE, 1, Buffer.from([2]));
-  await sleep(2500);
-  assert.equal(client.closeCode, null, 'the client closes it');
-  client.connectTCP(2, '127.0.0.1', echo.port);
-  client.send(DATA, 2, Buffer.from('x'));
-  assert.ok(await client.waitFor((p) => p.type === DATA && p.streamId === 2));
+test('without a token of its own the first request is authorized again', async () => {
+  asked.length = 0;
+  answer = () => true;
+  const client = await open(stack.url('/renew/'));
+  acknowledge(client);
+  assert.ok(await client.waitFor(isQuestion));
+  client.send(TOKEN, 0);
+  await sleep(5500);
+  assert.equal(client.closeCode, null);
+  assert.deepEqual(asked, [undefined, undefined]);
   await client.close();
 });
 
-test('other clients are not told', async () => {
-  const client = await open(stack.url('/soon/'));
-  client.connectTCP(1, '127.0.0.1', echo.port);
-  assert.equal(await client.waitFor(leave, 5000), null);
-  await client.close();
-});
-
-test('new streams do not hold up the end after the grace time', async () => {
-  const { client } = await acknowledging('/no-grace/');
-  assert.equal(await client.closeReason(1), NETWORK_ERROR);
-  let id = 2;
+test('new streams do not hold up the end', async () => {
+  const client = await open(stack.url('/no-grace/'));
+  let id = 1;
   const timer = setInterval(() => client.connectTCP(id++, '127.0.0.1', echo.port), 50);
-  assert.equal(await within(client.closed, 5000, 'open'), 4401);
+  assert.equal(await within(client.closed, 9000, 'open'), 4401);
   clearInterval(timer);
+});
+
+// A client that reads nothing meanwhile: the response waits in the relay when the time is over
+test('a response on its way still arrives', async () => {
+  const client = await open(stack.url('/no-grace/'));
+  client.connectTCP(1, '127.0.0.1', sender.port);
+  client.ws.pause();
+  await sleep(7000);
+  client.ws.resume();
+  assert.equal(await within(client.closed, 8000, 'open'), 4401);
+  assert.equal(client.data(1).length, RESPONSE);
 });
 
 // About 400 KB/s, so the response takes longer than any timeout of a closing WebSocket. What it
 // sends meanwhile must not meet a closed socket: the reset would discard what is on the way
 test('a slow client that acknowledges nothing receives the whole response', async () => {
-  const client = await open(stack.url('/no-grace-later/'));
+  const client = await open(stack.url('/no-grace/'));
   client.ws.on('message', (data) => {
     client.ws.pause();
     setTimeout(() => client.ws.resume(), data.length / 400);

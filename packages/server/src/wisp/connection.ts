@@ -1,5 +1,6 @@
 import type net from 'node:net';
 import type { WebSocket } from 'ws';
+import type { Grant } from '../grant.js';
 import type { RelayMetrics } from '../metrics.js';
 import { portAllowed, type RelayPolicy } from '../policy.js';
 import {
@@ -16,6 +17,8 @@ import {
   parsePacket,
   Reason,
   STREAM_TCP,
+  TOKEN,
+  tokenRequestPacket,
 } from './protocol.js';
 import type { NameResolver } from './resolver.js';
 import { allowedAddresses, ConnectError, connectSocket } from './target.js';
@@ -30,6 +33,10 @@ const PING_MS = 30000;
  * the ping, so with minutes of data on the way a slow one would seem dead.
  */
 const PING_BYTES = 256 * 1024;
+/** How often a client is asked for a fresh token until it sends one that is valid. */
+const RENEW_MS = 15000;
+/** Payload of the last ping: its pong tells that everything sent before has arrived. */
+const LAST_PING = 'last';
 /** Above this many buffered bytes towards the client, targets that send are held. */
 const SEND_BUFFER = 8 * 1024 * 1024;
 /** How long a target may still read what the client sent before its stream was closed. */
@@ -47,8 +54,9 @@ export interface ConnectionOptions {
   resolver: NameResolver;
   metrics: RelayMetrics;
   logger: Pick<Console, 'warn' | 'error'>;
-  /** When the client's permission ends (ms since the epoch); undefined: never. */
-  expires: number | undefined;
+  grant: Grant;
+  /** Authorizes the client again with a fresh token (empty: it has none), null if refused. */
+  renew(token: string): Promise<Grant | null>;
 }
 
 // Name of a target as in Chrome's socket pools: lower case, without trailing dot
@@ -63,6 +71,8 @@ export function closeWebSocket(ws: WebSocket, code: number, reason: string): voi
   ws.close(code, reason);
   setTimeout(() => ws.terminate(), CLOSE_HANDSHAKE_MS).unref();
 }
+
+const expiryOf = (grant: Grant) => grant.expires ?? Number.POSITIVE_INFINITY;
 
 class Stream {
   /** The connected socket to the target. */
@@ -103,10 +113,13 @@ export class WispConnection {
   private alive = true;
   /** Bytes sent since the last ping. */
   private unpinged = 0;
-  /** The client was asked to open its next streams on another connection. */
-  private leaving = false;
-  /** Streams opened so far. */
-  private opened = 0;
+  /** When the client's permission ends (ms since the epoch). */
+  private expires: number;
+  /** The client was asked for a fresh token and has not sent one yet. */
+  private asked = false;
+  private askedAt = Number.NEGATIVE_INFINITY;
+  /** The permission is over: no stream opens any more, what is on the way still arrives. */
+  private ended = false;
   /** Streams whose target is not read while the client does not keep up. */
   private readonly held = new Set<Stream>();
   /** Bytes on the way to a client that acknowledges them (window.ts). */
@@ -122,12 +135,13 @@ export class WispConnection {
   ) {
     this.streamQueueBytes = 2 * BUFFER_SIZE * options.policy.maxPayload;
     this.connectionQueueBytes = Math.max(CONNECTION_QUEUE_BYTES, this.streamQueueBytes);
+    this.expires = expiryOf(options.grant);
     options.metrics.connected();
     this.closed = new Promise((resolve) => ws.once('close', () => resolve(this.cleanup())));
     ws.on('message', (data, isBinary) => this.receive(data as Buffer, isBinary));
     ws.on('pong', (data) => {
       this.alive = true;
-      if (data.toString() === this.lastCall()) this.endExpired();
+      if (data.toString() === LAST_PING) closeWebSocket(ws, 4401, 'token expired');
     });
     ws.on('error', () => ws.terminate());
     this.timers.push(
@@ -147,37 +161,35 @@ export class WispConnection {
     return this.closed;
   }
 
-  private expiredFor(ms: number): boolean {
-    const { expires = Number.POSITIVE_INFINITY } = this.options;
-    return Date.now() - expires >= ms;
-  }
-
-  // A client that acknowledges (WispTransport) is asked to move: it opens its next streams on a new
-  // connection with a fresh token and closes this one after its last stream, so nothing it does
-  // meets the end. Others are closed between two streams. After the grace time the streams end
+  // A client that acknowledges (WispTransport) knows the question for a fresh token. Without one
+  // the connection ends after the grace time, whatever is open on it
   private checkExpiry(): void {
-    if (this.ws.readyState !== this.ws.OPEN || !this.expiredFor(0)) return;
-    if (this.expiredFor(this.options.policy.expiryGraceMs)) {
-      for (const stream of [...this.streams.values()]) this.fail(stream, Reason.networkError);
-    } else if (this.window.active) {
-      if (!this.leaving) {
-        this.leaving = true;
-        this.greet();
-      }
-      return;
+    const now = Date.now();
+    if (now < this.expires) return;
+    if (now >= this.expires + this.options.policy.expiryGraceMs) {
+      this.end();
+    } else if (this.window.active && now - this.askedAt >= RENEW_MS) {
+      this.asked = true;
+      this.askedAt = now;
+      this.send(tokenRequestPacket());
     }
-    if (!this.streams.size) this.ws.ping(this.lastCall());
   }
 
-  // The pong comes once the client has everything sent before, however slow it is. A stream opened
-  // since then may have sent more
-  private lastCall(): string {
-    return `last call ${this.opened}`;
+  // One answer per question, so a client cannot keep `authorize` busy
+  private async renew(token: string): Promise<void> {
+    if (!this.asked) return;
+    this.asked = false;
+    const grant = await this.options.renew(token);
+    if (!grant) return;
+    this.expires = expiryOf(grant);
+    this.askedAt = Number.NEGATIVE_INFINITY;
   }
 
-  private endExpired(): void {
-    if (this.streams.size || this.ws.readyState !== this.ws.OPEN) return;
-    closeWebSocket(this.ws, 4401, 'token expired');
+  private end(): void {
+    if (this.ended) return;
+    this.ended = true;
+    for (const stream of [...this.streams.values()]) this.fail(stream, Reason.networkError);
+    this.ws.ping(LAST_PING);
   }
 
   private checkAlive(): void {
@@ -194,9 +206,8 @@ export class WispConnection {
     this.ws.ping();
   }
 
-  /** CONTINUE on stream 0: what a new stream may send, nothing on a connection to be left. */
   private greet(): void {
-    this.send(continuePacket(0, this.leaving ? 0 : BUFFER_SIZE));
+    this.send(continuePacket(0, BUFFER_SIZE));
   }
 
   private send(packet: Buffer): void {
@@ -260,6 +271,9 @@ export class WispConnection {
           this.releaseHeld();
         }
         break;
+      case TOKEN:
+        if (packet.streamId === 0) void this.renew(packet.payload.toString());
+        break;
       default:
         // Unknown types (Wisp v2 INFO) carry nothing for us
         break;
@@ -275,7 +289,7 @@ export class WispConnection {
   private check(request: ConnectRequest | null): number | null {
     const { policy, resolver } = this.options;
     if (!request?.hostname || !request.port) return Reason.invalid;
-    if (this.expiredFor(policy.expiryGraceMs)) return Reason.networkError;
+    if (this.ended) return Reason.networkError;
     const { streamType, hostname, port } = request;
     if (streamType !== STREAM_TCP) return Reason.blocked;
     if (!validHostname(hostname)) return Reason.invalid;
@@ -313,7 +327,6 @@ export class WispConnection {
     }
     const stream = new Stream(streamId, targetName(request.hostname), request.port);
     this.streams.set(streamId, stream);
-    this.opened++;
     this.options.metrics.streamOpened();
     this.touch(stream);
     this.open(stream).catch((error: unknown) => {

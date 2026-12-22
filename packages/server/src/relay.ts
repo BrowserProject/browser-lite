@@ -7,7 +7,7 @@ import { hostCheck } from './hosts.js';
 import { type Refusal, RelayMetrics } from './metrics.js';
 import { clientKey, isPublicAddress, type RelayPolicy, resolvePolicy } from './policy.js';
 import { closeWebSocket, WispConnection } from './wisp/connection.js';
-import { SUBPROTOCOL } from './wisp/protocol.js';
+import { SUBPROTOCOL, TOKEN_SUBPROTOCOL } from './wisp/protocol.js';
 import { NameResolver, SYSTEM_HOSTS } from './wisp/resolver.js';
 
 /** Options of {@link createRelay}. */
@@ -16,8 +16,11 @@ export interface RelayOptions {
   path?: string;
   /**
    * Decides whether a WebSocket upgrade may connect (required). Return `() => true` explicitly
-   * for an open relay, or a {@link Grant} for one that expires. See `authorizeToken` in `@browser-lite/server/token`; WispTransport
-   * sends its token as the WebSocket subprotocol `bl-token.<base64url>`, never in the URL.
+   * for an open relay, or a {@link Grant} for one that expires. See `authorizeToken` in
+   * `@browser-lite/server/token`; WispTransport sends its token as the WebSocket subprotocol
+   * `bl-token.<base64url>`, never in the URL. When a grant expired, WispTransport sends a fresh
+   * token over its connection and this is called again: with the request of the upgrade, the
+   * token in the same header.
    */
   authorize(req: IncomingMessage, url: URL): boolean | Grant | Promise<boolean | Grant>;
   /**
@@ -115,6 +118,14 @@ function refuseToken(ws: WebSocket): void {
   closeWebSocket(ws, 4401, 'unauthorized');
 }
 
+/** The request of an upgrade as if it had been sent with this token; empty: unchanged. */
+function withToken(req: IncomingMessage, token: string): IncomingMessage {
+  if (!token) return req;
+  const offered = `${SUBPROTOCOL}, ${TOKEN_SUBPROTOCOL}${Buffer.from(token).toString('base64url')}`;
+  const headers = { ...req.headers, 'sec-websocket-protocol': offered };
+  return Object.create(req, { headers: { value: headers } });
+}
+
 /**
  * Creates a Wisp v1 relay: browsers open TCP connections through it. Only TCP, only allowed
  * ports, only public addresses (checked on the address actually connected), limits per instance.
@@ -162,6 +173,15 @@ export function createRelay(options: RelayOptions): Relay {
     );
   }
 
+  async function authorize(req: IncomingMessage, url: URL): Promise<Grant | null> {
+    try {
+      return grantOf(await options.authorize(req, url));
+    } catch (error) {
+      logger.error('relay: authorize failed', error);
+      return null;
+    }
+  }
+
   async function accept(req: IncomingMessage, socket: Duplex, head: Buffer, url: URL) {
     if (closed) return refuse(socket, 'shutdown');
     if (!allowHost(req.headers.host)) return refuse(socket, 'host');
@@ -169,12 +189,7 @@ export function createRelay(options: RelayOptions): Relay {
     const client = clientKey(clientAddress(req));
     const isFull = () => (perClient.get(client) ?? 0) >= policy.connectionsPerIp;
     if (isFull()) return refuse(socket, 'address-limit');
-    let grant: Grant | null = null;
-    try {
-      grant = grantOf(await options.authorize(req, url));
-    } catch (error) {
-      logger.error('relay: authorize failed', error);
-    }
+    const grant = await authorize(req, url);
     if (socket.destroyed) return;
     if (!grant) {
       metrics.refused('unauthorized');
@@ -182,7 +197,6 @@ export function createRelay(options: RelayOptions): Relay {
     }
     // Only accepted clients count, and others may have connected meanwhile
     if (isFull()) return refuse(socket, 'address-limit');
-    const { expires } = grant;
     perClient.set(client, (perClient.get(client) ?? 0) + 1);
     waiting.delete(socket);
     socket.once('close', () => {
@@ -197,7 +211,8 @@ export function createRelay(options: RelayOptions): Relay {
         resolver,
         metrics,
         logger,
-        expires,
+        grant,
+        renew: (token) => authorize(withToken(req, token), url),
       });
       connections.add(connection);
       connection.closed.then(() => connections.delete(connection));

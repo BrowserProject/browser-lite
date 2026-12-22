@@ -9,6 +9,7 @@ import {
   DATA,
   encodePacket,
   STREAM_TCP,
+  TOKEN,
 } from './protocol.js';
 import { type StreamLink, WispStream } from './stream.js';
 
@@ -31,9 +32,7 @@ const ACK_DELAY_MS = 5;
  * `error` when the relay refuses the token or the server opens no WebSocket. The WebSocket is
  * opened with {@link preconnect} or the first stream; after that the session keeps reconnecting
  * until {@link close}.
- * {@link WispTransport} spreads its streams over several sessions and replaces one that dispatches
- * `expiring`: the relay ends its WebSocket soon, and the session does not reconnect any more.
- * `ready` follows every handshake, `closed` the end of the session.
+ * {@link WispTransport} spreads its streams over several sessions.
  */
 export class WispSession extends EventTarget {
   private readonly streams = new Map<number, WispStream>();
@@ -43,10 +42,6 @@ export class WispSession extends EventTarget {
   private ws: WebSocket | null = null;
   private isConnected = true;
   private isClosed = false;
-  /** The relay asked to open the next streams on another WebSocket. */
-  private isExpiring = false;
-  /** Closes with the last stream. */
-  private isFinishing = false;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private lastDrop = 0;
   /** Handshakes failed in a row, and refusals of the relay in a row: those slow the retries down. */
@@ -78,7 +73,7 @@ export class WispSession extends EventTarget {
       get bufferSize() {
         return session.bufferSize;
       },
-      forget: (streamId) => this.remove(streamId),
+      forget: (streamId) => this.streams.delete(streamId),
     };
     this.watch = new LinkWatch({
       active: () => this.streams.size > 0,
@@ -126,12 +121,6 @@ export class WispSession extends EventTarget {
     if (!this.isClosed) this.connect().catch(() => {});
   }
 
-  /** Closes the session once its open streams have ended. */
-  finish(): void {
-    this.isFinishing = true;
-    if (!this.streams.size) this.close();
-  }
-
   /** Closes the WebSocket and all streams; the session does not reconnect anymore. */
   close(): void {
     if (this.isClosed) return;
@@ -143,15 +132,8 @@ export class WispSession extends EventTarget {
     this.cancelPending?.();
     this.drop?.();
     this.ws = null;
-    // First: whoever loses a stream may open the next one at once
-    this.dispatchEvent(new Event('closed'));
     this.closeStreams();
     this.setConnected(false);
-  }
-
-  private remove(streamId: number): void {
-    this.streams.delete(streamId);
-    if (this.isFinishing) this.finish();
   }
 
   // A pending token fetch would hold every stream on the session before the handshake
@@ -184,6 +166,17 @@ export class WispSession extends EventTarget {
     for (const byte of new TextEncoder().encode(token)) binary += String.fromCharCode(byte);
     const encoded = btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
     return [SUBPROTOCOL, TOKEN_SUBPROTOCOL + encoded];
+  }
+
+  // The token of this WebSocket expired (PROTOCOL.md). Without an answer the relay asks again
+  private async renewToken(): Promise<void> {
+    const { ws, token } = this;
+    try {
+      const fresh = typeof token === 'function' ? await token() : (token ?? '');
+      if (this.ws === ws) this.sendPacket(TOKEN, 0, new TextEncoder().encode(fresh));
+    } catch {
+      // The provider could not fetch one
+    }
   }
 
   private closeStreams(): void {
@@ -240,8 +233,7 @@ export class WispSession extends EventTarget {
           if (this.ackTimer) clearTimeout(this.ackTimer);
           this.ackTimer = null;
         }
-        if (this.isExpiring) this.close();
-        else this.closeStreams();
+        this.closeStreams();
         if (!handshake) reject(new Error(`Wisp connection failed: ${this.url}`));
         if (this.isClosed) return;
         // A working connection that breaks is reconnected once right away: offline only if
@@ -287,7 +279,6 @@ export class WispSession extends EventTarget {
           this.sendAck();
           resolve();
           this.setConnected(true);
-          this.dispatchEvent(new Event('ready'));
         }
       };
       ws.onopen = () => {
@@ -389,9 +380,8 @@ export class WispSession extends EventTarget {
     if (packet.length < 5) return;
     const view = new DataView(packet.buffer, packet.byteOffset, packet.byteLength);
     const streamId = view.getUint32(1, true);
-    // No room for new streams (PROTOCOL.md): the token of this WebSocket expired
-    if (streamId === 0) {
-      if (packet[0] === CONTINUE && packet.length >= 9 && !view.getUint32(5, true)) this.expire();
+    if (packet[0] === TOKEN && streamId === 0) {
+      void this.renewToken();
       return;
     }
     const stream = this.streams.get(streamId);
@@ -404,18 +394,12 @@ export class WispSession extends EventTarget {
         if (packet.length >= 9) stream.setCredit(view.getUint32(5, true));
         break;
       case CLOSE:
-        this.remove(stream.id);
+        this.streams.delete(stream.id);
         stream.closed(closeReason(packet[5] ?? 0));
         break;
       default:
         // Wisp v2 INFO and unknown types
         break;
     }
-  }
-
-  private expire(): void {
-    if (this.isExpiring) return;
-    this.isExpiring = true;
-    this.dispatchEvent(new Event('expiring'));
   }
 }

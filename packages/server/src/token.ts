@@ -95,8 +95,8 @@ function tokenOf(req: IncomingMessage): string | null {
 /**
  * An `authorize` function for `createRelay` and `createProfileStore` that accepts the static
  * `token`, a token signed with `secret` for `audience` (required with `secret`), or either when
- * both are given. A signed token gives its {@link Grant}, so the relay closes the connection some
- * time after it expired.
+ * both are given. A signed token gives its {@link Grant}, so a relay connection needs a fresh one
+ * after it expired.
  */
 export function authorizeToken(o: {
   token?: string;

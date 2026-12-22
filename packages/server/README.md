@@ -54,7 +54,8 @@ its audience, so a relay token never opens the profile with the user's sign-ins.
 | `createProfileStore({ dir, authorize, path?, maxBytes?, hosts?, logger? })` | profile under `path` (default `/profile/`, protocol below); `handle(req, res)`, `ready()` (whether it can be written now), `close()`. `authorize(req, url)` is required like for the relay (the profile holds the sign-ins; `() => true` only for a store reachable by its user alone) |
 
 `RelayOptions`: `authorize(req, url)` (required, may be async; pass `() => true` for an open
-relay; a `Grant` `{ expires?, subject? }` allows until `expires`, ms since the epoch), `path` (`/wisp/`), `allowedOrigins` (full origins, `'*'`, or a function; default: the
+relay; a `Grant` `{ expires?, subject? }` allows until `expires`, ms since the epoch, then it is called
+again with the fresh token of `WispTransport` in the request of the upgrade, whose cookies are the old ones), `path` (`/wisp/`), `allowedOrigins` (full origins, `'*'`, or a function; default: the
 host of `Origin` equals `Host`; requests without `Origin` pass), `hosts` (host names besides IP
 addresses and `localhost`, `.suffix` for all names ending so; other `Host` headers get 403;
 default every host), `clientAddress(req)` (default the socket address; behind a proxy read the
@@ -72,9 +73,9 @@ process):
 | `streamsPerHost` | 64 | open streams per WebSocket to one host name and port |
 | `lookupsPerConnection` | 64 | names one WebSocket may look up with DNS queries at the same time (cached ones do not count) |
 | `lookupTimeoutMs` | 10000 | ends the lookup of a name |
-| `connectionsPerIp` | 16 | accepted WebSockets per client address, for IPv6 per /64 network (HTTP 429 beyond; clients refused for their token do not count); a `WispTransport` uses 3 by default, for a moment 6 after its token expired |
+| `connectionsPerIp` | 16 | accepted WebSockets per client address, for IPv6 per /64 network (HTTP 429 beyond; clients refused for their token do not count); a `WispTransport` uses 3 by default. A connection that broke without closing counts until the relay notices, at most 60 s |
 | `maxPayload` | 64 KiB + 5 | largest WebSocket message (the largest packet of `WispTransport`) |
-| `expiryGraceMs` | 600000 | how long a connection whose grant expired may stay. `WispTransport` is told, moves its new streams to a connection with a fresh token and closes the old one after its last stream, other clients are closed (4401) once no stream is open. Afterwards the streams end, and only what is on the way is still delivered. It has to leave time for a new connection, 0 ends the streams at the expiry |
+| `expiryGraceMs` | 600000 | how long a connection whose grant expired may stay. `WispTransport` is asked for a fresh token every 15 s meanwhile, which renews the connection. Afterwards the streams end, what is on the way is still delivered, and the connection is closed (4401). 0 leaves no time to renew |
 | `idleTimeoutMs` | 0 | close streams without traffic after this time; 0 never |
 
 `@browser-lite/server/static`: `serveStatic(req, res, root, { urlPath?, cacheControl?, corp?,

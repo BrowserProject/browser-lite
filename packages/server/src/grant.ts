@@ -4,8 +4,8 @@
  */
 export interface Grant {
   /**
-   * When the permission ends, in ms since the epoch. A relay connection is closed after it
-   * (`expiryGraceMs` of the policy) and the client has to authorize again. Default: never.
+   * When the permission ends, in ms since the epoch. A relay connection then needs a fresh token
+   * or is closed (`expiryGraceMs` of the policy). Default: never.
    */
   expires?: number;
   /** Who the token was made for. */

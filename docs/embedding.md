@@ -203,9 +203,11 @@ page (#227).
   passes `token: () => fetch('/relay-token').then((r) => r.text())` so every reconnect gets a
   fresh one, and the relay checks with `authorizeToken({ secret, audience: 'relay' })`.
   `WispTransport` sends the token as a WebSocket subprotocol, never in the URL.
-  When a token expired, the transport moves new streams to a connection with a fresh one, and the
-  relay ends the old connection at the latest after `expiryGraceMs`. A stream that is still open
-  then (a download of more than 10 minutes) breaks off, so do not make that time short.
+  When a token expired, the relay asks the transport for a fresh one over the same connection and
+  calls `authorize` again, so a user your backend signs no token for is out at the latest
+  `expiryGraceMs` later, and nobody else notices. The token may live as short as you like.
+  `authorize` sees the request of the upgrade again: a grant read from a cookie that itself holds
+  the expiry cannot be renewed that way, pass a token instead.
   Token lookup and the handshake each have a 15 s deadline. Cancel the provider's own
   fetch separately if needed (#731).
 - `hosts`: the names users open. The origin check does not stop DNS rebinding, so set it for a
