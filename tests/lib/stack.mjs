@@ -2,8 +2,11 @@
 // both browser-lite-server on free ports. The relay is another origin than the page, like on a
 // real server it only accepts that page as origin.
 import fs from 'node:fs';
+import { createProfileStore, createRelay } from '@browser-lite/server';
+import { serveStatic } from '@browser-lite/server/static';
 import { VERBOSE, engineDir } from './env.mjs';
 import { frontProxy } from './front-proxy.mjs';
+import { serve } from './pages.mjs';
 import { startServer, stopProcess, tempDir } from './processes.mjs';
 import { coreSite, demoSite } from './site.mjs';
 
@@ -73,4 +76,29 @@ export async function startStack({
     },
   };
   return stack;
+}
+
+/**
+ * The demo with relay (no token, local addresses allowed) and profile on one origin, like in the
+ * container, in this process: with `headers` for every file of the site and `policy` for the
+ * relay. `url` ends with /.
+ */
+export async function serveDemo({ headers = {}, policy = {} } = {}) {
+  const site = demoSite(engineDir);
+  const relay = createRelay({
+    authorize: () => true,
+    policy: { allowPrivateAddresses: true, ports: 'any', ...policy },
+  });
+  const profile = createProfileStore({ dir: tempDir('server-profile'), authorize: () => true });
+  const answer = async (req, res) => {
+    if (await profile.handle(req, res)) return;
+    for (const [name, value] of Object.entries(headers)) res.setHeader(name, value);
+    if (!(await serveStatic(req, res, site))) res.writeHead(404).end();
+  };
+  // A page that goes away takes its connection with it in the middle of an answer
+  const { server, url } = await serve((req, res) => answer(req, res).catch(() => res.destroy()));
+  server.on('upgrade', (req, socket, head) => {
+    if (!relay.handleUpgrade(req, socket, head)) socket.destroy();
+  });
+  return { url };
 }

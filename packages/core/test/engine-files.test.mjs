@@ -13,12 +13,34 @@ const WASM = new Uint8Array([
 ]);
 const DATA = new Uint8Array([1, 2, 3]);
 
-/** fetch and the script element of engine.js, recording every request. */
-function fakeHost({ wasmType = 'application/wasm', status = 200, manifest = null } = {}) {
+/**
+ * fetch and the script element of engine.js, recording every request. `failures`: per file name
+ * what its first requests get instead, an HTTP status or 'offline' (`fetch` rejects) or 'broken'
+ * (the body breaks off).
+ */
+function fakeHost({
+  wasmType = 'application/wasm',
+  status = 200,
+  manifest = null,
+  failures = {},
+} = {}) {
   const requests = [];
+  const failure = (url) => failures[String(url).split('/').at(-1)]?.shift();
   globalThis.fetch = async (url, init) => {
     requests.push([String(url), init?.credentials]);
-    if (status !== 200) return new Response('', { status });
+    const fails = failure(url);
+    if (fails === 'offline') throw new TypeError('Failed to fetch');
+    if (fails === 'broken')
+      return new Response(
+        new ReadableStream({
+          start(body) {
+            body.enqueue(new Uint8Array([0]));
+            body.error(new TypeError('network error'));
+          },
+        }),
+        { headers: { 'Content-Type': wasmType } },
+      );
+    if (fails || status !== 200) return new Response('', { status: fails ?? status });
     if (String(url).endsWith('manifest.json'))
       return manifest ? Response.json(manifest) : new Response('', { status: 404 });
     return String(url).endsWith('.wasm')
@@ -26,12 +48,13 @@ function fakeHost({ wasmType = 'application/wasm', status = 200, manifest = null
       : new Response(DATA);
   };
   globalThis.document = {
-    createElement: () => ({}),
+    createElement: () => ({ remove() {} }),
     head: {
       append(script) {
         requests.push([script.src, 'script']);
+        const failed = status !== 200 || failure(script.src);
         globalThis.createBrowserLiteEngine = async (module) => module;
-        queueMicrotask(() => script.onload());
+        queueMicrotask(() => (failed ? script.onerror() : script.onload()));
       },
     },
   };
@@ -64,11 +87,54 @@ test('engine.wasm without application/wasm compiles after the download', async (
   assert.equal(requests.filter(([name]) => name.endsWith('engine.wasm')).length, 1);
 });
 
-test('a missing file fails with engine-load-failed', async () => {
-  fakeHost({ status: 404 });
+test('a missing file fails with engine-missing at once', async () => {
+  const requests = fakeHost({ status: 404 });
   const files = loadEngineFiles(base());
-  await assert.rejects(files.data, (error) => error instanceof BrowserLiteError);
+  for (const file of ['data', 'wasm', 'factory'])
+    await assert.rejects(files[file], (error) => {
+      assert.ok(error instanceof BrowserLiteError);
+      assert.equal(error.code, 'engine-missing', file);
+      return true;
+    });
+  // engine.js: the element does not tell why it failed, a request does
+  assert.equal(requests.length, 4);
+});
+
+test('a refused file fails with engine-load-failed at once', async () => {
+  const requests = fakeHost({ failures: { 'engine.wasm': [403] } });
+  const files = loadEngineFiles(base());
   await assert.rejects(files.wasm, (error) => error.code === 'engine-load-failed');
+  assert.equal(requests.filter(([name]) => name.endsWith('engine.wasm')).length, 1);
+});
+
+test('downloads that break off are tried again', async () => {
+  const failures = {
+    'engine.wasm': ['broken', 'offline'],
+    'engine.data': [502],
+    'engine.js': ['offline', 'offline'],
+  };
+  const requests = fakeHost({ failures });
+  const files = loadEngineFiles(base());
+  assert.ok((await files.wasm) instanceof WebAssembly.Module);
+  assert.deepEqual(new Uint8Array(await files.data), DATA);
+  assert.equal(typeof (await files.factory), 'function');
+  assert.equal(requests.filter(([name]) => name.endsWith('engine.wasm')).length, 3);
+});
+
+test('a network that stays away ends the tries', async () => {
+  const requests = fakeHost({ failures: { 'engine.data': Array(9).fill('offline') } });
+  const files = loadEngineFiles(base());
+  await assert.rejects(files.data, (error) => error.code === 'engine-load-failed');
+  assert.equal(requests.filter(([name]) => name.endsWith('engine.data')).length, 3);
+});
+
+test('progress starts over with a file that is loaded again', async () => {
+  fakeHost({ failures: { 'engine.wasm': ['broken'] } });
+  const events = [];
+  const files = loadEngineFiles(base(), (progress) => events.push(progress));
+  await Promise.all([files.wasm, files.data]);
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.equal(events.at(-1).loaded, WASM.length + DATA.length);
 });
 
 test('Emscripten takes the files instead of requesting them', async () => {
@@ -122,6 +188,82 @@ test('onProgress without a manifest reports an unknown total', async () => {
   await new Promise((resolve) => setTimeout(resolve, 10));
   assert.equal(events.at(-1).phase, 'start');
   assert.equal(events.at(-1).total, 0);
+});
+
+/**
+ * Resource timing of engine.js: `sizes` are the transferSize of its requests so far, 0 from the
+ * HTTP cache.
+ */
+function fakeTiming(t, sizes) {
+  t.mock.method(performance, 'getEntriesByName', (name) =>
+    name.endsWith('/engine.js') ? sizes.map((transferSize) => ({ transferSize })) : [],
+  );
+}
+
+/** Loads the files of `url` and returns the phases onProgress reported. */
+async function phases(url) {
+  const events = [];
+  const files = loadEngineFiles(url, (progress) => events.push(progress.phase));
+  await Promise.allSettled([files.wasm, files.data]);
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  return { files, events };
+}
+
+test('files from the cache are not counted', async (t) => {
+  fakeHost();
+  fakeTiming(t, [0]);
+  const { files, events } = await phases(base());
+  assert.deepEqual(events, ['start']);
+  assert.equal(await files.downloaded, false);
+});
+
+test('engine.js loaded by a retry counts as downloaded', async (t) => {
+  // The element failed, the request loaded it, the second element took it from the cache
+  fakeHost({ failures: { 'engine.js': ['offline'] } });
+  fakeTiming(t, [0, 900, 0]);
+  const { files, events } = await phases(base());
+  assert.ok(events.includes('download'));
+  assert.equal(await files.downloaded, true);
+});
+
+test('a start after a failed download counts the bytes again', async (t) => {
+  const failures = { 'engine.wasm': [403] };
+  fakeHost({ failures });
+  fakeTiming(t, [900]);
+  const url = base();
+  await assert.rejects((await phases(url)).files.wasm);
+  const second = await phases(url);
+  assert.ok(second.events.includes('download'));
+  assert.equal(await second.files.downloaded, true);
+  const third = await phases(url);
+  assert.deepEqual(third.events, ['start'], 'now the files are in the cache');
+  assert.equal(await third.files.downloaded, false);
+});
+
+test('a file that failed is counted also when engine.js came from the cache', async (t) => {
+  fakeHost({ failures: { 'engine.data': [403] } });
+  fakeTiming(t, [0]);
+  const url = base();
+  await assert.rejects((await phases(url)).files.data);
+  assert.ok((await phases(url)).events.includes('download'));
+});
+
+test('a start after a cancelled download counts the bytes again', async (t) => {
+  fakeHost();
+  fakeTiming(t, [900]);
+  const url = base();
+  const answer = globalThis.fetch;
+  const stop = new AbortController();
+  globalThis.fetch = (_url, { signal }) =>
+    new Promise((_resolve, reject) => {
+      signal.addEventListener('abort', () => reject(signal.reason));
+    });
+  const files = loadEngineFiles(url, () => {}, stop.signal);
+  await files.factory;
+  stop.abort();
+  await Promise.allSettled([files.wasm, files.data]);
+  globalThis.fetch = answer;
+  assert.ok((await phases(url)).events.includes('download'));
 });
 
 // A split engine.wasm (#238): the smallest module with the custom section bl.deferred, 2 chunks
