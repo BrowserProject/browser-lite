@@ -37,6 +37,6 @@
   "devDependencies": {
     "@browser-lite/core": "0.1.0",
     "@browser-lite/server": "0.1.0",
-    "ws": "8.22.0"
+    "ws": "8.23.4"
   }
 }
