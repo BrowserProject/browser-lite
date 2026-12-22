@@ -507,7 +507,8 @@ a suffix already at the caret, the core waits for the field to change. An append
 preview, edits of the existing word use the field difference (#720). Plain keys beside a marked word
 (a hardware keyboard on Android) come with input events that are no composition input: the page gets
 the word as entered text, then their change of the field. Enter, Tab, Escape and the keys that move the
-caret end the composition and go to the page unless the input method took them (key code 229, #766).
+caret end the composition and go to the page unless the input method took them (key code 229, #766);
+the page gets the keyup only of keys whose keydown it got.
 The field carries the page field's `autocapitalize`, `autocorrect` and `spellcheck` as the engine resolves
 them in `text-input` (the HTML spec's used hints with the form's as fallback, sentences and on
 without one, none and off in URL, email and password fields), so keyboards start a sentence or a

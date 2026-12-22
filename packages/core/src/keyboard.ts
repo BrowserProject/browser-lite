@@ -455,16 +455,15 @@ export function createImeField(
   // without changing the field. Only the input event distinguishes this from typing the same text
   // again.
   let existingWord = false;
-  // The Enter key down moved to the next field: its key up stays out of the page as well
-  let nextFieldKey = false;
+  // The keys held down and whether the page got their keydown: a key the input method took, Enter for
+  // the next field and the paste shortcut keep their keyup out of the page as well
+  const keysDown = new Map<string, boolean>();
+  const keyId = (e: KeyboardEvent) => e.code || e.key;
   // The last keydown was the menu key or Shift+F10: the page got it and the engine opens the menu
   let menuKeySent = false;
+  const isComposition = (e: KeyboardEvent) => e.isComposing || composing;
   const isTextInput = (e: KeyboardEvent) =>
-    ((e.isComposing || composing) && !leavesComposition(e)) ||
-    e.key === 'Dead' ||
-    e.key === 'Process' ||
-    e.key === 'Unidentified' ||
-    e.keyCode === 229;
+    e.key === 'Dead' || e.key === 'Process' || e.key === 'Unidentified' || e.keyCode === 229;
   const on = <K extends keyof HTMLElementEventMap>(
     type: K,
     listener: (event: HTMLElementEventMap[K]) => void,
@@ -526,8 +525,9 @@ export function createImeField(
   on('keydown', (e) => {
     if (typeof e.key !== 'string') return;
     menuKeySent = false;
+    keysDown.set(keyId(e), false);
     // Paste: wait for the paste event, it carries the content
-    if (isPasteShortcut(e) || isTextInput(e)) return;
+    if (isPasteShortcut(e) || isTextInput(e) || (isComposition(e) && !leavesComposition(e))) return;
     if (composing) {
       enterPreview();
       composing = existingWord = false;
@@ -542,11 +542,11 @@ export function createImeField(
       traits.typed();
     } else forget(isTyping(e));
     if (view.nextFieldOnEnter && isOnScreenEnter(e)) {
-      nextFieldKey = true;
       e.preventDefault();
       view.keys.run({ page: () => host.module._bl_focus_next_field(view.id) });
       return;
     }
+    keysDown.set(keyId(e), true);
     view.keys.run({ page: () => sendKey(view, 0, e), host: () => keyToHost('keydown', e) });
     if (entersField) {
       const { value, selectionStart, selectionEnd } = ime;
@@ -557,12 +557,11 @@ export function createImeField(
     if (e.key !== 'F5' && e.key !== 'F12') e.preventDefault();
   });
   on('keyup', (e) => {
-    if (typeof e.key !== 'string' || isPasteShortcut(e) || isTextInput(e)) return;
-    if (nextFieldKey && e.key === 'Enter') {
-      nextFieldKey = false;
-      e.preventDefault();
-      return;
-    }
+    if (typeof e.key !== 'string') return;
+    // Without a keydown here (the focus moved while the key was down) it goes to the page like in Chrome
+    const sent = keysDown.get(keyId(e)) ?? !isComposition(e);
+    keysDown.delete(keyId(e));
+    if (!sent || isTextInput(e)) return;
     view.keys.run({ page: () => sendKey(view, 1, e), host: () => keyToHost('keyup', e) });
     e.preventDefault();
   });

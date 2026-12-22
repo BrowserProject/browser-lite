@@ -23,6 +23,7 @@ class FakePage {
   text;
   composition = '';
   keys = [];
+  keyups = [];
   constructor(text) {
     this.text = text;
   }
@@ -35,6 +36,7 @@ function fieldOver(text) {
   const page = new FakePage(text);
   const module = {
     _bl_key(_view, type, key) {
+      if (type === 1) page.keyups.push(key);
       if (type !== 0) return;
       page.keys.push(key);
       if (key === 'Backspace') page.text = page.text.slice(0, -1);
@@ -70,6 +72,7 @@ function fieldOver(text) {
   return {
     page,
     ime,
+    send,
     setContext: field.setContext,
     mark(word) {
       send('compositionstart', { data: '' });
@@ -149,15 +152,47 @@ test('IME field: plain keys and Enter after a word that is still being composed'
   assert.deepEqual(field.page.keys, ['Enter']);
 });
 
-test('IME field: an Enter that the input method takes for its composition stays with it', () => {
+test('IME field: keys that the input method takes for its composition stay with it', () => {
   const field = fieldOver('');
   field.mark('ni');
   field.compose('ni', '');
-  field.key('Process', 229);
+  // Chrome and Firefox tell a taken key only by its keydown, the keyup is the one of the key
+  const press = (key, keyCode) =>
+    field.send('keydown', { key: 'Process', code: key, keyCode: 229, isComposing: true }) &&
+    ((isComposing) => field.send('keyup', { key, code: key, keyCode, isComposing }));
+  press('ArrowDown', 40)(true);
+  press('Tab', 9)(true);
+  press('Escape', 27)(true);
   assert.equal(field.page.composition, 'ni');
-  assert.deepEqual(field.page.keys, []);
+  // Enter takes the candidate, its keyup comes after the composition
+  const release = press('Enter', 13);
   field.unmark('ni');
+  release(false);
   assert.equal(field.page.text, 'ni');
+  assert.deepEqual(field.page.keys, []);
+  assert.deepEqual(field.page.keyups, []);
+});
+
+test('IME field: the page gets the keyup of each key it got', () => {
+  const field = fieldOver('');
+  const event = (key, isComposing) => ({ key, code: key, keyCode: 40, isComposing });
+  field.send('keydown', event('ArrowDown', false));
+  field.mark('ni');
+  field.compose('ni', '');
+  field.send('keyup', event('ArrowDown', true));
+  field.unmark('ni');
+  // Pressed elsewhere, before the page had the focus
+  field.send('keyup', event('Enter', false));
+  assert.deepEqual(field.page.keys, ['ArrowDown']);
+  assert.deepEqual(field.page.keyups, ['ArrowDown', 'Enter']);
+});
+
+test('IME field: the paste shortcut keeps its keyup out of the page, also without Ctrl', () => {
+  const field = fieldOver('');
+  const v = { key: 'v', code: 'KeyV', keyCode: 86 };
+  field.send('keydown', { ...v, ctrlKey: true });
+  field.send('keyup', { ...v, ctrlKey: false });
+  assert.deepEqual(field.page.keyups, []);
 });
 
 test('IME field: a marked word can still be replaced, also after a plain key', () => {
