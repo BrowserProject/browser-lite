@@ -135,6 +135,8 @@ ends before `onopen` was never sent to a relay (no connection).
   CONNECT on stream 0 or on an open stream id (1002), messages above the size limit (1009,
   default 64 KiB plus the 5 byte header, the largest packet of `WispTransport`). DATA and CLOSE for unknown streams, CONTINUE from the client on other streams than 0 and unknown packet
   types are ignored.
-- The server pings the WebSocket every 30 s and drops a client that sent nothing since the last
-  ping, neither a pong nor a message, unless data queued for it left meanwhile (a slow client).
+- The server pings the WebSocket every 30 s and drops a client from which nothing arrived since the
+  last ping, neither a pong nor a message. What the server sends proves nothing. A client answers a
+  ping only after all data in front of it, so the server also pings after every 256 KiB: one that
+  receives at least 9 KB/s is never silent for so long.
 - Stream contents are never logged.

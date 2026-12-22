@@ -23,8 +23,13 @@ import { DeliveryWindow } from './window.js';
 
 /** Without other traffic, a CONTINUE on stream 0 at least this often while streams are open. */
 const KEEPALIVE_MS = 3000;
-/** WebSocket ping interval; a client that gives no sign of life in one is dropped. */
+/** WebSocket ping interval; a client from which nothing arrives in one is dropped. */
 const PING_MS = 30000;
+/**
+ * Also a ping after this many bytes: a client answers only once it has everything in front of
+ * the ping, so with minutes of data on the way a slow one would seem dead.
+ */
+const PING_BYTES = 256 * 1024;
 /** Above this many buffered bytes towards the client, targets that send are held. */
 const SEND_BUFFER = 8 * 1024 * 1024;
 /** How long a target may still read what the client sent before its stream was closed. */
@@ -94,9 +99,10 @@ export class WispConnection {
   private readonly streamQueueBytes: number;
   private readonly connectionQueueBytes: number;
   private lastSend = 0;
-  /** The client was heard since the last ping, and what had left for it by then. */
+  /** Something arrived from the client since the last check. Only that proves that it lives. */
   private alive = true;
-  private drained = 0;
+  /** Bytes sent since the last ping. */
+  private unpinged = 0;
   /** The client was asked to open its next streams on another connection. */
   private leaving = false;
   /** Streams opened so far. */
@@ -174,15 +180,17 @@ export class WispConnection {
     closeWebSocket(this.ws, 4401, 'token expired');
   }
 
-  // A slow client answers a ping only after everything in front of it: while that drains it lives
   private checkAlive(): void {
-    const drained = this.window.sent - this.ws.bufferedAmount;
-    if (!this.alive && drained <= this.drained) {
+    if (!this.alive) {
       this.ws.terminate();
       return;
     }
-    this.drained = drained;
     this.alive = false;
+    this.ping();
+  }
+
+  private ping(): void {
+    this.unpinged = 0;
     this.ws.ping();
   }
 
@@ -196,6 +204,8 @@ export class WispConnection {
     this.ws.send(packet);
     this.lastSend = Date.now();
     this.window.onSent(packet.length, this.lastSend);
+    this.unpinged += packet.length;
+    if (this.unpinged >= PING_BYTES) this.ping();
   }
 
   // Backpressure at the source: while the client does not keep up, a target that sent is not read
