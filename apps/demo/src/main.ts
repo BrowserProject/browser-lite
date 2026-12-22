@@ -50,6 +50,7 @@ import {
   addressWithoutUrl,
   markRestart,
   markTabsOpened,
+  reloadForEngine,
   reloadUI,
   takeRestart,
   watchUnexpectedEnd,
@@ -91,6 +92,8 @@ import { byId, storage } from './util.js';
 import { fitVisualViewport } from './visual-viewport.js';
 import { changeZoom } from './zoom.js';
 
+/** Folder of the engine, relative to the page: one per release (tools/package-demo.sh). */
+const ENGINE_BASE = import.meta.env.VITE_ENGINE_BASE || 'engine/';
 const DEFAULT_URL = 'https://example.com/';
 // A crash this soon after the last one restarts with tabs that load only when clicked
 // (otherwise the same page crashes again)
@@ -125,7 +128,7 @@ function browserOptions(
   openProfile: boolean,
 ): BrowserOptions {
   const options: BrowserOptions = {
-    engineUrl: new URL(import.meta.env.VITE_ENGINE_BASE || 'engine/', location.href),
+    engineUrl: new URL(ENGINE_BASE, location.href),
     transport,
     storage: openProfile ? { beforeStart: profile.beforeStart } : {},
     serviceWorker: { url: new URL('sw.js', location.href) },
@@ -271,12 +274,30 @@ async function restart(safe: boolean): Promise<void> {
   await start(true);
 }
 
-/** Creates the browser with its own transport; null after an error (shown or reloading). */
-async function launch(
-  settings: StartSettings,
-  restarted: boolean,
-  openProfile: boolean,
-): Promise<Browser | null> {
+/**
+ * The start failed. Two cases only a reload helps: an engine that could not be stopped, and one
+ * that is gone from the server. That one belongs to an older release of the demo, the page of
+ * the current one names its own engine. Else the message offers another try.
+ */
+function startFailed(error: unknown, restarted: boolean, keepSession: boolean): void {
+  const code = error instanceof BrowserLiteError ? error.code : null;
+  if (code === 'already-running' || (code === 'engine-missing' && reloadForEngine(ENGINE_BASE))) {
+    if (keepSession) markRestart();
+    reloadUI();
+    return;
+  }
+  console.error(error);
+  // Like after a crash the toolbar starts it again too
+  setCrashRestart(() => void start(restarted, keepSession));
+  showMessage(
+    'The browser engine could not start.',
+    [(error as Error).message],
+    [['Try again', restartAfterCrash]],
+  );
+}
+
+/** Creates the browser with its own transport. */
+async function launch(settings: StartSettings, openProfile: boolean): Promise<Browser> {
   const token = tokenFor(relayUrl.host);
   transport = new WispTransport({ url: relayUrl, ...(token ? { token } : {}) });
   // A refusal is no lost connection: a missing or old token asks for the access code, a server
@@ -295,14 +316,7 @@ async function launch(
     return await createBrowser(options);
   } catch (error) {
     closeTransport();
-    // An engine that could not be stopped keeps running: only a reload helps
-    if (restarted && error instanceof BrowserLiteError && error.code === 'already-running') {
-      reloadUI(addressWithoutUrl());
-      return null;
-    }
-    console.error(error);
-    showMessage(`Error at start: ${(error as Error).message}`);
-    return null;
+    throw error;
   }
 }
 
@@ -318,7 +332,12 @@ function applyChanges(browser: Browser, running: StartSettings, next: StartSetti
   if (changed('maxPixelRatio')) browser.setMaxPixelRatio(options.maxPixelRatio ?? null);
 }
 
-async function start(restarted: boolean): Promise<void> {
+/**
+ * Starts the engine and opens the tabs. "Restart now" and the restart after a crash always keep
+ * the session, also when the start has to be tried again.
+ */
+async function start(restarted: boolean, keepSession = takeRestart()): Promise<void> {
+  setCrashRestart(null);
   const support = checkSupport();
   if (!support.supported) {
     showMessage('This browser cannot run browser-lite.', [
@@ -326,24 +345,26 @@ async function start(restarted: boolean): Promise<void> {
     ]);
     return;
   }
-  // "Restart now" and the restart after a crash always keep the session
-  const keepSession = takeRestart();
   // The prefs of the last start on this device: the profile of the server only arrives in
   // storage.beforeStart, after the options of the engine are fixed
   const cached = updateStartSettings(keepSession);
   // Their scripts reach the first page
   await builtInExtensions;
-  let browser = await launch(cached, restarted, true);
-  if (!browser) return;
-  const settings = updateStartSettings(keepSession);
-  if (needsNewEngine(cached, settings)) {
-    // The profile is already in the storage directory
-    await browser.destroy().catch((error: unknown) => console.warn('destroy:', error));
-    closeTransport();
-    browser = await launch(settings, true, false);
-    if (!browser) return;
-  } else {
-    applyChanges(browser, cached, settings);
+  let browser: Browser;
+  try {
+    browser = await launch(cached, true);
+    const settings = updateStartSettings(keepSession);
+    if (needsNewEngine(cached, settings)) {
+      // The profile is already in the storage directory
+      await browser.destroy().catch((error: unknown) => console.warn('destroy:', error));
+      closeTransport();
+      browser = await launch(settings, false);
+    } else {
+      applyChanges(browser, cached, settings);
+    }
+  } catch (error) {
+    startFailed(error, restarted, keepSession);
+    return;
   }
   runtime.browser = browser;
   runtime.stopped = false;

@@ -98,6 +98,10 @@ instantiates and loads its workers meanwhile, only its `main()` waits for them);
 compiles while it downloads (#218 in [decisions.md](decisions.md)), the chunks are requested
 one after the other once it is there. A failed start, crash or shutdown cancels remaining
 file fetches and deferred work. The engine.js script can be reused on retry (#729).
+A download that breaks off or meets a server error is tried three times within a few seconds. A
+404 throws `engine-missing` at once: the page is older than the engine folders of the server,
+reload it once so that the current page starts the current engine (the demo's `startFailed` in
+`apps/demo/src/main.ts` does this and offers Try again for everything else).
 Preload hints in the page start two of them with the HTML instead
 of after your script (the demo injects them in `apps/demo/vite.config.ts`, two round trips
 earlier):

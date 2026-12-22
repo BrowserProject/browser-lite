@@ -13,6 +13,7 @@ export type ErrorCode =
   | 'unsupported'
   | 'not-cross-origin-isolated'
   | 'engine-load-failed'
+  | 'engine-missing'
   | 'already-running'
   | 'invalid-options'
   | 'storage-locked'

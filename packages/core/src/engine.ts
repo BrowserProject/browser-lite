@@ -1,3 +1,4 @@
+import { loadEngineFile } from './engine-file.js';
 import { BrowserLiteError } from './errors.js';
 import type { StartProgress, Transport } from './types.js';
 
@@ -246,16 +247,6 @@ export interface EngineFiles {
   readonly downloaded: Promise<boolean>;
 }
 
-async function fetchEngineFile(url: string, signal?: AbortSignal): Promise<Response> {
-  const response = await fetch(url, { credentials: 'same-origin', signal });
-  if (!response.ok)
-    throw new BrowserLiteError(
-      'engine-load-failed',
-      `Could not load ${url}: HTTP ${response.status}`,
-    );
-  return response;
-}
-
 // Streaming compilation requires the exact media type, without parameters.
 async function compileEngineFile(response: Response): Promise<WebAssembly.Module> {
   return response.headers.get('Content-Type')?.toLowerCase() === 'application/wasm'
@@ -271,10 +262,10 @@ const PROGRESS_INTERVAL_MS = 100;
  * the files count as cached when engine.js came from the cache (same release, same folder).
  */
 class DownloadProgress {
-  private loaded = 0;
-  /** Size from manifest.json, else the sum of unencoded Content-Lengths once both are known. */
+  /** Per file the bytes so far and its unencoded Content-Length, 0 when unknown. */
+  private readonly files = new Map<string, { loaded: number; length: number }>();
+  /** Size from manifest.json, else the sum of the lengths once both are known. */
   private manifestTotal = 0;
-  private lengths: number[] = [];
   private last = 0;
   private finished = false;
   constructor(
@@ -289,17 +280,22 @@ class DownloadProgress {
     });
   }
 
-  /** Counts the body of `response` (a copy of it, the caller consumes the original). */
-  count(response: Response): void {
+  /**
+   * Counts the body of `response` (a copy of it, the caller consumes the original); from zero when
+   * the file is loaded again.
+   */
+  count(url: string, response: Response): void {
     // Without the manifest only an unencoded length tells the size of the body
     const length = Number(response.headers.get('Content-Length'));
-    this.lengths.push(response.headers.get('Content-Encoding') ? 0 : length || 0);
+    const file = { loaded: 0, length: response.headers.get('Content-Encoding') ? 0 : length || 0 };
+    this.files.set(url, file);
     const reader = response.clone().body?.getReader();
     if (!reader) return;
     const read = (): Promise<void> =>
       reader.read().then(({ done, value }) => {
         if (done) return;
-        this.add(value.byteLength);
+        file.loaded += value.byteLength;
+        this.advanced();
         return read();
       });
     read().catch(() => {});
@@ -309,14 +305,19 @@ class DownloadProgress {
   done(): void {
     if (this.finished || this.signal?.aborted) return;
     this.finished = true;
-    this.emit({ phase: 'start', loaded: this.loaded, total: this.size() });
+    this.emit({ phase: 'start', loaded: this.loaded(), total: this.size() });
   }
 
   private size(): number {
     if (this.manifestTotal) return this.manifestTotal;
-    return this.lengths.length === 2 && this.lengths.every(Boolean)
-      ? this.lengths.reduce((sum, length) => sum + length, 0)
+    const files = [...this.files.values()];
+    return files.length === 2 && files.every((file) => file.length)
+      ? files.reduce((sum, file) => sum + file.length, 0)
       : 0;
+  }
+
+  private loaded(): number {
+    return [...this.files.values()].reduce((sum, file) => sum + file.loaded, 0);
   }
 
   private readTotal(url: string): void {
@@ -332,12 +333,11 @@ class DownloadProgress {
       .catch(() => {});
   }
 
-  private add(bytes: number): void {
-    this.loaded += bytes;
+  private advanced(): void {
     const now = performance.now();
     if (this.finished || this.signal?.aborted || now - this.last < PROGRESS_INTERVAL_MS) return;
     this.last = now;
-    this.emit({ phase: 'download', loaded: this.loaded, total: this.size() });
+    this.emit({ phase: 'download', loaded: this.loaded(), total: this.size() });
   }
 
   private emit(progress: StartProgress): void {
@@ -350,7 +350,8 @@ class DownloadProgress {
 }
 
 /**
- * Requests engine.js, engine.wasm and engine.data at once, one request each: the start then runs
+ * Requests engine.js, engine.wasm and engine.data at once, one request each (more only after a
+ * failure, {@link loadEngineFile}): the start then runs
  * the storage lock and beforeStart while they load. engine.wasm compiles while it streams (the
  * host's code cache applies); without the type application/wasm it compiles after the download.
  * With `onProgress` a download is counted ({@link DownloadProgress}).
@@ -375,16 +376,22 @@ export function loadEngineFiles(
         () => false,
       );
   const progress = onProgress && new DownloadProgress(onProgress, base, downloaded, signal);
-  const counted = async (response: Response) => {
-    if (progress && (await progress.counting) && !signal?.aborted) progress.count(response);
-    return response;
+  const load = <T>(name: string, read: (response: Response) => Promise<T>) => {
+    const url = base + name;
+    return loadEngineFile(
+      url,
+      async (response) => {
+        if (progress && (await progress.counting) && !signal?.aborted)
+          progress.count(url, response);
+        return read(response);
+      },
+      signal,
+    );
   };
   const files: EngineFiles = {
     factory,
-    wasm: fetchEngineFile(`${base}engine.wasm`, signal).then(counted).then(compileEngineFile),
-    data: fetchEngineFile(`${base}engine.data`, signal)
-      .then(counted)
-      .then((response) => response.arrayBuffer()),
+    wasm: load('engine.wasm', compileEngineFile),
+    data: load('engine.data', (response) => response.arrayBuffer()),
     downloaded,
   };
   // A failure counts where the start waits for the file
@@ -471,32 +478,50 @@ export async function loadDeferredCode(
     if (signal?.aborted) return;
     if (cached) await waitForDeferred(signal);
     if (signal?.aborted) return;
-    const response = await fetchEngineFile(`${base}engine.deferred-${chunk}.wasm`, signal);
-    const compiled = await compileEngineFile(response);
+    const compiled = await loadEngineFile(
+      `${base}engine.deferred-${chunk}.wasm`,
+      compileEngineFile,
+      signal,
+    );
     const module = await running;
     if (!module || signal?.aborted) return;
     await module.blSetDeferred?.(chunk, compiled);
   }
 }
 
+/** Adds the script to the page; false when it did not load. */
+function runScript(url: string): Promise<boolean> {
+  return new Promise((resolve) => {
+    const script = document.createElement('script');
+    script.src = url;
+    script.async = true;
+    script.onload = () => resolve(true);
+    script.onerror = () => {
+      script.remove();
+      resolve(false);
+    };
+    document.head.append(script);
+  });
+}
+
+async function runEngineScript(scriptUrl: string): Promise<Factory> {
+  if (!(await runScript(scriptUrl))) {
+    // The element does not tell why it failed. A request does, and tries again
+    await loadEngineFile(scriptUrl, (response) => response.arrayBuffer());
+    if (!(await runScript(scriptUrl)))
+      throw new BrowserLiteError('engine-load-failed', `Could not load ${scriptUrl}`);
+  }
+  const create = (globalThis as { createBrowserLiteEngine?: Factory }).createBrowserLiteEngine;
+  if (typeof create !== 'function')
+    throw new BrowserLiteError('engine-load-failed', `${scriptUrl} is no engine`);
+  return create;
+}
+
 /** Loads engine.js once per URL (a classic script, it defines createBrowserLiteEngine). */
 export function loadEngineFactory(scriptUrl: string): Promise<Factory> {
   let factory = factories.get(scriptUrl);
   if (!factory) {
-    factory = new Promise<Factory>((resolve, reject) => {
-      const script = document.createElement('script');
-      script.src = scriptUrl;
-      script.async = true;
-      script.onload = () => {
-        const create = (globalThis as { createBrowserLiteEngine?: Factory })
-          .createBrowserLiteEngine;
-        if (typeof create === 'function') resolve(create);
-        else reject(new BrowserLiteError('engine-load-failed', `${scriptUrl} is no engine`));
-      };
-      script.onerror = () =>
-        reject(new BrowserLiteError('engine-load-failed', `Could not load ${scriptUrl}`));
-      document.head.append(script);
-    });
+    factory = runEngineScript(scriptUrl);
     factory.catch(() => factories.delete(scriptUrl));
     factories.set(scriptUrl, factory);
   }
