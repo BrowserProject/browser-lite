@@ -1,6 +1,7 @@
 #include "config.h"
 #include "ServiceWorkerWasm.h"
 
+#include "BroadcastChannels.h"
 #include "CacheStorageWasm.h"
 #include "CookieJarWasm.h"
 #include "CryptoKeys.h"
@@ -1287,6 +1288,7 @@ static Ref<Page> createWorkerPage(const URL& scriptURL, const SecurityOriginData
     configuration.storageProvider = createStorageProvider();
     configuration.cacheStorageProvider = cacheStorageProvider().copyRef();
     configuration.cryptoClient = createCryptoClient();
+    configuration.broadcastChannelRegistry = broadcastChannelRegistry();
     configuration.chromeClient = makeUniqueRef<WorkerPageChromeClient>();
     Ref page = Page::create(WTF::move(configuration));
     auto& settings = page->settings();

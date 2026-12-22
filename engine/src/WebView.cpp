@@ -4,6 +4,7 @@
 #include "DeviceClients.h"
 
 #include "BackForwardList.h"
+#include "BroadcastChannels.h"
 #include "Clients.h"
 #include "EditorClient.h"
 #include "Engine.h"
@@ -393,6 +394,7 @@ WebView::WebView(int id, IntSize size, float deviceScaleFactor)
     configuration.screenOrientationManager = screenOrientationManager();
     // :visited (VisitedLinks.cpp), one store for all views
     configuration.visitedLinkStore = &visitedLinkStore();
+    configuration.broadcastChannelRegistry = broadcastChannelRegistry();
 
     // The empty configuration is meant for SVG images: everything sandboxed, no
     // script. For real pages: without sandbox and with our FrameLoaderClient.
