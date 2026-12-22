@@ -7,7 +7,7 @@ import { WispTransport } from '../dist/index.js';
 const handshake = Uint8Array.of(3, 0, 0, 0, 0, 128, 0, 0, 0).buffer;
 
 function setup(t, token) {
-  t.mock.timers.enable({ apis: ['setTimeout'] });
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
   const sockets = [];
   class Socket {
     readyState = 1;

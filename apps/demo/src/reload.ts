@@ -2,6 +2,7 @@ import { storage } from './util.js';
 
 const RESTART_KEY = 'bl-restart';
 const RUNNING_KEY = 'bl-running';
+const MISSING_ENGINE_KEY = 'bl-missing-engine';
 let reloading = false;
 let phase: 'starting' | 'running' = 'starting';
 
@@ -68,4 +69,14 @@ export function watchUnexpectedEnd(): 'starting' | 'running' | null {
     if (event.persisted) running();
   });
   return ended === 'starting' || ended === 'running' ? ended : null;
+}
+
+/**
+ * True once per engine folder the server does not have: a reload may bring the current one.
+ * Never when the storage is blocked, the page would reload forever.
+ */
+export function reloadForEngine(folder: string): boolean {
+  if (storage(MISSING_ENGINE_KEY, undefined, true) === folder) return false;
+  storage(MISSING_ENGINE_KEY, folder, true);
+  return storage(MISSING_ENGINE_KEY, undefined, true) === folder;
 }

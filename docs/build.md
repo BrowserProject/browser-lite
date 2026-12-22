@@ -160,7 +160,10 @@ node tools/branch-hints.mjs build/webcore/bin   # writes engine/branch-hints.txt
   `Dockerfile` (targets `server` and `demo`).
 - A tag `v<version>` runs `.github/workflows/release.yml`: it takes `engine-dist` of the green CI
   run of that commit and publishes `browser-lite-engine-<version>.tar.gz`, the package tarballs
-  (`npm pack`), `SHA256SUMS` and the server image `SERVER_IMAGE:<version>`.
+  (`npm pack`), `SHA256SUMS` and the server image `SERVER_IMAGE:<version>`, each with a build
+  provenance attestation. Check a download with
+  `gh attestation verify <file> -R BrowserProject/browser-lite` and the image with
+  `gh attestation verify oci://<image>:<version> -R BrowserProject/browser-lite`.
 - `tools/package-demo.sh <engine-dir> <out>` builds the demo with Vite, puts the engine into
   `engine/<hash>/` and precompresses everything (`tools/optimize-assets.mjs`); the result is
   `SITE_DIR` of `browser-lite-server` and of the container image (`Dockerfile`). Deploy:
@@ -171,10 +174,16 @@ node tools/branch-hints.mjs build/webcore/bin   # writes engine/branch-hints.txt
 `.github/workflows/ci.yml` runs on pushes to `main` and on pull requests; the job list with
 names is in the file. In short: lint and style, the JavaScript job (`npm run check`, unit
 tests, engine JS parts in node, demo build), the toolchain image, WebKit fetch and patch check,
-dependencies, JSC with its tests, the engine with node tests, browser suites in Chromium (the
-core suites, the DOM tests of the packages, the examples, the demo suites), and the
-informational compatibility job with real sites ([compatibility.md](compatibility.md)). After a
-green run on `main`, `.github/workflows/deploy.yml` builds the container and deploys the demo.
+dependencies, JSC with its tests, the engine with node tests, browser suites in Chromium and
+Firefox (the core suites, the DOM tests of the packages, the examples, the demo suites; Firefox
+reports without blocking), and the informational compatibility job with real sites
+([compatibility.md](compatibility.md)). After a green run on `main`,
+`.github/workflows/deploy.yml` builds and tests the images and publishes the one of the demo; the
+server fetches it itself ([apps/demo/deploy/README.md](../apps/demo/deploy/README.md)).
+
+`.github/workflows/upstream.yml` runs once a week: `npm audit` and `tools/check-upstream.mjs`,
+which compares `versions.env` and `deps/sources.txt` with the newest upstream releases. A red run
+is a list of what to look at (its summary), it changes and blocks nothing.
 
 Costs and caches:
 

@@ -10,7 +10,9 @@ Scripts for build, packaging and release. The shell scripts load `env.sh` (paths
 | `build-toolchain.sh` | builds the toolchain image with the pins of `versions.env` |
 | `check-toolchain.sh` | checks the toolchain image (emcc with pthreads, Meson version) |
 | `check-style.sh` | mechanical rules of `AGENTS.md` (CI lint), exceptions in `check-style.allow` |
-| `check-packages.mjs` | part of `check-style.sh`: exact npm pins, one version for all packages |
+| `check-packages.mjs` | part of `check-style.sh`: exact npm pins, one version for all packages, what npm needs of the published ones (public access, links, source maps with their sources) |
+| `check-upstream.mjs` | compares the pins of `versions.env` and `deps/sources.txt` with the newest upstream releases (weekly workflow `upstream.yml`) |
+| `releases.mjs` | shared helper: the newest release among the tags of a repository |
 | `fetch-webkit.sh` | fetches the pinned WebKit commit into `third_party/WebKit` (shallow, sparse) |
 | `apply-patches.sh` | resets WebKit and applies `engine/patches/`, `--check` only checks and leaves WebKit unpatched |
 | `export-patch.sh` | saves new changes in `third_party/WebKit` as a patch |
@@ -33,5 +35,5 @@ Scripts for build, packaging and release. The shell scripts load `env.sh` (paths
 | `branch-hints.mjs` | counts the engine's branches on common pages (`branch-counts.mjs`) into `engine/branch-hints.txt` |
 | `branch-hints-file.mjs` | reads, writes and applies `engine/branch-hints.txt` |
 | `wasm-binary.mjs` | shared helper: sections, names, imports and exports of WebAssembly binaries |
-| `pins.mjs` | shared helper of the node tools |
+| `pins.mjs` | shared helper of the node tools: `versions.env`, `deps/sources.txt`, the product version |
 | `update-tlds.mjs` | writes the top level domains of the address bar (`apps/demo/src/tlds.ts`) from IANA's list; run it now and then |
