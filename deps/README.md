@@ -54,4 +54,5 @@ stamp of the previous lib. Everything from the first changed lib onwards is rebu
    check in `tests/smoke.cpp` / `test.sh` if it is a library.
 
 Update OpenSSL, curl and the CA certificates (`cacert`) regularly: they process data from
-arbitrary servers, and the certificate bundle is baked into the engine.
+arbitrary servers, and the certificate bundle is baked into the engine. When security releases
+have to be in: [docs/security.md](../docs/security.md#security-updates).

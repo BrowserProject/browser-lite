@@ -57,13 +57,29 @@ Not done: Chrome's comparison with the skeletons of popular domains (it needs th
 and Safari do without). The engine's error page names the host by WebKit's own rules
 (`URLHelpers`), which keep Cyrillic and Greek hosts outside their top level domains in ASCII.
 
+## Security updates
+
+The engine processes data from arbitrary sites, so its pins must not fall behind:
+
+- Once a week: the [WebKitGTK and WPE WebKit advisories](https://wpewebkit.org/security/) and the
+  releases of the libraries in `deps/sources.txt`, first OpenSSL, curl, nghttp2 and the decoders of
+  images, fonts and XML.
+- An engine with the fixes is released within 7 days when pages or servers can reach a flaw that
+  allows code execution or memory corruption, or one that is exploited, else within 30 days.
+- WebKit moves to the newest release of its stable WPE series (`versions.env`); a new series only
+  when the old one gets no more fixes. A library whose flaw the engine cannot reach may wait, with
+  the reason in [decisions.md](decisions.md).
+
+Integrators ship the fixes by updating all packages and the engine files together.
+
 ## Production checklist
 
 - The browser runs on its own subdomain (a route only if no page of the origin runs untrusted
   scripts), served with COOP, COEP and CORP.
 - No third-party scripts on that page; a CSP like the one in [embedding.md](embedding.md).
 - `debug` is false; no `engine.env` from user input; `engine.extraCA` unset or from code.
-- Engine files same-origin, versioned folder, matching the core version.
+- Engine files same-origin, versioned folder, matching the core version, kept current
+  ([above](#security-updates)).
 - Relay: `authorize` with signed short-lived tokens (`signToken` with an audience, secret of at
   least 32 characters) rather than a static token, `allowedOrigins` and `hosts` set explicitly,
   `clientAddress` correct behind your proxy, `allowPrivateAddresses` false, limits reviewed.
