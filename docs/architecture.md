@@ -1087,7 +1087,8 @@ access), `engine/src/wasm/WasmBridge.cpp` passes values, and `engine/js/wasm-hos
 modules in the engine worker. `engine/js/wasm-rewrite.js` rewrites every module so each memory is
 a bounds-checked region of engine memory and `memory.buffer` is a normal ArrayBuffer (#57, #58,
 #152); this costs about 10 to 15 % speed. Limits: 2 GB per memory, 64 nested JS/Wasm calls, no
-shared memory or JSPI (#153). A command reaches the host side through an import of its own
+shared memory or JSPI (#153). A `Memory` with `shared: true` is only a shared ArrayBuffer for the
+page's scripts, no module can import it (#776). A command reaches the host side through an import of its own
 (`bl_wasm_dispatch`), which reads and writes the slots with the memory's views taken once:
 with threads and a growing memory every `HEAP` access of Emscripten's glue looks at the
 memory's buffer, 4 % of the engine thread while hCaptcha's `hsw.js` ran (#637). When only numbers cross function

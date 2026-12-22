@@ -244,8 +244,9 @@ Chromium lacks. The list of differences is in the CI run.
 - Some sites block datacenter IPs (eBay; Cloudflare shows a checkbox). A relay in a datacenter and
   the CI runners have such an IP.
 - JavaScript is slower without JIT (C loop); big sites take 10 to 60 s.
-- WebAssembly with shared memory (threads) and JSPI do not work; `validate()` returns false for
-  such modules and sites usually take a variant without threads or with Asyncify. memory64 and
+- WebAssembly modules with shared memory (threads) and JSPI do not work; `validate()` returns false
+  for such modules and sites usually take a variant without threads or with Asyncify. A shared
+  `WebAssembly.Memory` for scripts alone, like Pyodide's, works (#776). memory64 and
   multiple memories work; a memory has at most 2 GB, JS and WebAssembly calls nest at most 64 deep.
 - CSS Paint Worklet: the script is evaluated classically, modules with `import`/`export` reject
   with `AbortError`.

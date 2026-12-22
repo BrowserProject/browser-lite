@@ -10,10 +10,12 @@
 //   bridge.memoryBuffer(id)              ArrayBuffer directly on the memory
 //   bridge.memoryGrow(id, pages)         -> old size or -1
 //   bridge.memoryRelease(id)             Memory object torn down
+//   bridge.sharedBuffer(pages, buffer)   shared ArrayBuffer of its own that starts with the bytes
+//                                        of buffer, or null
 // Values go as pairs [tag, value, ...], see wasm-host.js.
 (function (bridge) {
   'use strict';
-  const { host, memoryCreate, memoryBuffer, memoryGrow, memoryRelease } = bridge;
+  const { host, memoryCreate, memoryBuffer, memoryGrow, memoryRelease, sharedBuffer } = bridge;
   const internals = new WeakMap();
   const freeze = Object.freeze;
   const define = (object, name, value) => Object.defineProperty(object, name, { value, writable: true, configurable: true, enumerable: false });
@@ -265,20 +267,27 @@
       const maximum = descriptor.maximum === undefined ? undefined : toAddress(descriptor.maximum, address, 'maximum');
       if (maximum !== undefined && maximum < initial)
         throw new RangeError('WebAssembly.Memory(): Property \'maximum\': value is below the lower bound');
-      if (descriptor.shared)
-        throw new TypeError('WebAssembly.Memory(): shared memory is not supported');
+      const shared = !!descriptor.shared;
+      if (shared && maximum === undefined)
+        throw new TypeError('WebAssembly.Memory(): If shared is true, maximum property should be specified.');
       // Limits like in Chromium, the engine has its own smaller one (WasmBridge.cpp)
       const bound = address === 'i64' ? 262144 : 65536;
       if (initial > bound || (maximum !== undefined && maximum > bound))
         throw new RangeError('WebAssembly.Memory(): Property \'initial\': value is above the upper bound');
-      createMemory(this, { min: initial, max: maximum, address });
+      if (shared)
+        createSharedMemory(this, { min: initial, max: maximum, address });
+      else
+        createMemory(this, { min: initial, max: maximum, address });
     }
     get buffer() {
-      return memoryBuffer(memoryInner(this).memoryId);
+      const inner = memoryInner(this);
+      return inner.shared ? inner.buffer : memoryBuffer(inner.memoryId);
     }
     grow(delta) {
-      const { memoryId, address } = memoryInner(this);
-      const old = memoryGrow(memoryId, toAddress(delta, address, 'delta'));
+      const inner = memoryInner(this);
+      const { address } = inner;
+      const pages = toAddress(delta, address, 'delta');
+      const old = inner.shared ? growSharedMemory(inner, pages) : memoryGrow(inner.memoryId, pages);
       if (old < 0)
         throw new RangeError('WebAssembly.Memory.grow(): Maximum memory size exceeded');
       return fromAddress(old, address);
@@ -298,6 +307,23 @@
     internals.set(memory, { kind: 'memory', memoryId: id, address: limits.address, maximum: limits.max });
     memoryFinalizer.register(memory, id);
     return memory;
+  }
+  // A shared memory only serves scripts (Pyodide sleeps on one with Atomics.wait), no module can
+  // take it: its buffer is outside the engine's WebAssembly memories. After grow() the new buffer
+  // starts with the old bytes, a view of the old buffer no longer sees what is written to the new.
+  function createSharedMemory(memory, { min, max, address }) {
+    const buffer = sharedBuffer(min, null);
+    if (!buffer)
+      throw new RangeError('WebAssembly.Memory(): could not allocate memory');
+    internals.set(memory, { kind: 'memory', shared: true, buffer: freeze(buffer), address, maximum: max });
+  }
+  function growSharedMemory(inner, delta) {
+    const old = inner.buffer.byteLength / 65536;
+    const buffer = old + delta > inner.maximum ? null : sharedBuffer(old + delta, inner.buffer);
+    if (!buffer)
+      return -1;
+    inner.buffer = freeze(buffer);
+    return old;
   }
 
   // ------------------------------------------------------------ Tables, globals, tags
@@ -520,6 +546,8 @@
           const memory = internals.has(value) ? internals.get(value) : undefined;
           if (!memory || memory.kind !== 'memory')
             throw new LinkError(where + ': memory import must be a WebAssembly.Memory object');
+          if (memory.shared)
+            throw new LinkError(where + ': mismatch in shared state of memory, declared = 0, imported = 1');
           if (memory.address !== entry.memory.address)
             throw new LinkError(where + ': cannot import ' + memory.address + ' memory as ' + entry.memory.address);
           if (memoryBuffer(memory.memoryId).byteLength / 65536 < entry.memory.min)

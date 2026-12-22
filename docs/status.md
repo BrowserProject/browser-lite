@@ -2083,8 +2083,8 @@ browser (Safari keeps Cmd+L, T and W for itself).
   thread's pending `Atomics.waitAsync`, whose answer waits for the cached page's event loop.
 - beforeunload: the host tab asks on close once a view with a listener had input, even if its
   handler would not ask; listeners only in iframes do not ask on close.
-- WebAssembly: shared memory (threads) and JSPI (#153; `validate()` says false, so pages take
-  their variant without); cycles between page and module are freed only with the page or worker.
+- WebAssembly: shared memory in modules (threads) and JSPI (#153; `validate()` says false, so pages
+  take their variant without; a shared `Memory` for scripts alone works, #776); cycles between page and module are freed only with the page or worker.
 - CSS: `url(#...)` and SVG filters on the CPU; filtered layers with children, masks or video
   recompute every frame; a layer with a blur or drop-shadow filter whose contents paint nowhere
   beyond the filter's outsets still cuts their shadows off at its box (WebKit keeps no visual

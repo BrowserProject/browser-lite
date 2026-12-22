@@ -129,6 +129,18 @@ const symbolsBefore = symbols();
     fixed.grow(1);
     result('detach', transfer + ',' + copy.byteLength + ',' + new Uint8Array(fixed.buffer)[10] + ',' + before.byteLength + ',' + fixed.buffer.byteLength);
     result('limit', errorName(() => new WebAssembly.Memory({ initial: 65536 })) + ',' + errorName(() => new WebAssembly.Memory({ initial: 1, maximum: 65536 }).grow(40000)));
+    // Pyodide sleeps on a shared memory with Atomics.wait in a worker
+    const shared = new WebAssembly.Memory({ shared: true, initial: 1, maximum: 2 });
+    const sharedBuffer = shared.buffer;
+    Atomics.add(new Int32Array(sharedBuffer), 0, 7);
+    shared.grow(1);
+    const importShared = () => new WebAssembly.Instance(new WebAssembly.Module(wasm(sec(2, [...str('env'), ...str('m'), 2, 0, 1]))), { env: { m: shared } });
+    const slept = await new Promise((resolve) => {
+      const worker = new Worker(URL.createObjectURL(new Blob(['const view = new Int32Array(new WebAssembly.Memory({ shared: true, initial: 1, maximum: 1 }).buffer); const start = performance.now(); const how = Atomics.wait(view, 0, 0, 200); postMessage(how + (performance.now() - start >= 190));'])));
+      worker.onmessage = (event) => resolve(event.data);
+      worker.onerror = (event) => resolve(event.message);
+    });
+    result('shared', [Object.prototype.toString.call(sharedBuffer).slice(8, -1), typeof SharedArrayBuffer, sharedBuffer.byteLength, shared.buffer.byteLength, new Int32Array(shared.buffer)[0], errorName(() => shared.grow(1)), errorName(importShared), errorName(() => structuredClone(sharedBuffer)), slept].join());
     result('features', WebAssembly.validate(wasm(sec(5, [3, 1, 1]))) + ',' + WebAssembly.validate(wasm(sec(5, [0, 1], [0, 1]))));
     // Several memories, memory64 and table64
     const textAt = (memory, at, length) => new TextDecoder().decode(new Uint8Array(memory.buffer, at, length));
@@ -383,6 +395,12 @@ check(
   'validate: without threads, with several memories',
   (await result('features')) === 'false,true',
   results.get('features'),
+);
+check(
+  'shared memory: a buffer of its own for scripts, no import and no clone',
+  (await result('shared')) ===
+    'SharedArrayBuffer,undefined,65536,131072,7,RangeError,LinkError,DataCloneError,timed-outtrue',
+  results.get('shared'),
 );
 check(
   'several memories',

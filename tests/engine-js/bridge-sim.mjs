@@ -297,6 +297,12 @@ export function createBridgeSim() {
       memoryRelease(memoryId) {
         if (owned(memoryId)) memoryRelease(memoryId);
       },
+      sharedBuffer(pages, previous) {
+        if (pages > MAX_MEMORY_PAGES) return null;
+        const buffer = new SharedArrayBuffer(pages * P);
+        if (previous) new Uint8Array(buffer).set(new Uint8Array(previous));
+        return buffer;
+      },
     };
     return {
       realm: id,

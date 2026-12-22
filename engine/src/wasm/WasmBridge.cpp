@@ -563,6 +563,25 @@ EncodedJSValue bridgeMemoryRelease(JSGlobalObject* globalObject, CallFrame* call
     return JSValue::encode(jsUndefined());
 }
 
+// A shared ArrayBuffer of its own for a shared Memory of the page, no memory of the host side: the
+// bytes of the previous one, the rest zero. null when it is too big.
+EncodedJSValue bridgeSharedBuffer(JSGlobalObject* globalObject, CallFrame* callFrame, uint32_t)
+{
+    VM& vm = globalObject->vm();
+    auto scope = DECLARE_THROW_SCOPE(vm);
+    uint32_t pages = callFrame->argument(0).toUInt32(globalObject);
+    RETURN_IF_EXCEPTION(scope, { });
+    RefPtr buffer = pages > maxMemoryPages ? nullptr : ArrayBuffer::tryCreate(pages, pageSize);
+    if (!buffer)
+        return JSValue::encode(jsNull());
+    if (auto* previous = dynamicDowncast<JSArrayBuffer>(callFrame->argument(1))) {
+        auto bytes = previous->impl()->span();
+        memcpy(buffer->data(), bytes.data(), std::min(bytes.size(), buffer->byteLength()));
+    }
+    buffer->makeShared();
+    return JSValue::encode(JSArrayBuffer::create(vm, globalObject->arrayBufferStructure(ArrayBufferSharingMode::Shared), WTF::move(buffer)));
+}
+
 // ------------------------------------------------------------ Creating "WebAssembly"
 
 // Source of the API: read the bytes once, create the string per thread
@@ -620,6 +639,7 @@ JSObject* createBridge(JSGlobalObject* globalObject)
     withRealm("memoryBuffer"_s, 1, bridgeMemoryBuffer);
     withRealm("memoryGrow"_s, 2, bridgeMemoryGrow);
     withRealm("memoryRelease"_s, 1, bridgeMemoryRelease);
+    withRealm("sharedBuffer"_s, 2, bridgeSharedBuffer);
     return bridge;
 }
 
