@@ -208,7 +208,7 @@ export interface BrowserOptions {
   errorPage?: string;
   /**
    * User agent of the pages; default WebKitGTK's on Linux, its mobile one when the host is a phone
-   * or tablet (coarse pointer without hover), which also sets `navigator.platform`.
+   * or tablet (its primary pointer is coarse), which also sets `navigator.platform`.
    */
   userAgent?: string;
   /** navigator.languages and Accept-Language; default the host languages. */

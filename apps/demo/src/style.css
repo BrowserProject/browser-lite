@@ -195,7 +195,7 @@ svg.favicon {
 :where(button, .suggestion, .ntp-tile, .ntp-search):active:not(:disabled) {
   --layer: var(--state-pressed);
 }
-@media (hover: hover) {
+@media (hover: hover) and (pointer: fine) {
   :where(button, .suggestion, .ntp-tile, .ntp-search):hover:not(:disabled, :active) {
     --layer: var(--state-hover);
   }
@@ -444,7 +444,7 @@ svg.favicon {
 .tab.active + .tab::before {
   display: none;
 }
-@media (hover: hover) {
+@media (hover: hover) and (pointer: fine) {
   .tab:not(.active):hover {
     background: var(--tab-hover);
   }
@@ -510,7 +510,7 @@ svg.favicon {
     display: none;
   }
 }
-@media (hover: hover) {
+@media (hover: hover) and (pointer: fine) {
   @container (64px < width <= 110px) {
     .tab:hover .close {
       display: inline-grid;
@@ -565,7 +565,7 @@ svg.favicon {
     background-color var(--fast) var(--ease),
     box-shadow var(--fast) var(--ease);
 }
-@media (hover: hover) {
+@media (hover: hover) and (pointer: fine) {
   #address-form:hover:not(:focus-within) {
     background: color-mix(in srgb, var(--field), var(--on-surface) 4%);
   }
@@ -1354,7 +1354,7 @@ svg.favicon {
 .bl-context-menu .bl-menu-item.bl-highlighted:not(:active) {
   --layer: var(--state-hover);
 }
-@media (hover: hover) {
+@media (hover: hover) and (pointer: fine) {
   .bl-context-menu .bl-menu-item:hover:not(.bl-highlighted, :active) {
     --layer: transparent;
   }
@@ -1725,7 +1725,7 @@ svg.favicon {
 .settings-row + .settings-row {
   border-top: 1px solid var(--outline-variant);
 }
-@media (hover: hover) {
+@media (hover: hover) and (pointer: fine) {
   .settings-row:hover {
     background: color-mix(in srgb, var(--on-surface) 3%, transparent);
   }

@@ -122,7 +122,7 @@ can resolve and copy them; how to serve them or load the parts into the site's o
 
 The pages see the host's screen: its size (turned with the host, `screen.orientation` and its
 `change` event follow), pixel ratio (up to `maxPixelRatio`), touch, pointer and hover. A host
-with a coarse pointer and no hover is a phone or tablet: the engine then takes WebKitGTK's
+whose primary pointer is coarse is a phone or tablet: the engine then takes WebKitGTK's
 mobile user agent.
 
 Requests the engine waits for have one handler (`options.handlers`), behind those extensions
