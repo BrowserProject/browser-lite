@@ -24,6 +24,7 @@
 
 namespace WebCore {
 class ContentType;
+class Document;
 class HTMLMediaElement;
 }
 
@@ -86,6 +87,8 @@ public:
     void sourceNotSupported();
     // HTTP cache partition of the document of the element
     String httpCachePartition() const;
+    // Whether url() belongs to the site of that document (SameSite cookies)
+    bool isSameSite() const;
 
     // From MediaSourcePrivateWasm
     void activeSourceBuffersChanged();
@@ -162,6 +165,8 @@ private:
 
     bool didPassCORSAccessCheck() const final { return true; }
 
+    // The document of the element
+    RefPtr<WebCore::Document> document() const;
     void send(ASCIILiteral type, const String& json = "{}"_s);
     // play or pause for the host <video>, numbered (m_playCommand)
     void sendPlaying(bool);

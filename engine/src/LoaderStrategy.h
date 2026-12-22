@@ -11,6 +11,7 @@ namespace WebCore {
 class CurlRequest;
 class CurlRequestClient;
 class CurlResponse;
+class Document;
 class LoaderStrategy;
 class ResourceError;
 class ResourceLoader;
@@ -85,6 +86,6 @@ void loadLocalResource(const URL&, WebCore::ResourceError&, WebCore::ResourceRes
 
 // Loads a favicon (small, entirely in memory; http(s) with a request, data: and blob: locally,
 // the handler may run at once). Empty data when there is none
-void loadIcon(const URL&, CompletionHandler<void(const String& mimeType, Vector<uint8_t>&&)>&&);
+void loadIcon(const WebCore::Document&, const URL&, CompletionHandler<void(const String& mimeType, Vector<uint8_t>&&)>&&);
 
 } // namespace BrowserLite

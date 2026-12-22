@@ -100,6 +100,8 @@ public:
         load->m_defaultEncoding = frame->settings().defaultTextEncodingName();
         ResourceRequest request { WTF::move(source) };
         request.setFirstPartyForCookies(request.url());
+        request.setIsSameSite(loader.request().isSameSite());
+        request.setIsTopSite(true);
         load->m_request = createCurlRequest(WTF::move(request), load.get());
         load->m_request->resume();
     }

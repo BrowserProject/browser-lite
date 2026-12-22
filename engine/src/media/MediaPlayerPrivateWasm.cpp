@@ -316,12 +316,23 @@ String MediaPlayerPrivateWasm::referrer() const
     return { };
 }
 
-String MediaPlayerPrivateWasm::httpCachePartition() const
+RefPtr<Document> MediaPlayerPrivateWasm::document() const
 {
     RefPtr player = m_player.get();
     RefPtr loader = player ? player->cachedResourceLoader() : nullptr;
-    RefPtr document = loader ? loader->document() : nullptr;
+    return loader ? loader->document() : nullptr;
+}
+
+String MediaPlayerPrivateWasm::httpCachePartition() const
+{
+    RefPtr document = this->document();
     return document ? HttpCache::partition(*document) : String { };
+}
+
+bool MediaPlayerPrivateWasm::isSameSite() const
+{
+    RefPtr document = this->document();
+    return document && document->isSameSiteForCookies(m_url);
 }
 
 void MediaPlayerPrivateWasm::send(ASCIILiteral type, const String& json)

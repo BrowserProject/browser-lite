@@ -592,7 +592,10 @@ void WebView::loadURL(const String& urlString)
     }
     // Input in the address bar: like in other browsers this may also be a
     // data: URL (pages themselves may not navigate there)
-    FrameLoadRequest request { *frame, ResourceRequest { WTF::move(url) } };
+    ResourceRequest resourceRequest { WTF::move(url) };
+    // The page shown has no part in it: every SameSite cookie goes along
+    resourceRequest.setIsSameSite(true);
+    FrameLoadRequest request { *frame, WTF::move(resourceRequest) };
     request.setIsRequestFromClientOrUserInput();
     frame->loader().load(WTF::move(request));
 }
@@ -1968,6 +1971,7 @@ void WebView::download(const String& address)
     if (RefPtr frame = mainFrame(); frame && frame->document()) {
         Ref document = *frame->document();
         request.setFirstPartyForCookies(document->firstPartyForCookies());
+        request.setIsSameSite(document->isSameSiteForCookies(url));
         auto referrer = SecurityPolicy::generateReferrerHeader(document->referrerPolicy(), url, frame->loader().outgoingReferrerURL(), OriginAccessPatternsForWebProcess::singleton());
         if (!referrer.isEmpty())
             request.setHTTPReferrer(referrer);
@@ -2008,6 +2012,7 @@ void WebView::savePage()
     }
     ResourceRequest request { WTF::move(url) };
     request.setFirstPartyForCookies(document->firstPartyForCookies());
+    request.setIsSameSite(true);
     startDownload(m_id, request, filename);
 }
 
@@ -2676,7 +2681,7 @@ void WebView::updateFavicon(bool pageLoaded)
         return;
     }
     m_faviconLoading = best;
-    loadIcon(best, [id = m_id, url = best](const String& mimeType, Vector<uint8_t>&& data) {
+    loadIcon(*document, best, [id = m_id, url = best](const String& mimeType, Vector<uint8_t>&& data) {
         auto* view = fromID(id);
         // Another document or icon came meanwhile: the icon is not its icon
         if (!view || view->m_faviconLoading != url)

@@ -120,7 +120,7 @@ void storeCookies(const ResourceRequest& request, const CurlResponse& response)
         if (!header.startsWithIgnoringASCIICase(setCookie))
             continue;
         String value = header.substring(setCookie.length()).trim(isASCIIWhitespace<char16_t>);
-        networkStorageSession().setCookiesFromHTTPResponse(request.firstPartyForCookies(), response.url, value);
+        networkStorageSession().setCookiesFromHTTPResponse(request.firstPartyForCookies(), SameSiteInfo::create(request), response.url, value);
     }
 }
 
@@ -191,6 +191,10 @@ Expected<ResourceRequest, ResourceError> redirectedRequest(const ResourceRequest
         target.setFragmentIdentifier(request.url().fragmentIdentifier());
 
     bool crossOrigin = !protocolHostAndPortAreEqual(request.url(), target);
+    // A redirect to another site makes the request cross-site for good (SameSite cookies), like in
+    // CachedResourceLoader::updateRequestAfterRedirection
+    if (!SecurityOrigin::create(target)->isSameSiteAs(SecurityOrigin::create(request.url())))
+        request.setIsSameSite(false);
     request.setURL(WTF::move(target));
     if (redirectAsGET(request, response, crossOrigin)) {
         request.setHTTPMethod("GET"_s);
@@ -976,11 +980,12 @@ class IconLoad final : public RefCounted<IconLoad>, public CurlRequestClient {
 public:
     using Handler = CompletionHandler<void(const String& mimeType, Vector<uint8_t>&&)>;
 
-    static void start(const URL& url, Handler&& handler)
+    static void start(const Document& document, const URL& url, Handler&& handler)
     {
         ResourceRequest request(URL { url });
         request.setHTTPHeaderField(HTTPHeaderName::Accept, "image/avif,image/webp,image/png,image/svg+xml,image/*;q=0.8,*/*;q=0.5"_s);
         request.setFirstPartyForCookies(url);
+        request.setIsSameSite(document.isSameSiteForCookies(url));
         Ref load = adoptRef(*new IconLoad(WTF::move(handler)));
         load->m_self = load.ptr();
         load->m_request = createCurlRequest(WTF::move(request), load.get());
@@ -1052,7 +1057,7 @@ private:
     RefPtr<IconLoad> m_self;
 };
 
-void loadIcon(const URL& url, CompletionHandler<void(const String& mimeType, Vector<uint8_t>&&)>&& handler)
+void loadIcon(const Document& document, const URL& url, CompletionHandler<void(const String& mimeType, Vector<uint8_t>&&)>&& handler)
 {
     // data: and blob: (icons a script draws, notification badges) need no network
     if (url.protocolIsData() || url.protocolIsBlob()) {
@@ -1066,7 +1071,7 @@ void loadIcon(const URL& url, CompletionHandler<void(const String& mimeType, Vec
     }
     if (!url.protocolIsInHTTPFamily() || refusedReason(url))
         return handler({ }, { });
-    IconLoad::start(url, WTF::move(handler));
+    IconLoad::start(document, url, WTF::move(handler));
 }
 
 class WasmLoaderStrategy final : public LoaderStrategy {
