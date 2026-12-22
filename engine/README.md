@@ -164,7 +164,9 @@ ran before the messages of ports and workers posted before its deadline) comes a
     `ViewSource.cpp` (`view-source:` pages: the source of the address with numbered lines),
     `PlatformStrategies.cpp`, `ErrorPage.cpp`
   - Storage: `Storage.cpp`, `MemoryVFS.cpp` (SQLite in memory, written by its storage thread),
-    `CookieJarWasm.cpp` (Cookie Store API), `CryptoKeys.cpp` (CryptoKeys in `structuredClone`,
+    `CookieJarWasm.cpp` (`document.cookie` and the Cookie Store API, which SameSite cookies a
+    document may use, #764), `BroadcastChannels.cpp` (BroadcastChannel between the views and
+    workers, #765), `CryptoKeys.cpp` (CryptoKeys in `structuredClone`,
     `postMessage` and IndexedDB of pages and workers),
     `CacheStorageWasm.cpp` (Cache API of pages and workers, only on the engine thread),
     `FileSystemStorageWasm.cpp` (OPFS of the pages), `FileAccessCache.cpp`, `LazyFiles.cpp`

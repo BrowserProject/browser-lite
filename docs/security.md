@@ -11,6 +11,7 @@ what that means and what to do before going to production. Setup details: [embed
 | Scripts on the browser page reach everything | The engine's memory (`SharedArrayBuffer`), the Emscripten module and all its workers live in the host realm. Any script there can read cookies, passwords and page contents of every site the user visits inside browser-lite | No third-party scripts (analytics, ads, tag managers) on the page that runs the browser. Use a dedicated subdomain and a strict CSP |
 | Storage is origin-wide | The namespace directory in OPFS (cookies, localStorage, IndexedDB of all sites, with the CryptoKeys pages keep there, also non-extractable ones, unwrapped like in Chrome and Firefox), the HTTP cache and the locks belong to the origin, not the route: any script on any page of that origin can read them | In production use a dedicated subdomain; with a route the whole origin must be free of untrusted scripts |
 | Cache timing across sites | A page could tell from cache hits whether the user visited another site | The persistent HTTP cache is partitioned like Chrome's HTTP cache (top site, frame site, subframe document; #213 in [decisions.md](decisions.md)), so this side channel is closed for it. WebKit's memory cache is not partitioned: while the engine runs, all views share it, so a resource another site loaded in the same session can still come faster. It is emptied when the engine restarts |
+| Requests of other sites with the user's cookies | A page can send requests to a site where the user is signed in | `SameSite=Strict` and `Lax` are enforced for requests, frames, WebSockets, `document.cookie` and `cookieStore` (#764). A cookie without the attribute goes along like in WebKit (Chrome treats it as `Lax`), and third-party cookies are not blocked. A link the host opens in a new tab (`open-tab`, a context menu) counts as a typed address, so `Strict` cookies go along |
 | `:visited` across sites | A page could try to tell from the style of its links which addresses the user visited | WebCore lets `:visited` change only colors and `getComputedStyle` reports the unvisited style. The visited addresses are not partitioned by site, like in Safari and Firefox (Chrome splits them by top site and frame origin), so timing attacks on repaints stay as possible as there; the integrator decides what the engine gets with `addVisitedLinks` (#480) |
 | Debug hooks | `debug: true` exposes `browser.debug` (eval in pages, memory reports, crash, raw module) and enables the engine test hooks (`BL_TEST_HOOKS`) | Only in development. The demo enables it only with `?debug=1` |
 | Extra CA certificates | A trusted extra CA lets whoever holds its key read all TLS inside the engine | `engine.extraCA` only from code you control; never from URL parameters or stored settings. `engine.env` rejects `BL_EXTRA_CA` |
@@ -64,8 +65,9 @@ The engine processes data from arbitrary sites, so its pins must not fall behind
 - Once a week: the [WebKitGTK and WPE WebKit advisories](https://wpewebkit.org/security/) and the
   releases of the libraries in `deps/sources.txt`, first OpenSSL, curl, nghttp2 and the decoders of
   images, fonts and XML.
-- An engine with the fixes is released within 7 days when pages or servers can reach a flaw that
-  allows code execution or memory corruption, or one that is exploited, else within 30 days.
+- Target for an engine with the fixes: 7 days when pages or servers can reach a flaw that allows
+  code execution or memory corruption, or one that is exploited, else 30 days. These are goals of
+  the project, not a commitment.
 - WebKit moves to the newest release of its stable WPE series (`versions.env`); a new series only
   when the old one gets no more fixes. A library whose flaw the engine cannot reach may wait, with
   the reason in [decisions.md](decisions.md).

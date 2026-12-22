@@ -793,7 +793,9 @@ fetch metadata. Not like WebKitGTK: OpenSSL's extension order and point formats 
 no TLS 1.0 and 1.1 and no `http/1.0` in ALPN, no RFC 7540 priority in HEADERS frames (nghttp2
 dropped it), on HTTP/1.1 `Host` first and `Connection` last (curl); the TCP/IP fingerprint is
 the relay's. All loaders share one request path (`LoaderStrategy.cpp`: cookies, at most 20
-redirects, CORS and CSP for pings); its responses carry curl's load timing up to the headers like
+redirects, CORS and CSP for pings). Whether a request is same-site for SameSite cookies comes from
+WebCore, for loads the engine starts itself from the engine, and a redirect over another site ends
+it (patch 0193, #764). The responses carry curl's load timing up to the headers like
 `NetworkDataTaskCurl`, which `performance.timing` reads, converted from the time origin like the
 timeline's entries (patch 0178), and an https load on an open connection has `fetchStart` as its
 `secureConnectionStart` (patch 0177, #644). curl keeps 64 connections, 6 per host (#176). A new HTTP/2

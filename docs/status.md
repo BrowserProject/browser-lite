@@ -1,7 +1,18 @@
-# Status (2026-12-13)
+# Status (2026-12-22)
 
 Where the project stands, what was measured, what is open. Numbers like #142 refer to
 [decisions.md](decisions.md); real sites are in [compatibility.md](compatibility.md).
+
+## Security update of 2026-12-22
+
+- WebKit 2.54.5 (#760), the libraries with security fixes (#761, #762), SameSite cookies (#764) and
+  BroadcastChannel (#765) are in the sources. No engine with them has been built or run in a
+  browser yet; the measurements below are from the engines before it.
+- After the first green build: renew `engine/hot-functions.txt` and `engine/branch-hints.txt`
+  ([build.md](build.md#split-engine)), both name functions of WebKit 2.54.1.
+- The update drops the stored cookies once: the cookie database has a new schema (#764).
+- Open: the update targets in [security.md](security.md#security-updates) are proposed, not
+  confirmed (#763), and the gaps of SameSite cookies [below](#open-features).
 
 ## Verification on 2026-12-13
 
@@ -18,6 +29,10 @@ Where the project stands, what was measured, what is open. Numbers like #142 ref
   configurations. The iPhone stack overflow on GitHub is fixed (#748, #749).
 
 ## What works
+
+- Cookies with `SameSite=Strict` or `Lax` stay out of requests other sites start (#764), and
+  BroadcastChannel messages reach the other tabs, frames and workers of an origin (#765).
+  `samesite-cookies-test.mjs` and `broadcast-channel-test.mjs` fail on the engine of 5cf7b89.
 
 - A pending navigation keeps the displayed page's actual scroll position, even when
   layout clamped a restored offset on a shorter page (#746).
@@ -1876,6 +1891,10 @@ browser (Safari keeps Cmd+L, T and W for itself).
 
 ## Open: features
 
+- SameSite cookies (#764): a link the host opens in a new tab (Ctrl or middle click, context menu)
+  loads like a typed address, so `Strict` cookies go along; Chrome leaves them out. It needs the
+  page the link comes from in `createView` of the core. A restored session also counts every
+  entry as the user's own navigation. Third-party cookies without the attribute are not blocked.
 - DataDome's slider on www.nytimes.com is passed but the next request is blocked, also with the
   WebKitGTK identity of #667 (2026-11-27, local, headed Chromium host 1280x800 under Xvfb, fresh
   profiles, the slider dragged once like a person: 3 of 3 runs blocked before and after #667;
