@@ -60,7 +60,10 @@ export function createApp(config: CliConfig, logger: Pick<Console, 'warn' | 'err
     allowedOrigins: config.allowedOrigins,
     hosts: config.hosts,
     clientAddress: clientAddressFor(config.trustProxy),
-    policy: config.allowLocal ? { allowPrivateAddresses: true, ports: 'any' } : {},
+    policy: {
+      ...config.limits,
+      ...(config.allowLocal && { allowPrivateAddresses: true, ports: 'any' }),
+    },
     logger,
   });
   const profile = config.profileDir

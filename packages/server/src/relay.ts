@@ -1,10 +1,10 @@
 import type { IncomingMessage } from 'node:http';
 import net from 'node:net';
 import type { Duplex } from 'node:stream';
-import { WebSocketServer } from 'ws';
+import { type WebSocket, WebSocketServer } from 'ws';
 import { hostCheck } from './hosts.js';
-import { isPublicAddress, normalizeAddress, type RelayPolicy, resolvePolicy } from './policy.js';
-import { WispConnection } from './wisp/connection.js';
+import { clientKey, isPublicAddress, type RelayPolicy, resolvePolicy } from './policy.js';
+import { closeWebSocket, WispConnection } from './wisp/connection.js';
 import { SUBPROTOCOL } from './wisp/protocol.js';
 
 /** Options of {@link createRelay}. */
@@ -94,6 +94,14 @@ function refuse(socket: Duplex, status: string): void {
   );
 }
 
+// A page cannot read the HTTP status of a refused upgrade: a wrong or missing token completes it
+// and closes at once with 4401, which WispTransport reports as unauthorized (PROTOCOL.md)
+function refuseToken(ws: WebSocket): void {
+  // A malformed frame of the client is an error event, which without a listener ends the process
+  ws.on('error', () => ws.terminate());
+  closeWebSocket(ws, 4401, 'unauthorized');
+}
+
 /**
  * Creates a Wisp v1 relay: browsers open TCP connections through it. Only TCP, only allowed
  * ports, only public addresses (checked on the address actually connected), limits per instance.
@@ -118,34 +126,36 @@ export function createRelay(options: RelayOptions): Relay {
     // Never echo the token entry of the offered subprotocols
     handleProtocols: (protocols) => (protocols.has(SUBPROTOCOL) ? SUBPROTOCOL : false),
   });
-  const perAddress = new Map<string, number>();
+  /** Accepted WebSockets per client ({@link clientKey}). */
+  const perClient = new Map<string, number>();
+  /** Sockets without a connection: still being authorized, or refused and closing. */
+  const waiting = new Set<Duplex>();
   const connections = new Set<WispConnection>();
   let closed = false;
 
   async function accept(req: IncomingMessage, socket: Duplex, head: Buffer, url: URL) {
     if (closed) return refuse(socket, '503 Service Unavailable');
     if (!allowHost(req.headers.host) || !allowOrigin(req)) return refuse(socket, '403 Forbidden');
-    const address = normalizeAddress(clientAddress(req));
-    const count = perAddress.get(address) ?? 0;
-    if (count >= policy.connectionsPerIp) return refuse(socket, '429 Too Many Requests');
-    perAddress.set(address, count + 1);
-    socket.once('close', () => {
-      const left = (perAddress.get(address) ?? 1) - 1;
-      if (left) perAddress.set(address, left);
-      else perAddress.delete(address);
-    });
+    const client = clientKey(clientAddress(req));
+    const isFull = () => (perClient.get(client) ?? 0) >= policy.connectionsPerIp;
+    if (isFull()) return refuse(socket, '429 Too Many Requests');
     let allowed = false;
     try {
       allowed = (await options.authorize(req, url)) === true;
     } catch (error) {
       logger.error('relay: authorize failed', error);
     }
-    if (closed) return refuse(socket, '503 Service Unavailable');
     if (socket.destroyed) return;
-    // A page cannot read the HTTP status of a refused upgrade: a wrong or missing token completes
-    // it and closes at once with 4401, which WispTransport reports as unauthorized (PROTOCOL.md)
-    if (!allowed)
-      return sockets.handleUpgrade(req, socket, head, (ws) => ws.close(4401, 'unauthorized'));
+    if (!allowed) return sockets.handleUpgrade(req, socket, head, refuseToken);
+    // Only accepted clients count, and others may have connected meanwhile
+    if (isFull()) return refuse(socket, '429 Too Many Requests');
+    perClient.set(client, (perClient.get(client) ?? 0) + 1);
+    waiting.delete(socket);
+    socket.once('close', () => {
+      const left = (perClient.get(client) ?? 1) - 1;
+      if (left) perClient.set(client, left);
+      else perClient.delete(client);
+    });
     sockets.handleUpgrade(req, socket, head, (ws) => {
       const connection = new WispConnection(ws, { policy, allowAddress, logger });
       connections.add(connection);
@@ -163,6 +173,8 @@ export function createRelay(options: RelayOptions): Relay {
       }
       if (!url.pathname.startsWith(path)) return false;
       socket.on('error', () => socket.destroy());
+      waiting.add(socket);
+      socket.once('close', () => waiting.delete(socket));
       accept(req, socket, head, url).catch((error: unknown) => {
         logger.error('relay: upgrade failed', error);
         socket.destroy();
@@ -171,6 +183,7 @@ export function createRelay(options: RelayOptions): Relay {
     },
     async close() {
       closed = true;
+      for (const socket of waiting) socket.destroy();
       await Promise.all([...connections].map((connection) => connection.close()));
       await new Promise<void>((resolve) => sockets.close(() => resolve()));
     },

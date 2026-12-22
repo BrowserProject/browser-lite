@@ -1,4 +1,5 @@
 import path from 'node:path';
+import { DEFAULT_POLICY, type RelayPolicy } from '../policy.js';
 
 /** Settings of the `browser-lite-server` command, read from the environment. */
 export interface CliConfig {
@@ -15,6 +16,8 @@ export interface CliConfig {
   /** Number of reverse proxies in front that append to `X-Forwarded-For`. */
   trustProxy: number;
   allowLocal: boolean;
+  /** Limits of the relay. */
+  limits: Partial<RelayPolicy>;
 }
 
 const list = (value: string | undefined) =>
@@ -40,6 +43,8 @@ export function readConfig(env: NodeJS.ProcessEnv): CliConfig {
     if (origin !== '*' && !URL.canParse(origin))
       throw new Error(`RELAY_ALLOWED_ORIGINS: invalid origin ${origin}`);
   }
+  const limit = (name: string, fallback: number, min = 1) =>
+    integer(name, env[name], fallback, min);
   return {
     port,
     host: env.HOST || (env.RELAY_TOKEN || env.RELAY_SECRET ? '0.0.0.0' : '127.0.0.1'),
@@ -52,5 +57,14 @@ export function readConfig(env: NodeJS.ProcessEnv): CliConfig {
     allowedOrigins: origins.length ? origins : undefined,
     trustProxy: integer('RELAY_TRUST_PROXY', env.RELAY_TRUST_PROXY, 0, 0),
     allowLocal: env.RELAY_ALLOW_LOCAL === '1',
+    limits: {
+      connectionsPerIp: limit('RELAY_CONNECTIONS_PER_IP', DEFAULT_POLICY.connectionsPerIp),
+      streamsPerConnection: limit(
+        'RELAY_STREAMS_PER_CONNECTION',
+        DEFAULT_POLICY.streamsPerConnection,
+      ),
+      streamsPerHost: limit('RELAY_STREAMS_PER_HOST', DEFAULT_POLICY.streamsPerHost),
+      idleTimeoutMs: limit('RELAY_IDLE_TIMEOUT', DEFAULT_POLICY.idleTimeoutMs / 1000, 0) * 1000,
+    },
   };
 }

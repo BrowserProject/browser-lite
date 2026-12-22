@@ -27,6 +27,8 @@ const PING_MS = 30000;
 const SEND_BUFFER = 8 * 1024 * 1024;
 /** How long a target may still read what the client sent before its stream was closed. */
 const CLOSE_TIMEOUT_MS = 10000;
+/** How long a client may take to answer the closing handshake of the WebSocket. */
+const CLOSE_HANDSHAKE_MS = 1000;
 /** Packets a stream may have unwritten; more means the client ignores flow control. */
 const QUEUE_LIMIT = BUFFER_SIZE * 4;
 /** Unwritten client bytes of all streams of a connection (draining ones too), at least. */
@@ -45,6 +47,12 @@ const targetKey = (hostname: string, port: number) =>
 // Printable ASCII only: the engine sends punycode names and IP literals
 const validHostname = (hostname: string) =>
   hostname.length <= 253 && /^[\x21-\x7e]+$/.test(hostname);
+
+/** Closes a WebSocket and drops it when the client does not answer soon. */
+export function closeWebSocket(ws: WebSocket, code: number, reason: string): void {
+  ws.close(code, reason);
+  setTimeout(() => ws.terminate(), CLOSE_HANDSHAKE_MS).unref();
+}
 
 class Stream {
   /** The connected socket to the target. */
@@ -120,10 +128,7 @@ export class WispConnection {
 
   /** Closes the WebSocket (going away) and all streams. */
   close(): Promise<void> {
-    if (this.ws.readyState === this.ws.OPEN || this.ws.readyState === this.ws.CONNECTING) {
-      this.ws.close(1001, 'relay shutting down');
-      setTimeout(() => this.ws.terminate(), 1000).unref();
-    }
+    if (this.ws.readyState === this.ws.OPEN) closeWebSocket(this.ws, 1001, 'relay shutting down');
     return this.closed;
   }
 
@@ -158,12 +163,12 @@ export class WispConnection {
   private receive(data: Buffer, isBinary: boolean): void {
     this.alive = true;
     if (!isBinary) {
-      this.ws.close(1003, 'binary frames only');
+      closeWebSocket(this.ws, 1003, 'binary frames only');
       return;
     }
     const packet = parsePacket(data);
     if (!packet) {
-      this.ws.close(1002, 'malformed packet');
+      closeWebSocket(this.ws, 1002, 'malformed packet');
       return;
     }
     const stream = this.streams.get(packet.streamId);
@@ -214,7 +219,7 @@ export class WispConnection {
 
   private connect(streamId: number, payload: Buffer): void {
     if (streamId === 0 || this.streams.has(streamId)) {
-      this.ws.close(1002, 'invalid stream id');
+      closeWebSocket(this.ws, 1002, 'invalid stream id');
       return;
     }
     const request = parseConnect(payload);

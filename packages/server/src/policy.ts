@@ -13,7 +13,10 @@ export interface RelayPolicy {
   streamsPerConnection: number;
   /** Open streams per WebSocket connection to the same host name and port. Default 64. */
   streamsPerHost: number;
-  /** Open WebSocket connections per client address. Default 16. */
+  /**
+   * Accepted WebSocket connections per client address, for IPv6 per /64 network (what one client
+   * usually gets). Default 16.
+   */
   connectionsPerIp: number;
   /**
    * Largest WebSocket message the relay accepts, in bytes. Default 64 KiB plus the 5 byte packet
@@ -78,7 +81,17 @@ export function isPublicAddress(address: string): boolean {
   return ipaddr.isValid(address) && ipaddr.process(address).range() === 'unicast';
 }
 
-/** Address in a form suitable as a map key: IPv4-mapped IPv6 becomes IPv4. */
-export function normalizeAddress(address: string): string {
-  return ipaddr.isValid(address) ? ipaddr.process(address).toString() : address;
+/**
+ * What counts as one client for `connectionsPerIp`: an IPv4 address (also written as IPv4-mapped
+ * IPv6) or the /64 network of an IPv6 address, in which a client picks its addresses freely.
+ */
+export function clientKey(address: string): string {
+  if (!ipaddr.isValid(address)) return address;
+  const parsed = ipaddr.process(address);
+  return parsed instanceof ipaddr.IPv6
+    ? `${parsed.parts
+        .slice(0, 4)
+        .map((part) => part.toString(16))
+        .join(':')}::/64`
+    : parsed.toString();
 }
