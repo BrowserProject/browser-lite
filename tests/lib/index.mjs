@@ -11,6 +11,7 @@ export {
   permissions,
   withCaptureDevices,
 } from './browser.mjs';
+export { trackWorkerCanvases, viewCanvases } from './canvases.mjs';
 export { clipboardImage, trackClipboardImages } from './clipboard.mjs';
 export { answerPageDialogs, recordClip, serve, serveBytes, wav } from './pages.mjs';
 export {

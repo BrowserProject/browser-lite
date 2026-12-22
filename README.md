@@ -69,7 +69,7 @@ import { WispTransport } from '@browser-lite/transport-wisp';
 const browser = await createBrowser({
   engineUrl: '/engine/0.1.0/',
   transport: new WispTransport({ url: '/wisp/', token: () => fetch('/relay-token').then((r) => r.text()) }),
-  serviceWorker: { url: '/sw.js' }, // @browser-lite/core/sw/: sw.js, media-sw.js, download-sw.js
+  serviceWorker: { url: '/sw.js' }, // @browser-lite/core/sw/: sw.js and its parts
 });
 const view = browser.createView({ container: document.querySelector('#browser'), url: 'https://example.com/' });
 view.on('title', ({ title }) => (document.title = title));

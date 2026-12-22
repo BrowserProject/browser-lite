@@ -14,7 +14,8 @@ echoes the token. Non-browser clients may send `Authorization: Bearer <token>` i
 upgrade is an HTTP status: 403 (origin or host name), 429 (too many connections from one client
 address), 503 (relay shutting down). A page cannot read that status, so a wrong or missing token
 completes the upgrade and closes at once with WebSocket close code 4401 (a server may do the same
-with 4403 for the origin), which the client reports as `unauthorized` (extra).
+with 4403 for the origin), which the client reports as `unauthorized` (extra). Later on 4401 means
+that the token expired (Expiry, below).
 
 ## Packets
 
@@ -32,6 +33,7 @@ All integers little endian.
 | 0x02 | DATA | bytes |
 | 0x03 | CONTINUE | buffer remaining (u32): packets the client may still send on the stream |
 | 0x04 | CLOSE | reason (u8) |
+| 0x10 | TOKEN | token (UTF-8), only on stream 0 (extra: Expiry, below) |
 
 Stream id 0 belongs to the connection, streams use ids from 1. The client picks the ids and never
 reuses one on the same WebSocket.
@@ -60,12 +62,12 @@ reuses one on the same WebSocket.
 | 0x02 | closed normally (target closed, or client closed) | `closed` |
 | 0x01, 0x03 | unspecified error, network error (also: client ignored flow control) | `reset` |
 | 0x41 | invalid connect info (empty host, port 0, malformed CONNECT, invalid host name) | `invalid` |
-| 0x42 | host name not resolved | `name-not-resolved` |
+| 0x42 | host name not resolved (also: no answer within 10 s) | `name-not-resolved` |
 | 0x43 | target did not answer | `timeout` |
 | 0x44 | connection refused | `refused` |
 | 0x47 | timeout (also: stream idle longer than the policy allows) | `timeout` |
 | 0x48 | blocked by policy (address, port, stream type) | `blocked` |
-| 0x49 | throttled (too many streams on the connection or to the same target) | `throttled` |
+| 0x49 | throttled (too many streams on the connection or to the same target, too many names being looked up) | `throttled` |
 | 0x4a | address resolved but not reachable (extra, not in Wisp) | `unreachable` |
 | other | | `reset` |
 
@@ -92,6 +94,14 @@ ends before `onopen` was never sent to a relay (no connection).
   with at most 64 KiB on the way), at least 128 KiB, at most 16 MiB; a held target is read again
   once three quarters of the window are free. Otherwise everything waits in the buffers of the
   operating system, and a small response queues behind the large ones of the other streams.
+- **Expiry**: when the token of a WebSocket expired, the server sends TOKEN without a payload on
+  stream 0. The client answers with TOKEN and a fresh token (empty if it uses none), and the server
+  authorizes the request of the upgrade again with it. A valid one renews the WebSocket: the
+  streams go on, and no other WebSocket is needed. Without one the server asks again every 15 s and
+  serves the client as before until the grace time is over (`expiryGraceMs`, 10 minutes). Then it
+  ends the open streams, refuses new ones (0x03) and closes with 4401 once everything is delivered,
+  which the pong of a last WebSocket ping tells. Only a client that sends acknowledgements is asked,
+  others may not know the packet. TOKEN from a client that was not asked is ignored.
 - **Reason 0x4a** (see above).
 - **Reconnect**: a dropped WebSocket is replaced at once once; if that fails the client is offline
   (`connected` false) and retries every 2 s until it succeeds or is closed. The token is fetched
@@ -114,7 +124,8 @@ ends before `onopen` was never sent to a relay (no connection).
   rebinding cannot slip a private address in between.
 - At most 256 streams per WebSocket, 64 of them to the same target (host name lower case without
   trailing dot, and port). Beyond that: 0x49. A stream the client closed counts until the server
-  has written what the client sent and closed the socket (at most 10 s).
+  has written what the client sent and closed the socket (at most 10 s). At most 64 names per
+  WebSocket are looked up with DNS queries at the same time, beyond that: 0x49.
 - Client data the target has not taken yet: at most 512 packets and 2 * 128 packets of the size
   limit per stream, at least 32 MiB per WebSocket (closed streams included). Beyond that the
   stream is closed with 0x03.
@@ -123,5 +134,8 @@ ends before `onopen` was never sent to a relay (no connection).
   CONNECT on stream 0 or on an open stream id (1002), messages above the size limit (1009,
   default 64 KiB plus the 5 byte header, the largest packet of `WispTransport`). DATA and CLOSE for unknown streams, CONTINUE from the client on other streams than 0 and unknown packet
   types are ignored.
-- The server pings the WebSocket every 30 s and drops a client that missed a pong.
+- The server pings the WebSocket every 30 s and drops a client from which nothing arrived since the
+  last ping, neither a pong nor a message. What the server sends proves nothing. A client answers a
+  ping only after all data in front of it, so the server also pings after every 256 KiB: one that
+  receives at least 9 KB/s is never silent for so long.
 - Stream contents are never logged.

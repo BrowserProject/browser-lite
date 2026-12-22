@@ -45,6 +45,11 @@ const failToStart = (error: Error) => {
   console.error(`browser-lite-server does not start: ${error.message}`);
   process.exit(1);
 };
+if (app.metrics && config.metrics) {
+  const { metrics } = app;
+  metrics.once('error', failToStart);
+  metrics.listen(config.metrics.port, config.metrics.host, () => metrics.off('error', failToStart));
+}
 app.server.once('error', failToStart);
 app.server.listen(config.port, config.host, () => {
   app.server.off('error', failToStart);
@@ -53,6 +58,7 @@ app.server.listen(config.port, config.host, () => {
   const extras = [
     config.siteDir ? `site from ${config.siteDir}` : '',
     config.profileDir ? `profile in ${config.profileDir}` : '',
+    config.metrics ? `metrics on ${config.metrics.host}:${config.metrics.port}` : '',
   ].filter(Boolean);
   console.log(
     `browser-lite-server listening on ${config.host}:${port}${extras.length ? `, ${extras.join(', ')}` : ''}`,

@@ -1,33 +1,52 @@
 import { checkNamespace } from './config.js';
 import { BrowserLiteError } from './errors.js';
 
+/** How long another holder may take to release the lock, for example the page before a reload. */
 const LOCK_TIMEOUT = 3000;
 
 const lockName = (namespace: string) => `${namespace}-data`;
 
+async function isHeld(name: string): Promise<boolean> {
+  const { held } = await navigator.locks.query();
+  return !!held?.some((lock) => lock.name === name);
+}
+
 /**
  * Holds the Web Lock of a namespace: only one browser per namespace may write its OPFS
  * directory (all tabs of the origin). Resolves with a release function, or null when another
- * tab holds it (after a page reload the old page releases it only shortly after).
+ * tab holds it (after a page reload the old page releases it only shortly after). A lock that
+ * nobody holds is waited for: on a slow device the grant itself can take seconds.
  */
 export function holdStorageLock(
   namespace: string,
   lifetime: AbortSignal,
 ): Promise<(() => void) | null> {
   if (!navigator.locks) return Promise.resolve(() => {});
+  const name = lockName(namespace);
   return new Promise((resolve) => {
     let release: () => void = () => {};
     const held = new Promise<void>((done) => {
       release = done;
     });
-    const timeout = AbortSignal.timeout(LOCK_TIMEOUT);
-    const signal = AbortSignal.any?.([timeout, lifetime]) ?? timeout;
+    const giveUp = new AbortController();
+    const cancel = () => giveUp.abort();
+    lifetime.addEventListener('abort', cancel);
+    if (lifetime.aborted) cancel();
+    // Aborting a granted request does nothing, so finding the own lock here is harmless
+    const timer = setInterval(() => {
+      isHeld(name).then((taken) => taken && cancel(), cancel);
+    }, LOCK_TIMEOUT);
+    const settle = (result: (() => void) | null) => {
+      clearInterval(timer);
+      lifetime.removeEventListener('abort', cancel);
+      resolve(result);
+    };
     navigator.locks
-      .request(lockName(namespace), { signal }, () => {
-        resolve(release);
+      .request(name, { signal: giveUp.signal }, () => {
+        settle(release);
         return held;
       })
-      .catch(() => resolve(null));
+      .catch(() => settle(null));
   });
 }
 

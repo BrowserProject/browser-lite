@@ -56,7 +56,6 @@ const results = collect(page);
 const cdp = BROWSER === 'chromium' ? await context.newCDPSession(page) : null;
 
 const tabURL = () => page.evaluate(() => window.blTest?.view()?.url ?? '');
-// fn is a function or the text of an expression, evaluated in the page
 const until = (fn, arg, timeout = 10000) =>
   page.waitForFunction(fn, arg, { timeout }).then(
     () => true,
@@ -77,9 +76,9 @@ async function nav(n) {
 async function backCloses(name, open, isOpen) {
   const url = await tabURL();
   await open();
-  check(`${name}: open`, await until(isOpen));
+  check(`${name}: open`, await until(isOpen, true));
   await hostBack();
-  check(`${name}: back closes it`, await until(`!(${isOpen})`));
+  check(`${name}: back closes it`, await until(isOpen, false));
   // Time for a wrong traversal of the tab to show
   await page.waitForTimeout(1000);
   check(
@@ -90,11 +89,13 @@ async function backCloses(name, open, isOpen) {
   check(`${name}: the demo stays`, page.url().startsWith(stack.origin), page.url());
 }
 
-// Whether an overlay is open, as expressions
-const menuOpen = `document.getElementById('menu-button').getAttribute('aria-expanded') === 'true'`;
-const overviewOpen = `!document.getElementById('tab-overview').hidden`;
-const contextMenuOpen = `!!document.querySelector('.bl-context-menu')`;
-const selectOpen = `!!document.querySelector('.bl-select-popup')`;
+// Whether an overlay is open or closed. Functions: polling the text of an expression needs eval,
+// which the demo's Content Security Policy refuses
+const menuOpen = (open) =>
+  (document.getElementById('menu-button').getAttribute('aria-expanded') === 'true') === open;
+const overviewOpen = (open) => !document.getElementById('tab-overview').hidden === open;
+const contextMenuOpen = (open) => !!document.querySelector('.bl-context-menu') === open;
+const selectOpen = (open) => !!document.querySelector('.bl-select-popup') === open;
 
 await page.goto('about:blank#before');
 await page.goto(stack.app({ url: `${siteURL}p1` }));
@@ -150,7 +151,7 @@ check('no back entry in the tab: the host on its own entry', await hostAt('base'
 await page.tap('#menu-button');
 check('menu without a back entry: the host keeps an entry for back', await hostAt('guard'));
 await hostBack();
-check('menu without a back entry: back closes it', await until(`!(${menuOpen})`));
+check('menu without a back entry: back closes it', await until(menuOpen, false));
 check('menu without a back entry: the demo stays', page.url().startsWith(stack.origin), page.url());
 check('menu closed: the host on its own entry again', await hostAt('base'));
 await hostBack();

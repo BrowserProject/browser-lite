@@ -19,6 +19,9 @@ if (ENVIRONMENT_IS_PTHREAD) {
     Error.stackTraceLimit = 32;
     self.addEventListener('error', (event) => {
       const error = event.error;
+      // Not an error: a thread went back to its event loop (engine/src/ThreadStop.cpp)
+      if (error === 'unwind')
+        return event.preventDefault();
       // Name and message, then the stack: only V8 starts the stack with both
       const head = String(error ?? event.message);
       const stack = (error && error.stack) || '';
@@ -101,17 +104,33 @@ Module.blPutFrame = (context, pixels, width, height, x, y, w, h) => {
 // for the compositor. The Emscripten worker ignores messages without "cmd".
 if (ENVIRONMENT_IS_PTHREAD) {
   Module.blCanvases = new Map();
-  // Empties a canvas of a bitmaprenderer context and lets go of its last frame. With a transparent
-  // bitmap of 1x1 pixels, not transferFromImageBitmap(null): after that Safari 18 reads the canvas
-  // back empty but keeps showing its last frame on screen (damage tiles, DamageTiles.h).
+  // Empties a canvas of a bitmaprenderer context and lets go of its last frame, with a transparent
+  // bitmap of the canvas's own size: after transferFromImageBitmap(null) Safari 18 reads the canvas
+  // back empty but keeps showing its last frame on screen, and Samsung Internet replaces only the
+  // pixels a new bitmap covers (damage tiles, DamageTiles.h).
   let blankCanvas = null;
   Module.blEmptyBitmap = (context) => {
+    const { width, height } = context.canvas;
     if (!blankCanvas) {
-      blankCanvas = new OffscreenCanvas(1, 1);
+      blankCanvas = new OffscreenCanvas(width, height);
       blankCanvas.getContext('2d');
+    } else if (blankCanvas.width !== width || blankCanvas.height !== height) {
+      blankCanvas.width = width;
+      blankCanvas.height = height;
     }
     // A new transparent bitmap each time: the transfer takes it
     context.transferFromImageBitmap(blankCanvas.transferToImageBitmap());
+  };
+  // Lets go of a canvas that shows nothing of the engine any more: its last frame has 1x1 pixels. The
+  // frame before stays in this worker and in the GPU process until the canvas is garbage collected,
+  // and this mostly idle worker rarely collects (about 15 MB per closed view of 1000x700 pixels).
+  Module.blReleaseCanvas = ({ canvas, ctx, bitmapContext }) => {
+    canvas.width = 1;
+    canvas.height = 1;
+    if (ctx)
+      ctx.fillRect(0, 0, 1, 1);
+    else if (bitmapContext)
+      Module.blEmptyBitmap(bitmapContext);
   };
   // node (engine tests) has no self and no OffscreenCanvas
   if (typeof self !== 'undefined')
@@ -157,6 +176,8 @@ if (ENVIRONMENT_IS_PTHREAD) {
   // pending wait until it is notified, and with it the page and its engine
   // after the page is left (#291). ABORT keeps the woken mailbox check
   // (checkMailbox) from waiting again.
+  // The threads leave their waits first: Safari does not end a worker inside one, and it kept
+  // the engine memory (engine/src/ThreadStop.cpp).
   // The ended workers keep Emscripten's handlers, closures of this module that
   // hold its memory: without them the memory goes with the next garbage
   // collection, also while the host still holds a worker (the canvases of its
@@ -166,6 +187,9 @@ if (ENVIRONMENT_IS_PTHREAD) {
     if (typeof blSockets !== 'undefined')
       blSockets.closeAll();
     const workers = [...PThread.unusedWorkers, ...Object.values(PThread.pthreads)];
+    // Not before the module is instantiated: then no thread runs
+    if (typeof _pthread_self === 'function')
+      Module._bl__stop_threads();
     PThread.terminateAllThreads();
     for (const worker of workers) {
       worker.onmessage = null;

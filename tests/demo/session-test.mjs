@@ -1,5 +1,6 @@
 // A session with long back lists: redundant navigation updates must not rewrite it. If the
-// history does not fit, keep the current tabs and recover the full state when space returns.
+// history does not fit, keep the current tabs and recover the full state when space returns. A tab
+// on a data: page keeps its place and its back list.
 import {
   check,
   collect,
@@ -150,6 +151,24 @@ check(
   normal.active &&
     normal.history?.entries.length === 25 &&
     normal.history.entries[17].scrollY === 17,
+);
+
+// A data: page cannot come back after a restart: its tab does, at the page before it
+await page.evaluate(() => window.blTest.view().load('data:text/html,<title>Data</title>'));
+await page.waitForFunction(() => window.blTest.view().title === 'Data', null, { timeout: TIMEOUT });
+const onData = await page.evaluate(() => {
+  const { tabs } = JSON.parse(localStorage.getItem('bl-session'));
+  const { url, title, active, history } = tabs[0];
+  return { count: tabs.length, url, title, active, entry: history?.entries[history.index]?.url };
+});
+check(
+  'a tab on a data: page is saved with the page before it',
+  onData.count === count &&
+    onData.active &&
+    onData.title === 'Main' &&
+    onData.url === siteURL + '0' &&
+    onData.entry === onData.url,
+  JSON.stringify(onData),
 );
 await browser.close();
 finish();

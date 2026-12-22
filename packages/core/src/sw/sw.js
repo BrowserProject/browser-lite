@@ -1,9 +1,9 @@
 // @ts-check
-// Standalone service worker for @browser-lite/core: the media and download parts and nothing
-// else. Use it when the site has no service worker of its own; otherwise
-// importScripts('media-sw.js', 'download-sw.js') there.
+// Standalone service worker for @browser-lite/core: its media, download and cache parts and
+// nothing else. Use it when the site has no service worker of its own; otherwise load the parts
+// there (docs/embedding.md).
 
-importScripts('media-sw.js', 'download-sw.js');
+importScripts('media-sw.js', 'download-sw.js', 'cache-sw.js');
 
 {
   const sw = /** @type {ServiceWorkerGlobalScope} */ (/** @type {unknown} */ (self));

@@ -18,6 +18,7 @@
 #include "FramePause.h"
 #include "HiddenViews.h"
 #include "MemoryWatch.h"
+#include "ThreadStop.h"
 #include "UserNavigation.h"
 
 #include <algorithm>
@@ -755,6 +756,7 @@ void runNestedEventLoop(const Function<bool()>& done, const Function<bool()>& on
         if (next)
             wait = std::min(wait, (*next - now).milliseconds());
         __builtin_wasm_memory_atomic_wait32(reinterpret_cast<int*>(self), static_cast<int>(self), static_cast<int64_t>(wait * 1e6));
+        endThreadIfStopping();
     }
     --s_nestedEventLoops;
     EngineStep::leaveNestedEventLoop(outerStep);

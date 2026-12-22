@@ -9,14 +9,15 @@
 // restricted port, HTTP 500 and 404 without a body), WebKitGTK's HTTP/2 settings and request
 // headers (#667), a request again on a new connection when a pooled one dies under it, many
 // hanging connections (limit of curl) and a relay that restarts during the session
-// (also navigator.onLine and the error page "No connection" that reloads itself, a form only after
-// "Resend"). Last, reasons only a stand-in relay delivers reliably (no answer, blocked, address
+// (also navigator.onLine and the error page "No connection" that reloads itself, also when the
+// relay was lost in a TLS handshake, a form only after "Resend"). Last, reasons only a stand-in relay delivers reliably (no answer, blocked, address
 // unreachable). Also the favicon (icon event) and the GPU context loss of the engine.
 //
 //   node tests/core/network-test.mjs [engine-dir]
 import http from 'node:http';
 import http2 from 'node:http2';
 import https from 'node:https';
+import net from 'node:net';
 import path from 'node:path';
 import zlib from 'node:zlib';
 import { WebSocketServer } from 'ws';
@@ -757,6 +758,40 @@ check(
     reloaded.startsWith('E2E|') && pageLoads() > loadsBefore,
     reloaded,
   );
+}
+
+// Relay lost in the middle of a TLS handshake (the server took the connection and says nothing):
+// curl sees a broken handshake, the page names the relay and not the site (#773)
+{
+  const server = https.createServer(certs.good, (req, res) =>
+    res.writeHead(200, { 'Content-Type': 'text/html' }).end('<title>handshake done</title>'),
+  );
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  let silent = true;
+  let connected = false;
+  const front = net.createServer((socket) => {
+    socket.on('error', () => {});
+    connected = true;
+    if (!silent) socket.pipe(net.connect(server.address().port, '127.0.0.1')).pipe(socket);
+  });
+  await new Promise((r) => front.listen(0, '127.0.0.1', r));
+  await go(`https://127.0.0.1:${front.address().port}/`);
+  check('TLS handshake started', await waitFor(() => connected, 10000));
+  silent = false;
+  await stack.stopRelay();
+  const lost = await errorPage('ERR_PROXY_CONNECTION_FAILED', 30000);
+  check(
+    'relay lost in the TLS handshake: error page "No connection"',
+    lost.title === 'No connection',
+    JSON.stringify(lost),
+  );
+  await stack.restartRelay();
+  check(
+    'it reloads as soon as the relay is back',
+    !!(await waitEvent(page, 'title:handshake done', 60000)),
+  );
+  front.close();
+  server.close();
 }
 
 // A form (POST) while the relay is gone: the error page does not send it again by itself, only

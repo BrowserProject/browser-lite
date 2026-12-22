@@ -479,12 +479,22 @@ export class Player {
     });
   }
 
-  destroy(): void {
+  /** The view whose frame has a hole for this video, 0 without one. */
+  get shownIn(): number {
+    return this.placement && !this.hidden ? this.placement.view : 0;
+  }
+
+  /** The engine's player is gone: nothing plays any more, the last picture stays where it is. */
+  stop(): void {
     this.destroyed = true;
     cancelAnimationFrame(this.raf);
     this.host.frames.release(this.id);
+    this.video.pause();
+  }
+
+  destroy(): void {
+    if (!this.destroyed) this.stop();
     const video = this.video;
-    video.pause();
     if (this.mediaSource) URL.revokeObjectURL(video.src);
     video.removeAttribute('src');
     video.load();
@@ -526,12 +536,25 @@ export class MediaService extends Service {
         navigator.serviceWorker.controller?.postMessage({ bl: 'media-hello', instance });
     });
     const players = new Map<number, Player>();
+    // Players the engine let go of while the frame shown still has their hole: a page that was
+    // left stays in view until the next one paints. Their last picture stays until a frame without
+    // the hole ("place" without a matrix) or until the view is hidden or closed.
+    const leaving = new Map<number, Player>();
+    const drop = (id: number) => {
+      leaving.get(id)?.destroy();
+      leaving.delete(id);
+    };
     // Views by id, for the video overlay (#232)
     const views = new Map<number, ViewImpl>();
     ctx.onView((view, signal) => {
       views.set(view.id, view);
       view.menuVideo = (id) => players.get(id)?.video;
+      view.dropLeftVideos = () => {
+        for (const [id, player] of leaving) if (player.shownIn === view.id) drop(id);
+      };
       signal.addEventListener('abort', () => {
+        view.dropLeftVideos?.();
+        delete view.dropLeftVideos;
         delete view.menuVideo;
         views.delete(view.id);
       });
@@ -606,10 +629,17 @@ export class MediaService extends Service {
         return;
       }
       const player = players.get(id);
-      if (!player) return;
+      if (!player) {
+        if (type === 'place' && !(data as Partial<VideoPlacement>).matrix) drop(id);
+        return;
+      }
       if (type === 'destroy') {
-        player.destroy();
         players.delete(id);
+        if (!views.get(player.shownIn)?.visibleNow) player.destroy();
+        else {
+          player.stop();
+          leaving.set(id, player);
+        }
         return;
       }
       player.command(type, data, bytes);
@@ -635,8 +665,9 @@ export class MediaService extends Service {
       }),
     );
     ctx.signal.addEventListener('abort', () => {
-      for (const player of players.values()) player.destroy();
+      for (const player of [...players.values(), ...leaving.values()]) player.destroy();
       players.clear();
+      leaving.clear();
       frames.close();
       container.remove();
     });

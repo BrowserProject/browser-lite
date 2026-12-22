@@ -5,12 +5,12 @@ Where the project stands, what was measured, what is open. Numbers like #142 ref
 
 ## Security update of 2026-12-22
 
-- WebKit 2.54.5 (#760), the libraries with security fixes (#761, #762), SameSite cookies (#764) and
-  BroadcastChannel (#765). The first engine with them sent only one header per request, because curl
+- WebKit 2.54.5 (#760), the libraries with security fixes (#761, #762), SameSite cookies (#785) and
+  BroadcastChannel (#793). The first engine with them sent only one header per request, because curl
   8.24 copies the list WebKit appends to (#784, fixed). The measurements below are from the engines
   before it.
 - `engine/hot-functions.txt` and `engine/branch-hints.txt` are renewed for WebKit 2.54.5.
-- The update drops the stored cookies once: the cookie database has a new schema (#764).
+- The update drops the stored cookies once: the cookie database has a new schema (#785).
 - Open: the update targets in [security.md](security.md#security-updates) are proposed, not
   confirmed (#763), and the gaps of SameSite cookies [below](#open-features).
 
@@ -28,6 +28,25 @@ Where the project stands, what was measured, what is open. Numbers like #142 ref
 - [Device checks](compatibility.md#device-checks-2026-12-13) cover seven BrowserStack
   configurations. The iPhone stack overflow on GitHub is fixed (#748, #749).
 
+## Verification on 2026-12-22
+
+Real devices on BrowserStack, demo builds of the working tree:
+
+- Galaxy S25, Samsung Internet 30: BBC News, 20min.ch and example.com one after another show no
+  pieces of the page before, also after rotating to landscape and back (#764), and load their phone
+  layouts (#765).
+- Moto G71 and Pixel 9, Chrome: text of the keyboard, plain keys, Backspace and Enter give the value
+  and the one submit of the same field in Chrome (#766). The plain keys came from WebDriver, not from
+  a hardware keyboard.
+- Firefox without WebGL (Playwright, 4 CPUs, a VP8 clip of 1280x720 that gives 36 frames per second,
+  two runs of 6 s): 11.5 and 10.8 dropped frames per second before, 0.2 and 0.5 now, and no frame
+  copied instead of 24 per second (#768). A video with opacity still copies its frames and drops a
+  third or more.
+- Windows Firefox on BrowserStack, which has no WebGL: a VP8 clip of 1280x720 at 60 frames per second
+  plays with 60.2 frames and 0.2 dropped per second (#768). YouTube dropped two thirds there before;
+  its video was not measured again.
+- iPhone 15, iOS 27: a bitmap of the canvas's size empties a canvas, `null` still does not (#764).
+
 ## What works
 
 - Shown wrong before, found by comparing 91 sites with Chromium: Pyodide 314 starts (#776), arrows
@@ -35,22 +54,35 @@ Where the project stands, what was measured, what is open. Numbers like #142 ref
   the clear button of a search field (#779), a slow web font counts as loading (#780), Arial, Times
   and Courier have the metrics of desktop browsers (#781), digits rolling out of a masked box stay
   hidden (#783).
-
-- Cookies with `SameSite=Strict` or `Lax` stay out of requests other sites start (#764), and
-  BroadcastChannel messages reach the other tabs, frames and workers of an origin (#765).
+- Cookies with `SameSite=Strict` or `Lax` stay out of requests other sites start (#785), and
+  BroadcastChannel messages reach the other tabs, frames and workers of an origin (#793).
   `samesite-cookies-test.mjs` and `broadcast-channel-test.mjs` fail on the engine of 5cf7b89.
-
+- A start on a slow device keeps its storage: the lock is given up only when another tab holds it
+  (#774).
+- Every window of the demo brings back its own tabs after a reload, also a `data:` page opened with
+  `?url=` and a page that had not answered yet (#767).
+- The relay survives malformed frames of refused clients and drops them after a second. Only
+  accepted clients count against the limit per address (#750).
+- Names whose DNS server never answers no longer hold up other lookups. IPv6 addresses alone wait
+  for the IPv4 ones, tested with an answer after 800 ms and a lost first query (#751).
+- A relay connection ends after its token expired, unless the transport sends a fresh one over it.
+  With permissions of 2 s and a link with a delay of 150 ms no stream ends, and the transport keeps
+  its 3 WebSockets. Clients that vanish with open streams free their places within 60 s, one that
+  reads 60 KB/s without acknowledging still gets all of 12 MB (#752).
+- `/readyz` and `METRICS_ADDRESS` show the state of a server (#753). A full disk leaves the profile
+  as it was.
+- `browser-lite-server` sends the pages a Content Security Policy, and the demo suite runs under it
+  (#754). On 2026-12-22 the whole suite in Firefox and half of it in Chromium showed no violation by
+  the demo itself, only by two tests, since changed. WebKit 26.6 also lets `connect-src 'self'` open
+  the relay of the same origin.
 - A relay link that goes silent during a download is noticed after 10 s and replaced. A server
   that answers but accepts no connection is reported as `refused` instead of offline, without
   the reason, which a page cannot read (#755).
-
 - Engine downloads that break off are tried three times. After a failed start the demo offers
   Try again with the progress of the download, and it reloads once when its engine folder is
   gone (#756).
-
 - Release files and the server image carry a build provenance attestation, and a weekly run
   compares the pinned versions with upstream (#757). No release has used the attestation yet.
-
 - Views have a name for screen readers that says their content cannot be read (#758).
 
 - A pending navigation keeps the displayed page's actual scroll position, even when
@@ -94,6 +126,24 @@ Where the project stands, what was measured, what is open. Numbers like #142 ref
 
 - Branch hints from a profile (#747): 11.5 % less CPU for fixed work and 9 % less blocking on
   ten sites (desktop Chromium, code cache warm).
+
+- Safari on iPhone and iPad starts the demo again and again in one tab (#770). With Wikipedia and
+  the WebKit repository on GitHub in turn (BrowserStack, 2026-12-22) an iPhone 15 and an iPad 10
+  made 13 starts in a row without iOS ending the page, each with 4 GB of address space. Before, iOS
+  ended the iPhone's page at the 4th start and the 3rd had 2 GB. 12 starts from another page in
+  between, each demo in the back-forward cache, went the same way on the iPhone.
+- Later starts in Safari take the engine from the HTTP cache (#771): ready after 1.7 to
+  1.8 s (one of 12 after 4.4 s) instead of 3.8 to 5.4 s on that iPhone, engine.wasm downloaded once
+  instead of at every start, at most one engine file requested from the fifth start on. Chromium is
+  untouched: with its code cache ready after a median 1.45 s, before 1.74 s (9 starts each, noisy
+  host).
+- Lazy fonts, ICU files and dictionaries are requested once each (#772). A page in nine scripts
+  with 60 ms latency (Playwright, one run each): 78 requests in every browser, before 135 in
+  WebKit; the reads waited 0.4 instead of 2.6 s in WebKit, 0.1 instead of 0.5 s in Chromium and 0.3
+  instead of 0.6 s in Firefox; the longest engine step 0.78 instead of 1.59 s in WebKit, 0.61
+  instead of 0.77 s in Chromium, 0.55 instead of 0.58 s in Firefox.
+- A relay that is lost in a TLS handshake shows "No connection" and the page reloads by itself
+  (#773).
 
 - Safari on iPhone and iPad keeps the engine running on pages that ended it (#748, #749).
   With both changes in front of the engine of 172edb0, an iPhone 15 (BrowserStack, 2026-12-22)
@@ -1911,7 +1961,7 @@ browser (Safari keeps Cmd+L, T and W for itself).
 
 ## Open: features
 
-- SameSite cookies (#764): a link the host opens in a new tab (Ctrl or middle click, context menu)
+- SameSite cookies (#785): a link the host opens in a new tab (Ctrl or middle click, context menu)
   loads like a typed address, so `Strict` cookies go along; Chrome leaves them out. It needs the
   page the link comes from in `createView` of the core. A restored session also counts every
   entry as the user's own navigation. Third-party cookies without the attribute are not blocked.
@@ -2087,10 +2137,8 @@ browser (Safari keeps Cmd+L, T and W for itself).
   brings its session back when iOS ends the page (#526). Back from the cache the new engine's
   tabs are the ones on screen (#541: before, `destroy()` of the ended browser returned at once,
   so the old views' canvases stayed in the page, the old tab in front covered every tab and
-  pushed the new one below the screen, and only a reload helped). In Safari's back-forward
-  cache the left demo still holds two of the three 4 GB reservations of the process although
-  its engine ended (in Chromium and in Playwright's WebKit the memory is garbage at once); most likely the main
-  thread's pending `Atomics.waitAsync`, whose answer waits for the cached page's event loop.
+  pushed the new one below the screen, and only a reload helped). Since #770 a left engine gives
+  its memory back in Safari too, also in the back-forward cache.
 - beforeunload: the host tab asks on close once a view with a listener had input, even if its
   handler would not ask; listeners only in iframes do not ask on close.
 - WebAssembly: shared memory in modules (threads) and JSPI (#153; `validate()` says false, so pages

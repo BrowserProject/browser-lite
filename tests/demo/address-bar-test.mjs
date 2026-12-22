@@ -7,7 +7,8 @@
 // tests of the core). The address and the find text stay when Safari brings the demo back from
 // its page cache (WebKit resets fields with autocomplete=off). Every tab keeps an unfinished edit
 // across a tab switch, the first Escape after choosing a row with the arrow keys returns to the
-// typed text, and after a javascript: address the field shows the page's address again.
+// typed text, and after a javascript: address the field shows the page's address again. What is
+// typed while the engine starts stays when the first tab opens.
 //
 //   node tests/demo/address-bar-test.mjs [engine-dir]
 import {
@@ -60,10 +61,29 @@ const titles = () => page.locator('#tab-list .tab .title').allTextContents();
 const activeTitle = () =>
   page.evaluate(() => document.querySelector('#tab-list .tab.active .title')?.textContent);
 
+// The user types while the engine starts: the first tab opens behind the edit (before, it took the
+// text and the keyboard, and the rest of the address went into the page)
+let startEngine = () => {};
+const engineHeld = new Promise((resolve) => {
+  startEngine = resolve;
+});
+await page.route('**/engine.data', async (route) => {
+  await engineHeld;
+  await route.continue();
+});
 await page.goto(stack.app({ url: `${siteURL}one` }));
+await page.click('#address');
+await page.keyboard.type(`${siteURL}t`);
+startEngine();
 check('first page', (await results.wait('ready', TIMEOUT)) === 'one');
+await page.keyboard.type('wo');
+const typedAtStart = await field();
+check(
+  'an address typed while the engine starts stays in the address bar',
+  typedAtStart.value === `${siteURL}two`,
+  JSON.stringify(typedAtStart),
+);
 results.delete('ready');
-await typeIn(`${siteURL}two`);
 await page.keyboard.press('Enter');
 check('an address with a path: typed, never completed', (await results.wait('ready')) === 'two');
 

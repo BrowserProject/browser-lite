@@ -26,13 +26,13 @@ Open the home page, sign in (a fake session cookie), then open one of the three 
 | URL | |
 | --- | --- |
 | `/` | the site's own pages, no special headers |
-| `POST /login`, `/session`, `/token` | session cookie (`Secure` behind an https `PUBLIC_ORIGIN`); `/session` answers 204 or 401; `/token` gives signed-in users a relay token valid for 60 s (`signToken` with audience `relay`), else 401; `WispTransport` sends it as a WebSocket subprotocol, never in the URL |
+| `POST /login`, `/session`, `/token` | session cookie (`Secure` behind an https `PUBLIC_ORIGIN`); `/session` answers 204 or 401; `/token` gives signed-in users a relay token valid for 600 s (`signToken` with audience `relay`), else 401; `WispTransport` sends it as a WebSocket subprotocol, never in the URL |
 | `/app/` | the browser in a section of an ordinary page |
 | `/app/iframe.html` | the browser page `frame.html` in an iframe of an isolated parent |
 | `/app/csp.html` | the browser under a strict Content Security Policy |
 | `/app/wisp/` | relay (`createRelay` with `authorizeToken` and `allowedOrigins`) |
 | `/app/engine/`, `/app/lib/` | engine files, dist folders of the packages for the import map |
-| `/app/sw.js` | the site's own service worker; first line `importScripts('media-sw.js', 'download-sw.js')` |
+| `/app/sw.js` | the site's own service worker with the parts of the core's |
 
 `app/main.js` checks `/session` first, asks `/token` for every relay connection (`WispTransport`
 `token` function), registers `sw.js` itself and passes the registration
@@ -46,8 +46,9 @@ the example applies them.
 - [Headers](../../docs/embedding.md#headers): `server.mjs` serves everything under `/app/`
   with `serveStatic`, which sends COOP, COEP and CORP; pages outside `/app/` stay as they are.
 - [Service worker](../../docs/embedding.md#service-worker): `app/sw.js` (scope `/app/`) loads
-  `media-sw.js` and `download-sw.js` first, calls `skipWaiting()` and `clients.claim()`, and its own fetch handler
-  answers only its own URL, so the isolation headers of the other responses stay.
+  `media-sw.js` and `download-sw.js` first, calls `skipWaiting()` and `clients.claim()`, and its own
+  fetch handler answers only its own URL, so the isolation headers of the other responses stay.
+  `cache-sw.js` comes last, so the site's handler wins.
 - [Iframe](../../docs/embedding.md#embedding-modes): `app/iframe.html` is isolated like the
   frame and carries the tested `allow` list.
 - [Content Security Policy](../../docs/embedding.md#content-security-policy): `server.mjs`
