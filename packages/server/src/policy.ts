@@ -13,8 +13,25 @@ export interface RelayPolicy {
   streamsPerConnection: number;
   /** Open streams per WebSocket connection to the same host name and port. Default 64. */
   streamsPerHost: number;
-  /** Open WebSocket connections per client address. Default 16. */
+  /**
+   * Names one WebSocket connection may look up with DNS queries at the same time (streams to the
+   * same name count once, cached names not at all). Default 64.
+   */
+  lookupsPerConnection: number;
+  /** Ends the lookup of a name after this many ms. Default 10000. */
+  lookupTimeoutMs: number;
+  /**
+   * Accepted WebSocket connections per client address, for IPv6 per /64 network (what one client
+   * usually gets). WispTransport opens 3. Default 16.
+   */
   connectionsPerIp: number;
+  /**
+   * How long a connection may stay whose grant (`authorize`) expired. WispTransport is asked for a
+   * fresh token every 15 s meanwhile, which renews the connection. Then its streams end and it is
+   * closed; data already on the way is still delivered. 0 leaves no time to renew. Default 600000
+   * (10 minutes).
+   */
+  expiryGraceMs: number;
   /**
    * Largest WebSocket message the relay accepts, in bytes. Default 64 KiB plus the 5 byte packet
    * header: the largest packet of WispTransport. Client data waiting for a slow target is limited
@@ -31,7 +48,10 @@ export const DEFAULT_POLICY: Readonly<RelayPolicy> = Object.freeze({
   ports: [80, 443, 8080, 8443],
   streamsPerConnection: 256,
   streamsPerHost: 64,
+  lookupsPerConnection: 64,
+  lookupTimeoutMs: 10000,
   connectionsPerIp: 16,
+  expiryGraceMs: 10 * 60 * 1000,
   maxPayload: 64 * 1024 + 5,
   idleTimeoutMs: 0,
 });
@@ -58,7 +78,10 @@ export function resolvePolicy(policy: Partial<RelayPolicy> = {}): RelayPolicy {
     ports: ports === 'any' ? 'any' : [...ports],
     streamsPerConnection: positiveInteger('streamsPerConnection', merged.streamsPerConnection),
     streamsPerHost: positiveInteger('streamsPerHost', merged.streamsPerHost),
+    lookupsPerConnection: positiveInteger('lookupsPerConnection', merged.lookupsPerConnection),
+    lookupTimeoutMs: positiveInteger('lookupTimeoutMs', merged.lookupTimeoutMs),
     connectionsPerIp: positiveInteger('connectionsPerIp', merged.connectionsPerIp),
+    expiryGraceMs: positiveInteger('expiryGraceMs', merged.expiryGraceMs, true),
     maxPayload: positiveInteger('maxPayload', merged.maxPayload),
     idleTimeoutMs: positiveInteger('idleTimeoutMs', merged.idleTimeoutMs, true),
   };
@@ -78,7 +101,17 @@ export function isPublicAddress(address: string): boolean {
   return ipaddr.isValid(address) && ipaddr.process(address).range() === 'unicast';
 }
 
-/** Address in a form suitable as a map key: IPv4-mapped IPv6 becomes IPv4. */
-export function normalizeAddress(address: string): string {
-  return ipaddr.isValid(address) ? ipaddr.process(address).toString() : address;
+/**
+ * What counts as one client for `connectionsPerIp`: an IPv4 address (also written as IPv4-mapped
+ * IPv6) or the /64 network of an IPv6 address, in which a client picks its addresses freely.
+ */
+export function clientKey(address: string): string {
+  if (!ipaddr.isValid(address)) return address;
+  const parsed = ipaddr.process(address);
+  return parsed instanceof ipaddr.IPv6
+    ? `${parsed.parts
+        .slice(0, 4)
+        .map((part) => part.toString(16))
+        .join(':')}::/64`
+    : parsed.toString();
 }

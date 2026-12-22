@@ -40,7 +40,7 @@ the engine in `engine/<hash>/`. The engine is never bundled; the core loads it a
 | `log=1` | engine log in the console |
 | `gpu=0`, `compositing=0`, `safepointgc=0\|debug`, `httpcache=0`, `scripttimeout=<s>`, `fcdebug=<level>` | engine switches for debugging |
 | `debug=1` | `browser.debug`, the engine test hooks and `window.blTest` |
-| `relay` | only with `debug=1`: another relay for this load, never stored |
+| `relay` | only with `debug=1`: another relay for this load, never stored; the Content Security Policy of `browser-lite-server` allows only its own one unless `SITE_CSP` names the other in `connect-src` |
 | `env` | only with `debug=1`: `KEY=value,...` unchanged as `engine.env` (`BL_*`, `JSC_*`, `FC_*`); `createBrowser` refuses switches the core owns (so `BL_EXTRA_CA` never comes from a link) and the demo shows the error |
 
 An extra CA certificate only comes through code: with `debug=1` a test sets

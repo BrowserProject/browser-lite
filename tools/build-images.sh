@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Builds the images of the Dockerfile and tests each one read-only, without capabilities:
-#   $SERVER_IMAGE:<revision>  target server: /healthz, relay answers 101, clean exit on SIGTERM
+#   $SERVER_IMAGE:<revision>  target server: /healthz, /readyz, relay answers 101, clean exit on SIGTERM
 #   $DEMO_IMAGE:<revision>    target demo with <demo-site-dir> (tools/package-demo.sh), also
 #                             COEP header, Brotli engine.wasm, /profile/info
 # "-" as <demo-site-dir> builds only the server image. Needs the built packages (npm run build).
@@ -45,6 +45,7 @@ smoke() { # <tag> <with-site>
     local base="http://127.0.0.1:$port"
     timeout 30 sh -c "until curl -fs $base/healthz >/dev/null; do sleep 1; done" ||
         bl_die "$tag: /healthz does not answer"
+    curl -fs "$base/readyz" >/dev/null || bl_die "$tag: /readyz does not answer 200"
     code="$(printf 'Authorization: Bearer %s\n' "$RELAY_TOKEN" | curl -H @- -s -m 3 -o /dev/null -w '%{http_code}' -H 'Connection: Upgrade' -H 'Upgrade: websocket' \
         -H 'Sec-WebSocket-Version: 13' -H 'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==' "$base/wisp/" || true)"
     [ "$code" = 101 ] || bl_die "$tag: relay answers $code instead of 101 to a WebSocket upgrade"

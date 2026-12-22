@@ -40,6 +40,11 @@ export interface ServeStaticOptions {
   /** `Cross-Origin-Resource-Policy`, default `'same-origin'`. */
   corp?: ResourcePolicy;
   /**
+   * `Content-Security-Policy` sent with HTML files (a page's policy also covers what it loads;
+   * docs/embedding.md has one for a page with the browser). Default none.
+   */
+  contentSecurityPolicy?: string;
+  /**
    * `Use-As-Dictionary` value for a URL path (Compression Dictionary Transport), for example
    * `match="/app-*.wasm"`: the browser keeps the file as a dictionary for later requests that
    * match, and offers it when it asks for one of them. Default none.
@@ -157,6 +162,9 @@ export async function serveStatic(
     ETag: etag,
     'Last-Modified': stats.mtime.toUTCString(),
   };
+  const type = contentType(file);
+  if (o.contentSecurityPolicy && type.startsWith('text/html'))
+    headers['Content-Security-Policy'] = o.contentSecurityPolicy;
   const useAsDictionary = o.useAsDictionary?.(urlPath);
   if (useAsDictionary) headers['Use-As-Dictionary'] = useAsDictionary;
   const ifNoneMatch = req.headers['if-none-match'];
@@ -165,7 +173,7 @@ export async function serveStatic(
     return true;
   }
 
-  headers['Content-Type'] = contentType(file);
+  headers['Content-Type'] = type;
   if (encoding) headers['Content-Encoding'] = encoding;
   else headers['Accept-Ranges'] = 'bytes';
   const ifRange = req.headers['if-range'];

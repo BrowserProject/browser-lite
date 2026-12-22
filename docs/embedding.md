@@ -148,6 +148,9 @@ base-uri 'none'; form-action 'self'; frame-ancestors 'self'
   attributes, `innerHTML` or style elements), so no `'unsafe-inline'`. Your own UI may need more.
 - Neither the core nor the ui needs `img-src`; add `img-src 'self' blob: data:`
   if your UI shows favicons or other images.
+- `serveStatic` sends the policy with your pages (`contentSecurityPolicy`). The command
+  `browser-lite-server` does it with those of `SITE_DIR` (`SITE_CSP` changes it); for the demo it
+  adds that `img-src` and `frame-src 'self' blob:` for the PDF of the print preview.
 - `frame-ancestors 'self'`: in the iframe mode list the embedding origin instead.
 - If your server sends a CSP header also with `engine.js`, that policy applies to the engine
   workers and needs `'wasm-unsafe-eval'` too (pages' WebAssembly is compiled there).
@@ -200,6 +203,13 @@ page (#227).
   passes `token: () => fetch('/relay-token').then((r) => r.text())` so every reconnect gets a
   fresh one, and the relay checks with `authorizeToken({ secret, audience: 'relay' })`.
   `WispTransport` sends the token as a WebSocket subprotocol, never in the URL.
+  When a token expired, the relay asks the transport for a fresh one over the same connection and
+  calls `authorize` again, so a user your backend signs no token for is out at the latest
+  `expiryGraceMs` later, and nobody else notices. The token may live as short as you like, but
+  every connection (three per open browser) fetches one each time it expires, also in an idle tab:
+  a few minutes keep the load on the token endpoint low.
+  `authorize` sees the request of the upgrade again: a grant read from a cookie that itself holds
+  the expiry cannot be renewed that way, pass a token instead.
   Token lookup and the handshake each have a 15 s deadline. Cancel the provider's own
   fetch separately if needed (#731).
 - `hosts`: the names users open. The origin check does not stop DNS rebinding, so set it for a

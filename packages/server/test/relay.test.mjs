@@ -443,8 +443,8 @@ describe('streams', () => {
     assert.equal(await client.closeReason(64), THROTTLED, 'trailing dot is the same target');
     client.connectTCP(65, 'LOCALHOST', echo.port);
     client.connectTCP(66, 'localhost', echo.port);
-    client.connectTCP(67, '127.1', echo.port);
-    client.connectTCP(68, '127.2', echo.port);
+    client.connectTCP(67, 'a.localhost', echo.port);
+    client.connectTCP(68, 'b.localhost', echo.port);
     assert.equal(await client.closeReason(68), THROTTLED, 'streams per connection');
     client.send(CLOSE, 60, Buffer.from([VOLUNTARY]));
     // The place is free once the echo server has closed its side too

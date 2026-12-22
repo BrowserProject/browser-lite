@@ -19,13 +19,18 @@ function handMade(claims) {
 test('signed tokens verify for their audience until they expire', () => {
   const token = signToken({ secret: SECRET, ttlSeconds: 60, audience: 'relay', subject: 'user-1' });
   assert.match(token, /^[\w-]+\.[\w-]+$/);
-  assert.deepEqual(verifyToken(SECRET, token, 'relay'), { subject: 'user-1' });
+  const { expires, subject } = verifyToken(SECRET, token, 'relay');
+  assert.equal(subject, 'user-1');
+  assert.ok(Math.abs(expires - Date.now() - 60000) < 5000, 'expiry in milliseconds');
   assert.equal(verifyToken(SECRET, token, 'profile'), null, 'other audience');
-  const short = signToken({ secret: SECRET, ttlSeconds: 1, audience: 'relay' });
-  assert.deepEqual(verifyToken(SECRET, short, 'relay'), {});
   const now = Math.floor(Date.now() / 1000);
   const valid = handMade({ exp: now + 30, aud: 'relay', sub: 'b' });
-  assert.deepEqual(verifyToken(SECRET, valid, 'relay'), { subject: 'b' });
+  assert.deepEqual(verifyToken(SECRET, valid, 'relay'), {
+    expires: (now + 30) * 1000,
+    subject: 'b',
+  });
+  const anonymous = handMade({ exp: now + 30, aud: 'relay' });
+  assert.deepEqual(verifyToken(SECRET, anonymous, 'relay'), { expires: (now + 30) * 1000 });
   const expired = handMade({ exp: now - 1, aud: 'relay', sub: 'b' });
   assert.equal(verifyToken(SECRET, expired, 'relay'), null, 'expired');
   assert.equal(verifyToken(SECRET, handMade({ aud: 'relay' }), 'relay'), null, 'without expiry');
@@ -74,8 +79,9 @@ test('authorizeToken: signed tokens of the audience, and both kinds together', (
   const signed = authorizeToken({ secret: SECRET, audience: 'relay' });
   const token = signToken({ secret: SECRET, ttlSeconds: 60, audience: 'relay' });
   const profileToken = signToken({ secret: SECRET, ttlSeconds: 60, audience: 'profile' });
-  assert.equal(signed(req(offered(token))), true);
-  assert.equal(signed(req({ authorization: `Bearer ${token}` })), true);
+  const grant = verifyToken(SECRET, token, 'relay');
+  assert.deepEqual(signed(req(offered(token))), grant);
+  assert.deepEqual(signed(req({ authorization: `Bearer ${token}` })), grant);
   assert.equal(signed(req(offered(profileToken))), false, 'other audience');
   assert.equal(signed(req(offered('static-token-0123456789'))), false);
   const both = authorizeToken({
@@ -83,7 +89,7 @@ test('authorizeToken: signed tokens of the audience, and both kinds together', (
     secret: SECRET,
     audience: 'relay',
   });
-  assert.equal(both(req(offered(token))), true);
+  assert.deepEqual(both(req(offered(token))), grant);
   assert.equal(both(req(offered('static-token-0123456789'))), true);
   assert.equal(both(req(offered('nope'))), false);
 });
