@@ -14,8 +14,8 @@ import {
   launch,
   load,
   openHost,
-  pagePixel,
   serve,
+  shownPixel,
   startStack,
   timeLimit,
   waitFor,
@@ -61,7 +61,7 @@ async function checkVisited(name, expected) {
   await waitFor(async () => {
     names = [];
     for (const [index, name] of LINKS.entries()) {
-      const pixel = await pagePixel(page, 50, 40 + 80 * index);
+      const pixel = await shownPixel(page, 50, 40 + 80 * index);
       if (pixel && pixel[0] > 200 && pixel[2] < 50) names.push(name);
     }
     return names.join() === expected;
