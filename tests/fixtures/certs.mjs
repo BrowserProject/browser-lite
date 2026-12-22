@@ -1,11 +1,11 @@
-// Test certificates (needs openssl): a test CA, a server certificate signed by it for 127.0.0.1,
-// and certificates the engine must reject (wrong name, expired, self-signed).
+// Test certificates (needs openssl): a test CA, server certificates signed by it for 127.0.0.1 with
+// an RSA and a P-256 key, and certificates the engine must reject (wrong name, expired, self-signed).
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 
 /**
- * Creates the certificates in dir. Returns { ca (PEM), good, wrongName, expired, selfSigned },
+ * Creates the certificates in dir. Returns { ca (PEM), good, p256, wrongName, expired, selfSigned },
  * each { key, cert } for https.createServer; expired is null when openssl cannot make one.
  */
 export function makeCerts(dir) {
@@ -32,11 +32,11 @@ export function makeCerts(dir) {
     'keyUsage=critical,keyCertSign,cRLSign',
   );
   // Signed by the test CA, with a name (SAN) and validity in days (negative: already expired)
-  const signed = (name, san, days) => {
+  const signed = (name, san, days, key = ['rsa:2048']) => {
     openssl(
       'req',
       '-newkey',
-      'rsa:2048',
+      ...key,
       '-nodes',
       '-keyout',
       `${name}.key`,
@@ -69,6 +69,7 @@ export function makeCerts(dir) {
     return { key: read(`${name}.key`), cert: read(`${name}.pem`) };
   };
   const good = signed('server', 'IP:127.0.0.1', 2);
+  const p256 = signed('p256', 'IP:127.0.0.1', 2, ['ec', '-pkeyopt', 'ec_paramgen_curve:P-256']);
   const wrongName = signed('wrong-name', 'DNS:localhost', 2);
   let expired = null;
   try {
@@ -94,5 +95,5 @@ export function makeCerts(dir) {
     'subjectAltName=IP:127.0.0.1',
   );
   const selfSigned = { key: read('self.key'), cert: read('self.pem') };
-  return { ca: read('ca.pem').toString('utf8'), good, wrongName, expired, selfSigned };
+  return { ca: read('ca.pem').toString('utf8'), good, p256, wrongName, expired, selfSigned };
 }

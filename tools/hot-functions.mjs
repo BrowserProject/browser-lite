@@ -10,12 +10,19 @@
 // host with cameras and a microphone.
 // Each part also runs on an emulated iPhone (touch, mobile pages, the demo's iPhone identity),
 // whose code a desktop never runs: without it an iPhone's first start waited 1.3 s for a chunk (#342).
-// --add runs only that page and the given urls and marks what ran as hot in the existing list.
+// The start also includes a page that runs the libraries of the network thread and the image
+// decoders (#787), whatever the sites run: those threads never return to their event loop, so they
+// cannot take the chunks the host loads and read and compile each one they need themselves.
+// --add runs only these two pages and the given urls and marks what ran as hot in the existing list.
 //
 //   node tools/hot-functions.mjs <engine-dir> [--seconds 25] [--out engine/hot-functions.txt] [--add] [url...]
 import { existsSync, mkdirSync, readFileSync, symlinkSync } from 'node:fs';
+import http2 from 'node:http2';
+import https from 'node:https';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
+import { brotliCompressSync, gzipSync } from 'node:zlib';
+import { makeCerts } from '../tests/fixtures/certs.mjs';
 import {
   launchProfile,
   SWIFTSHADER,
@@ -105,6 +112,84 @@ const local = await serve((req, res) => {
 });
 const fontsPage = new URL('fonts', local.url).href;
 
+// TLS with an RSA certificate over HTTP/2 and a P-256 one over HTTP/1.1, compressed bodies, an
+// upload, cookies (SQLite) and JPEG, progressive JPEG, PNG and WebP
+const certs = makeCerts(tempDir('hot-certs'));
+const progressive = readFileSync(
+  path.join(import.meta.dirname, '..', 'tests', 'fixtures', 'progressive.jpg'),
+);
+
+/** Pictures the host Chromium encodes: path -> { type, body }. */
+async function encodedImages() {
+  const context = await launchProfile({ dir: tempDir('hot-profile') });
+  const urls = await (await context.newPage()).evaluate(() => {
+    const canvas = document.createElement('canvas');
+    canvas.width = canvas.height = 300;
+    const paint = canvas.getContext('2d');
+    const gradient = paint.createLinearGradient(0, 0, 300, 300);
+    gradient.addColorStop(0, 'teal');
+    gradient.addColorStop(1, 'rgba(255, 160, 0, 0.3)');
+    paint.fillStyle = gradient;
+    paint.fillRect(0, 0, 300, 300);
+    paint.strokeText('Picture', 20, 150);
+    return {
+      '/baseline.jpg': canvas.toDataURL('image/jpeg', 0.8),
+      '/image.png': canvas.toDataURL('image/png'),
+      '/lossy.webp': canvas.toDataURL('image/webp', 0.8),
+      '/lossless.webp': canvas.toDataURL('image/webp', 1),
+    };
+  });
+  await context.close();
+  return Object.fromEntries(
+    Object.entries(urls).map(([name, url]) => [
+      name,
+      { type: url.slice(5, url.indexOf(';')), body: Buffer.from(url.split(',')[1], 'base64') },
+    ]),
+  );
+}
+
+/** Starts the servers of the page of the libraries, resolves its address. */
+async function serveLibraries() {
+  const files = {
+    ...(await encodedImages()),
+    '/progressive.jpg': { type: 'image/jpeg', body: progressive },
+    '/style.css': { type: 'text/css', body: gzipSync('img { width: 200px }'), encoding: 'gzip' },
+    '/script.js': {
+      type: 'text/javascript',
+      body: brotliCompressSync("document.cookie = 'script=1; max-age=3600';"),
+      encoding: 'br',
+    },
+  };
+  const answer = (req, res) => {
+    const { type, body, encoding } = files[req.url] ?? { type: 'text/plain', body: 'ok' };
+    req.resume();
+    res.writeHead(200, {
+      'Content-Type': type,
+      'Set-Cookie': `server${req.url.length}=1; Max-Age=3600`,
+      ...(encoding ? { 'Content-Encoding': encoding } : {}),
+    });
+    res.end(body);
+  };
+  const listen = (server) =>
+    new Promise((resolve) => {
+      server.listen(0, '127.0.0.1', () => resolve(`https://127.0.0.1:${server.address().port}`));
+    });
+  const origins = [
+    await listen(http2.createSecureServer(certs.good, answer)),
+    await listen(https.createServer(certs.p256, answer)),
+  ];
+  const images = Object.keys(files).filter((name) => files[name].type.startsWith('image/'));
+  files['/'] = {
+    type: 'text/html',
+    body: `<!doctype html><title>Libraries</title><link rel="stylesheet" href="style.css">
+<script src="script.js"></script>
+${origins.flatMap((origin) => images.map((name) => `<img src="${origin}${name}">`)).join('')}
+<script>fetch('upload', { method: 'POST', body: 'x'.repeat(200000) }).then((r) => r.text());</script>`,
+  };
+  return `${origins[0]}/`;
+}
+const librariesPage = await serveLibraries();
+
 const seconds = Number(options.seconds) * 1000;
 
 // An iPhone 15 with Safari: the demo takes the iPhone as its device (settings.ts)
@@ -128,6 +213,9 @@ async function scenario(stack, profile, pages, options = {}) {
     args: SWIFTSHADER,
     ...(options.phone ? PHONE : { viewport: { width: 1280, height: 860 } }),
   });
+  await context.addInitScript((pem) => {
+    window.blTestOptions = { engine: { extraCA: pem } };
+  }, certs.ca);
   try {
     return await record(context, stack, pages, options);
   } finally {
@@ -197,7 +285,7 @@ const merge = (into, ran) => {
 
 // What the start needs: the demo on a first visit and again after a restart (stored data), the
 // core's test host page (storage in memory), each with the local page; text in other scripts
-// before their fonts are there
+// before their fonts are there; the libraries, again with the cookies stored
 const start = new Map();
 const demo = await startStack({ app: 'demo', engine });
 const core = options.add ? null : await startStack({ engine });
@@ -206,6 +294,9 @@ for (const phone of [false, true]) {
     start,
     await scenario(demo, tempDir('hot-profile'), [fontsPage], { holdFonts: true, phone }),
   );
+  const libraries = tempDir('hot-profile');
+  merge(start, await scenario(demo, libraries, [librariesPage], { phone }));
+  merge(start, await scenario(demo, libraries, [librariesPage], { phone }));
   if (options.add) continue;
   const profile = tempDir('hot-profile');
   merge(start, await scenario(demo, profile, [local.url], { phone }));

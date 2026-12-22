@@ -2,9 +2,9 @@
 // chunks engine.deferred-<n>.wasm of the rest, which the host loads after the start
 // (engine/js/deferred.js):
 //  1. engine.wasm keeps the functions of engine/hot-functions.txt (tools/hot-functions.mjs) that
-//     ran, functions newer than that list, and what the bl_ exports and the functions the page
-//     main thread ran reach by direct calls (a chunk would block the page while it loads, and
-//     cannot load at all while the page goes away).
+//     ran, functions newer than that list or no larger than a trampoline (3.), and what the bl_
+//     exports and the functions the page main thread ran reach by direct calls (a chunk would
+//     block the page while it loads, and cannot load at all while the page goes away).
 //  2. The rest goes into chunks of about CHUNK_BYTES, sorted by class, so a thread that needs
 //     deferred code before everything arrived waits for one chunk only (binaryen's wasm-split).
 //  3. wasm-split's placeholders (one imported JS function per deferred function, about 50000,
@@ -50,6 +50,10 @@ import {
 // compiles a module synchronously on the page main thread
 const CHUNK_BYTES = 1_000_000;
 const MAX_CHUNK_BYTES = 4_000_000;
+// A deferred function leaves a trampoline of about this size: smaller ones stay in engine.wasm.
+// Many of them are the one copy of an empty or constant function that the linker folded hundreds
+// into, under the name of any of them, so the recorded names say little about them
+const TRAMPOLINE_BYTES = 24;
 
 // Features of the engine build (the linked module has no target_features section to read them)
 const FEATURES = [
@@ -167,13 +171,14 @@ async function main() {
 
   // 1. What stays
   const hot = readHotList(listFile);
+  const sizes = functionSizes(full);
   const keep = new Set();
   const roots = [];
   for (const [index, name] of names) {
     if (index < importedFunctions) continue;
     const entry = hot.get(nameHash(name));
     // Cold functions are deferred; functions newer than the list stay
-    if (entry?.cold) continue;
+    if (entry?.cold && sizes[index - importedFunctions] > TRAMPOLINE_BYTES) continue;
     keep.add(name);
     if (entry?.main) roots.push(name);
   }
@@ -199,7 +204,6 @@ async function main() {
 
   // 2. The rest in chunks of about CHUNK_BYTES, sorted by class, so a feature's code stays
   // together and a thread that needs it waits only for its chunk
-  const sizes = functionSizes(full);
   const cold = [...names]
     .filter(([index, name]) => index >= importedFunctions && !keep.has(name))
     .map(([index, name]) => ({

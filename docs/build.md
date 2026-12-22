@@ -119,7 +119,7 @@ More suites: [tests/README.md](../tests/README.md).
 After the link `tools/split-engine.mjs` (binaryen's `wasm-split`, `wasm-merge`, `wasm-as` of the
 image) splits `engine.wasm` in two (#238 in [decisions.md](decisions.md)): `engine.wasm` keeps
 the functions of `engine/hot-functions.txt` and what the `bl_` exports and the functions the page
-main thread ran reach through direct calls, the rest goes into chunks `engine.deferred-<n>.wasm` of about 2 MB
+main thread ran reach through direct calls, the rest goes into chunks `engine.deferred-<n>.wasm` of about 1 MB
 of code, sorted by class, that load after the start (`engine/js/deferred.js`). The linked module stays as `engine.full.wasm` (not delivered).
 `-DBROWSER_LITE_SPLIT_ENGINE=OFF` keeps one module.
 
@@ -129,8 +129,11 @@ are deferred, so newer code stays in `engine.wasm` until the list is renewed. Re
 changes that add or rename much engine code (a WebKit update), or when
 `tests/core/deferred-test.mjs` finds the start needing a chunk; a deferred function still works,
 a thread only waits for its chunk when it needs one
-before that download is through. `--add` only marks what a scenario ran as hot in the existing
-list (the page with text in other scripts whose fonts are held back, and given addresses):
+before that download is through. Whatever the sites run, OpenSSL, curl, nghttp2, SQLite and the
+JPEG, PNG and WebP decoders count as part of the start: a local page of the tool uses them (#787).
+Functions no larger than a trampoline (24 bytes) always stay. `--add` only marks what a scenario
+ran as hot in the existing list (the page with text in other scripts whose fonts are held back,
+the page of the libraries, and given addresses):
 
 ```bash
 npm run build
