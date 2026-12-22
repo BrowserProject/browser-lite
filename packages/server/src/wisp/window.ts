@@ -9,7 +9,8 @@
 export class DeliveryWindow {
   /** Whether the client acknowledges; until then there is no limit. */
   active = false;
-  private sent = 0;
+  /** Bytes sent in all. */
+  sent = 0;
   private acked = 0;
   private limit = MIN_WINDOW;
   private minRtt = Number.POSITIVE_INFINITY;

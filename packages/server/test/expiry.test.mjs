@@ -1,5 +1,5 @@
 // A connection does not outlive its token for long: closed with 4401 once the token expired and
-// no stream is open and everything is delivered, at the latest after the grace time; static tokens
+// no stream is open and everything is delivered, at the latest after the grace time. Static tokens
 // never expire.
 import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
@@ -30,6 +30,12 @@ before(async () => {
     },
     { path: '/soon/', authorize: soon, policy },
     { path: '/no-grace/', authorize: soon, policy: { ...policy, expiryGraceMs: 0 } },
+    // Time for the relay to read a whole response before
+    {
+      path: '/no-grace-later/',
+      authorize: () => ({ expires: Date.now() + 5000 }),
+      policy: { ...policy, expiryGraceMs: 0 },
+    },
     { path: '/expired/', authorize: () => ({ expires: Date.now() - 1 }) },
     { path: '/invalid/', authorize: () => ({ expires: 'tomorrow' }) },
     { path: '/subject/', authorize: () => ({ subject: 'user' }) },
@@ -72,16 +78,16 @@ test('an open stream keeps it until it closes, or until the grace time is over',
   assert.ok(Date.now() - started > 4000, 'not before the grace time');
 });
 
-// A client that reads nothing for 4 s: the response waits in the relay when its stream is closed
-for (const [name, urlPath] of [
-  ['before the grace time ends', '/soon/'],
-  ['after the grace time', '/no-grace/'],
+// A client that reads nothing meanwhile: the response waits in the relay when its stream is closed
+for (const [name, urlPath, ms] of [
+  ['before the grace time ends', '/soon/', 4000],
+  ['after the grace time', '/no-grace-later/', 7000],
 ]) {
   test(`a response on its way still arrives, ${name}`, async () => {
     const client = await open(stack.url(urlPath));
     client.connectTCP(1, '127.0.0.1', sender.port);
     client.ws.pause();
-    await sleep(4000);
+    await sleep(ms);
     client.ws.resume();
     assert.equal(await within(client.closed, 8000, 'open'), 4401);
     assert.equal(client.data(1).length, RESPONSE);
@@ -107,23 +113,28 @@ async function acknowledging(urlPath) {
   return { client, acknowledge };
 }
 
-test('a client that acknowledges is closed once it has everything', async () => {
-  const { client, acknowledge } = await acknowledging('/soon/');
-  client.send(CLOSE, 1, Buffer.from([2]));
-  await sleep(3000);
-  assert.equal(client.closeCode, null, 'something is still on its way');
-  acknowledge();
-  assert.equal(await within(client.closed, 3000, 'open'), 4401);
+test('new streams do not hold up the end after the grace time', async () => {
+  const { client } = await acknowledging('/no-grace/');
+  assert.equal(await client.closeReason(1), NETWORK_ERROR);
+  let id = 2;
+  const timer = setInterval(() => client.connectTCP(id++, '127.0.0.1', echo.port), 50);
+  assert.equal(await within(client.closed, 5000, 'open'), 4401);
+  clearInterval(timer);
 });
 
-test('after the grace time streams end and new ones are refused', async () => {
-  const { client, acknowledge } = await acknowledging('/no-grace/');
-  assert.equal(await client.closeReason(1), NETWORK_ERROR);
-  client.connectTCP(2, '127.0.0.1', echo.port);
-  assert.equal(await client.closeReason(2), NETWORK_ERROR);
-  assert.equal(client.closeCode, null, 'something is still on its way');
-  acknowledge();
-  assert.equal(await within(client.closed, 3000, 'open'), 4401);
+// About 400 KB/s, so the response takes longer than any timeout of a closing WebSocket. What it
+// sends meanwhile must not meet a closed socket: the reset would discard what is on the way
+test('a slow client that acknowledges nothing receives the whole response', async () => {
+  const client = await open(stack.url('/no-grace-later/'));
+  client.ws.on('message', (data) => {
+    client.ws.pause();
+    setTimeout(() => client.ws.resume(), data.length / 400);
+  });
+  const timer = setInterval(() => client.send(DATA, 99, Buffer.from('x')), 200);
+  client.connectTCP(1, '127.0.0.1', sender.port);
+  assert.equal(await within(client.closed, 60000, 'open'), 4401);
+  clearInterval(timer);
+  assert.equal(client.data(1).length, RESPONSE);
 });
 
 test('a grant that expired or is invalid is refused', async () => {

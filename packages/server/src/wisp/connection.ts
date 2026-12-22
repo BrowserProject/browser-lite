@@ -23,7 +23,7 @@ import { DeliveryWindow } from './window.js';
 
 /** Without other traffic, a CONTINUE on stream 0 at least this often while streams are open. */
 const KEEPALIVE_MS = 3000;
-/** WebSocket ping interval; a client that misses one pong is dropped. */
+/** WebSocket ping interval; a client that gives no sign of life in one is dropped. */
 const PING_MS = 30000;
 /** Above this many buffered bytes towards the client, targets that send are held. */
 const SEND_BUFFER = 8 * 1024 * 1024;
@@ -31,8 +31,6 @@ const SEND_BUFFER = 8 * 1024 * 1024;
 const CLOSE_TIMEOUT_MS = 10000;
 /** How long a client may take to answer the closing handshake of the WebSocket. */
 const CLOSE_HANDSHAKE_MS = 1000;
-/** After the grace time of an expired connection, one whose client takes nothing for so long ends. */
-const STALLED_MS = 30000;
 /** Packets a stream may have unwritten; more means the client ignores flow control. */
 const QUEUE_LIMIT = BUFFER_SIZE * 4;
 /** Unwritten client bytes of all streams of a connection (draining ones too), at least. */
@@ -55,15 +53,10 @@ const targetName = (hostname: string) => hostname.toLowerCase().replace(/\.$/, '
 const validHostname = (hostname: string) =>
   hostname.length <= 253 && /^[\x21-\x7e]+$/.test(hostname);
 
-/** Closes a WebSocket and drops it when the client does not answer within `timeoutMs`. */
-export function closeWebSocket(
-  ws: WebSocket,
-  code: number,
-  reason: string,
-  timeoutMs = CLOSE_HANDSHAKE_MS,
-): void {
+/** Closes a WebSocket and drops it when the client does not answer soon. */
+export function closeWebSocket(ws: WebSocket, code: number, reason: string): void {
   ws.close(code, reason);
-  setTimeout(() => ws.terminate(), timeoutMs).unref();
+  setTimeout(() => ws.terminate(), CLOSE_HANDSHAKE_MS).unref();
 }
 
 class Stream {
@@ -101,13 +94,15 @@ export class WispConnection {
   private readonly streamQueueBytes: number;
   private readonly connectionQueueBytes: number;
   private lastSend = 0;
+  /** The client was heard since the last ping, and what had left for it by then. */
   private alive = true;
+  private drained = 0;
+  /** Streams opened so far. */
+  private opened = 0;
   /** Streams whose target is not read while the client does not keep up. */
   private readonly held = new Set<Stream>();
   /** Bytes on the way to a client that acknowledges them (window.ts). */
   private readonly window = new DeliveryWindow();
-  /** After the grace time: the fewest bytes left to deliver so far, and since when. */
-  private left = { bytes: Number.POSITIVE_INFINITY, since: 0 };
   private readonly timers: NodeJS.Timeout[] = [];
   private resumeTimer: NodeJS.Timeout | null = null;
   /** Resolves when the WebSocket is closed and every stream is cleaned up. */
@@ -122,27 +117,20 @@ export class WispConnection {
     options.metrics.connected();
     this.closed = new Promise((resolve) => ws.once('close', () => resolve(this.cleanup())));
     ws.on('message', (data, isBinary) => this.receive(data as Buffer, isBinary));
-    ws.on('pong', () => {
+    ws.on('pong', (data) => {
       this.alive = true;
+      if (data.toString() === this.lastCall()) this.endExpired();
     });
     ws.on('error', () => ws.terminate());
     this.timers.push(
       setInterval(() => {
         this.checkExpiry();
-        if (this.streams.size && Date.now() - this.lastSend >= KEEPALIVE_MS)
-          this.send(continuePacket(0, BUFFER_SIZE));
+        if (this.streams.size && Date.now() - this.lastSend >= KEEPALIVE_MS) this.greet();
       }, KEEPALIVE_MS / 3),
-      setInterval(() => {
-        if (!this.alive) {
-          ws.terminate();
-          return;
-        }
-        this.alive = false;
-        ws.ping();
-      }, PING_MS),
+      setInterval(() => this.checkAlive(), PING_MS),
     );
     for (const timer of this.timers) timer.unref();
-    this.send(continuePacket(0, BUFFER_SIZE));
+    this.greet();
   }
 
   /** Closes the WebSocket (going away) and all streams. */
@@ -156,20 +144,41 @@ export class WispConnection {
     return Date.now() - expires >= ms;
   }
 
-  // The client connects again with a fresh token. Closing would break open streams and lose what
-  // the client has not received yet: it gets a grace time first, and after it still what is on
-  // the way as long as it takes any of it
+  // The client connects again with a fresh token. Closing would break open streams: it gets a grace
+  // time first
   private checkExpiry(): void {
     if (this.ws.readyState !== this.ws.OPEN || !this.expiredFor(0)) return;
-    const graceOver = this.expiredFor(this.options.policy.expiryGraceMs);
-    if (graceOver)
+    if (this.expiredFor(this.options.policy.expiryGraceMs))
       for (const stream of [...this.streams.values()]) this.fail(stream, Reason.networkError);
-    if (this.streams.size) return;
-    const bytes = this.window.active ? this.window.inFlight : this.ws.bufferedAmount;
-    const now = Date.now();
-    if (graceOver && bytes < this.left.bytes) this.left = { bytes, since: now };
-    if (!bytes || (graceOver && now - this.left.since >= STALLED_MS))
-      closeWebSocket(this.ws, 4401, 'token expired', CLOSE_TIMEOUT_MS);
+    if (!this.streams.size) this.ws.ping(this.lastCall());
+  }
+
+  // The pong comes once the client has everything sent before, however slow it is. A stream opened
+  // since then may have sent more
+  private lastCall(): string {
+    return `last call ${this.opened}`;
+  }
+
+  private endExpired(): void {
+    if (this.streams.size || this.ws.readyState !== this.ws.OPEN) return;
+    closeWebSocket(this.ws, 4401, 'token expired');
+  }
+
+  // A slow client answers a ping only after everything in front of it: while that drains it lives
+  private checkAlive(): void {
+    const drained = this.window.sent - this.ws.bufferedAmount;
+    if (!this.alive && drained <= this.drained) {
+      this.ws.terminate();
+      return;
+    }
+    this.drained = drained;
+    this.alive = false;
+    this.ws.ping();
+  }
+
+  /** CONTINUE on stream 0: what a new stream may send. */
+  private greet(): void {
+    this.send(continuePacket(0, BUFFER_SIZE));
   }
 
   private send(packet: Buffer): void {
@@ -284,6 +293,7 @@ export class WispConnection {
     }
     const stream = new Stream(streamId, targetName(request.hostname), request.port);
     this.streams.set(streamId, stream);
+    this.opened++;
     this.options.metrics.streamOpened();
     this.touch(stream);
     this.open(stream).catch((error: unknown) => {
