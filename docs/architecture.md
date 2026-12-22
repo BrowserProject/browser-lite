@@ -502,8 +502,11 @@ click, a new field) the page's text before it in its paragraph (the engine's `ca
 it reaches the page as Backspaces and inserted text, so an Android keyboard's Backspace and
 suggestions, which edit that text, work (#411), also on text that was there before. When a composition starts with
 a suffix already at the caret, the core waits for the field to change. An appended copy gets a
-preview, edits of the existing word use the field difference (#720). The field
-carries the page field's `autocapitalize`, `autocorrect` and `spellcheck` as the engine resolves
+preview, edits of the existing word use the field difference (#720). Plain keys beside a marked word
+(a hardware keyboard on Android) come with input events that are no composition input: the page gets
+the word as entered text, then their change of the field. Enter, Tab, Escape and the keys that move the
+caret end the composition and go to the page unless the input method took them (key code 229, #766).
+The field carries the page field's `autocapitalize`, `autocorrect` and `spellcheck` as the engine resolves
 them in `text-input` (the HTML spec's used hints with the form's as fallback, sentences and on
 without one, none and off in URL, email and password fields), so keyboards start a sentence or a
 name with a capital and offer suggestions like in a native field. iOS decides the capital only at
