@@ -154,7 +154,7 @@ if (process.env.LAZY_IDLE_RUN) {
   const files = Number(/: (\d+) files/.exec(done)?.[1] ?? 0);
   const preloaded = late.lines
     .slice(0, late.probeAt)
-    .filter((line) => /in memory ahead of its first read/.test(line));
+    .filter((line) => /\[lazy\] \S+ \d+ bytes in memory$/.test(line));
   check(
     'the idle load finished with its files in memory',
     files > 0 && preloaded.length >= files,

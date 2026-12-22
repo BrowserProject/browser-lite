@@ -912,9 +912,12 @@ Read-only files outside `/data`: `engine.data` (Noto Sans regular and bold, font
 cache, CA list) in memory, and `/lazy`, files of `lazy/` next to the engine that load on first
 use: `/lazy/icu`, the ICU data beyond the core linked into `engine.wasm` (`engine/icu-core.txt`,
 #228), `/lazy/fonts`, Noto Serif, Mono, the italics, more scripts, symbols, Chinese,
-Japanese, Korean and emoji (#229), and `/lazy/dictionaries`, the spell checker's (#624). `LazyFiles.cpp` lists them from an index (sizes, so `stat`
-needs no request) and fetches a file whole with a synchronous request on its first read, so only
-pages that need a locale, collation, dictionary, charset converter or font download it.
+Japanese, Korean and emoji (#229), and `/lazy/dictionaries`, the spell checker's (#624).
+`LazyFiles.cpp` lists them from an index (sizes, so `stat` needs no request) and fetches a file
+whole on its first read, so only pages that need a locale, collation, dictionary, charset converter
+or font download it. The page main thread fetches every file into engine memory; the read waits for
+it (at most 8 s), and files fetched ahead of need are taken from there, so each is requested once
+and no read depends on the host's HTTP cache (#772). At most 12 MB wait there for a first read.
 fontconfig's cache in `engine.data` already describes every font of `/lazy/fonts`, so finding a
 font for a character reads no font file; a family is matched with the bindings fontconfig stores
 for its names instead of a match per name (patch 0176, #645); Chinese, Japanese and Korean are cut into the slices of
@@ -924,14 +927,14 @@ a group (a CJK font's most frequent slices, the data of an ICU locale): the firs
 others in parallel. Once the engine runs it fetches the files of `engine/lazy-prefetch.txt` and
 the ICU groups of the user's languages in the background (#240). Once the first page loaded, ICU's
 collation data (`coll/ucadata.icu`, `coll/root.res` and the user's languages, about 0.96 MB) loads
-into memory in the background (`engine/src/CollationData.cpp`, `preloadLazyFiles`), so the first
+into memory in the background (`engine/src/CollationData.cpp`), so the first
 `Intl.Collator` or `localeCompare` waits for no request (#659). After that the files of `engine/lazy-idle.txt` (the emoji
 slices that canvas fingerprints draw, Thai, ICU's names of languages and regions, 4.5 MB) load
 into memory one after the other, each once the pages' loads and the user were quiet for a second,
 not with Save-Data or when memory is short (`engine/src/LazyIdleLoad.cpp`, #703). The chain runs on
 the page main thread and a file's first read takes it from memory on any thread, so a challenge's
 canvas text and `Intl.DisplayNames` in a long task of the engine thread wait for no request. With
-the debug log every synchronous read names the page's API or the library that read (`[lazy] <path>
+the debug log every read that waited names the page's API or the library that read (`[lazy] <path>
 ... from OffscreenCanvasRenderingContext2D.measureText`). The first read the layout waits
 for scans the rendered text outside Latin-1 and fetches the fonts and dictionaries it needs side
 by side (#252, #485);

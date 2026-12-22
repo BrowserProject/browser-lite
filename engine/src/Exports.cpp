@@ -896,7 +896,7 @@ EMSCRIPTEN_KEEPALIVE void bl_set_languages(char* languages)
         for (auto& language : list) {
             String id = makeStringByReplacingAll(language, '-', '_');
             while (!id.isEmpty()) {
-                BrowserLite::prefetchLazyGroup(makeString("icu:"_s, id).utf8().data());
+                BrowserLite::fetchLazyGroup(makeString("icu:"_s, id).utf8().data());
                 size_t cut = id.reverseFind('_');
                 id = cut == notFound ? String() : id.left(cut);
             }

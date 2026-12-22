@@ -1,5 +1,5 @@
-// A lazy file (LazyFiles.cpp) that is not in memory costs a synchronous request on its first read,
-// a round trip in the middle of whatever reads it: a challenge's canvas fingerprint draws emoji
+// A lazy file (LazyFiles.cpp) that is not in memory lets its first read wait for a request, a round
+// trip in the middle of whatever reads it: a challenge's canvas fingerprint draws emoji
 // and measures fonts, Intl.DisplayNames reads ICU's names, often inside one long task. The files
 // of engine/lazy-idle.txt (in the data package) are those that such probes reach on many sites.
 // Once a view's page fired its load event they load into memory one after the other, each only
@@ -91,7 +91,7 @@ static void loadNext()
             continue;
         load.bytes += *size;
         ++load.files;
-        preloadLazyFile(path, [] {
+        fetchLazyFile(path, LazyPriority::Low, [] {
             if (idleLoad().next >= idleLoad().paths.size())
                 return finish("done");
             loadNext();

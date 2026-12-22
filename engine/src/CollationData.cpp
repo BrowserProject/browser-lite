@@ -1,6 +1,6 @@
 // The first Intl.Collator or localeCompare of a thread reads ICU's collation data: ucadata.icu
 // and coll/root.res (0.94 MB of lazy/icu, tools/icu-data.mjs) and the file of its locale, one
-// synchronous request each (open.spotify.com: 85 to 188 ms on the engine thread). The data stays
+// request each that the read waits for (open.spotify.com: 85 to 188 ms on the engine thread). The data stays
 // lazy for the start and loads into memory once the first page finished loading.
 #include "config.h"
 #include "CollationData.h"
@@ -32,7 +32,7 @@ void preloadCollationData()
             id = cut == notFound ? String() : id.left(cut);
         }
     }
-    preloadLazyFiles(paths);
+    fetchLazyFiles(paths, LazyPriority::Low);
 }
 
 } // namespace BrowserLite

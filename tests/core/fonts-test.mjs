@@ -7,7 +7,6 @@
 //   node tests/core/fonts-test.mjs [engine-dir]
 import {
   check,
-  chromiumOnly,
   collect,
   finish,
   launch,
@@ -55,7 +54,8 @@ const { url: siteURL } = await serve((req, res) => {
 
 const stack = await startStack();
 const browser = await launch();
-const context = await browser.newContext();
+// A service worker would take the engine files past the routes in WebKit (media-sw.js)
+const context = await browser.newContext({ serviceWorkers: 'block' });
 const tab = await context.newPage();
 watchErrors(tab);
 const results = collect(tab);
@@ -93,9 +93,7 @@ check(
 );
 check('the font was requested', thai.requests >= 1, `${thai.requests} requests`);
 setTimeout(thai.release, HOLD_MS);
-// Playwright holds back the synchronous request of the engine thread only in Chromium: in Firefox
-// the font is there at once
-if (chromiumOnly('relayout once the font is there (route of a synchronous request)')) {
+{
   const laidOut = await results.wait('thailaidout', 20000);
   check(
     'once the font is there the text is laid out again with it',
@@ -131,8 +129,6 @@ if (chromiumOnly('relayout once the font is there (route of a synchronous reques
     restored !== null && restored !== before,
     `${before} -> ${restored}`,
   );
-} else {
-  await results.wait('thailaidout', 20000);
 }
 
 await browser.close();
