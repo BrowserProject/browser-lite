@@ -18,6 +18,7 @@ comes with WebKit.
   a new HTTP/2 connection takes more requests only once the server announced its stream limit
   (0003), a Content-Encoding with a coding curl cannot decode leaves the body as it is, like in
   browsers (0004), as does a coded body that ends before its stream does (0005: curl 8.24 fails it).
+  Each event tries the first waiting request of every host, not one of all (0006).
 
 Output: `sysroot/` (headers, static libs, pkg-config), `sysroot/runtime/` (fonts,
 fontconfig, CA certificates), which becomes `engine.data` when the engine is linked, and

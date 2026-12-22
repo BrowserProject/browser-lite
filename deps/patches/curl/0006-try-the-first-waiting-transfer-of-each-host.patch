@@ -1,0 +1,243 @@
+diff --git a/lib/multi.c b/lib/multi.c
+index 103ed5a..bf99934 100644
+--- a/lib/multi.c
++++ b/lib/multi.c
+@@ -80,6 +80,7 @@ static void multi_timeout(struct Curl_multi *multi,
+                           timediff_t *pexire_offset_us,
+                           int *timeout_ms);
+ static void multi_schedule_pending(struct Curl_multi *multi);
++static void multi_stop_waiting(struct Curl_easy *data);
+ static void multi_xfer_bufs_free(struct Curl_multi *multi);
+ #ifdef DEBUGBUILD
+ static void multi_xfer_tbl_dump(struct Curl_multi *multi);
+@@ -135,6 +136,7 @@ static void mstate_enter_completed(struct Curl_easy *data,
+   DEBUGASSERT(Curl_uint32_bset_contains(&data->multi->process, data->mid));
+   Curl_uint32_bset_remove(&data->multi->process, data->mid);
+   Curl_uint32_bset_remove(&data->multi->pending, data->mid); /* to be sure */
++  multi_stop_waiting(data);
+ 
+   if(Curl_uint32_bset_empty(&data->multi->process)) {
+     /* free the transfer buffer when we have no more active transfers */
+@@ -259,6 +261,7 @@ struct Curl_multi *Curl_multi_handle(uint32_t xfer_table_size,
+   Curl_uint32_bset_init(&multi->process);
+   Curl_uint32_bset_init(&multi->dirty);
+   Curl_uint32_bset_init(&multi->pending);
++  Curl_llist_init(&multi->pending_hosts, NULL);
+   Curl_uint32_bset_init(&multi->msgsent);
+   Curl_hash_init(&multi->proto_hash, 23, CURL_HASH_TYPE_BYTES, ph_freeentry);
+   Curl_cshutdn_init(&multi->cshutdn);
+@@ -868,6 +871,7 @@ CURLMcode Curl_multi_remove_handle(struct Curl_multi *multi,
+   Curl_uint32_bset_remove(&multi->process, mid);
+   Curl_uint32_bset_remove(&multi->dirty, mid);
+   Curl_uint32_bset_remove(&multi->pending, mid);
++  multi_stop_waiting(data);
+   Curl_uint32_bset_remove(&multi->msgsent, mid);
+   data->multi = NULL;
+   data->mid = UINT32_MAX;
+@@ -2386,8 +2390,10 @@ static CURLMcode multistate_connect(struct Curl_multi *multi,
+     *resultp = CURLE_OK;
+     return mresult;
+   }
+-  else
++  else {
++    multi_stop_waiting(data);
+     multi_schedule_pending(data->multi);
++  }
+ 
+   if(!result) {
+     /* after the connect has been sent off, go WAITCONNECT unless the
+@@ -2428,6 +2434,7 @@ static CURLcode is_finished(struct Curl_multi *multi,
+          connection detach and termination happens only here */
+ 
+       /* Check if we can move pending requests to send pipe */
++      multi_stop_waiting(data);
+       multi_schedule_pending(multi); /* connection */
+ 
+       if(data->conn) {
+@@ -3087,6 +3094,7 @@ CURLMcode curl_multi_cleanup(CURLM *m)
+           /* if DONE was never called for this handle */
+           (void)multi_done(data, CURLE_OK, TRUE);
+ 
++        multi_stop_waiting(data);
+         data->multi = NULL; /* clear the association */
+         Curl_uint32_tbl_remove(&multi->xfers, mid);
+         data->mid = UINT32_MAX;
+@@ -3965,52 +3973,81 @@ static void move_pending_to_connect(struct Curl_multi *multi,
+   Curl_multi_mark_dirty(data); /* make it run */
+ }
+ 
+-/* multi_schedule_pending() moves a handle from PENDING back into the process
+-   list and change state to CONNECT.
+-
+-   We do not move all transfers because that can be a significant amount.
+-   Since this is tried every now and then doing too many too often becomes a
+-   performance problem.
+-
+-   When there is a change for connection limits like max host connections etc,
+-   this likely only allows one new transfer. When there is a pipewait change,
+-   it can potentially allow hundreds of new transfers.
++/* browser-lite: the pending transfers of one host that need the same kind of
++ * connection. When the first of them finds no room, none of them does. */
++struct pending_host {
++  struct Curl_llist waiting; /* Curl_easy, in the order they came. The first
++                                one stays here while it tries to connect. */
++  struct Curl_llist_node node; /* in multi->pending_hosts */
++  bool new_conn; /* cannot use an existing connection */
++  uint8_t http_wanted;
++  char destination[1];
++};
+ 
+-   We could consider an improvement where we store the queue reason and allow
+-   more pipewait rechecks than others. */
+-static void multi_schedule_pending(struct Curl_multi *multi)
++CURLcode Curl_multi_wait_for_host(struct Curl_easy *data,
++                                  const char *destination)
+ {
+-  uint32_t mid = multi->last_pending_mid;
++  struct Curl_llist_node *n;
++  struct pending_host *host;
++  bool new_conn = data->set.connect_only || data->set.reuse_fresh;
++  size_t len = strlen(destination);
++
++  if(Curl_node_llist(&data->state.pending_node))
++    return CURLE_OK; /* tried again, keeps its place */
++
++  for(n = Curl_llist_head(&data->multi->pending_hosts); n;
++      n = Curl_node_next(n)) {
++    host = Curl_node_elem(n);
++    if(host->new_conn == new_conn &&
++       host->http_wanted == data->state.http_neg.wanted &&
++       !strcmp(host->destination, destination))
++      break;
++  }
++  if(!n) {
++    host = curlx_calloc(1, sizeof(*host) + len);
++    if(!host)
++      return CURLE_OUT_OF_MEMORY;
++    host->new_conn = new_conn;
++    host->http_wanted = data->state.http_neg.wanted;
++    memcpy(host->destination, destination, len + 1);
++    Curl_llist_init(&host->waiting, NULL);
++    Curl_llist_append(&data->multi->pending_hosts, host, &host->node);
++  }
++  Curl_llist_append(&host->waiting, data, &data->state.pending_node);
++  return CURLE_OK;
++}
+ 
+-  if(mid) {
+-    while(Curl_uint32_bset_next(&multi->pending, mid, &mid)) {
+-      struct Curl_easy *data = Curl_multi_get_easy(multi, mid);
+-      if(data) {
+-        move_pending_to_connect(multi, data);
+-        multi->last_pending_mid = mid;
+-        return;
+-      }
+-      /* transfer no longer known, should not happen */
+-      Curl_uint32_bset_remove(&multi->pending, mid);
+-      DEBUGASSERT(0);
++static void multi_stop_waiting(struct Curl_easy *data)
++{
++  struct Curl_llist *waiting = Curl_node_llist(&data->state.pending_node);
++
++  if(waiting) {
++    struct pending_host *host = (struct pending_host *)waiting;
++    Curl_node_remove(&data->state.pending_node);
++    if(!Curl_llist_count(waiting)) {
++      Curl_node_remove(&host->node);
++      curlx_free(host);
+     }
+-    /* found no pending transfers with `mid` larger than `last_pending_mid`.
+-     * Start at the beginning of the pending set again. */
+-    multi->last_pending_mid = 0;
+   }
++}
+ 
+-  if(Curl_uint32_bset_first(&multi->pending, &mid)) {
+-    do {
+-      struct Curl_easy *data = Curl_multi_get_easy(multi, mid);
+-      if(data) {
+-        move_pending_to_connect(multi, data);
+-        multi->last_pending_mid = mid;
+-        return;
+-      }
+-      /* transfer no longer known, should not happen */
+-      Curl_uint32_bset_remove(&multi->pending, mid);
+-      DEBUGASSERT(0);
+-    } while(Curl_uint32_bset_next(&multi->pending, mid, &mid));
++/* multi_schedule_pending() moves handles from PENDING back into the process
++   list and change state to CONNECT.
++
++   browser-lite: the first one of each host. Most changes make room for one
++   transfer, and it is not known for which host. When one can go on, the next
++   of its host is tried (multistate_connect). Upstream tries one transfer of
++   all, so one that could go on waits as long as others wait for a connection
++   of a busy host, for good when no more events come. */
++static void multi_schedule_pending(struct Curl_multi *multi)
++{
++  struct Curl_llist_node *n;
++
++  for(n = Curl_llist_head(&multi->pending_hosts); n; n = Curl_node_next(n)) {
++    struct pending_host *host = Curl_node_elem(n);
++    struct Curl_easy *data = Curl_node_elem(Curl_llist_head(&host->waiting));
++    if(data->mstate == MSTATE_PENDING)
++      move_pending_to_connect(multi, data);
+   }
+ }
+ 
+diff --git a/lib/multihandle.h b/lib/multihandle.h
+index 6a0bf51..c1456d9 100644
+--- a/lib/multihandle.h
++++ b/lib/multihandle.h
+@@ -178,7 +178,8 @@ struct Curl_multi {
+   uint32_t maxconnects; /* if >0, a fixed limit of the maximum number of
+                                entries we are allowed to grow the connection
+                                cache to */
+-  uint32_t last_pending_mid; /* mid of last pending transfer rescheduled */
++  struct Curl_llist pending_hosts; /* browser-lite: the pending transfers per
++                                      host, see Curl_multi_wait_for_host */
+   uint32_t last_resolv_id; /* id of the last DNS resolve operation */
+   BIT(ipv6_works);
+   BIT(multiplexing);           /* multiplexing wanted */
+diff --git a/lib/multiif.h b/lib/multiif.h
+index 9f52b3e..1a97b6d 100644
+--- a/lib/multiif.h
++++ b/lib/multiif.h
+@@ -47,6 +47,11 @@ bool Curl_is_connecting(struct Curl_easy *data);
+ 
+ void Curl_multi_connchanged(struct Curl_multi *multi);
+ 
++/* browser-lite: a transfer found no connection to `destination`; it waits in
++ * the queue of its host until it goes on or ends. */
++CURLcode Curl_multi_wait_for_host(struct Curl_easy *data,
++                                  const char *destination);
++
+ CURLMcode Curl_multi_add_handle(struct Curl_multi *multi,
+                                 struct Curl_easy *data);
+ CURLMcode Curl_multi_remove_handle(struct Curl_multi *multi,
+diff --git a/lib/url.c b/lib/url.c
+index 17eaa4c..b9542b4 100644
+--- a/lib/url.c
++++ b/lib/url.c
+@@ -2428,6 +2428,9 @@ static CURLcode url_find_or_create_conn(struct Curl_easy *data,
+   result = Curl_conn_ev_data_setup(data);
+ 
+ out:
++  if(result == CURLE_NO_CONNECTION_AVAILABLE &&
++     Curl_multi_wait_for_host(data, needle->destination))
++    result = CURLE_OUT_OF_MEMORY;
+   if(match_initialized)
+     url_match_destroy(&match);
+   if(needle)
+diff --git a/lib/urldata.h b/lib/urldata.h
+index f4fa1c2..fd3c702 100644
+--- a/lib/urldata.h
++++ b/lib/urldata.h
+@@ -501,6 +501,8 @@ struct urlpieces {
+ };
+ 
+ struct UrlState {
++  struct Curl_llist_node pending_node; /* browser-lite: in the queue of
++                                          Curl_multi_wait_for_host */
+   /* Origin of the initial (e.g. not followed) request of a transfer.
+      Credentials from CURLOPT_* are only valid for this origin.
+      Always set once a transfer starts searching for connections. */
