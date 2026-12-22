@@ -54,13 +54,14 @@ const DNS_TYPES = { 1: 'A', 28: 'AAAA' };
 
 /**
  * DNS server on 127.0.0.1. `answer(name, type)` returns the records `[{ address, ttl }]` for type
- * 'A' or 'AAAA' (empty: no such record) or null for no answer at all. Resolves with
- * { address, queries, close }, `queries` holding '<type> <name>' of every query.
+ * 'A' or 'AAAA' (empty: no such record), null for no answer at all or 'failure' for SERVFAIL, also
+ * as a promise. Resolves with { address, queries, close }, `queries` holding '<type> <name>' of
+ * every query.
  */
 export async function dnsServer(answer) {
   const queries = [];
   const socket = dgram.createSocket('udp4');
-  socket.on('message', (query, from) => {
+  socket.on('message', async (query, from) => {
     const labels = [];
     let at = 12;
     while (query[at]) {
@@ -71,10 +72,11 @@ export async function dnsServer(answer) {
     const name = labels.join('.').toLowerCase();
     const type = DNS_TYPES[query.readUInt16BE(at + 1)];
     queries.push(`${type} ${name}`);
-    const records = answer(name, type);
-    if (!records) return;
+    const result = await answer(name, type);
+    if (!result) return;
+    const records = result === 'failure' ? [] : result;
     const header = Buffer.from(query.subarray(0, 12));
-    header.writeUInt16BE(0x8180, 2);
+    header.writeUInt16BE(result === 'failure' ? 0x8182 : 0x8180, 2);
     header.writeUInt16BE(records.length, 6);
     header.writeUInt32BE(0, 8);
     const parts = [header, query.subarray(12, end)];

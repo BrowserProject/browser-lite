@@ -142,7 +142,9 @@ Threat model and production checklist: [docs/security.md](../../docs/security.md
   soon as an attempt fails, earlier attempts keep running.
 - Names are resolved with DNS queries of the relay's own (`node:dns` `Resolver`), not in the thread
   pool of `dns.lookup`: a name without an answer ends after `lookupTimeoutMs` or with its stream
-  and holds nobody else up. Answers are cached for their TTL (at most 1000 names, 5 minutes).
+  and holds nobody else up. IPv4 addresses wait at most 500 ms for the IPv6 ones, IPv6 addresses
+  alone wait for IPv4 until `lookupTimeoutMs`, because the server may have no IPv6. Answers are
+  cached for their TTL (at most 1000 names, 5 minutes).
   `localhost` is always loopback; the system's hosts file counts only with
   `allowPrivateAddresses`, its search domains never.
 - Only TCP streams and allowed ports; reasons for failed streams are sent to the client

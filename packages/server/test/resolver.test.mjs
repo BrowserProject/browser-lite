@@ -16,15 +16,24 @@ const BLOCKED = 0x48;
 const THROTTLED = 0x49;
 const V6 = '20010db8000000000000000000000001';
 
+const BOTH = [
+  { address: '2001:db8::1', family: 6 },
+  { address: '127.0.0.1', family: 4 },
+];
+
 let dns;
 let echo;
+let failing = true;
 before(async () => {
-  dns = await dnsServer((name, type) => {
+  dns = await dnsServer(async (name, type) => {
     if (name.startsWith('silent')) return null;
     if (name === 'half.test' && type === 'AAAA') return null;
     if (name === 'missing.test') return [];
-    if (name === 'both.test' && type === 'AAAA') return [{ address: V6, ttl: 60 }];
-    if (type === 'AAAA') return [];
+    if (type === 'AAAA') return name.startsWith('both') ? [{ address: V6, ttl: 60 }] : [];
+    if (name === 'both-late.test') await sleep(800);
+    if (name === 'both-lost.test' && asked(name, 'A') === 1) return null;
+    if (name === 'both-silent.test') return null;
+    if (name === 'both-failing.test' && failing) return 'failure';
     return [{ address: '127.0.0.1', ttl: name === 'short.test' ? 1 : 60 }];
   });
   echo = await tcpServer((socket) => socket.on('error', () => {}).pipe(socket));
@@ -37,7 +46,8 @@ after(async () => {
 const resolver = (options) =>
   new NameResolver({ servers: [dns.address], hostsFile: null, timeoutMs: 10000, ...options });
 const resolve = (names, name, signal = new AbortController().signal) => names.resolve(name, signal);
-const asked = (name) => dns.queries.filter((query) => query.endsWith(` ${name}`)).length;
+const asked = (name, type = '') =>
+  dns.queries.filter((query) => query.startsWith(type) && query.endsWith(` ${name}`)).length;
 const relay = (policy) => ({
   authorize: () => true,
   dnsServers: [dns.address],
@@ -76,10 +86,7 @@ test('names resolve while the thread pool is busy', async () => {
 
 test('both families, IPv6 first; a missing name has no addresses', async () => {
   const names = resolver();
-  assert.deepEqual(await resolve(names, 'both.test'), [
-    { address: '2001:db8::1', family: 6 },
-    { address: '127.0.0.1', family: 4 },
-  ]);
+  assert.deepEqual(await resolve(names, 'both.test'), BOTH);
   assert.deepEqual(await resolve(names, 'missing.test'), []);
 });
 
@@ -87,6 +94,21 @@ test('a family whose query is never answered holds the other one up only briefly
   const started = Date.now();
   assert.deepEqual(await resolve(resolver(), 'half.test'), [{ address: '127.0.0.1', family: 4 }]);
   assert.ok(Date.now() - started < 2000, `${Date.now() - started} ms`);
+});
+
+test('IPv6 addresses alone wait for IPv4: a late answer, a lost query, the deadline', async () => {
+  const names = resolver();
+  const silent = resolve(resolver({ timeoutMs: 1500 }), 'both-silent.test');
+  assert.deepEqual(await resolve(names, 'both-late.test'), BOTH);
+  assert.deepEqual(await resolve(names, 'both-lost.test'), BOTH);
+  assert.deepEqual(await silent, BOTH.slice(0, 1));
+});
+
+test('IPv6 addresses alone are not remembered when the IPv4 query failed', async () => {
+  const names = resolver();
+  assert.deepEqual(await resolve(names, 'both-failing.test'), BOTH.slice(0, 1));
+  failing = false;
+  assert.deepEqual(await resolve(names, 'both-failing.test'), BOTH);
 });
 
 test('deadline for a name whose server never answers', async () => {

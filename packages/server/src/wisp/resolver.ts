@@ -6,8 +6,10 @@ import net from 'node:net';
 /** Wait for one answer, doubled with each of the {@link TRIES}. */
 const TRY_TIMEOUT_MS = 2500;
 const TRIES = 3;
-/** How long a family with addresses waits for the other one, whose query some servers drop. */
-const OTHER_FAMILY_MS = 500;
+/** How long IPv4 addresses wait for the IPv6 ones, whose query some servers drop. */
+const IPV6_EXTRA_MS = 500;
+/** Errors that say that a name has no addresses of a family; after others it may have some. */
+const NO_ADDRESSES = new Set<string | undefined>([dns.NODATA, dns.NOTFOUND]);
 const CACHE_ENTRIES = 1000;
 const MAX_CACHE_MS = 5 * 60 * 1000;
 
@@ -109,10 +111,15 @@ export class NameResolver {
         const records = await (family === 4
           ? resolver.resolve4(name, { ttl: true })
           : resolver.resolve6(name, { ttl: true }));
-        clearTimeout(deadline);
-        deadline = setTimeout(cancel, OTHER_FAMILY_MS);
+        // IPv6 addresses alone keep waiting: the relay may have no IPv6
+        if (family === 4) {
+          clearTimeout(deadline);
+          deadline = setTimeout(cancel, IPV6_EXTRA_MS);
+        }
         return records.map(({ address, ttl }) => ({ address, family, ttl }));
-      } catch {
+      } catch (error) {
+        if (family === 4 && !NO_ADDRESSES.has((error as NodeJS.ErrnoException).code))
+          complete = false;
         return [];
       }
     };
