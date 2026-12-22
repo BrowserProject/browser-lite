@@ -19,6 +19,9 @@ if (ENVIRONMENT_IS_PTHREAD) {
     Error.stackTraceLimit = 32;
     self.addEventListener('error', (event) => {
       const error = event.error;
+      // Not an error: a thread went back to its event loop (engine/src/ThreadStop.cpp)
+      if (error === 'unwind')
+        return event.preventDefault();
       // Name and message, then the stack: only V8 starts the stack with both
       const head = String(error ?? event.message);
       const stack = (error && error.stack) || '';
@@ -157,6 +160,8 @@ if (ENVIRONMENT_IS_PTHREAD) {
   // pending wait until it is notified, and with it the page and its engine
   // after the page is left (#291). ABORT keeps the woken mailbox check
   // (checkMailbox) from waiting again.
+  // The threads leave their waits first: Safari does not end a worker inside one, and it kept
+  // the engine memory (engine/src/ThreadStop.cpp).
   // The ended workers keep Emscripten's handlers, closures of this module that
   // hold its memory: without them the memory goes with the next garbage
   // collection, also while the host still holds a worker (the canvases of its
@@ -166,11 +171,14 @@ if (ENVIRONMENT_IS_PTHREAD) {
     if (typeof blSockets !== 'undefined')
       blSockets.closeAll();
     const workers = [...PThread.unusedWorkers, ...Object.values(PThread.pthreads)];
-    PThread.terminateAllThreads();
     for (const worker of workers) {
       worker.onmessage = null;
       worker.onerror = null;
     }
+    // Not before the module is instantiated: then no thread runs
+    if (typeof _pthread_self === 'function')
+      Module._bl__stop_threads();
+    PThread.terminateAllThreads();
     ABORT = true;
     if (typeof _pthread_self === 'function')
       PThread.clearMailboxAwait(_pthread_self());
