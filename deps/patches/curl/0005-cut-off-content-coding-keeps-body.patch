@@ -1,0 +1,115 @@
+diff --git a/lib/content_encoding.c b/lib/content_encoding.c
+--- a/lib/content_encoding.c
++++ b/lib/content_encoding.c
+@@ -306,25 +306,13 @@
+   exit_zlib(data, z, &zp->zlib_init, CURLE_OK);
+ }
+ 
+-static CURLcode deflate_do_flush(struct Curl_easy *data,
+-                                 struct Curl_cwriter *writer, bool eos)
+-{
+-  struct zlib_writer *zp = (struct zlib_writer *)writer;
+-
+-  if(eos && zp->sstate == SSTATE_PROCESSING) {
+-    failf(data, "Deflate stream ended before completion");
+-    return CURLE_BAD_CONTENT_ENCODING;
+-  }
+-  return Curl_cwriter_flush(data, writer->next, eos);
+-}
+-
+ static const struct Curl_cwtype deflate_encoding = {
+   "deflate",
+   NULL,
+   CURL_CW_FLAG_BLOWUP,
+   deflate_do_init,
+   deflate_do_write,
+-  deflate_do_flush,
++  Curl_cwriter_def_flush, /* browser-lite: a cut off body is no error */
+   deflate_do_close,
+   sizeof(struct zlib_writer)
+ };
+@@ -382,25 +370,13 @@
+   exit_zlib(data, z, &zp->zlib_init, CURLE_OK);
+ }
+ 
+-static CURLcode gzip_do_flush(struct Curl_easy *data,
+-                              struct Curl_cwriter *writer, bool eos)
+-{
+-  struct zlib_writer *zp = (struct zlib_writer *)writer;
+-
+-  if(eos && zp->sstate == SSTATE_PROCESSING) {
+-    failf(data, "Gzip stream ended before completion");
+-    return CURLE_BAD_CONTENT_ENCODING;
+-  }
+-  return Curl_cwriter_flush(data, writer->next, eos);
+-}
+-
+ static const struct Curl_cwtype gzip_encoding = {
+   "gzip",
+   "x-gzip",
+   CURL_CW_FLAG_BLOWUP,
+   gzip_do_init,
+   gzip_do_write,
+-  gzip_do_flush,
++  Curl_cwriter_def_flush, /* browser-lite: a cut off body is no error */
+   gzip_do_close,
+   sizeof(struct zlib_writer)
+ };
+@@ -517,20 +493,6 @@
+   return result;
+ }
+ 
+-static CURLcode brotli_do_flush(struct Curl_easy *data,
+-                                struct Curl_cwriter *writer, bool eos)
+-{
+-  struct brotli_writer *bp = (struct brotli_writer *)writer;
+-
+-  /* A decoder that consumed input must reach SUCCESS before the transfer
+-   * ends. An unused decoder is fine for responses without a body. */
+-  if(eos && bp->br && BrotliDecoderIsUsed(bp->br)) {
+-    failf(data, "Brotli stream ended before completion");
+-    return CURLE_BAD_CONTENT_ENCODING;
+-  }
+-  return Curl_cwriter_flush(data, writer->next, eos);
+-}
+-
+ static void brotli_do_close(struct Curl_easy *data,
+                             struct Curl_cwriter *writer)
+ {
+@@ -549,7 +511,7 @@
+   CURL_CW_FLAG_BLOWUP,
+   brotli_do_init,
+   brotli_do_write,
+-  brotli_do_flush,
++  Curl_cwriter_def_flush, /* browser-lite: a cut off body is no error */
+   brotli_do_close,
+   sizeof(struct brotli_writer)
+ };
+@@ -649,18 +611,6 @@
+   return result;
+ }
+ 
+-static CURLcode zstd_do_flush(struct Curl_easy *data,
+-                              struct Curl_cwriter *writer, bool eos)
+-{
+-  struct zstd_writer *zp = (struct zstd_writer *)writer;
+-
+-  if(eos && zp->incomplete) {
+-    failf(data, "Zstd stream ended before completion");
+-    return CURLE_BAD_CONTENT_ENCODING;
+-  }
+-  return Curl_cwriter_flush(data, writer->next, eos);
+-}
+-
+ static void zstd_do_close(struct Curl_easy *data,
+                           struct Curl_cwriter *writer)
+ {
+@@ -679,7 +629,7 @@
+   CURL_CW_FLAG_BLOWUP,
+   zstd_do_init,
+   zstd_do_write,
+-  zstd_do_flush,
++  Curl_cwriter_def_flush, /* browser-lite: a cut off body is no error */
+   zstd_do_close,
+   sizeof(struct zstd_writer)
+ };

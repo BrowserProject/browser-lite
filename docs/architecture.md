@@ -801,7 +801,8 @@ connection carries only the request that opened it until the server's SETTINGS a
 streams it allows; the waiting requests then take what the limit leaves, the rest open the next
 connection (curl patch `deps/patches/curl/0003`, #479). curl decodes gzip, deflate, br and zstd;
 like in Chromium a response whose Content-Encoding also names another coding (`UTF-8`, `foo`)
-keeps its body as it is instead of failing (curl patch `deps/patches/curl/0004`, #586). The HTTP cache
+keeps its body as it is instead of failing (curl patch `deps/patches/curl/0004`, #586),
+and a coded body that ends early shows what it has (0005, #762). The HTTP cache
 stores responses in the host's Cache API (`<namespace>-http-v<format>`, #70, #182), partitioned
 like Chrome's HTTP cache (#213): every entry belongs to the top site, the frame site and whether
 it is the document of a subframe (`HttpCache::partition`). The top site comes from the origin of

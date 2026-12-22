@@ -13,10 +13,11 @@ comes with WebKit.
 - `relocate-pc.sh`: rewrites the pkg-config files to the current sysroot path.
 - `test.sh`: smoke test against the finished sysroot (`tests/smoke.cpp`).
 - `tools/fc-precache.c`: generates the fontconfig cache at build time.
-- `patches/<name>/`: our patches of a lib. curl: preconnected connections stay in the pool
-  (0001), WebKitGTK's HTTP/2 settings (0002), a new HTTP/2 connection takes more requests only once
-  the server announced its stream limit (0003), a Content-Encoding with a coding curl cannot
-  decode leaves the body as it is, like in browsers (0004).
+- `patches/<name>/`: our patches of a lib. curl: preconnected connections stay in the pool, also
+  after the server's TLS session tickets arrived on them (0001), WebKitGTK's HTTP/2 settings (0002),
+  a new HTTP/2 connection takes more requests only once the server announced its stream limit
+  (0003), a Content-Encoding with a coding curl cannot decode leaves the body as it is, like in
+  browsers (0004), as does a coded body that ends before its stream does (0005: curl 8.24 fails it).
 
 Output: `sysroot/` (headers, static libs, pkg-config), `sysroot/runtime/` (fonts,
 fontconfig, CA certificates), which becomes `engine.data` when the engine is linked, and

@@ -3,7 +3,8 @@
 // a further header line has a known coding next to it. Before deps/patches/curl/0004 curl failed
 // such a response (error 61), fetch() rejected with "Load failed" and a navigation showed the
 // error page. Known codings, also stacked, are still decoded, and gzip that does not decode is
-// still an error.
+// still an error. A coded body that ends before its stream does shows what it has, like in Chromium,
+// Firefox and WebKitGTK; curl 8.24 fails it without deps/patches/curl/0005.
 //
 //   node tests/core/content-encoding-test.mjs [engine-dir]
 import zlib from 'node:zlib';
@@ -23,6 +24,17 @@ import {
 timeLimit(TIMEOUT + 120000);
 
 const BODY = Buffer.from('hello');
+
+/** BODY coded by a zlib stream that is flushed but never ended. */
+function cutOff(stream) {
+  return new Promise((resolve) => {
+    const chunks = [];
+    stream.on('data', (chunk) => chunks.push(chunk));
+    stream.write(BODY);
+    stream.flush(() => resolve(Buffer.concat(chunks)));
+  });
+}
+
 // Expected as in Chromium
 const CASES = {
   utf8: { status: 403, encoding: 'UTF-8', body: BODY, expect: '403:hello' },
@@ -38,6 +50,18 @@ const CASES = {
   unknownLast: { encoding: ['gzip', 'foo'], body: BODY, expect: '200:hello' },
   unknownFirst: { encoding: ['foo', 'gzip'], body: BODY, expect: '200:hello' },
   badGzip: { encoding: 'gzip', body: BODY, expect: 'error' },
+  cutGzip: { encoding: 'gzip', body: await cutOff(zlib.createGzip()), expect: '200:hello' },
+  cutDeflate: {
+    encoding: 'deflate',
+    body: await cutOff(zlib.createDeflate()),
+    expect: '200:hello',
+  },
+  cutBrotli: {
+    encoding: 'br',
+    body: await cutOff(zlib.createBrotliCompress()),
+    expect: '200:hello',
+  },
+  cutZstd: { encoding: 'zstd', body: await cutOff(zlib.createZstdCompress()), expect: '200:hello' },
 };
 
 const PAGE = `<!doctype html><title>content-encoding</title><script>
