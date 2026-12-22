@@ -181,6 +181,8 @@ export class WispConnection {
   }
 
   private receive(data: Buffer, isBinary: boolean): void {
+    // Messages still arrive until the client answers the closing handshake
+    if (this.ws.readyState !== this.ws.OPEN) return;
     this.alive = true;
     if (!isBinary) {
       closeWebSocket(this.ws, 1003, 'binary frames only');
