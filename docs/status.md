@@ -6,10 +6,10 @@ Where the project stands, what was measured, what is open. Numbers like #142 ref
 ## Security update of 2026-12-22
 
 - WebKit 2.54.5 (#760), the libraries with security fixes (#761, #762), SameSite cookies (#764) and
-  BroadcastChannel (#765) are in the sources. No engine with them has been built or run in a
-  browser yet; the measurements below are from the engines before it.
-- After the first green build: renew `engine/hot-functions.txt` and `engine/branch-hints.txt`
-  ([build.md](build.md#split-engine)), both name functions of WebKit 2.54.1.
+  BroadcastChannel (#765). The first engine with them sent only one header per request, because curl
+  8.24 copies the list WebKit appends to (#784, fixed). The measurements below are from the engines
+  before it.
+- `engine/hot-functions.txt` and `engine/branch-hints.txt` are renewed for WebKit 2.54.5.
 - The update drops the stored cookies once: the cookie database has a new schema (#764).
 - Open: the update targets in [security.md](security.md#security-updates) are proposed, not
   confirmed (#763), and the gaps of SameSite cookies [below](#open-features).
@@ -29,6 +29,12 @@ Where the project stands, what was measured, what is open. Numbers like #142 ref
   configurations. The iPhone stack overflow on GitHub is fixed (#748, #749).
 
 ## What works
+
+- Shown wrong before, found by comparing 91 sites with Chromium: Pyodide 314 starts (#776), arrows
+  and mathematical symbols have glyphs (#777), focus rings follow rounded corners (#778), pages hide
+  the clear button of a search field (#779), a slow web font counts as loading (#780), Arial, Times
+  and Courier have the metrics of desktop browsers (#781), digits rolling out of a masked box stay
+  hidden (#783).
 
 - Cookies with `SameSite=Strict` or `Lax` stay out of requests other sites start (#764), and
   BroadcastChannel messages reach the other tabs, frames and workers of an origin (#765).
@@ -1909,6 +1915,9 @@ browser (Safari keeps Cmd+L, T and W for itself).
   loads like a typed address, so `Strict` cookies go along; Chrome leaves them out. It needs the
   page the link comes from in `createView` of the core. A restored session also counts every
   entry as the user's own navigation. Third-party cookies without the attribute are not blocked.
+- A POST on a kept connection that the server closes at that moment fails instead of going out again
+  on a new one like in Chrome (3 of 45 in a test that sends them right at Node's limit, also before
+  the update of 2026-12-22; GET requests are repeated). curl needs a way to rewind the body.
 - DataDome's slider on www.nytimes.com is passed but the next request is blocked, also with the
   WebKitGTK identity of #667 (2026-11-27, local, headed Chromium host 1280x800 under Xvfb, fresh
   profiles, the slider dragged once like a person: 3 of 3 runs blocked before and after #667;
