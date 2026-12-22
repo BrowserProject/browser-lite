@@ -160,7 +160,10 @@ node tools/branch-hints.mjs build/webcore/bin   # writes engine/branch-hints.txt
   `Dockerfile` (targets `server` and `demo`).
 - A tag `v<version>` runs `.github/workflows/release.yml`: it takes `engine-dist` of the green CI
   run of that commit and publishes `browser-lite-engine-<version>.tar.gz`, the package tarballs
-  (`npm pack`), `SHA256SUMS` and the server image `SERVER_IMAGE:<version>`.
+  (`npm pack`), `SHA256SUMS` and the server image `SERVER_IMAGE:<version>`, each with a build
+  provenance attestation. Check a download with
+  `gh attestation verify <file> -R BrowserProject/browser-lite` and the image with
+  `gh attestation verify oci://<image>:<version> -R BrowserProject/browser-lite`.
 - `tools/package-demo.sh <engine-dir> <out>` builds the demo with Vite, puts the engine into
   `engine/<hash>/` and precompresses everything (`tools/optimize-assets.mjs`); the result is
   `SITE_DIR` of `browser-lite-server` and of the container image (`Dockerfile`). Deploy:

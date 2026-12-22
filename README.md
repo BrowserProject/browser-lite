@@ -39,7 +39,8 @@ Details: [docs/architecture.md](docs/architecture.md).
 
 Until the packages are on npm, every GitHub release carries the package tarballs
 (`browser-lite-<package>-<version>.tgz` for core, transport-wisp, ui, profile and server), the
-engine (`browser-lite-engine-<version>.tar.gz`) and `SHA256SUMS`:
+engine (`browser-lite-engine-<version>.tar.gz`) and `SHA256SUMS`, all with a build provenance
+attestation ([docs/build.md](docs/build.md#packaging)):
 
 ```bash
 npm install ./browser-lite-core-0.1.0.tgz ./browser-lite-transport-wisp-0.1.0.tgz
