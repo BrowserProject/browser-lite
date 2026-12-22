@@ -42,6 +42,8 @@ export interface ProfileStoreOptions {
 export interface ProfileStore {
   /** Answers requests under `path` and resolves true when done; false for other paths. */
   handle(req: IncomingMessage, res: ServerResponse): Promise<boolean>;
+  /** Whether the profile can be written now, for a readiness check. */
+  ready(): Promise<boolean>;
   /** Waits for pending writes. */
   close(): Promise<void>;
 }
@@ -69,6 +71,8 @@ const JSON_LIMIT = MB;
 const PREF_NAME = /^[a-z][a-z0-9-]{0,31}$/;
 const PREF_COUNT = 32;
 const PREFS_LIMIT = 4 * MB;
+/** How long an answer of `ready()` counts: every check writes a file. */
+const READY_MS = 2000;
 // Of a refused body (413) this much is still read and dropped, so the client finishes sending and
 // gets the answer: closing with unread data resets the connection and the answer can get lost.
 // Larger bodies are cut off.
@@ -296,13 +300,24 @@ export function createProfileStore(o: ProfileStoreOptions): ProfileStore {
     await commit({});
     bytes = (await listFiles()).reduce((sum, file) => sum + file.size, 0);
   }
-  const ready = init().then(
+  const initialized = init().then(
     () => true,
     (error: Error) => {
       logger.warn(`profile in ${dir} not writable, ${base} answers 503: ${error.message}`);
       return false;
     },
   );
+
+  async function canWrite(): Promise<boolean> {
+    if (!(await initialized)) return false;
+    try {
+      await fs.rm(await writeTmp(JSON.stringify(profile)));
+      return true;
+    } catch {
+      return false;
+    }
+  }
+  let checked = { at: 0, result: Promise.resolve(false) };
 
   // Answer: u32 LE length of the header, header (JSON), contents of all files in a row
   async function open(req: IncomingMessage, res: ServerResponse): Promise<void> {
@@ -517,7 +532,7 @@ export function createProfileStore(o: ProfileStoreOptions): ProfileStore {
   ): Promise<void> {
     if (!hostAllowed(req.headers.host) || !grantOf(await authorize(req, url)))
       throw new HttpError(403);
-    if (!(await ready)) throw new HttpError(503);
+    if (!(await initialized)) throw new HttpError(503);
     const method = req.method;
     if (route === 'open' && method === 'POST') return open(req, res);
     if (route === 'info' && method === 'GET') return info(res);
@@ -565,8 +580,12 @@ export function createProfileStore(o: ProfileStoreOptions): ProfileStore {
       }
       return true;
     },
+    ready() {
+      if (Date.now() - checked.at >= READY_MS) checked = { at: Date.now(), result: canWrite() };
+      return checked.result;
+    },
     async close() {
-      await ready;
+      await initialized;
       await queue;
     },
   };

@@ -16,6 +16,8 @@ export interface CliConfig {
   /** Number of reverse proxies in front that append to `X-Forwarded-For`. */
   trustProxy: number;
   allowLocal: boolean;
+  /** Where the counters are served, null for nowhere. */
+  metrics: { host: string; port: number } | null;
   /** Limits of the relay. */
   limits: Partial<RelayPolicy>;
 }
@@ -32,6 +34,14 @@ function integer(name: string, value: string | undefined, fallback: number, min:
   if (!Number.isSafeInteger(number) || number < min)
     throw new Error(`${name} must be an integer >= ${min}`);
   return number;
+}
+
+function address(name: string, value: string | undefined): { host: string; port: number } | null {
+  if (!value) return null;
+  const match = /^(?:\[([\da-f:.]+)\]|([^:[\]]+)):(\d{1,5})$/i.exec(value);
+  const port = Number(match?.[3]);
+  if (!match || port > 65535) throw new Error(`${name} must be <host>:<port>`);
+  return { host: (match[1] ?? match[2]) as string, port };
 }
 
 /** Reads the configuration; throws an Error with a message for the user on invalid values. */
@@ -57,6 +67,7 @@ export function readConfig(env: NodeJS.ProcessEnv): CliConfig {
     allowedOrigins: origins.length ? origins : undefined,
     trustProxy: integer('RELAY_TRUST_PROXY', env.RELAY_TRUST_PROXY, 0, 0),
     allowLocal: env.RELAY_ALLOW_LOCAL === '1',
+    metrics: address('METRICS_ADDRESS', env.METRICS_ADDRESS),
     limits: {
       connectionsPerIp: limit('RELAY_CONNECTIONS_PER_IP', DEFAULT_POLICY.connectionsPerIp),
       streamsPerConnection: limit(

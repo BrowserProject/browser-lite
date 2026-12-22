@@ -29,6 +29,8 @@ export interface ResolverOptions {
   hostsFile: string | null;
   /** Deadline of a lookup. */
   timeoutMs: number;
+  /** Called after each lookup with its duration. */
+  onLookup?(seconds: number): void;
 }
 
 interface Lookup {
@@ -94,6 +96,7 @@ export class NameResolver {
     // One each: cancel() ends every query of a resolver
     const resolver = new dns.Resolver({ timeout: TRY_TIMEOUT_MS, tries: TRIES });
     if (servers) resolver.setServers(servers);
+    const started = performance.now();
     let complete = true;
     const cancel = () => {
       complete = false;
@@ -115,6 +118,7 @@ export class NameResolver {
     };
     const result = Promise.all([query(6), query(4)]).then((families) => {
       clearTimeout(deadline);
+      this.options.onLookup?.((performance.now() - started) / 1000);
       if (this.lookups.get(name) === lookup) this.lookups.delete(name);
       const records = families.flat();
       const addresses = records.map(({ address, family }) => ({ address, family }));

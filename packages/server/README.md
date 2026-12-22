@@ -50,8 +50,8 @@ its audience, so a relay token never opens the profile with the user's sign-ins.
 
 | Export | |
 | --- | --- |
-| `createRelay(options)` | Wisp relay; `handleUpgrade(req, socket, head)` returns false for other paths, `close()` |
-| `createProfileStore({ dir, authorize, path?, maxBytes?, hosts?, logger? })` | profile under `path` (default `/profile/`, protocol below); `handle(req, res)`, `close()`. `authorize(req, url)` is required like for the relay (the profile holds the sign-ins; `() => true` only for a store reachable by its user alone) |
+| `createRelay(options)` | Wisp relay; `handleUpgrade(req, socket, head)` returns false for other paths, `metrics()` gives the counters as text for Prometheus, `close()` |
+| `createProfileStore({ dir, authorize, path?, maxBytes?, hosts?, logger? })` | profile under `path` (default `/profile/`, protocol below); `handle(req, res)`, `ready()` (whether it can be written now), `close()`. `authorize(req, url)` is required like for the relay (the profile holds the sign-ins; `() => true` only for a store reachable by its user alone) |
 
 `RelayOptions`: `authorize(req, url)` (required, may be async; pass `() => true` for an open
 relay; a `Grant` `{ expires?, subject? }` allows until `expires`, ms since the epoch), `path` (`/wisp/`), `allowedOrigins` (full origins, `'*'`, or a function; default: the
@@ -93,7 +93,7 @@ or `Authorization: Bearer`, never from the URL; static tokens need 16 characters
 ## Command
 
 `browser-lite-server` serves the relay under `/wisp/`, optionally a site and the profile, and
-`/healthz`, on one port. SIGTERM and SIGINT close connections and end with code 0. The server
+`/healthz` and `/readyz`, on one port. SIGTERM and SIGINT close connections and end with code 0. The server
 image (`SERVER_IMAGE:<version>` of `versions.env`, `Dockerfile` target `server`) runs it as user
 `node` with a healthcheck and the same variables, but `PORT` is 8080 there:
 `docker run -p 8080:8080 -e RELAY_SECRET=... -e ALLOWED_HOSTS=browser.example.com <image>`.
@@ -112,10 +112,23 @@ image (`SERVER_IMAGE:<version>` of `versions.env`, `Dockerfile` target `server`)
 | `RELAY_CONNECTIONS_PER_IP`, `RELAY_STREAMS_PER_CONNECTION`, `RELAY_STREAMS_PER_HOST`, `RELAY_LOOKUPS_PER_CONNECTION` | limits of `RelayPolicy`, same defaults |
 | `RELAY_EXPIRY_GRACE`, `RELAY_IDLE_TIMEOUT` | `expiryGraceMs` and `idleTimeoutMs` in seconds, default 600 and 0 (never) |
 | `RELAY_ALLOW_LOCAL` | `1`: local addresses and all ports, for tests only |
+| `METRICS_ADDRESS` | `<host>:<port>` that serves `/metrics`, default none; without a token, so only an internal address |
 
 Without `RELAY_TOKEN` and `RELAY_SECRET` relay and profile are open to everyone who reaches the
 server: only for internal use. Prefer short-lived signed tokens (`RELAY_SECRET`) over a static
 `RELAY_TOKEN`.
+
+## Operation
+
+- `/healthz` answers 200 while the process runs, `/readyz` only while the profile can be written
+  too (else 503; it writes a small file at most every 2 s). A restart helps against a failing
+  `/healthz`, hardly against a full disk.
+- `/metrics` has the prefix `browser_lite_relay_`: `connections` and `streams` (open now),
+  `connections_total`, `streams_total`, `refused_connections_total` by `reason` (`host`, `origin`,
+  `address-limit`, `unauthorized`, `shutdown`), `failed_streams_total` by `reason`
+  ([PROTOCOL.md](../transport-wisp/PROTOCOL.md#close-reasons)), `bytes_total` by `direction` and
+  the histogram `lookup_seconds`. `relay.metrics()` gives the same text to your own server.
+- Neither the log nor the counters contain tokens, client addresses or target hosts.
 
 ## Security
 

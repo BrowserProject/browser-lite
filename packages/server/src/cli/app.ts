@@ -6,9 +6,12 @@ import { serveStatic } from '../static.js';
 import { authorizeToken } from '../token.js';
 import type { CliConfig } from './config.js';
 
-/** The HTTP server of the command: relay, profile, site and /healthz. */
+/** The HTTP servers of the command. */
 export interface App {
+  /** Relay, profile, site, /healthz (runs) and /readyz (also the profile can be written). */
   server: http.Server;
+  /** /metrics, not listening like {@link App.server}; null without `metrics` in the configuration. */
+  metrics: http.Server | null;
   /** Stops accepting, closes relay connections, waits for profile writes. */
   close(): Promise<void>;
 }
@@ -88,6 +91,13 @@ export function createApp(config: CliConfig, logger: Pick<Console, 'warn' | 'err
       res.writeHead(200, { 'Content-Type': 'text/plain' }).end('ok\n');
       return;
     }
+    if (urlPath === '/readyz') {
+      const ready = !profile || (await profile.ready());
+      res
+        .writeHead(ready ? 200 : 503, { 'Content-Type': 'text/plain' })
+        .end(ready ? 'ok\n' : 'profile not writable\n');
+      return;
+    }
     if (profile && (await profile.handle(req, res))) return;
     if (
       config.siteDir &&
@@ -110,9 +120,22 @@ export function createApp(config: CliConfig, logger: Pick<Console, 'warn' | 'err
     else if (!relay.handleUpgrade(req, socket, head)) refuse(socket, '404 Not Found');
   });
 
+  const metrics = config.metrics
+    ? http.createServer((req, res) => {
+        if (req.url === '/metrics')
+          res
+            .writeHead(200, { 'Content-Type': 'text/plain; version=0.0.4; charset=utf-8' })
+            .end(relay.metrics());
+        else res.writeHead(404).end();
+      })
+    : null;
+
   return {
     server,
+    metrics,
     async close() {
+      metrics?.close();
+      metrics?.closeAllConnections();
       const stopped = new Promise<void>((resolve) => server.close(() => resolve()));
       await relay.close();
       await profile?.close();

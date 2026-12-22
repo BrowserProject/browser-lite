@@ -1,5 +1,6 @@
 import net from 'node:net';
 import type { WebSocket } from 'ws';
+import type { RelayMetrics } from '../metrics.js';
 import { portAllowed, type RelayPolicy } from '../policy.js';
 import {
   BUFFER_SIZE,
@@ -39,6 +40,7 @@ export interface ConnectionOptions {
   policy: RelayPolicy;
   allowAddress: (address: string) => boolean;
   resolver: NameResolver;
+  metrics: RelayMetrics;
   logger: Pick<Console, 'warn' | 'error'>;
   /** When the client's permission ends (ms since the epoch); undefined: never. */
   expires: number | undefined;
@@ -108,6 +110,7 @@ export class WispConnection {
   ) {
     this.streamQueueBytes = 2 * BUFFER_SIZE * options.policy.maxPayload;
     this.connectionQueueBytes = Math.max(CONNECTION_QUEUE_BYTES, this.streamQueueBytes);
+    options.metrics.connected();
     this.closed = new Promise((resolve) => ws.once('close', () => resolve(this.cleanup())));
     ws.on('message', (data, isBinary) => this.receive(data as Buffer, isBinary));
     ws.on('pong', () => {
@@ -213,14 +216,13 @@ export class WispConnection {
   }
 
   private refuse(streamId: number, reason: number): void {
+    this.options.metrics.streamFailed(reason);
     this.send(closePacket(streamId, reason));
   }
 
   /** Close reason for a CONNECT the policy does not allow, null if it may connect. */
   private check(request: ConnectRequest | null): number | null {
     const { policy } = this.options;
-    // An empty target is the client asking whether the connection is alive: answer at once,
-    // before every other check and without logging
     if (!request?.hostname || !request.port) return Reason.invalid;
     const { streamType, hostname, port } = request;
     if (streamType !== STREAM_TCP) return Reason.blocked;
@@ -246,6 +248,12 @@ export class WispConnection {
       return;
     }
     const request = parseConnect(payload);
+    // An empty target is the client asking whether the connection is alive: answer at once,
+    // before every check, without logging and counting
+    if (request && !request.hostname && !request.port) {
+      this.send(closePacket(streamId, Reason.invalid));
+      return;
+    }
     const refusal = this.check(request);
     if (refusal !== null || !request) {
       this.refuse(streamId, refusal ?? Reason.invalid);
@@ -253,6 +261,7 @@ export class WispConnection {
     }
     const stream = new Stream(streamId, targetName(request.hostname), request.port);
     this.streams.set(streamId, stream);
+    this.options.metrics.streamOpened();
     this.touch(stream);
     this.open(stream).catch((error: unknown) => {
       if (stream.closed) return;
@@ -282,6 +291,7 @@ export class WispConnection {
     socket.on('data', (data: Buffer) => {
       if (stream.closed) return;
       this.touch(stream);
+      this.options.metrics.transferred('to-client', data.length);
       this.send(dataPacket(stream.id, data));
       this.holdIfBehind(stream);
     });
@@ -318,7 +328,8 @@ export class WispConnection {
   // A CONTINUE after every half buffer written; the remaining buffer accounts for what is still
   // queued, so a target that does not read stops the client
   private writeSocket(stream: Stream, data: Buffer): void {
-    stream.socket?.write(data, () => {
+    stream.socket?.write(data, (error) => {
+      if (!error) this.options.metrics.transferred('to-target', data.length);
       stream.queued--;
       stream.queuedBytes -= data.length;
       if (stream.closed || ++stream.written < BUFFER_SIZE / 2) return;
@@ -372,9 +383,11 @@ export class WispConnection {
     stream.pending = [];
     if (stream.idleTimer) clearTimeout(stream.idleTimer);
     this.streams.delete(stream.id);
+    this.options.metrics.streamClosed();
   }
 
   private cleanup(): void {
+    this.options.metrics.disconnected();
     for (const timer of this.timers) clearInterval(timer);
     if (this.resumeTimer) clearInterval(this.resumeTimer);
     for (const stream of [...this.streams.values()]) {

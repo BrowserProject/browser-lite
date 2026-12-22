@@ -215,6 +215,7 @@ export async function startCli(env = {}) {
       PROFILE_DIR: '',
       PROFILE_MAX_MB: '',
       ALLOWED_HOSTS: '',
+      METRICS_ADDRESS: '',
       ...env,
     },
     stdio: ['ignore', 'pipe', 'pipe'],

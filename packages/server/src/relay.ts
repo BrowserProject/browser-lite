@@ -4,6 +4,7 @@ import type { Duplex } from 'node:stream';
 import { type WebSocket, WebSocketServer } from 'ws';
 import { type Grant, grantOf } from './grant.js';
 import { hostCheck } from './hosts.js';
+import { type Refusal, RelayMetrics } from './metrics.js';
 import { clientKey, isPublicAddress, type RelayPolicy, resolvePolicy } from './policy.js';
 import { closeWebSocket, WispConnection } from './wisp/connection.js';
 import { SUBPROTOCOL } from './wisp/protocol.js';
@@ -56,6 +57,11 @@ export interface Relay {
    * relay's path (the caller handles the request), true otherwise (accepted or refused).
    */
   handleUpgrade(req: IncomingMessage, socket: Duplex, head: Buffer): boolean;
+  /**
+   * Connections, streams, bytes, refusals by reason and lookup times in Prometheus' text format
+   * (`text/plain; version=0.0.4`). Holds no addresses, names or tokens.
+   */
+  metrics(): string;
   /** Refuses new connections and closes all open ones. */
   close(): Promise<void>;
 }
@@ -94,12 +100,12 @@ function originCheck(allowed: RelayOptions['allowedOrigins']): (req: IncomingMes
   };
 }
 
-function refuse(socket: Duplex, status: string): void {
-  if (socket.destroyed) return;
-  socket.end(`HTTP/1.1 ${status}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`, () =>
-    socket.destroy(),
-  );
-}
+const REFUSAL_STATUS = {
+  shutdown: '503 Service Unavailable',
+  host: '403 Forbidden',
+  origin: '403 Forbidden',
+  'address-limit': '429 Too Many Requests',
+} satisfies Partial<Record<Refusal, string>>;
 
 // A page cannot read the HTTP status of a refused upgrade: a wrong or missing token completes it
 // and closes at once with 4401, which WispTransport reports as unauthorized (PROTOCOL.md)
@@ -125,10 +131,12 @@ export function createRelay(options: RelayOptions): Relay {
   const allowAddress = policy.allowPrivateAddresses
     ? (address: string) => net.isIP(address) !== 0
     : isPublicAddress;
+  const metrics = new RelayMetrics();
   const resolver = new NameResolver({
     servers: options.dnsServers,
     hostsFile: policy.allowPrivateAddresses ? SYSTEM_HOSTS : null,
     timeoutMs: policy.lookupTimeoutMs,
+    onLookup: (seconds) => metrics.lookedUp(seconds),
   });
   const sockets = new WebSocketServer({
     noServer: true,
@@ -145,12 +153,22 @@ export function createRelay(options: RelayOptions): Relay {
   const connections = new Set<WispConnection>();
   let closed = false;
 
+  function refuse(socket: Duplex, reason: keyof typeof REFUSAL_STATUS): void {
+    metrics.refused(reason);
+    if (socket.destroyed) return;
+    socket.end(
+      `HTTP/1.1 ${REFUSAL_STATUS[reason]}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`,
+      () => socket.destroy(),
+    );
+  }
+
   async function accept(req: IncomingMessage, socket: Duplex, head: Buffer, url: URL) {
-    if (closed) return refuse(socket, '503 Service Unavailable');
-    if (!allowHost(req.headers.host) || !allowOrigin(req)) return refuse(socket, '403 Forbidden');
+    if (closed) return refuse(socket, 'shutdown');
+    if (!allowHost(req.headers.host)) return refuse(socket, 'host');
+    if (!allowOrigin(req)) return refuse(socket, 'origin');
     const client = clientKey(clientAddress(req));
     const isFull = () => (perClient.get(client) ?? 0) >= policy.connectionsPerIp;
-    if (isFull()) return refuse(socket, '429 Too Many Requests');
+    if (isFull()) return refuse(socket, 'address-limit');
     let grant: Grant | null = null;
     try {
       grant = grantOf(await options.authorize(req, url));
@@ -158,9 +176,12 @@ export function createRelay(options: RelayOptions): Relay {
       logger.error('relay: authorize failed', error);
     }
     if (socket.destroyed) return;
-    if (!grant) return sockets.handleUpgrade(req, socket, head, refuseToken);
+    if (!grant) {
+      metrics.refused('unauthorized');
+      return sockets.handleUpgrade(req, socket, head, refuseToken);
+    }
     // Only accepted clients count, and others may have connected meanwhile
-    if (isFull()) return refuse(socket, '429 Too Many Requests');
+    if (isFull()) return refuse(socket, 'address-limit');
     const { expires } = grant;
     perClient.set(client, (perClient.get(client) ?? 0) + 1);
     waiting.delete(socket);
@@ -174,6 +195,7 @@ export function createRelay(options: RelayOptions): Relay {
         policy,
         allowAddress,
         resolver,
+        metrics,
         logger,
         expires,
       });
@@ -200,6 +222,7 @@ export function createRelay(options: RelayOptions): Relay {
       });
       return true;
     },
+    metrics: () => metrics.text(),
     async close() {
       closed = true;
       for (const socket of waiting) socket.destroy();
