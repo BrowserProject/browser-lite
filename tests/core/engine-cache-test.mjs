@@ -5,6 +5,7 @@
 //
 //   node tests/core/engine-cache-test.mjs [engine-dir]
 import {
+  BROWSER,
   check,
   finish,
   launchProfile,
@@ -25,7 +26,10 @@ const url = stack.app();
 const context = await launchProfile();
 const page = await context.newPage();
 const controlled = () => page.evaluate(() => !!navigator.serviceWorker.controller);
-const FILES = ['engine.js', 'engine.wasm', 'engine.data'].map((name) => `/engine/${name}`);
+// Firefox keeps no file above 50 MB: engine.wasm only fits compressed, as it is delivered
+const FILES = ['engine.js', 'engine.data', ...(BROWSER === 'firefox' ? [] : ['engine.wasm'])].map(
+  (name) => `/engine/${name}`,
+);
 const counts = () => FILES.map((path) => stack.engineRequests.get(path) ?? 0).join(', ');
 
 check('first start', await openHost(page, url));
