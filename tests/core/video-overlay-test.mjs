@@ -4,8 +4,10 @@
 // video stays above it, no frames are copied into the engine, requestVideoFrameCallback and
 // canvas.drawImage(video) still work (frames only on demand), the video follows scrolling, a
 // video with opacity falls back to frames painted into the page, getVideoPlaybackQuality() counts
-// the frames of both, a video hidden and shown again gets its hole back, and the frames copied
-// into the engine are read off the host's main thread (a worker, where the host has VideoFrame).
+// the frames of both, a video hidden and shown again gets its hole back, the frames copied into
+// the engine are read off the host's main thread (a worker, where the host has VideoFrame), and a
+// page that was left keeps the last picture of its video until the next page paints (before, its
+// hole was white from the commit on); then the host's <video> is gone, also when the view is hidden.
 //
 //   node tests/core/video-overlay-test.mjs [engine-dir]
 import {
@@ -64,9 +66,27 @@ const draw = setInterval(() => {
 }, 200);
 </script>`;
 
+// The stylesheet of /next answers when the test lets it: until then the page left stays in view
+const heldStyles = [];
 const { url: siteURL } = await serve((req, res) => {
   if (req.url === '/') {
     res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }).end(PAGE);
+    return;
+  }
+  if (req.url === '/next') {
+    res
+      .writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' })
+      .end(
+        '<!doctype html><link rel=stylesheet href="/held.css"><body style="margin:0"><h1>Next</h1>',
+      );
+    return;
+  }
+  if (req.url === '/held.css') {
+    heldStyles.push(() =>
+      res
+        .writeHead(200, { 'Content-Type': 'text/css', 'Cache-Control': 'no-store' })
+        .end('body { background: rgb(0, 0, 255) }'),
+    );
     return;
   }
   if (req.url === '/clip.webm') {
@@ -210,6 +230,42 @@ const scrolled = await waitForScreen(250, 30, isRed);
 check('the video follows scrolling', isRed(scrolled), JSON.stringify(scrolled));
 const below = await waitForScreen(250, 200, isWhite);
 check('below the scrolled video the page shows again', isWhite(below), JSON.stringify(below));
+
+// Leaving the page: the next one commits and waits for its stylesheet; the page left, known by its
+// blue box, stays in view meanwhile (at most 4 s) with its video
+const placedVideos = () =>
+  page.evaluate(() => document.querySelectorAll('video:has(~ canvas[data-bl-view])').length);
+await page.evaluate(() => {
+  window.blCommitted = false;
+  window.blTest.view().on('commit', () => {
+    window.blCommitted = true;
+  });
+  window.blTest.eval("location.href = '/next'");
+});
+const origin = await canvasOrigin(page);
+const left = [];
+await waitFor(
+  async () => {
+    const committed = await page.evaluate(() => window.blCommitted);
+    const pixel = await screenPixel(page, origin.x + 250, origin.y + 30);
+    const boxShows = isBlue(await screenPixel(page, origin.x + 170, origin.y + 50));
+    if (committed && boxShows) left.push(pixel);
+    return committed && !boxShows;
+  },
+  30000,
+  50,
+);
+check(
+  'the page left keeps the picture of its video until the next page paints',
+  left.length > 0 && left.every(isRed),
+  JSON.stringify(left),
+);
+await waitFor(() => heldStyles.length > 0, 20000);
+for (const answer of heldStyles.splice(0)) answer();
+const next = await waitForScreen(250, 30, isBlue);
+check('then the next page shows', isBlue(next), JSON.stringify(next));
+await waitFor(async () => (await placedVideos()) === 0, 5000);
+check('and the video is gone', (await placedVideos()) === 0, `${await placedVideos()} videos`);
 
 await browser.close();
 finish();

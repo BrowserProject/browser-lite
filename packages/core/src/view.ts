@@ -115,6 +115,8 @@ export class ViewImpl implements View {
   menuByTouch = false;
   /** @internal Host element for Copy video frame, installed by the media service. */
   menuVideo?: (id: number) => HTMLVideoElement | undefined;
+  /** @internal Removes the last pictures of the page left, installed by the media service. */
+  dropLeftVideos?: () => void;
   private menuGeneration = 0;
   private readonly ime: HTMLTextAreaElement;
   private readonly forgetImeText: () => void;
@@ -347,6 +349,7 @@ export class ViewImpl implements View {
     if (visible === this.engineVisible || !this.alive) return;
     this.engineVisible = visible;
     this.host.module._bl_set_visible(this.id, visible ? 1 : 0);
+    if (!visible) this.dropLeftVideos?.();
   }
 
   // A view with an open dialog answers only after it (the engine holds its calls back)

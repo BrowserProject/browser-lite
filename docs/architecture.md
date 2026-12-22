@@ -1005,7 +1005,10 @@ counts as dropped as well (`media-quality.ts`), so adaptive players lower the qu
 copies fall behind (#538). A hole the compositor cannot punch
 straight into the framebuffer (opacity, blend mode, color filter, perspective, inside the
 offscreen surface of an effect) is refused and that player goes back to copied frames painted
-into the tiles (#217), as do all players with `BL_VIDEO_OVERLAY=0` or without compositing. Copied
+into the tiles (#217), as do all players with `BL_VIDEO_OVERLAY=0` or without compositing. When a page
+is left, the engine ends its players at the commit while the view still shows its last frame: the
+core keeps the host `<video>`, paused, until a frame without the hole is shown or the view is hidden
+(#769). Copied
 frames keep the alpha of transparent VP8, VP9 and HEVC videos (RGBA, not premultiplied, #442).
 The host reads a copied frame off its main thread: it takes a `VideoFrame` of its `<video>` and a
 module worker (`frame-reader-worker.ts`) draws it at the size on screen and reads the pixels, the
