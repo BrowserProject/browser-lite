@@ -210,8 +210,9 @@ page (#227).
 - What a refusal looks like: a wrong `Origin` or host name gets HTTP 403, too many connections
   from one address 429. A wrong or missing token completes the upgrade (101) and closes with
   code 4401, because a page cannot read an HTTP status. `WispTransport` dispatches `error` with
-  the `reason` `unauthorized` for the token and `refused` for the others: ask for a new sign in
-  or tell the user, instead of showing the browser as offline.
+  the `reason` `unauthorized` for the token and `refused` for the others, also when the server
+  answers HTTP but runs no relay at that URL: ask for a new sign in or tell the user, instead of
+  showing the browser as offline.
 - `clientAddress(req)`: behind a reverse proxy return the client address from the proxy's header
   (the command: `RELAY_TRUST_PROXY`), otherwise all clients share the limit `connectionsPerIp`.
 - The relay connects only to public addresses and the ports 80, 443, 8080 and 8443 by default

@@ -99,9 +99,11 @@ ends before `onopen` was never sent to a relay (no connection).
   dispatches an `error` event (reason `unauthorized`) and doubles the delay per refusal in a row
   (4 s, 8 s, ... at most 60 s).
 - **Refusal**: after the second upgrade in a row that failed without opening, the client sends
-  `HEAD` to the URL of the relay over HTTP. An answer below 500 means a relay that refuses
-  (429 or 403): reason `refused`, with the same delays. No answer, one the page may not read
-  (another origin without CORS) or a 5xx counts as offline.
+  `HEAD` to the URL of the relay over HTTP. An answer below 500 means the server
+  is there but opens no WebSocket: reason `refused`, with the same delays. The answer to `HEAD`
+  does not tell why: the relay's limit per address (429), an origin or host it does not allow
+  (403), or no relay at that URL. No answer, one the page may not read (another origin without
+  CORS) or a 5xx counts as offline.
 
 ## Server rules
 

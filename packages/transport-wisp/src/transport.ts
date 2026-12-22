@@ -12,10 +12,10 @@ const ERROR_INTERVAL_MS = 1000;
  * ({@link WispTransportOptions.connections}), each with flow control, reconnect and a dead
  * connection probe; a new stream goes to the connected WebSocket with the fewest streams.
  * Dispatches `connectedchange` when {@link connected} changes and a {@link WispErrorEvent}
- * `error` when the relay refuses the token or every connection. The WebSockets open with {@link preconnect} or the
- * first streams; after that the transport keeps reconnecting until {@link close}, also after the
- * browser was destroyed: close it when it is no longer used. Uses the `WebSocket` of
- * `globalThis` at construction time.
+ * `error` when the relay refuses the token or the server opens no WebSocket. The WebSockets open
+ * with {@link preconnect} or the first streams; after that the transport keeps reconnecting until
+ * {@link close}, also after the browser was destroyed: close it when it is no longer used. Uses
+ * the `WebSocket` of `globalThis` at construction time.
  */
 export class WispTransport extends EventTarget implements Transport {
   private readonly sessions: WispSession[];

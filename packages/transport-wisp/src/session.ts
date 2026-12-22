@@ -28,8 +28,9 @@ const ACK_DELAY_MS = 5;
 /**
  * One WebSocket to a Wisp v1 relay with its TCP streams: flow control, reconnect, dead connection
  * probe. Dispatches `connectedchange` when {@link connected} changes and a {@link WispErrorEvent}
- * `error` when the relay refuses the token or the connection. The WebSocket is opened with {@link preconnect} or
- * the first stream; after that the session keeps reconnecting until {@link close}.
+ * `error` when the relay refuses the token or the server opens no WebSocket. The WebSocket is
+ * opened with {@link preconnect} or the first stream; after that the session keeps reconnecting
+ * until {@link close}.
  * {@link WispTransport} spreads its streams over several sessions.
  */
 export class WispSession extends EventTarget {
@@ -281,8 +282,8 @@ export class WispSession extends EventTarget {
     });
   }
 
-  // A page cannot read why an upgrade failed. A relay that still answers HTTP refuses it (429 or
-  // 403, PROTOCOL.md); no answer or a 5xx (a proxy without its relay) means it cannot be reached.
+  // A page cannot read why an upgrade failed. A server that still answers HTTP refuses it
+  // (PROTOCOL.md); no answer or a 5xx (a proxy without its relay) means it cannot be reached.
   // Not after the first failure: the relay may only have restarted in between.
   private async lookForRefusal(): Promise<void> {
     if (++this.failures < 2) return;

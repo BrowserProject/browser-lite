@@ -40,7 +40,7 @@ URL ([PROTOCOL.md](PROTOCOL.md)).
 | Member | |
 | --- | --- |
 | `connected` | false while the relay cannot be reached; event `connectedchange` on every change |
-| event `error` | `reason` `unauthorized` (the relay refused the token) or `refused` (it answers but accepts no connection: its limit per address, or a wrong origin or host); the retries slow down |
+| event `error` | `reason` `unauthorized` (the relay refused the token) or `refused` (the server answers HTTP but opens no WebSocket: the relay's limit per address, a wrong origin or host, or no relay at the URL; a page cannot read which); the retries slow down |
 | `openTCP(host, port)` | a `TransportStream`; `onclose` gets a `CloseReason` |
 | `preconnect()` | opens the WebSockets now (`createBrowser` calls it while the engine loads) |
 | `close()` | closes all streams (`transport-down`) and stops reconnecting |
@@ -61,6 +61,7 @@ Behaviour:
 - Dead connections (sleep, network change, `online` event of the page) are detected with a probe
   and replaced: with open streams after 10 s without a packet, also in the middle of a download.
   Without open streams no timer runs.
-- A page cannot read the status of a refused WebSocket. `refused` therefore needs a relay whose
-  plain HTTP answer the page may read (same origin, or CORS), else the transport is only offline.
+- A page cannot read the status of a refused WebSocket. `refused` therefore needs a server
+  whose plain HTTP answer the page may read (same origin, or CORS), else the transport is only
+  offline. Any HTTP server counts, so word the message of `refused` neutrally.
 - Uses the `WebSocket` of `globalThis` at construction time.
