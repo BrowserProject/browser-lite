@@ -22,13 +22,15 @@ export interface RelayPolicy {
   lookupTimeoutMs: number;
   /**
    * Accepted WebSocket connections per client address, for IPv6 per /64 network (what one client
-   * usually gets). Default 16.
+   * usually gets). WispTransport opens 3, for a moment twice as many after its token expired.
+   * Default 16.
    */
   connectionsPerIp: number;
   /**
-   * How long a connection stays whose grant (`authorize`) expired while it has open streams or
-   * data the client has not received. Then its streams end; data already on the way is still
-   * delivered. Default 600000 (10 minutes).
+   * How long a connection may stay whose grant (`authorize`) expired. WispTransport moves to a new
+   * one meanwhile and closes the old one after its last stream, other clients are closed once no
+   * stream is open. Then its streams end; data already on the way is still delivered. 0 leaves no
+   * time to move. Default 600000 (10 minutes).
    */
   expiryGraceMs: number;
   /**

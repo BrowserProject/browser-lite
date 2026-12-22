@@ -203,8 +203,9 @@ page (#227).
   passes `token: () => fetch('/relay-token').then((r) => r.text())` so every reconnect gets a
   fresh one, and the relay checks with `authorizeToken({ secret, audience: 'relay' })`.
   `WispTransport` sends the token as a WebSocket subprotocol, never in the URL.
-  The relay closes a connection some time after its token expired (`expiryGraceMs`), and the
-  transport connects again with a fresh one: a `ttlSeconds` of some minutes keeps that rare.
+  When a token expired, the transport moves new streams to a connection with a fresh one, and the
+  relay ends the old connection at the latest after `expiryGraceMs`. A stream that is still open
+  then (a download of more than 10 minutes) breaks off, so do not make that time short.
   Token lookup and the handshake each have a 15 s deadline. Cancel the provider's own
   fetch separately if needed (#731).
 - `hosts`: the names users open. The origin check does not stop DNS rebinding, so set it for a

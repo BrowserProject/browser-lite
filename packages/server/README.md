@@ -72,9 +72,9 @@ process):
 | `streamsPerHost` | 64 | open streams per WebSocket to one host name and port |
 | `lookupsPerConnection` | 64 | names one WebSocket may look up with DNS queries at the same time (cached ones do not count) |
 | `lookupTimeoutMs` | 10000 | ends the lookup of a name |
-| `connectionsPerIp` | 16 | accepted WebSockets per client address, for IPv6 per /64 network (HTTP 429 beyond; clients refused for their token do not count); a `WispTransport` uses 3 by default |
+| `connectionsPerIp` | 16 | accepted WebSockets per client address, for IPv6 per /64 network (HTTP 429 beyond; clients refused for their token do not count); a `WispTransport` uses 3 by default, for a moment 6 after its token expired |
 | `maxPayload` | 64 KiB + 5 | largest WebSocket message (the largest packet of `WispTransport`) |
-| `expiryGraceMs` | 600000 | how long open streams and data the client has not received keep a connection whose grant expired; without them it is closed at once (close code 4401, `WispTransport` connects again with a fresh token). Afterwards its streams end, and only what is on the way is still delivered |
+| `expiryGraceMs` | 600000 | how long a connection whose grant expired may stay. `WispTransport` is told, moves its new streams to a connection with a fresh token and closes the old one after its last stream, other clients are closed (4401) once no stream is open. Afterwards the streams end, and only what is on the way is still delivered. It has to leave time for a new connection, 0 ends the streams at the expiry |
 | `idleTimeoutMs` | 0 | close streams without traffic after this time; 0 never |
 
 `@browser-lite/server/static`: `serveStatic(req, res, root, { urlPath?, cacheControl?, corp?,

@@ -1,6 +1,6 @@
 // A connection does not outlive its token for long: closed with 4401 once the token expired and
-// no stream is open and everything is delivered, at the latest after the grace time. Static tokens
-// never expire.
+// no stream is open and everything is delivered, at the latest after the grace time. A client that
+// acknowledges is asked to leave by itself. Static tokens never expire.
 import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
 import { authorizeToken, signToken } from '../dist/token.js';
@@ -112,6 +112,27 @@ async function acknowledging(urlPath) {
   assert.ok(await client.waitFor((p) => p.type === DATA && p.streamId === 1));
   return { client, acknowledge };
 }
+
+const leave = (p) => p.type === CONTINUE && p.streamId === 0 && p.payload.readUInt32LE(0) === 0;
+
+test('a client that acknowledges is asked to move and served until it leaves', async () => {
+  const { client } = await acknowledging('/soon/');
+  assert.ok(await client.waitFor(leave), 'no room for new streams');
+  client.send(CLOSE, 1, Buffer.from([2]));
+  await sleep(2500);
+  assert.equal(client.closeCode, null, 'the client closes it');
+  client.connectTCP(2, '127.0.0.1', echo.port);
+  client.send(DATA, 2, Buffer.from('x'));
+  assert.ok(await client.waitFor((p) => p.type === DATA && p.streamId === 2));
+  await client.close();
+});
+
+test('other clients are not told', async () => {
+  const client = await open(stack.url('/soon/'));
+  client.connectTCP(1, '127.0.0.1', echo.port);
+  assert.equal(await client.waitFor(leave, 5000), null);
+  await client.close();
+});
 
 test('new streams do not hold up the end after the grace time', async () => {
   const { client } = await acknowledging('/no-grace/');

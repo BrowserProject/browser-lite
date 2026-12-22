@@ -97,6 +97,8 @@ export class WispConnection {
   /** The client was heard since the last ping, and what had left for it by then. */
   private alive = true;
   private drained = 0;
+  /** The client was asked to open its next streams on another connection. */
+  private leaving = false;
   /** Streams opened so far. */
   private opened = 0;
   /** Streams whose target is not read while the client does not keep up. */
@@ -144,12 +146,20 @@ export class WispConnection {
     return Date.now() - expires >= ms;
   }
 
-  // The client connects again with a fresh token. Closing would break open streams: it gets a grace
-  // time first
+  // A client that acknowledges (WispTransport) is asked to move: it opens its next streams on a new
+  // connection with a fresh token and closes this one after its last stream, so nothing it does
+  // meets the end. Others are closed between two streams. After the grace time the streams end
   private checkExpiry(): void {
     if (this.ws.readyState !== this.ws.OPEN || !this.expiredFor(0)) return;
-    if (this.expiredFor(this.options.policy.expiryGraceMs))
+    if (this.expiredFor(this.options.policy.expiryGraceMs)) {
       for (const stream of [...this.streams.values()]) this.fail(stream, Reason.networkError);
+    } else if (this.window.active) {
+      if (!this.leaving) {
+        this.leaving = true;
+        this.greet();
+      }
+      return;
+    }
     if (!this.streams.size) this.ws.ping(this.lastCall());
   }
 
@@ -176,9 +186,9 @@ export class WispConnection {
     this.ws.ping();
   }
 
-  /** CONTINUE on stream 0: what a new stream may send. */
+  /** CONTINUE on stream 0: what a new stream may send, nothing on a connection to be left. */
   private greet(): void {
-    this.send(continuePacket(0, BUFFER_SIZE));
+    this.send(continuePacket(0, this.leaving ? 0 : BUFFER_SIZE));
   }
 
   private send(packet: Buffer): void {

@@ -23,8 +23,10 @@ Where the project stands, what was measured, what is open. Numbers like #142 ref
   accepted clients count against the limit per address (#750).
 - Names whose DNS server never answers no longer hold up other lookups. IPv6 addresses alone wait
   for the IPv4 ones, tested with an answer after 800 ms and a lost first query (#751).
-- A relay connection ends after its token expired, once nothing is open or on the way. A client
-  that read nothing for 4 s still got a finished response of 8 MB, before it was cut off (#752).
+- A relay connection ends after its token expired, and the transport moves to a new one before. In
+  the test over a link with a delay of 150 ms no request fails, neither at the expiry nor at the end
+  of the grace time. A client that reads 400 KB/s still gets a finished response of 8 MB. Streams
+  still open 10 minutes after the expiry break off (#752).
 - `/readyz` and `METRICS_ADDRESS` show the state of a server (#753). A full disk leaves the profile
   as it was.
 - `browser-lite-server` sends the pages a Content Security Policy, and the demo suite runs under it

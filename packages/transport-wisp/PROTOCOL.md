@@ -15,10 +15,7 @@ upgrade is an HTTP status: 403 (origin or host name), 429 (too many connections 
 address), 503 (relay shutting down). A page cannot read that status, so a wrong or missing token
 completes the upgrade and closes at once with WebSocket close code 4401 (a server may do the same
 with 4403 for the origin), which the client reports as `unauthorized` (extra). Later on 4401 means
-that the token expired: the server closes once no stream is open and the client received
-everything. 10 minutes after the expiry it ends the open streams and refuses new ones (0x03),
-delivers what is on the way and closes. The client connects again with a fresh token like after any
-lost WebSocket.
+that the token expired (Expiry, below).
 
 ## Packets
 
@@ -96,6 +93,16 @@ ends before `onopen` was never sent to a relay (no connection).
   with at most 64 KiB on the way), at least 128 KiB, at most 16 MiB; a held target is read again
   once three quarters of the window are free. Otherwise everything waits in the buffers of the
   operating system, and a small response queues behind the large ones of the other streams.
+- **Expiry**: when the token of a WebSocket expired, the server sends CONTINUE on stream 0 with
+  buffer remaining 0: no room for new streams. The client opens another WebSocket with a fresh
+  token, uses the old one until the new one had its first CONTINUE, opens new streams only there
+  from then on and closes the old one after its last stream. So no stream meets the end. Until the
+  grace time is over (`expiryGraceMs`, 10 minutes) the server serves the old WebSocket as before.
+  Then it ends the open streams and refuses new ones (0x03), and closes with 4401 once everything
+  is delivered. Only a client that sends acknowledgements is told, others could take the 0 as the
+  credit of every new stream. For those the server closes as soon as no stream is open and
+  everything is delivered. It asks for the delivery with a WebSocket ping, whose pong comes after
+  everything sent before.
 - **Reason 0x4a** (see above).
 - **Reconnect**: a dropped WebSocket is replaced at once once; if that fails the client is offline
   (`connected` false) and retries every 2 s until it succeeds or is closed. The token is fetched
