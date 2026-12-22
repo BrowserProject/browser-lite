@@ -1,4 +1,4 @@
-# Status (2026-12-13)
+# Status (2026-12-22)
 
 Where the project stands, what was measured, what is open. Numbers like #142 refer to
 [decisions.md](decisions.md); real sites are in [compatibility.md](compatibility.md).
@@ -16,6 +16,18 @@ Where the project stands, what was measured, what is open. Numbers like #142 ref
   Both hosts saved all 616857600 bytes with the expected SHA256.
 - [Device checks](compatibility.md#device-checks-2026-12-13) cover seven BrowserStack
   configurations. The iPhone stack overflow on GitHub is fixed (#748, #749).
+
+## Verification on 2026-12-22
+
+Real devices on BrowserStack, demo builds of the working tree:
+
+- Galaxy S25, Samsung Internet 30: BBC News, 20min.ch and example.com one after another show no
+  pieces of the page before, also after rotating to landscape and back (#764), and load their phone
+  layouts (#765).
+- Moto G71 and Pixel 9, Chrome: text of the keyboard, plain keys, Backspace and Enter give the value
+  and the one submit of the same field in Chrome (#766). The plain keys came from WebDriver, not from
+  a hardware keyboard.
+- iPhone 15, iOS 27: a bitmap of the canvas's size empties a canvas, `null` still does not (#764).
 
 ## What works
 
