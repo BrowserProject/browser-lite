@@ -370,6 +370,8 @@ this frame or in the last whole one, is shown whole too, while videos elsewhere 
 the tiles alone (#550); other frames composite the whole view and empty the tiles (with a
 transparent bitmap of the tile's size: Safari 18 keeps showing the tile's last frame after
 `transferFromImageBitmap(null)`, and Samsung Internet what a smaller bitmap does not cover, #463, #764).
+A canvas the engine is done with (region, tile, host layer, view) shrinks to 1x1 pixels first, so it
+holds no buffer until the worker collects it (`Module.blReleaseCanvas`).
 A layer that only animates its opacity and transform (pulsing skeleton placeholders, Wikipedia's
 pulsating dot) is shown by the host browser itself once it stood still for about 20 frames
 (`HostLayers.cpp`, `view-host-layers.ts`, patches 0104 and 0117, #478, #518): a canvas of its own

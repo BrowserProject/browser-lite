@@ -24,8 +24,11 @@ EM_JS(int, bl_tile_ready, (int viewId, int size, unsigned key), {
 // A new tile size: the canvases of the old one are no longer used (the host replaces them)
 EM_JS(void, bl_tiles_resize, (int viewId, int size), {
     var target = Module.blCanvases && Module.blCanvases.get(viewId);
-    if (target)
-        target.tiles = { size: size, canvases: new Map() };
+    if (!target)
+        return;
+    if (target.tiles)
+        target.tiles.canvases.forEach(Module.blReleaseCanvas);
+    target.tiles = { size: size, canvases: new Map() };
 });
 
 // An empty tile shows the view canvas underneath
@@ -41,18 +44,18 @@ EM_JS(void, bl_tile_clear, (int viewId, unsigned key), {
 EM_JS(void, bl_tile_forget, (int viewId, unsigned key), {
     key = key >>> 0;
     var target = Module.blCanvases && Module.blCanvases.get(viewId);
-    if (target && target.tiles)
-        target.tiles.canvases.delete(key);
+    var tile = target && target.tiles && target.tiles.canvases.get(key);
+    if (!tile)
+        return;
+    Module.blReleaseCanvas(tile);
+    target.tiles.canvases.delete(key);
 });
 
 EM_JS(void, bl_tiles_forget, (int viewId), {
     var target = Module.blCanvases && Module.blCanvases.get(viewId);
     if (!target || !target.tiles)
         return;
-    target.tiles.canvases.forEach(function (tile) {
-        if (tile.bitmapContext)
-            Module.blEmptyBitmap(tile.bitmapContext);
-    });
+    target.tiles.canvases.forEach(Module.blReleaseCanvas);
     target.tiles = null;
 });
 

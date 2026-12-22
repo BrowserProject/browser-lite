@@ -118,6 +118,17 @@ if (ENVIRONMENT_IS_PTHREAD) {
     // A new transparent bitmap each time: the transfer takes it
     context.transferFromImageBitmap(blankCanvas.transferToImageBitmap());
   };
+  // Lets go of a canvas that shows nothing of the engine any more: its last frame has 1x1 pixels. The
+  // frame before stays in this worker and in the GPU process until the canvas is garbage collected,
+  // and this mostly idle worker rarely collects (about 15 MB per closed view of 1000x700 pixels).
+  Module.blReleaseCanvas = ({ canvas, ctx, bitmapContext }) => {
+    canvas.width = 1;
+    canvas.height = 1;
+    if (ctx)
+      ctx.fillRect(0, 0, 1, 1);
+    else if (bitmapContext)
+      Module.blEmptyBitmap(bitmapContext);
+  };
   // node (engine tests) has no self and no OffscreenCanvas
   if (typeof self !== 'undefined')
     self.addEventListener('message', (event) => {

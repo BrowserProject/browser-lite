@@ -46,28 +46,17 @@ EM_JS(int, bl_js_has_worker_canvas, (int viewId), {
     return Module.blCanvases && Module.blCanvases.has(viewId) ? 1 : 0;
 });
 
-// The canvases of a closed view get a last frame of 1x1 pixels: the frame shown
-// before stays in this worker and in the GPU process until the canvas is
-// garbage collected, and this mostly idle worker rarely collects (about 15 MB
-// per closed view of 1000x700 pixels).
+// The canvases of a closed view
 EM_JS(void, bl_js_forget_worker_canvas, (int viewId), {
     var target = Module.blCanvases && Module.blCanvases.get(viewId);
     if (!target)
         return;
     Module.blCanvases.delete(viewId);
-    function forget(shown) {
-        shown.canvas.width = 1;
-        shown.canvas.height = 1;
-        if (shown.ctx)
-            shown.ctx.fillRect(0, 0, 1, 1);
-        else if (shown.bitmapContext)
-            Module.blEmptyBitmap(shown.bitmapContext);
-    }
     if (target.tiles)
-        target.tiles.canvases.forEach(forget);
+        target.tiles.canvases.forEach(Module.blReleaseCanvas);
     if (target.layers)
-        target.layers.canvases.forEach(forget);
-    forget(target);
+        target.layers.canvases.forEach(Module.blReleaseCanvas);
+    Module.blReleaseCanvas(target);
     if (target.scratch) {
         target.scratch.width = 0;
         target.scratch.height = 0;
