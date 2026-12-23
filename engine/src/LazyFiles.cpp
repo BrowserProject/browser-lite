@@ -216,17 +216,18 @@ public:
     void fetched(bool ok)
     {
         auto done = std::exchange(m_done, nullptr);
-        bool missed = m_missed.load();
         if (ok) {
             debugLog("[lazy] %s %lld bytes in memory", m_url.c_str(), static_cast<long long>(m_size));
             m_policy->stalled = false;
-            if (missed)
-                ++m_policy->lateArrivals;
         } else
             dropBuffer();
         m_stalled = false;
         m_fetch.store(ok ? Fetch::Arrived : Fetch::None);
         emscripten_futex_wake(&m_fetch, INT_MAX);
+        // After the state, which miss() reads after setting this: one of the two sees the other
+        bool missed = m_missed.load();
+        if (ok && missed)
+            ++m_policy->lateArrivals;
         bool awaited = m_awaited.exchange(false);
         if (awaited || (ok && missed))
             runOnEngineThread([this, ok, awaited] { fetchEnded(ok, awaited); });
@@ -346,8 +347,11 @@ private:
     {
         ++t_failedReads;
         m_missed = true;
-        if (m_fetch.load() == Fetch::None)
+        int state = m_fetch.load();
+        if (state == Fetch::None)
             retryLater();
+        else if (state == Fetch::Arrived)
+            ++m_policy->lateArrivals;
         return false;
     }
 
