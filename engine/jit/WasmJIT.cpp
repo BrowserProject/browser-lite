@@ -988,19 +988,20 @@ const JSInstruction* instructionAt(const JSInstruction* pc, int offset)
 constexpr unsigned maximumDepth = 1000;
 thread_local unsigned depth;
 
-// Shallow nesting needs no probe (unprobedCompiledDepth, set before the first code compiles)
+// Shallow nesting needs no probe, nor does this much C++ in between (MachineStack.h; set before
+// the first code compiles)
 thread_local unsigned shallowDepth;
+thread_local intptr_t uncountedStack;
 
 // Within one outermost run of compiled code (a script, an event handler): the depth below which
 // calls need no probe (the shallow one, or 8 beyond the last one found with room) and the one found
 // without room (0: none). Each with the shadow stack pointer there: the C++ that nests between two
 // runs of compiled code (getters, a sort's comparator, proxies) does not count as depth, but
-// this much more shadow stack needs a new probe (like shadowStep in MachineStack.cpp).
+// more shadow stack than uncountedStack needs a new probe.
 thread_local unsigned trustedDepth;
 thread_local uintptr_t trustedStack;
 thread_local unsigned crampedDepth;
 thread_local uintptr_t crampedStack;
-constexpr uintptr_t uncountedStack = 4 * KB;
 
 // Room for one more level of compiled code: shallow nesting cannot run out; deeper, within one
 // outermost run, depths up to the deepest one with room are trusted and every 8 levels beyond it
@@ -1016,9 +1017,9 @@ bool roomForCompiledCode()
     }
     if (depth >= maximumDepth)
         return false;
-    if (depth < trustedDepth && stack + uncountedStack >= trustedStack)
+    if (depth < trustedDepth && static_cast<intptr_t>(trustedStack - stack) <= uncountedStack)
         return true;
-    if (crampedDepth && depth >= crampedDepth && stack < crampedStack + uncountedStack)
+    if (crampedDepth && depth >= crampedDepth && static_cast<intptr_t>(stack - crampedStack) < uncountedStack)
         return false;
     if (!machineStackHasRoom()) {
         crampedDepth = depth;
@@ -17397,6 +17398,7 @@ bool ensureRuntime(VM& vm)
         dataLogLn("[jit] runtime: ", bytes.size(), " bytes, ", created->types.size(), " helpers");
     runtime = WTF::move(created);
     shallowDepth = unprobedCompiledDepth();
+    uncountedStack = unprobedShadowStack();
     return true;
 }
 

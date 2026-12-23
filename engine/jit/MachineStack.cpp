@@ -11,6 +11,7 @@
 
 #include <emscripten/em_asm.h>
 #include <emscripten/em_js.h>
+#include <limits>
 
 namespace JSC {
 
@@ -45,9 +46,10 @@ static bool safari()
 //   deeper JS frames probing every 16 levels took 8 to 11 ms, and 60 to 1000 ms under V8's
 //   sampling profiler, which walks the whole stack at every sample. Without WebAssembly SIMD the
 //   frame's module fails and the recursion probes.
-// - Safari: its optimizing tier makes the frames of the recursion 84 bytes, so the probe found
-//   room where there was none and the stack overflowed (GitHub and Wikipedia on an iPhone 15).
-//   There the recursion runs frames of 32 KB like the one above, whose size every tier keeps.
+// - Safari: a frame for every size, trusted from the start: each of its tiers checks the whole
+//   frame in the prologue (it failed where real frames of that size failed), in at most 0.1 us.
+//   Not the recursion: its optimizing tier makes those frames 84 bytes, so the probe found room
+//   where there was none and the stack overflowed (GitHub and Wikipedia on an iPhone 15).
 EM_JS(int, probeMachineStack, (int bytes, int safari), {
     const fits = (probe, argument) => {
         try {
@@ -100,41 +102,40 @@ EM_JS(int, probeMachineStack, (int bytes, int safari), {
         };
         // a(n): n nested frames
         const recursion = nested(0, [], [0x41, 0]);
-        // a(0) = 1 from a frame of 94 KB: else load the vectors, call a(0) and add them all to it.
-        // 6016 vectors of 16 bytes: V8 compiles the frame on its first call, in about 2 ms instead
-        // of the 3.5 to 7 ms of 12032 values of 8 bytes. Nested smaller frames would compile
-        // faster, but Firefox did not fail them where the recursion fails, not even two of 47 KB.
-        // With n > 0 a(n) nests n + 1 of them.
+        // a(0) = 1 from a frame of this size: else load the vectors, call a(0) and add them all to
+        // it. Vectors of 16 bytes, 6016 for 94 KB: V8 compiles that frame on its first call, in
+        // about 2 ms instead of the 3.5 to 7 ms of 12032 values of 8 bytes. Nested smaller frames
+        // would compile faster, but Firefox did not fail them where the recursion fails, not even
+        // two of 47 KB.
+        // Every value has an address of its own, or a compiler would load it once. The step to it,
+        // 16, takes 5 bytes instead of 1: Safari leaves functions of more than 100000 bytes to its
+        // first tier, its optimizing one took 1.7 s for this frame (in the background).
         const large = (size) => {
-            const body = [0, 0x20, 0, 0x45, 0x04, 0x7f, 0x41, 1, 0x05];
-            for (let k = 0; k < size / 16; k++)
-                body.push(0x41, 0, 0xfd, 0, 4, ...leb(k * 16));
-            body.push(0x20, 0, 0x41, 1, 0x6b, 0x10, 0, 0xfd, 0x11);
-            for (let k = 0; k < size / 16; k++)
-                body.push(0xfd, 0x6e);
-            body.push(0xfd, 0x1b, 0, 0x0b, 0x0b);
-            return body;
+            const count = size / 16;
+            const repeat = (...bytes) => new Array(count).fill(bytes).flat();
+            return [0, 0x20, 0, 0x45, 0x04, 0x7f, 0x41, 1, 0x05].concat(
+                repeat(0x20, 0, 0x41, 0x90, 0x80, 0x80, 0x80, 0, 0x6a, 0x22, 0, 0xfd, 0, 4, 0),
+                [0x20, 0, 0x10, 0, 0xfd, 0x11],
+                repeat(0xfd, 0x6e),
+                [0xfd, 0x1b, 0, 0x0b, 0x0b]);
         };
         const frameBytes = 94 * 1024;
-
-        const levelBytes = 32 * 1024;
-        const { a: nest } = new WebAssembly.Instance(
-            new WebAssembly.Module(module(safari ? large(levelBytes) : recursion))).exports;
+        const compile = (body) => new WebAssembly.Instance(new WebAssembly.Module(module(body))).exports.a;
         stack = home.blMachineStack = {
-            recursion: safari ? (n) => nest(Math.ceil(n * 313 / levelBytes) - 1) : nest,
+            recursion: safari ? null : compile(recursion),
             frame: null,
             instance: null,
             // How long the test of the frame took (tests/core/stack-test.mjs)
             calibrationMs: null,
+            // Safari: the frames by their size, each made at its first probe
+            frames: {},
+            makeFrame: (size) => compile(large(size)),
         };
-        // The test of the frame counts in frames of the small recursion
-        if (safari)
-            return fits(stack.recursion, Math.ceil(bytes / 313)) ? 1 : 0;
         const frames = (size) => Math.ceil(size / 313);
         // b(n): n + 1 nested frames like the recursion's, each storing its n at address 0, the
         // innermost calling a(0) of the frame
         const descent = nested(1, [0x41, 0, 0x20, 0, 0x36, 2, 0], [0x41, 0, 0x10, 0]);
-        WebAssembly.instantiate(module(large(frameBytes), descent)).then(({ instance }) => {
+        if (!safari) WebAssembly.instantiate(module(large(frameBytes), descent)).then(({ instance }) => {
             // Kept: the other threads find the code V8 compiled for it (prepareMachineStackProbes)
             stack.instance = instance;
             const { a: probe, b: descend, m: memory } = instance.exports;
@@ -159,15 +160,21 @@ EM_JS(int, probeMachineStack, (int bytes, int safari), {
             stack.calibrationMs = performance.now() - start;
         }, () => {});
     }
+    if (safari) {
+        stack.frames[bytes] ??= stack.makeFrame(bytes);
+        return fits(stack.frames[bytes], 0) ? 2 : 0;
+    }
     if (bytes === 94 * 1024 && stack.frame)
         return fits(stack.frame, 0) ? 2 : 0;
     return fits(stack.recursion, Math.ceil(bytes / 313)) ? 1 : 0;
 });
 
-// Declared in engine/src/main.cpp, which calls it (MachineStack.h is private to JavaScriptCore)
+// Declared in engine/src/main.cpp, which calls it (MachineStack.h is private to JavaScriptCore).
+// Safari's threads share no compiled code.
 void prepareMachineStackProbes()
 {
-    MAIN_THREAD_ASYNC_EM_ASM({ probeMachineStack(94 * 1024, $0); }, safari());
+    if (!safari())
+        MAIN_THREAD_ASYNC_EM_ASM({ probeMachineStack(94 * 1024, 0); });
 }
 
 bool machineStackHasRoom()
@@ -180,6 +187,13 @@ bool machineStackHasRoom()
 unsigned unprobedCompiledDepth()
 {
     return safari() ? 8 : 64;
+}
+
+// Elsewhere the JIT's probe costs about 20 us and 480 KB leave room for the C++ of 64 levels: a
+// sort takes more shadow stack than this, so every task with one would probe
+intptr_t unprobedShadowStack()
+{
+    return safari() ? 4 * 1024 : std::numeric_limits<intptr_t>::max();
 }
 
 // A probe holds while the shadow stack grows by less than this: deep C++ recursion took 2.5

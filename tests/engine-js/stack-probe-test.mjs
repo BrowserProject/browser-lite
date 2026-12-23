@@ -1,5 +1,5 @@
-// The engine's JS probe of the machine stack: how deep it recurses, and in Safari with frames of
-// 32 KB, whose size no tier changes.
+// The engine's JS probe of the machine stack: how deep it recurses, and in Safari one frame for
+// each size, whose prologue alone checks it.
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
@@ -11,21 +11,32 @@ const body = readFileSync(file, 'utf8')
 const reserve = 94 * 1024;
 const jit = 214 * 1024;
 
-// A worker whose stack has room for the calls up to the argument `depth`
-function worker(depth, safari) {
+// A worker whose stack has room for `room` nested frames of the recursion, in Safari for a frame
+// of `room` bytes. calls: the argument of each probe, modules: the bytes of each module.
+function worker(room, safari) {
   const calls = [];
+  const modules = [];
   const probe = vm.runInNewContext(`(bytes) => ((bytes, safari) => {${body}})(bytes, ${safari})`, {
     ENVIRONMENT_IS_PTHREAD: true,
     performance,
     WebAssembly: {
-      Module: WebAssembly.Module,
+      Module: class {
+        constructor(bytes) {
+          modules.push(bytes);
+          this.module = new WebAssembly.Module(bytes);
+        }
+      },
       Instance: class {
-        constructor(module) {
+        constructor({ module }) {
           const { a } = new WebAssembly.Instance(module).exports;
+          // The frame loads a vector of 16 bytes (0xfd 0 4 0) for each 16 bytes of its size
+          const frame =
+            safari &&
+            16 * Buffer.from(modules.at(-1)).toString('hex').split('fd000400').length - 16;
           this.exports = {
             a: (n) => {
               calls.push(n);
-              if (n > depth) throw new RangeError();
+              if ((safari ? frame : n) > room) throw new RangeError();
               return a(n);
             },
           };
@@ -34,17 +45,19 @@ function worker(depth, safari) {
       instantiate: () => Promise.reject(new Error('No frame probe')),
     },
   });
-  return { probe, calls };
+  return { probe, calls, modules };
 }
 
 assert.equal(worker(308, false).probe(reserve), 1);
 assert.equal(worker(307, false).probe(reserve), 0);
 assert.equal(worker(308, false).probe(jit), 0);
 assert.equal(worker(702, false).probe(jit), 1);
-// 3 and 7 frames, the last call runs one frame too
-const iphone = worker(6, true);
-assert.equal(iphone.probe(reserve), 1);
-assert.equal(iphone.probe(jit), 1);
-assert.deepEqual(iphone.calls, [2, 6]);
-assert.equal(worker(1, true).probe(reserve), 0);
-assert.equal(worker(5, true).probe(jit), 0);
+const iphone = worker(jit, true);
+for (const bytes of [reserve, jit, reserve, jit]) assert.equal(iphone.probe(bytes), 2);
+// The argument 0 only runs the prologue. A module for each size, each function over the 100000
+// bytes up to which Safari's optimizing tier compiles it for seconds
+assert.deepEqual(iphone.calls, [0, 0, 0, 0]);
+assert.equal(iphone.modules.length, 2);
+for (const { length } of iphone.modules) assert.ok(length > 100_100, `${length} bytes`);
+assert.equal(worker(reserve - 1, true).probe(reserve), 0);
+assert.equal(worker(reserve, true).probe(jit), 0);
