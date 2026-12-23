@@ -102,7 +102,7 @@ if (ENVIRONMENT_IS_PTHREAD) {
   const send = (worker, chunk) =>
     worker.postMessage({ blDeferredChunk: chunk, module: blDeferred.modules[chunk] });
   let workersPatched = false;
-  Module.blSetDeferred = async (chunk, module) => {
+  Module.blSetDeferred = (chunk, module) => {
     blDeferred.modules[chunk] = module;
     for (const worker of PThread.unusedWorkers) send(worker, chunk);
     for (const worker of Object.values(PThread.pthreads)) send(worker, chunk);
@@ -116,8 +116,11 @@ if (ENVIRONMENT_IS_PTHREAD) {
         return loaded;
       };
     }
-    const instance = await WebAssembly.instantiate(module, { bl_primary: wasmExports });
-    // The engine may have ended meanwhile: the instance would keep its memory and code
-    if (!ABORT) blDeferred.instances[chunk] ??= instance;
+    // Not an async function: the wrapper above would keep its scope, and with it this module, after
+    // the end of the engine (Safari, Firefox)
+    return WebAssembly.instantiate(module, { bl_primary: wasmExports }).then((instance) => {
+      // The engine may have ended meanwhile: the instance would keep its memory and code
+      if (!ABORT) blDeferred.instances[chunk] ??= instance;
+    });
   };
 }
