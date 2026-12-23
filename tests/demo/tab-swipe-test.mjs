@@ -2,8 +2,8 @@
 // Android and Safari on iOS: past a good third of the card's width or flung, the card slides out
 // and its tab closes while the overview stays; a short slow swipe slides it back, and no swipe
 // opens its tab. A vertical move leaves the card where it is, a tap still switches. A title that
-// changes during a swipe keeps the card under the finger, also of the tab in front. A finger in Chromium (CDP touch events,
-// so touch-action counts), the mouse elsewhere.
+// changes during a swipe keeps the card under the finger, also of the tab in front. A finger in
+// Chromium (CDP touch events, so touch-action counts), the mouse elsewhere.
 //
 //   node tests/demo/tab-swipe-test.mjs [engine-dir]
 import {
@@ -67,17 +67,24 @@ const titlesAre = (expected) =>
 const cardBox = (title) =>
   page.locator('.overview-card', { hasText: new RegExp(`^${title}`) }).boundingBox();
 
-/** Swipes from the middle of the card of title by dx, dy in steps of ms each, then lifts. */
+/**
+ * Swipes from the middle of the card of title by dx, dy in steps of ms each, then lifts. A finger's
+ * events carry these times, so its speed does not depend on how busy the machine is.
+ */
 async function swipe(title, dx, { dy = 0, steps = 10, ms = 30, beforeLift = null } = {}) {
   const box = await cardBox(title);
   const x = box.x + box.width / 2;
   const y = box.y + box.height / 2;
   const at = (i) => ({ x: x + (dx * i) / steps, y: y + (dy * i) / steps });
+  let time = Date.now();
+  const touch = (type, touchPoints) =>
+    cdp.send('Input.dispatchTouchEvent', { type, touchPoints, timestamp: time / 1000 });
   if (cdp) {
-    await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [at(0)] });
+    await touch('touchStart', [at(0)]);
     for (let i = 1; i <= steps; i++) {
       await page.waitForTimeout(ms);
-      await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [at(i)] });
+      time += ms;
+      await touch('touchMove', [at(i)]);
     }
   } else {
     await page.mouse.move(x, y);
@@ -87,8 +94,10 @@ async function swipe(title, dx, { dy = 0, steps = 10, ms = 30, beforeLift = null
       await page.mouse.move(at(i).x, at(i).y);
     }
   }
+  const held = Date.now();
   await beforeLift?.();
-  if (cdp) await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+  time += Date.now() - held;
+  if (cdp) await touch('touchEnd', []);
   else await page.mouse.up();
 }
 
