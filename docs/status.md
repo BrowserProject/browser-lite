@@ -38,6 +38,11 @@ Real devices on BrowserStack, demo builds of the working tree:
 
 ## What works
 
+- A YouTube video keeps its last picture while the next page loads: before, its area turned white
+  (#805).
+- Text whose keydown has no `key` (umlauts typed by WebDriver, injected text) reaches page fields
+  (#806).
+- No strip of the highlight stays above a match when the find bar closes (#807).
 - A start on a slow device keeps its storage: the lock is given up only when another tab holds it
   (#774).
 - Every window of the demo brings back its own tabs after a reload, also a `data:` page opened with
@@ -230,7 +235,7 @@ Real devices on BrowserStack, demo builds of the working tree:
   addresses as pages with history, also typed into the address bar (#490), XML files and RSS or
   Atom feeds without style information as an XML tree like Chrome (before, their text ran
   together, #540),
-  external schemes to the host after a click (#148), context menu data, link hover, fullscreen,
+  external schemes to the host after a click (#148), without another window (#808), context menu data, link hover, fullscreen,
   HTTP authentication with Basic and Digest and a sign-in dialog like Chrome's (#257) that gives
   the keyboard back to the page when it closes (before, arrows and PageDown went nowhere after
   signing in, #609),

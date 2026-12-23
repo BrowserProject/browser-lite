@@ -142,7 +142,8 @@ select popup) are in the same sheet.
   Cmd+Shift+Backspace too. F5 and Ctrl+R reload the tab. Ctrl+F5, Ctrl+Shift+R and Shift+F5 reload
   it without the HTTP cache. Letters typed right
   after Ctrl+L or Ctrl+F while the page is busy wait in the core and land in the bar, not the
-  page (#507). Escape stops a
+  page (#507). On a Mac the menu and the tooltips show the symbols of its keys, with Control for
+  Ctrl+T and Ctrl+H, whose Cmd keys the browser and the system keep (#809). Escape stops a
   loading page like Chrome's Stop, but only when nothing else takes the key: not the page
   (closing its own dialog), the address bar (restores the address) or the find bar (#437).
 - **Keyboard focus** (`focus-order.ts`): like Chrome Tab and Shift+Tab go through the controls
@@ -399,4 +400,4 @@ or "Restore tabs at start" changed on another device.
 | `settings.ts`, `settings-page.ts` | settings and what applies at the start, the search engine and its search addresses (address bar, context menu); the settings page |
 | `extensions.ts` | extension host with the UI slots as `app` (toolbar, side panel, context menu, settings), built-in extensions (none yet), switches and data in the profile pref `extensions` ([docs/extensions.md](../../docs/extensions.md)) |
 | `dialogs.ts`, `prompts.ts`, `permissions.ts` | dialogs of the pages in the page with background suppression; prompts only of the tab in front; permission decisions in the profile |
-| `shortcuts.ts`, `focus-order.ts`, `engine-message.ts`, `reload.ts`, `test-hooks.ts`, `util.ts` | shortcuts, Tab and F6 between the top bar and the page, messages over the page area, reloads, `window.blTest`, helpers |
+| `shortcuts.ts`, `shortcut-labels.ts`, `external-url.ts`, `focus-order.ts`, `engine-message.ts`, `reload.ts`, `test-hooks.ts`, `util.ts` | shortcuts and their names on a Mac, mailto: and app links for the host browser, Tab and F6 between the top bar and the page, messages over the page area, reloads, `window.blTest`, helpers |
