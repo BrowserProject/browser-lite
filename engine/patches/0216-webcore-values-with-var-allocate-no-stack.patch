@@ -1,0 +1,47 @@
+diff --git a/Source/WebCore/css/parser/CSSSubstitutionParser.cpp b/Source/WebCore/css/parser/CSSSubstitutionParser.cpp
+index f154cd224..781bda43f 100644
+--- a/Source/WebCore/css/parser/CSSSubstitutionParser.cpp
++++ b/Source/WebCore/css/parser/CSSSubstitutionParser.cpp
+@@ -44,7 +44,7 @@
+ #include "CSSValueKeywords.h"
+ #include "StyleCustomProperty.h"
+ #include "StyleSheetContents.h"
+-#include <stack>
++#include <wtf/Vector.h>
+ 
+ namespace WebCore {
+ 
+@@ -85,18 +85,19 @@ static std::optional<ClassifyBlockResult> classifyBlock(CSSParserTokenRange rang
+     };
+     ClassifyBlockState initialState { .range = range };
+ 
+-    std::stack<ClassifyBlockState> stack;
+-    stack.push(initialState);
++    // browser-lite: a std::stack allocates 4 KB for every value with var().
++    Vector<ClassifyBlockState, 8> stack;
++    stack.append(initialState);
+ 
+     auto result = ClassifyBlockResult { };
+ 
+-    while (!stack.empty()) {
+-        auto& current = stack.top();
++    while (!stack.isEmpty()) {
++        auto& current = stack.last();
+         if (current.doneWithThisRange) {
+             // If there is a top level brace block, the value should contains only that.
+             if (current.topLevelBraceBlocks > 1 || (current.topLevelBraceBlocks == 1 && current.hasOtherValues))
+                 result.hasTopLevelBraceBlockMixedWithOtherValues = true;
+-            stack.pop();
++            stack.removeLast();
+             continue;
+         }
+ 
+@@ -164,7 +165,7 @@ static std::optional<ClassifyBlockResult> classifyBlock(CSSParserTokenRange rang
+                 result.hasSubstitutionFunctions = true;
+                 continue;
+             }
+-            stack.push(ClassifyBlockState {
++            stack.append(ClassifyBlockState {
+                 .range = block,
+                 .isTopLevelBlock = false, // Nested block, not top-level
+             });
