@@ -20,6 +20,7 @@ Needs fonttools (PYTHONPATH).
 import os
 import re
 import sys
+import unicodedata
 
 from fontTools import subset
 from fontTools.ttLib import TTFont
@@ -45,8 +46,8 @@ LATIN = set(
 )
 # The slices after it, in this order. What a font has beyond them comes from the fallback fonts.
 TEXT_SLICES = [
-    (0x0100, 0x024F),  # more Latin
     (0x0250, 0x036F),  # phonetic letters, combining marks
+    (0x0100, 0x024F),  # more Latin
     (0x0370, 0x03FF),  # Greek
     (0x0400, 0x052F),  # Cyrillic
     (0x0590, 0x05FF),  # Hebrew
@@ -81,8 +82,35 @@ def emoji_slices(path):
     return [codepoints | EMOJI_COMPONENTS for name, codepoints in groups if name != "Component"]
 
 
+def without_accent(codepoint):
+    """The letter an accented letter is composed from ("e with circumflex" of the Vietnamese letter
+    with circumflex and acute), and its accent; None for any other character."""
+    parts = unicodedata.decomposition(chr(codepoint)).split()
+    if not chr(codepoint).isalpha() or len(parts) != 2 or "<" in parts[0]:
+        return None
+    return tuple(int(part, 16) for part in parts)
+
+
 def text_slices():
-    return [LATIN] + [set(range(first, last + 1)) - LATIN for first, last in TEXT_SLICES]
+    """A letter written as a base letter and combining accents is shaped with one font, so a slice
+    also has the letters its own are composed from, step by step (HarfBuzz composes them in that
+    order), and the accents of these scripts for the letters no code point has with that accent, like
+    the Cyrillic ones with a stress mark. The slice of the combining marks has the Latin letters, for
+    the letters of the first slice. All of these are in an earlier slice, and which slice a character
+    loads goes by the first one that has it."""
+    slices = [LATIN] + [set(range(first, last + 1)) - LATIN for first, last in TEXT_SLICES]
+    own = set().union(*slices)
+    accents = {pair[1] for pair in map(without_accent, own) if pair and 0x0300 <= pair[1] <= 0x036F}
+    slices[1] |= {codepoint for codepoint in LATIN if chr(codepoint).isalpha()}
+    for codepoints in slices[2:]:
+        composed = [pair for pair in map(without_accent, codepoints) if pair]
+        if composed:
+            codepoints |= accents
+        while composed:
+            base = composed.pop()[0]
+            codepoints.add(base)
+            composed += filter(None, [without_accent(base)])
+    return slices
 
 
 def block_slices(cmap):
