@@ -6,8 +6,8 @@
 // ran as hot, the other functions of the build as cold. Run it after changes that add or rename
 // much engine code (a WebKit update), or when tests/core/deferred-test.mjs finds the start
 // needing a chunk: functions newer than the list stay in engine.wasm. The start includes a page
-// with text in other scripts whose fonts are held back (#255: the text goes on without them) and a
-// host with cameras and a microphone.
+// with text in Arial and other scripts whose fonts come late (#255: the text goes on without them)
+// and a host with cameras and a microphone.
 // Each part also runs on an emulated iPhone (touch, mobile pages, the demo's iPhone identity),
 // whose code a desktop never runs: without it an iPhone's first start waited 1.3 s for a chunk (#342).
 // --add runs only that page and the given urls and marks what ran as hot in the existing list.
@@ -15,6 +15,7 @@
 //   node tools/hot-functions.mjs <engine-dir> [--seconds 25] [--out engine/hot-functions.txt] [--add] [url...]
 import { existsSync, mkdirSync, readFileSync, symlinkSync } from 'node:fs';
 import path from 'node:path';
+import { setTimeout } from 'node:timers/promises';
 import { parseArgs } from 'node:util';
 import {
   launchProfile,
@@ -86,9 +87,9 @@ const LOCAL = `<!doctype html><title>Local</title><style>body{font:16px sans-ser
 <img src="image.svg" width="200" height="100"><form><input name="q" value="text"><select><option>a</option></select><button>Go</button></form>
 <table><tr><th>a</th><td>1</td></tr></table>
 <script>console.log('Local page %s', 'ready', 1, { a: 1 });</script>`;
-// Text in scripts whose fonts are lazy fallback fonts, in a grid (measured more than once)
+// Text in a family and in scripts whose fonts are lazy, in a grid (measured more than once)
 const FONTS = `<!doctype html><title>Scripts</title><style>body{font:16px sans-serif;margin:40px}
-ul{display:grid;grid-template-columns:repeat(4,auto)}</style><ul>
+h1{font-family:Arial}ul{display:grid;grid-template-columns:repeat(4,auto)}</style><h1>Scripts</h1><ul>
 <li lang="th">ภาษาไทย</li><li lang="hi">हिन्दी</li><li lang="ar">العربية</li><li lang="bn">বাংলা</li>
 <li lang="ko">한국어</li><li lang="ja">日本語</li><li lang="zh">中文</li><li lang="am">አማርኛ</li>
 <li lang="my">မြန်မာ</li><li lang="ta">தமிழ்</li><li>😀 🚀</li><li lang="si">සිංහල</li></ul>`;
@@ -119,8 +120,8 @@ const PHONE = {
 
 /**
  * One start of Chromium with the app, then the pages one after the other; resolves what ran
- * (function index -> ran on the page main thread). holdFonts: the lazy fallback fonts never
- * arrive. phone: an emulated iPhone that scrolls with touch gestures.
+ * (function index -> ran on the page main thread). lateFonts: the lazy fonts arrive after the
+ * text went on without them. phone: an emulated iPhone that scrolls with touch gestures.
  */
 async function scenario(stack, profile, pages, options = {}) {
   const context = await launchProfile({
@@ -135,9 +136,13 @@ async function scenario(stack, profile, pages, options = {}) {
   }
 }
 
-async function record(context, stack, pages, { holdFonts = false, phone = false }) {
+async function record(context, stack, pages, { lateFonts = false, phone = false }) {
   await withCaptureDevices(context);
-  if (holdFonts) await context.route(/\/lazy\/fonts\/(scripts|cjk|emoji)\//, () => {});
+  if (lateFonts)
+    await context.route('**/lazy/fonts/**', async (route) => {
+      await setTimeout(seconds / 4);
+      await route.continue();
+    });
   const page = context.pages()[0] || (await context.newPage());
   const cdp = await context.newCDPSession(page);
   const threads = new Map();
@@ -196,15 +201,14 @@ const merge = (into, ran) => {
 };
 
 // What the start needs: the demo on a first visit and again after a restart (stored data), the
-// core's test host page (storage in memory), each with the local page; text in other scripts
-// before their fonts are there
+// core's test host page (storage in memory), each with the local page; text whose fonts come late
 const start = new Map();
 const demo = await startStack({ app: 'demo', engine });
 const core = options.add ? null : await startStack({ engine });
 for (const phone of [false, true]) {
   merge(
     start,
-    await scenario(demo, tempDir('hot-profile'), [fontsPage], { holdFonts: true, phone }),
+    await scenario(demo, tempDir('hot-profile'), [fontsPage], { lateFonts: true, phone }),
   );
   if (options.add) continue;
   const profile = tempDir('hot-profile');

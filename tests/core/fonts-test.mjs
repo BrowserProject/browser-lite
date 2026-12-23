@@ -62,7 +62,7 @@ const timer = setInterval(() => {
   console.log('RESULT ariallaidout=' + width());
 }, 100);
 </script>`,
-  // Text of a canvas in Courier, measured again and again
+  // Text of a canvas in Courier and of one in a worker in Times, measured again and again
   '/courier': `<!doctype html><title>Courier</title><script>
 const context = document.createElement('canvas').getContext('2d');
 const measure = (font) => {
@@ -79,6 +79,20 @@ const timer = setInterval(() => {
   clearInterval(timer);
   console.log('RESULT courierthere=' + width);
 }, 100);
+const worker = new Worker(URL.createObjectURL(new Blob([\`
+const context = new OffscreenCanvas(10, 10).getContext('2d');
+setInterval(() => {
+  context.font = '20px "Times New Roman"';
+  postMessage(context.measureText('iiiiiiiiii').width);
+}, 100);\`])));
+let first = true;
+worker.onmessage = ({ data }) => {
+  if (first) console.log('RESULT workerfirst=' + data);
+  first = false;
+  if (Math.abs(data - 55.6) > 0.5) return;
+  worker.terminate();
+  console.log('RESULT workerthere=' + data);
+};
 </script>`,
   '/other': '<!doctype html><title>Other</title><script>console.log("RESULT other=1")</script>',
 };
@@ -121,6 +135,7 @@ function holdFont(files, { fail = false } = {}) {
 const thai = holdFont('scripts/NotoSansThai-*');
 const arimo = holdFont('text/Arimo-*');
 const cousine = holdFont('text/Cousine-Bold.*');
+const tinos = holdFont('text/Tinos-*');
 const failing = holdFont('text/Cousine-Regular.*', { fail: true });
 check('browser starts', await openHost(tab, stack.app({ url: siteURL, log: '1' })));
 const first = await results.wait('thaifirst', HOLD_MS + 10000);
@@ -200,12 +215,17 @@ await tab.evaluate((url) => window.blTest.load(url), `${siteURL}courier`);
     times[0] < 4000 && times[1] > 6000 && times[2] < 4000,
     `${times.join(', ')} ms`,
   );
+  const inWorker = await results.wait('workerfirst', 60000);
+  check('the text of a worker goes on too', Number(inWorker) > 0, `${inWorker} px`);
   const before = failing.requests;
   check('a failed font is not requested again at once', before <= 2, `${before} requests`);
   failing.release();
   cousine.release();
+  tinos.release();
   const width = await results.wait('courierthere', 60000);
   check('a failed font is fetched again after a while', width !== null, width);
+  const later = await results.wait('workerthere', 60000);
+  check('the worker has its font once it is there', later !== null, later);
 }
 
 await browser.close();
