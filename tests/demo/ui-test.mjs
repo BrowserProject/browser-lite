@@ -29,12 +29,15 @@ const loads = new Map();
 const PRINT_PAGE = `<!doctype html><title>Page print</title><style>@media print { .screen { display: none } } section { break-after: page }</style>
 <div class="screen">Screen only</div><section>First printed page</section><section>Second printed page</section><section>Third printed page</section>
 <script>addEventListener('beforeprint', () => console.log('RESULT print=before')); addEventListener('afterprint', () => console.log('RESULT print=after')); console.log('RESULT loaded=' + document.title)</script>`;
+// Reports each show of the page, the first one after its load event: a script that navigates before
+// it replaces the history entry, and a page left before its first layout is not in the back/forward cache
+const SHOWN = `<script>addEventListener('pageshow', (e) => console.log('RESULT loaded=' + document.title + (e.persisted ? ' [cache]' : '')))</script>`;
 const page = (title) =>
   title === 'Page print'
     ? PRINT_PAGE
     : title === 'Page links'
-      ? `<!doctype html><title>${title}</title><body style="margin:0"><a id="l" href="/target" style="display:block;width:300px;height:60px;background:#9cf">Link</a><script>console.log('RESULT loaded=' + document.title)</script>`
-      : `<!doctype html><title>${title}</title><h1>${title}</h1><script>console.log('RESULT loaded=' + document.title); addEventListener('pageshow', (e) => { if (e.persisted) console.log('RESULT loaded=' + document.title + ' [cache]'); })</script>`;
+      ? `<!doctype html><title>${title}</title><body style="margin:0"><a id="l" href="/target" style="display:block;width:300px;height:60px;background:#9cf">Link</a>${SHOWN}`
+      : `<!doctype html><title>${title}</title><h1>${title}</h1>${SHOWN}`;
 let failNavA = false;
 let slowResponse = null;
 const { url: siteURL } = await serve((req, res) => {

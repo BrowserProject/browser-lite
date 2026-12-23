@@ -79,6 +79,8 @@ Real devices on BrowserStack, demo builds of the working tree:
   (#806).
 - No strip of the highlight stays beside a match when the find bar closes, also of shifted text and
   in vertical writing (#807).
+- Back and forward work the same with WebKit 2.54.5 as with 2.54.1; the demo's tests that failed
+  left a page before its load event (#820).
 - A start on a slow device keeps its storage: the lock is given up only when another tab holds it
   (#774).
 - Every window of the demo brings back its own tabs after a reload, also a `data:` page opened with

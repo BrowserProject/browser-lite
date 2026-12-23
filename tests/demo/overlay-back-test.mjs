@@ -29,13 +29,14 @@ timeLimit();
 const BODY =
   '<a href="/elsewhere" style="display:block;height:150px;background:#cfc">link</a>' +
   '<select style="display:block;margin:20px;font-size:20px"><option>One<option>Two</select>';
+// ready comes after the load event: a script that navigates before it replaces the history entry
 const { url: siteURL } = await serve((req, res) => {
   const n = /^\/p([1-3])$/.exec(req.url)?.[1];
   if (!n) return res.writeHead(404).end();
   res
     .writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' })
     .end(
-      `<!doctype html><meta name="viewport" content="width=device-width"><title>P${n}</title><style>body{margin:0}</style>${BODY}<p>P${n}<script>console.log('RESULT ready=${n}')</script>`,
+      `<!doctype html><meta name="viewport" content="width=device-width"><title>P${n}</title><style>body{margin:0}</style>${BODY}<p>P${n}<script>addEventListener('pageshow', () => console.log('RESULT ready=${n}'))</script>`,
     );
 });
 
