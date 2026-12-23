@@ -16,6 +16,9 @@ Where the project stands, what was measured, what is open. Numbers like #142 ref
   then, on main as well.
 - A start without WebGL waited for a chunk with the renewed list of hot functions, main's did not.
   The recorder now starts such a host too, and knows what only a slow start runs (#814).
+- Open: next to typing, a cross-site frame with short tasks (`frame-pause-test.mjs`, Firefox) stood
+  still for 0.3 to 3.4 s with this engine and 0.3 to 1.8 s with main's, on the same busy machine. It
+  failed more often here (limit 1 s), to be measured again without load.
 - The update drops the stored cookies once: the cookie database has a new schema (#785).
 - Open: the update targets in [security.md](security.md#security-updates) are proposed, not
   confirmed (#763), and the gaps of SameSite cookies [below](#open-features).
