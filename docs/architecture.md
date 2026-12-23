@@ -930,7 +930,9 @@ and `/lazy/dictionaries`, the spell checker's (#624).
 whole on its first read, so only pages that need a locale, collation, dictionary, charset converter
 or font download it. The page main thread fetches every file into engine memory; the read waits for
 it (at most 8 s), and files fetched ahead of need are taken from there, so each is requested once
-and no read depends on the host's HTTP cache (#772). At most 12 MB wait there for a first read.
+and no read depends on the host's HTTP cache (#772). A file whose request failed is fetched again
+in the background after 5 s, then after twice as long each time; until then its reads fail at once
+(#811). At most 12 MB wait there for a first read.
 fontconfig's cache in `engine.data` already describes every font of `/lazy/fonts`, so finding a
 font for a character reads no font file; a family is matched with the bindings fontconfig stores
 for its names instead of a match per name (patch 0176, #645); Chinese, Japanese and Korean are cut into the slices of
@@ -939,7 +941,9 @@ Unicode emoji groups and the symbol fonts into Unicode blocks. The text families
 are cut by script, the Latin letters with their punctuation first (about 18 KB with Brotli). A
 family is its first file, the others join it like `@font-face` rules with a `unicode-range`
 (`FontCache::fontRangesWithSlices`, patch 0198), so Greek or Polish text keeps its family instead
-of falling back to Noto Sans. Files usually needed together are
+of falling back to Noto Sans, also with the family as a `local()` source. A letter and its accents
+as characters of their own take one font, first the file of the composed letter, so the files also
+have the letters theirs are composed from and the accents (#812). Files usually needed together are
 a group (a CJK font's most frequent slices, the data of an ICU locale): the first read fetches the
 others in parallel. Once the engine runs it fetches the files of `engine/lazy-prefetch.txt` and
 the ICU groups of the user's languages in the background (#240). Once the first page loaded, ICU's
@@ -954,13 +958,15 @@ canvas text and `Intl.DisplayNames` in a long task of the engine thread wait for
 the debug log every read that waited names the page's API or the library that read (`[lazy] <path>
 ... from OffscreenCanvasRenderingContext2D.measureText`). The first read the layout waits
 for scans the rendered text outside Latin-1 and fetches the fonts and dictionaries it needs side
-by side (#252, #485);
-fonts only reached as a fallback for characters (scripts, CJK, emoji) hold up the engine thread at
-most 300 ms, the text is laid out again once they are there (#255), only the elements with text
-outside the fonts of `engine.data` (#401). Text drawn or measured into a 2D canvas has no second
+by side (#252, #485). Fonts hold up the engine thread at most 300 ms, the text is laid out again
+once they are there (#255): when only fallback fonts for characters were missing (scripts, CJK,
+emoji) the elements with text outside the fonts of `engine.data` (#401), when a family was, which
+shows with Noto Sans until then, every element with the new fonts of its style, like after a web
+font loaded (#811). Text drawn or measured into a 2D canvas has no second
 layout, the page reads its widths and pixels back at once: it waits for these fonts like for
-local ones (patch 0171, `engine/src/CanvasTextFonts.cpp`, #637) and looks up again the
-fallbacks a layout remembered as missing. The fonts of a cascade keep every fallback font their
+local ones (patch 0171, `engine/src/CanvasTextFonts.cpp`, #637) and looks up again the fonts a
+layout went on without. After 8 s without any file it goes on too, and no other read waits until one
+arrives. The fonts of a cascade keep every fallback font their
 cached shaped text points to, also the one for an emoji cluster, so a purge of WebKit's font
 cache never deletes a font that text still paints with (patch 0087, #434).
 

@@ -49,11 +49,13 @@ Real devices on BrowserStack, demo builds of the working tree:
 
 ## What works
 
-- Shown wrong before, found by comparing 91 sites with Chromium: Pyodide 314 starts (#776, #810), arrows
-  and mathematical symbols have glyphs (#777), focus rings follow rounded corners (#778), pages hide
-  the clear button of a search field (#779), a slow web font counts as loading (#780), Arial, Times
-  and Courier have the metrics of desktop browsers (#781), digits rolling out of a masked box stay
-  hidden (#783).
+- Shown wrong before, found by comparing 91 sites with Chromium: Pyodide 314 starts (#776, #810),
+  arrows and mathematical symbols have glyphs (#777), focus rings follow rounded corners (#778),
+  pages hide the clear button of a search field (#779), a slow web font counts as loading (#780),
+  Arial, Times and Courier have the metrics of desktop browsers (#781), also from `local()` and with
+  accents as characters of their own (#812), digits rolling out of a masked box stay hidden (#783).
+- A page in Arial shows within 300 ms of its first layout when the requests of its fonts get no
+  answer, and gets them once they arrive (#811).
 - Cookies with `SameSite=Strict` or `Lax` stay out of requests other sites start (#785), and
   BroadcastChannel messages reach the other tabs, frames and workers of an origin (#793).
   `samesite-cookies-test.mjs` and `broadcast-channel-test.mjs` fail on the engine of 5cf7b89.

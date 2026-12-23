@@ -11,7 +11,9 @@ namespace BrowserLite {
 // Mounts the files of `index` (lines "<path> <size> [<group>]") at `mountPoint`, whose parent is created
 // when missing (outside the read-only folders of the data package). A file loads from
 // <engine folder>/<urlFolder>/<path> on its first read, which waits for it, and stays in memory.
-// The first read of a file of a group starts fetching the other files of that group in parallel.
+// The first read of a file of a group starts fetching the other files of that group in parallel. A
+// read fails after 8 s, or when the request fails: the file is then fetched again in the
+// background, and the reads until then fail at once.
 // Returns false when the mount failed.
 bool mountLazyFiles(const char* mountPoint, const char* urlFolder, const char* index);
 
@@ -35,16 +37,25 @@ void fetchLazyGroup(const char* name);
 // the engine folder), before it waits; for example to start fetching what is needed next.
 void setLazyMissHandler(const char* mountPoint, void (*handler)(const char* path));
 
-// Reads on the engine thread of files in these folders of `mountPoint` (fonts only used as a
-// fallback for characters) wait at most `budget` ms from the first such read that waits: the
-// reads after that deadline do not wait at all, they fail. A file that could not wait goes on
-// loading; once every such file arrived, `arrived` runs on the engine thread (to look up the fonts
-// again). A negative budget waits for every file. While `waitsFully` returns true the reads wait
-// like the ones outside these folders (text whose result the page reads back at once).
-void setLazyWaitLimit(const char* mountPoint, const std::vector<std::string>& folders, double budget, void (*arrived)(), bool (*waitsFully)() = nullptr);
+// Reads on the engine thread of files of `mountPoint` (fonts, which a text can go on without) wait
+// at most `budget` ms from the first such read that waits: the reads after that deadline fail. A
+// file they went on without goes on loading, also again after a failed request; once it is there
+// (and the others, or a second later without those), `arrived` runs on the engine thread to look up
+// the fonts again. While `waitsFully` returns true the reads wait like the ones without a limit
+// (text whose result the page reads back at once), and so do the reads of other threads: at most
+// 8 s, and after one that waited so long for nothing no read of the mount waits before a file
+// arrives. A negative budget sets no limit.
+void setLazyWaitLimit(const char* mountPoint, double budget, void (*arrived)(), bool (*waitsFully)() = nullptr);
 
-// How many limited reads of `mountPoint` failed so far (the text went on without their file)
+// How many limited reads of `mountPoint` failed so far because their file was still on the way
+// (engine thread)
 unsigned lazyReadsGivenUp(const char* mountPoint);
+
+// How many files of `mountPoint` arrived so far after a read had failed without them (any thread)
+unsigned lateLazyArrivals(const char* mountPoint);
+
+// How many reads of lazy files failed so far on this thread
+unsigned failedLazyReads();
 
 // The size of a file of the mounted indexes (path in the engine folder), none for an unknown path
 std::optional<size_t> lazyFileSize(const std::string& path);
