@@ -38,8 +38,9 @@ const { url: siteURL } = await serve((req, res) => {
     return html(`<title>Popup</title><p>Popup<script>console.log('RESULT popup=1')</script>`);
   const n = /^\/p([1-3])$/.exec(req.url)?.[1];
   if (!n) return res.writeHead(404).end();
+  // After the load event: a script that navigates before it replaces the history entry
   html(
-    `<title>P${n}</title>${n === '1' ? LINK : ''}<p>P${n}<script>console.log('RESULT ready=${n}')</script>`,
+    `<title>P${n}</title>${n === '1' ? LINK : ''}<p>P${n}<script>addEventListener('pageshow', () => console.log('RESULT ready=${n}'))</script>`,
   );
 });
 

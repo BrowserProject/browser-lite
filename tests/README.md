@@ -121,5 +121,7 @@ engine switches).
 
 Put a `<name>-test.mjs` into the suite folder: engine features into `core/` (only the public core
 API through the host page), UI behaviour into `demo/`. Use `check()` per check and `finish()` at
-the end, pages report with `console.log('RESULT key=value')` (`collect()`). Comments, labels and
-messages in English; a test needs no CI change, `tests/run.mjs` picks it up.
+the end, pages report with `console.log('RESULT key=value')` (`collect()`). A page the test leaves
+and comes back to reports from its `pageshow`: a script that leaves it before its load event
+replaces its history entry, and left before its first layout it is not in the back/forward cache
+(#820). Comments, labels and messages in English; a test needs no CI change, `tests/run.mjs` picks it up.
