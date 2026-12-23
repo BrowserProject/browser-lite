@@ -239,7 +239,7 @@ Real devices on BrowserStack, demo builds of the working tree:
   addresses as pages with history, also typed into the address bar (#490), XML files and RSS or
   Atom feeds without style information as an XML tree like Chrome (before, their text ran
   together, #540),
-  external schemes to the host after a click (#148), without another window (#808), context menu data, link hover, fullscreen,
+  external schemes to the host after a click (#148), context menu data, link hover, fullscreen,
   HTTP authentication with Basic and Digest and a sign-in dialog like Chrome's (#257) that gives
   the keyboard back to the page when it closes (before, arrows and PageDown went nowhere after
   signing in, #609),

@@ -2,8 +2,8 @@
 // the site like a server sets it for a whole folder: the policy is read from the document, plus
 // what the demo's own page needs (apps/demo/README.md, Content Security Policy). A page renders
 // with its favicon, the workers and WebAssembly start, WebAssembly of a page runs, a download
-// streams through the service worker, a mailto: link goes to the host browser, the print preview
-// shows its PDF, the settings open, and nothing is refused.
+// streams through the service worker, the print preview shows its PDF, the settings open, and
+// nothing is refused.
 //
 //   node tests/demo/csp-test.mjs [engine-dir]
 import { readFile } from 'node:fs/promises';
@@ -50,8 +50,8 @@ const WASM = [
   4, 0, 65, 42, 11,
 ];
 const PAGE = `<!doctype html><title>Policy</title><link rel="icon" href="/icon.svg">
-<style>a { position: absolute; left: 20px; top: 60px; font: 24px sans-serif; } a + a { top: 120px; }</style>
-<p>Text</p><a href="/file.bin">File</a><a href="mailto:info@example.com">Mail</a>
+<style>a { position: absolute; left: 20px; top: 60px; font: 24px sans-serif; }</style>
+<p>Text</p><a href="/file.bin">File</a>
 <script>WebAssembly.instantiate(new Uint8Array(${JSON.stringify(WASM)}))
   .then(({ instance }) => { document.title = 'Policy ' + instance.exports.f(); })</script>`;
 const { url: siteURL } = await serve((req, res) => {
@@ -117,17 +117,6 @@ check(
   'a download goes through the service worker',
   /\/bl-download\//.test(file?.url() ?? ''),
   file?.url(),
-);
-await page.mouse.click(box.x + 40, box.y + 135);
-check(
-  'a mailto: link goes to the host browser',
-  await waitFor(
-    () =>
-      page.evaluate(() =>
-        document.getElementById('status').textContent.startsWith('Opened externally: mailto:'),
-      ),
-    10000,
-  ),
 );
 await page.evaluate(() => window.blTest.eval('window.print()'));
 check(
