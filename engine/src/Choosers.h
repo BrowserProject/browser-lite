@@ -40,8 +40,9 @@ bool hasDateTimeChooser(int viewId);
 enum class FocusedPicker : bool { DateTime, Any };
 void showPickerOfFocusedField(int viewId, WebCore::Page&, FocusedPicker);
 
-// Answers of the host (engine thread). index -1 / empty value = cancelled
-void choosePopupItem(int viewId, int index);
+// Answers of the host (engine thread). index -1 / empty value = cancelled, list = number of the
+// list the host showed
+void choosePopupItem(int viewId, int list, int index);
 void chooseColor(int viewId, const String& color, bool done);
 void chooseDateTime(int viewId, const String& value, bool done);
 // null value = the list closed without a choice

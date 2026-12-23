@@ -413,7 +413,7 @@ export class Requests {
       } catch {}
     }
     if (this.finishPicker(view, 'select', controller))
-      this.host.module._bl_popup_choose(view.id, index);
+      this.host.module._bl_popup_choose(view.id, Number(data.list) || 0, index);
   }
 
   async colorPicker(view: ViewImpl, data: Record<string, unknown>): Promise<void> {

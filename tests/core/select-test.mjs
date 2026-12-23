@@ -1,0 +1,153 @@
+// The open list of a <select> (selectPopup handler): it stays the same one while the page only
+// restyles the element (hover, a transition) or writes the same options again, so a press on it is
+// not lost. Changed options come as a new request. A choice counts also when the page closed or
+// changed the list before it heard of the choice, and no list stays behind; a list the page closed
+// opens again.
+//
+//   node tests/core/select-test.mjs [engine-dir]
+import {
+  TIMEOUT,
+  canvasOrigin,
+  check,
+  collect,
+  evalPage,
+  finish,
+  launch,
+  openHost,
+  serve,
+  startStack,
+  timeLimit,
+  waitFor,
+} from '../lib/index.mjs';
+
+timeLimit(TIMEOUT + 180000);
+
+const PAGE = `<!doctype html>
+<html><head><title>Select test</title>
+<style>
+  body { margin: 0; font: 16px sans-serif; }
+  #sel { position: absolute; left: 20px; top: 20px; width: 240px; height: 30px; transition: background-color .5s; }
+  #sel:hover, #sel.on { background-color: #cde; }
+  #other { position: absolute; left: 20px; top: 300px; width: 240px; height: 30px; }
+</style></head>
+<body>
+<select id="sel"></select>
+<input id="other">
+<script>
+  const sel = document.getElementById('sel');
+  const other = document.getElementById('other');
+  const fill = (...names) => {
+    sel.replaceChildren(...names.map((name) => new Option(name)));
+  };
+  sel.addEventListener('change', () => console.log('RESULT change=' + sel.value));
+  sel.addEventListener('transitionend', () => console.log('RESULT restyled=1'));
+  fill('One', 'Two', 'Three');
+  console.log('RESULT ready=1');
+</script>
+</body></html>`;
+
+const { url: siteURL } = await serve((req, res) => {
+  if (req.url === '/') res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }).end(PAGE);
+  else res.writeHead(404).end();
+});
+
+const browser = await launch();
+const stack = await startStack();
+const page = await browser.newPage({ viewport: { width: 900, height: 600 } });
+const results = collect(page, /RESULT (\w+)=(.*?)(\s+\(|$)/);
+check('host page started a browser', await openHost(page, stack.app({ url: siteURL })));
+check('page ready', (await results.wait('ready', TIMEOUT)) === '1');
+await page.evaluate(() => {
+  window.blHost.selectAnswer = 'wait';
+});
+
+const requests = () => page.evaluate(() => window.blHost.selectRequests);
+const openLists = async () => (await requests()).filter((request) => request.open);
+const describe = async () =>
+  (await requests()).map(({ items, open }) => `${items.length}${open ? ' open' : ''}`).join(', ');
+const result = async (key) => {
+  const value = await results.wait(key, 10000);
+  results.delete(key);
+  return value;
+};
+const closed = () => waitFor(async () => !(await openLists()).length, 10000);
+// A click opens the list, then all of its opening is over
+const open = async () => {
+  await page.evaluate(() => {
+    window.blHost.selectRequests.length = 0;
+  });
+  results.delete('change');
+  const origin = await canvasOrigin(page);
+  await page.mouse.click(origin.x + 100, origin.y + 35);
+  const shown = await waitFor(async () => (await openLists()).length > 0, 10000);
+  await settled();
+  return shown;
+};
+// The page ran its tasks and rendered, and the host has the engine's messages until then
+const settled = async () => {
+  results.delete('settled');
+  await evalPage(
+    page,
+    "requestAnimationFrame(() => setTimeout(() => console.log('RESULT settled=1'), 50))",
+  );
+  await results.wait('settled', 10000);
+};
+// The page runs source right before it hears of the choice
+const chooseAfter = (source, index) =>
+  page.evaluate(
+    ([source, index]) => {
+      window.blTest.eval(source);
+      window.blHost.answerSelect(index);
+    },
+    [source, index],
+  );
+
+// The same list stays while the page changes nothing in it
+check('a click opens the list', await open(), await describe());
+check('it opens once', (await requests()).length === 1, await describe());
+results.delete('restyled');
+await evalPage(page, "sel.classList.add('on')");
+await page.mouse.move(600, 500);
+await result('restyled');
+await settled();
+check('restyling the element keeps the list', (await requests()).length === 1, await describe());
+await evalPage(page, "fill('One', 'Two', 'Three')");
+await settled();
+check('the same options again keep the list', (await requests()).length === 1, await describe());
+
+// Changed options come once, also when the page adds them one by one
+await evalPage(page, "for (const name of ['Four', 'Five', 'Six']) sel.append(new Option(name))");
+await settled();
+const [old, changed, ...more] = await requests();
+check(
+  'changed options come as one new request',
+  old.open === false && changed?.open && changed.items.length === 6 && !more.length,
+  await describe(),
+);
+await page.evaluate(() => window.blHost.answerSelect(5));
+check('a choice in it reaches the page', (await result('change')) === 'Six');
+check('the list closes after the choice', await closed(), await describe());
+
+// The page moves the focus away: the list closes, the choice on its way counts
+check('the list opens again', await open(), await describe());
+await chooseAfter('other.focus()', 1);
+check('a choice counts when the page closed the list', (await result('change')) === 'Two');
+check('that list opens again', await open(), await describe());
+await evalPage(page, 'other.focus()');
+check('the page closes the list by moving the focus', await closed(), await describe());
+check('a list the page closed opens again', await open(), await describe());
+
+// The new list for changed options is on its way to the host when the choice arrives
+await chooseAfter("sel.append(new Option('Seven'))", 2);
+check('a choice counts when the page changed the list', (await result('change')) === 'Three');
+await settled();
+check('no list stays open after the choice', await closed(), await describe());
+
+// The element without a box closes the list too
+check('the list opens once more', await open(), await describe());
+await chooseAfter("sel.style.display = 'none'; sel.offsetWidth; sel.style.display = ''", 3);
+check('a choice counts when the page hid the element', (await result('change')) === 'Four');
+check('a hidden element closes its list', await closed(), await describe());
+
+await browser.close();
+finish();

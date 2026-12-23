@@ -168,6 +168,7 @@ Real devices on BrowserStack, demo builds of the working tree:
 - **Forms** (#711): select and datalist menus track the visible area above the on-screen
   keyboard. Checked with a simulated visual viewport in Chromium and with a select and a
   datalist on a Moto G71 and an iPhone 15 (BrowserStack, 2026-12-12).
+  A page that restyles an open select keeps its list, so no click on an entry is lost (#830, #831).
 - **Navigation**: redirected loads check the target's HTTP cache entry (#712). Ctrl+F5,
   Ctrl+Shift+R and Shift+F5 reload from the origin (#713). Cache cleanup counts bytes from
   the key list without reading individual responses (#714, #718). In a host Cache API

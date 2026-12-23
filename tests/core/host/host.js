@@ -254,7 +254,16 @@ const host = {
   downloads: [],
   contextMenus: [],
   dialogs: [],
+  /**
+   * Requests of the selectPopup handler: {items, labels, selectedIndex, rect, open}. selectAnswer
+   * answers them at once, 'wait' leaves them open until answerSelect(index) or the list closes.
+   */
   selectRequests: [],
+  answerSelect(index) {
+    const open = host.selectRequests.findLast((request) => request.open);
+    open?.answer(index);
+    return !!open;
+  },
   colorRequests: [],
   dateRequests: [],
   /**
@@ -337,13 +346,22 @@ const host = {
       ...(services ? { services } : {}),
       handlers: {
         selectPopup(request) {
-          host.selectRequests.push({
-            items: request.items.map((item) => item.text),
-            labels: request.items.map((item) => (item.label ? 'group' : 'option')),
-            selectedIndex: request.selectedIndex,
-            rect: request.rect,
+          return new Promise((resolve) => {
+            const entry = {
+              items: request.items.map((item) => item.text),
+              labels: request.items.map((item) => (item.label ? 'group' : 'option')),
+              selectedIndex: request.selectedIndex,
+              rect: request.rect,
+              open: true,
+              answer(index) {
+                entry.open = false;
+                resolve(index);
+              },
+            };
+            host.selectRequests.push(entry);
+            if (host.selectAnswer !== 'wait') entry.answer(host.selectAnswer);
+            request.signal.addEventListener('abort', () => entry.answer(-1));
           });
-          return Promise.resolve(host.selectAnswer);
         },
         dataListPopup(request) {
           return new Promise((resolve) => {

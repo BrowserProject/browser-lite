@@ -587,6 +587,8 @@ select's text color; before, it drew its light native button over the page's bac
 light text of a dark site sat on a white box (patch 0157, #606). A select without them keeps
 the native Adwaita button. The host lists for select and datalist follow the visual viewport
 while the keyboard changes its size or position (`packages/ui/src/popup-place.ts`, #711).
+The host shows an open select list until the engine sends other entries or closes it: a restyle of
+the element sends nothing (#830), and a choice made before the host saw `popup-hide` counts (#831).
 Form controls without author styles take the room they take in Chrome (patch 0161): the font
 of `-webkit-small-control`, which `html.css` gives inputs, selects and buttons, is 13.333px
 (16px less 2pt, `SystemFontDatabaseWasm.cpp`) like in Chrome and Firefox, a select keeps 1 px

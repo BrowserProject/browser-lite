@@ -293,12 +293,12 @@ test('dialogs and selects: handlers of extensions run before the own handler', a
   requests.dialog(1, view, 1, 'https://a.example', 'Sure?', '');
   requests.dialog(2, view, 2, 'https://a.example', 'Name?', '');
   // No own select handler: the extension answers anyway
-  module._bl_popup_choose = (id, index) => module.calls.push(['popup', id, index]);
-  await requests.selectPopup(view, { items: [{ text: 'a' }, { text: 'b' }] });
+  module._bl_popup_choose = (...args) => module.calls.push(['popup', ...args]);
+  await requests.selectPopup(view, { list: 7, items: [{ text: 'a' }, { text: 'b' }] });
   assert.deepEqual(module.calls, [
     ['dialog', 1, 1, 0],
     ['dialog', 2, 1, 'own'],
-    ['popup', 1, 1],
+    ['popup', 1, 7, 1],
   ]);
 });
 

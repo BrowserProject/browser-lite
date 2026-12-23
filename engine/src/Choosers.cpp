@@ -43,7 +43,7 @@ class ColorChooserWasm;
 class DateTimeChooserWasm;
 class DataListPickerWasm;
 
-// At most one open chooser of each kind per view
+// At most one chooser of each kind per view
 template<typename T> static HashMap<int, RefPtr<T>>& openChoosers()
 {
     static NeverDestroyed<HashMap<int, RefPtr<T>>> choosers;
@@ -58,54 +58,71 @@ template<typename T> static void forgetChooser(int viewId, T& chooser)
         map.remove(it);
 }
 
-// List of a <select> (also <input list>, <input type=search>)
+// List of a <select> (also <input type=search>). The view keeps the last one after it closed: the
+// user may have chosen in it before the host learned that the page closed it.
 class PopupMenuWasm final : public PopupMenu {
 public:
     static Ref<PopupMenuWasm> create(WebView& view, PopupMenuClient& client) { return adoptRef(*new PopupMenuWasm(view, client)); }
 
-    void choose(int index)
+    // The answer to the list the host showed
+    void choose(int list, int index)
     {
-        Ref protectedThis { *this };
-        m_shown = false;
-        if (!m_client)
+        if (list != m_list)
             return;
-        if (index >= 0 && index < m_client->listSize())
-            m_client->valueChanged(index);
-        if (m_client)
-            m_client->popupDidHide();
+        Ref protectedThis { *this };
+        close();
+        if (RefPtr client = m_client.get(); client && index >= 0 && index < client->listSize())
+            client->valueChanged(index);
+    }
+
+    // Also tells the host, which may just be opening the list again for changed options
+    void close()
+    {
+        if (!m_shown)
+            return;
+        m_shown = false;
+        notifyHost(m_viewId, "popup-hide");
+        if (RefPtr client = m_client.get())
+            client->popupDidHide();
     }
 
 private:
     PopupMenuWasm(WebView& view, PopupMenuClient& client)
         : m_viewId(view.id())
-        , m_client(&client)
+        , m_client(client)
     {
     }
 
-    void show(const IntRect& rect, LocalFrameView& view, int selectedIndex) final
+    void show(const IntRect& rect, LocalFrameView& view, int) final
     {
-        if (!m_client)
+        static int lastList = 0;
+        RefPtr client = m_client.get();
+        if (!client)
             return;
         m_shown = true;
+        m_list = ++lastList;
         m_rect = view.contentsToRootView(rect);
-        m_selectedIndex = selectedIndex;
+        m_items = itemsJSON(*client);
+        openChoosers<PopupMenuWasm>().set(m_viewId, this);
         send();
     }
 
     void hide() final
     {
-        if (!m_shown)
-            return;
-        m_shown = false;
         Ref protectedThis { *this };
-        forgetChooser(m_viewId, *this);
-        notifyHost(m_viewId, "popup-hide");
+        close();
     }
 
+    // WebCore calls this for each option that changes and for every restyle of the element (hover,
+    // a transition). A new list takes the place of the one under the user's pointer, so the host
+    // gets it once per task and only when an entry differs.
     void updateFromElement() final
     {
-        if (m_shown && m_client)
-            send();
+        if (!m_shown || std::exchange(m_updates, true))
+            return;
+        runNextOnEngineThread([protectedThis = Ref { *this }] {
+            protectedThis->update();
+        });
     }
 
     void disconnectClient() final
@@ -114,19 +131,36 @@ private:
         hide();
     }
 
+    void update()
+    {
+        m_updates = false;
+        RefPtr client = m_client.get();
+        if (!m_shown || !client)
+            return;
+        auto items = itemsJSON(*client);
+        if (items == m_items)
+            return;
+        m_items = WTF::move(items);
+        send();
+    }
+
+    static String itemsJSON(const PopupMenuClient&);
     void send();
 
     int m_viewId;
-    PopupMenuClient* m_client;
+    WeakPtr<PopupMenuClient> m_client;
     IntRect m_rect;
-    int m_selectedIndex { -1 };
+    // Number of the opened list, 0 before the first
+    int m_list { 0 };
+    // What the host shows
+    String m_items;
     bool m_shown { false };
+    bool m_updates { false };
 };
 
-void PopupMenuWasm::send()
+String PopupMenuWasm::itemsJSON(const PopupMenuClient& client)
 {
-    openChoosers<PopupMenuWasm>().set(m_viewId, this);
-    auto& client = *m_client;
+    int selectedIndex = -1;
     StringBuilder items;
     int size = client.listSize();
     for (int i = 0; i < size; i++) {
@@ -136,13 +170,20 @@ void PopupMenuWasm::send()
             items.append("{\"separator\":true}"_s);
             continue;
         }
+        bool selected = client.itemIsSelected(i);
+        if (selected && selectedIndex < 0)
+            selectedIndex = i;
         items.append("{\"text\":\""_s, jsonEscape(client.itemText(i)), "\",\"tooltip\":\""_s, jsonEscape(client.itemToolTip(i)),
             "\",\"enabled\":"_s, client.itemIsEnabled(i) ? "true"_s : "false"_s,
             ",\"label\":"_s, client.itemIsLabel(i) ? "true"_s : "false"_s,
-            ",\"selected\":"_s, client.itemIsSelected(i) ? "true"_s : "false"_s, '}');
+            ",\"selected\":"_s, selected ? "true"_s : "false"_s, '}');
     }
-    notifyHost(m_viewId, "popup", makeString('{', rectJSON(m_rect), ",\"selectedIndex\":"_s, m_selectedIndex,
-        ",\"items\":["_s, items.toString(), "]}"_s));
+    return makeString("\"selectedIndex\":"_s, selectedIndex, ",\"items\":["_s, items.toString(), ']');
+}
+
+void PopupMenuWasm::send()
+{
+    notifyHost(m_viewId, "popup", makeString("{\"list\":"_s, m_list, ',', rectJSON(m_rect), ',', m_items, '}'));
 }
 
 class SearchPopupMenuWasm final : public SearchPopupMenu {
@@ -171,10 +212,10 @@ RefPtr<SearchPopupMenu> createSearchPopupMenu(WebView& view, PopupMenuClient& cl
     return adoptRef(*new SearchPopupMenuWasm(PopupMenuWasm::create(view, client)));
 }
 
-void choosePopupItem(int viewId, int index)
+void choosePopupItem(int viewId, int list, int index)
 {
-    if (auto popup = openChoosers<PopupMenuWasm>().take(viewId))
-        popup->choose(index);
+    if (RefPtr popup = openChoosers<PopupMenuWasm>().get(viewId))
+        popup->choose(list, index);
 }
 
 // Color: <input type=color>
@@ -487,7 +528,8 @@ void chooseDataListSuggestion(int viewId, const String& value)
 
 void closeChoosers(int viewId)
 {
-    choosePopupItem(viewId, -1);
+    if (RefPtr popup = openChoosers<PopupMenuWasm>().take(viewId))
+        popup->close();
     chooseColor(viewId, { }, true);
     chooseDateTime(viewId, { }, true);
     chooseDataListSuggestion(viewId, { });

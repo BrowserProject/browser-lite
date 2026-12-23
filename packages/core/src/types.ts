@@ -1060,7 +1060,10 @@ export interface SelectRequest {
   rect: Rect;
   items: SelectItem[];
   selectedIndex: number;
-  /** Aborted when the page hides the popup, the view closes or the engine stops. */
+  /**
+   * Aborted when the page hides the popup or changes its entries (a new request follows), the
+   * view closes or the engine stops.
+   */
   signal: AbortSignal;
 }
 

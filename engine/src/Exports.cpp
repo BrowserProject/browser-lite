@@ -504,9 +504,9 @@ EMSCRIPTEN_KEEPALIVE void bl_choose_files(int id, char* paths)
 // Answers of the choosers (Choosers.h): list item (-1 = cancelled), color
 // "#rrggbb", date/time as the value of the input field, datalist suggestion
 // (null = closed without a choice). done = chooser closed
-EMSCRIPTEN_KEEPALIVE void bl_popup_choose(int id, int index)
+EMSCRIPTEN_KEEPALIVE void bl_popup_choose(int id, int list, int index)
 {
-    withView(id, [=](WebView&) { choosePopupItem(id, index); });
+    withView(id, [=](WebView&) { choosePopupItem(id, list, index); });
 }
 
 EMSCRIPTEN_KEEPALIVE void bl_color_chosen(int id, char* color, int done)

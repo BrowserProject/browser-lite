@@ -109,7 +109,7 @@ Every browser test starts its own servers with `startStack()` of `lib/`: the pag
 The host page and the demo (with `?debug=1`) expose `window.blTest` (browser, active view,
 `open`, `load`, `eval`, `pagePixel`, debug hooks). The host page also has `window.blHost`: recorded
 events (`navigation:`, `title:`, `commit:`, `icon-image:`, `permission:`, `external-url:`, ...),
-answers of the request handlers (`selectAnswer`, `permissionAnswer`, `authAnswers`, `fileAnswer`,
+answers of the request handlers (`selectAnswer`, with 'wait' `answerSelect(index)`, `permissionAnswer`, `authAnswers`, `fileAnswer`,
 `dialogMode`, ...), `start(options)`, `stop()`, `select(index)`. `answerPageDialogs(page, respond)` of `lib/`
 records and answers the in-page dialogs of `@browser-lite/ui` like `page.on('dialog')` the native
 ones. `window.blTestOptions`, set before the start
