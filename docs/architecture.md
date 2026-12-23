@@ -158,7 +158,9 @@ descendant and the nearest `~` combinator, where WebKit recursed with a copied c
 `:host`, `:scope`, `:visited` and rare pseudo-elements still take that path. DOM queries share one
 checker, look at the first simple selector first and count no references on the elements they
 pass (patch 0210, #794). A rule is tested against the ancestor filter before anything else
-(patch 0211).
+(patch 0211). A change of an element whose subtree is restyled anyway still reaches the later
+siblings that depend on it, and `:nth-last-child(n of S)` works on the root and at the top of a
+shadow tree (patches 0217 and 0218, #798).
 `CompressionStream` and
 `DecompressionStream` take every `BufferSource`, also one of another realm such as an iframe's
 `Uint8Array`: WebKit's builtin refused chunks that failed `instanceof ArrayBuffer` of its own

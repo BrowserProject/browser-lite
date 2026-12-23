@@ -1,0 +1,288 @@
+<!doctype html>
+<title>Selector matching</title>
+<!-- Random selectors on random trees against a plain matcher in this page: querySelectorAll(),
+     matches() and closest(), the rules of a style sheet, also for ::before, and what is restyled
+     after classes, attributes and children changed, one change at a time and several at once, there
+     also with :has() and :nth-child(n of S); :not() with a combinator in a rule for ::before; then
+     shadow trees and the cases that keep the recursive matcher (:host, :scope, :visited) -->
+<div id="root"></div>
+<script>
+let seed = 20261222;
+const random = (n) => {
+  seed = (Math.imul(seed, 1103515245) + 12345) & 0x7fffffff;
+  return (seed >> 8) % n;
+};
+const pick = (list) => list[random(list.length)];
+const TAGS = ['div', 'p', 'span', 'section'];
+const CLASSES = ['a', 'b', 'c', 'd', 'e'];
+const VALUES = ['x', 'xy', 'x y', 'y-x', 'Y'];
+const failures = [];
+const check = (name, ok) => {
+  if (!ok && failures.length < 8) failures.push(name);
+};
+
+// Set for the selectors of the batches, which also use :has() and :nth-child(n of S)
+let relational = false;
+
+// A selector is a list of compounds with the combinator before each, a compound a list of
+// [text, element => matches]
+function nth(a, b, last, counts = () => true) {
+  return (e) => {
+    let index = 1;
+    for (let s = e; (s = last ? s.nextElementSibling : s.previousElementSibling); ) if (counts(s)) index++;
+    return a ? (index - b) / a >= 0 && (index - b) % a === 0 : index === b;
+  };
+}
+function has() {
+  // No position in here: WebKit restyles too little when a change moves the elements of an argument
+  const relative = Array.from({ length: 1 + random(2) }, () => ({ by: pick([' ', '>', '+', '~']), test: [named(), named()] }));
+  const text = `:has(${relative[0].by.trim()} ${stringify(relative)})`;
+  // The first compound is relative to the element itself
+  let anchor;
+  const anchored = [{ test: [['', (x) => x === anchor]] }, ...relative];
+  const inside = ' >'.includes(relative[0].by);
+  return [text, (e) => {
+    anchor = e;
+    const within = inside ? e : e.parentElement;
+    return !!within && [...within.querySelectorAll('*')].some((x) => matches(anchored, x));
+  }];
+}
+function nthOf() {
+  const of = [{ test: compound(0) }], a = random(3), b = 1 + random(3), last = random(2);
+  const listed = (e) => matches(of, e);
+  const position = nth(a, b, last, listed);
+  return [`:nth-${last ? 'last-' : ''}child(${a}n+${b} of ${stringify(of)})`, (e) => listed(e) && position(e)];
+}
+// A class, an id or an attribute
+function named() {
+  switch (random(7)) {
+    case 0: {
+      const id = 'i' + random(12);
+      return ['#' + id, (e) => e.id === id];
+    }
+    case 1:
+      return ['[data-k]', (e) => e.hasAttribute('data-k')];
+    case 2: {
+      const v = pick(VALUES), get = (e) => e.getAttribute('data-k');
+      return pick([
+        [`[data-k="${v}"]`, (e) => get(e) === v],
+        [`[data-k*="${v}"]`, (e) => !!get(e)?.includes(v)],
+        [`[data-k^="${v}"]`, (e) => !!get(e)?.startsWith(v)],
+        [`[data-k$="${v}"]`, (e) => !!get(e)?.endsWith(v)],
+        [`[data-k~="${v}"]`, (e) => !v.includes(' ') && !!get(e)?.split(' ').includes(v)],
+        [`[data-k|="${v}"]`, (e) => get(e) === v || !!get(e)?.startsWith(v + '-')],
+        [`[data-k="${v}" i]`, (e) => get(e)?.toLowerCase() === v.toLowerCase()],
+      ]);
+    }
+    default: {
+      const c = pick(CLASSES);
+      return ['.' + c, (e) => e.classList.contains(c)];
+    }
+  }
+}
+function simple(depth) {
+  if (relational && depth && !random(3)) return random(2) ? has() : nthOf();
+  switch (random(depth ? 14 : 9)) {
+    case 0: case 1: case 2: case 3: case 4: case 5: case 6:
+      return named();
+    case 7:
+      return pick([
+        [':first-child', (e) => !e.previousElementSibling],
+        [':last-child', (e) => !e.nextElementSibling],
+        [':only-child', (e) => !e.previousElementSibling && !e.nextElementSibling],
+        [':empty', (e) => !e.firstChild],
+      ]);
+    case 8: {
+      const a = random(4), b = random(4) + (a ? 0 : 1), last = random(2);
+      return [`:nth-${last ? 'last-' : ''}child(${a}n+${b})`, nth(a, b, last)];
+    }
+    default: {
+      const list = Array.from({ length: 1 + random(2) }, () => complex(depth - 1));
+      const text = list.map(stringify).join(', ');
+      const any = (e) => list.some((s) => matches(s, e));
+      return random(2) ? [`:not(${text})`, (e) => !any(e)] : [`:${pick(['is', 'where'])}(${text})`, any];
+    }
+  }
+}
+function compound(depth) {
+  const list = Array.from({ length: 1 + random(2) }, () => simple(depth));
+  if (!random(3)) {
+    const tag = pick(TAGS);
+    list.unshift([tag, (e) => e.localName === tag]);
+  }
+  return list;
+}
+const complex = (depth = 2) =>
+  Array.from({ length: 1 + random(4) }, () => ({ by: pick([' ', ' ', '>', '+', '~']), test: compound(depth) }));
+const stringify = (s) =>
+  s.map((c, i) => (i ? ` ${c.by} ` : '') + c.test.map((t) => t[0]).join('')).join('').replace(/ {2,}/g, ' ');
+function matches(s, e, at = s.length - 1) {
+  if (!s[at].test.every((t) => t[1](e))) return false;
+  if (!at) return true;
+  switch (s[at].by) {
+    case '>': return !!e.parentElement && matches(s, e.parentElement, at - 1);
+    case '+': return !!e.previousElementSibling && matches(s, e.previousElementSibling, at - 1);
+    case '~':
+      while ((e = e.previousElementSibling)) if (matches(s, e, at - 1)) return true;
+      return false;
+    default:
+      while ((e = e.parentElement)) if (matches(s, e, at - 1)) return true;
+      return false;
+  }
+}
+
+function dress(e) {
+  e.className = CLASSES.filter(() => !random(3)).join(' ');
+  if (!random(4)) e.id = 'i' + random(12);
+  else e.removeAttribute('id');
+  if (!random(3)) e.setAttribute('data-k', pick(VALUES));
+  else e.removeAttribute('data-k');
+  return e;
+}
+function grow(parent, depth) {
+  for (let i = 1 + random(4); i--; ) {
+    const e = dress(document.createElement(pick(TAGS)));
+    parent.append(e);
+    if (depth && random(4)) grow(e, depth - 1);
+    else if (random(2)) e.append('text');
+  }
+}
+const root = document.getElementById('root');
+grow(root, 4);
+let all;
+
+// After the parser: until then style does not know which child is the last one
+addEventListener('load', () => {
+all = [...document.querySelectorAll('*')];
+
+// The DOM functions
+let found = 0;
+for (let i = 0; i < 1500; i++) {
+  const s = complex(), text = stringify(s);
+  const expected = all.filter((e) => matches(s, e));
+  found += expected.length;
+  const list = [...document.querySelectorAll(text)];
+  check(`query ${text}`, list.length === expected.length && list.every((e, k) => e === expected[k]));
+  check(`first ${text}`, document.querySelector(text) === (expected[0] ?? null));
+  const e = pick(all);
+  check(`matches ${text}`, e.matches(text) === matches(s, e));
+  let up = e;
+  while (up && !matches(s, up)) up = up.parentElement;
+  check(`closest ${text}`, e.closest(text) === up);
+  const inside = expected.filter((x) => root.contains(x) && x !== root);
+  check(`inside ${text}`, root.querySelectorAll(text).length === inside.length);
+}
+check('enough matches', found > 2000);
+
+// Style sheets: every rule sets a property of its own that is not inherited
+const PROPERTIES = ['order', 'z-index', 'flex-grow', 'flex-shrink', 'column-count', 'grid-row-start', 'grid-row-end',
+  'grid-column-start', 'grid-column-end', 'opacity', 'shape-image-threshold'];
+const sheet = document.head.appendChild(document.createElement('style'));
+function styled(rules, when) {
+  for (const e of all) {
+    const own = getComputedStyle(e), before = getComputedStyle(e, '::before');
+    rules.forEach(({ s, text, value }, i) => {
+      const p = PROPERTIES[i], expected = matches(s, e);
+      const now = own.getPropertyValue(p) === value;
+      check(`${when} ${text} { ${p} }`, now === expected);
+      // A ::before exists through the first rule
+      if (matches(rules[0].s, e)) check(`${when} ${text}::before`, (before.getPropertyValue(p) === value) === expected);
+    });
+  }
+}
+function randomSheet() {
+  const rules = PROPERTIES.map((p) => {
+    const s = complex();
+    return { s, text: stringify(s), value: ['opacity', 'shape-image-threshold'].includes(p) ? '0.5' : '7' };
+  });
+  sheet.textContent = rules.map(({ text, value }, i) =>
+    `${text}, ${text}::before { ${PROPERTIES[i]}: ${value}; ${i ? '' : 'content: "x"'} }`).join('\n');
+  return rules;
+}
+function randomChange() {
+  if (!root.firstElementChild) grow(root, 2);
+  const e = pick([...root.querySelectorAll('*')]);
+  const change = pick(['class', 'attributes', 'children', all.length > 60 ? 'removed' : 'inserted']);
+  if (change === 'class') e.classList.toggle(pick(CLASSES));
+  if (change === 'attributes') dress(e);
+  if (change === 'children') grow(e, 1);
+  if (change === 'removed') e.remove();
+  if (change === 'inserted') e.before(dress(document.createElement('p')));
+  all = [...document.querySelectorAll('*')];
+  return change;
+}
+for (let round = 0; round < 24; round++) {
+  const rules = randomSheet();
+  styled(rules, 'style');
+  for (let step = 0; step < 6; step++) styled(rules, `after ${randomChange()}`);
+}
+
+// Several changes before the next style update, also of what :has() and :nth-child(n of S) depend on
+relational = true;
+for (let round = 0; round < 30; round++) {
+  root.replaceChildren();
+  grow(root, 2);
+  all = [...document.querySelectorAll('*')];
+  const rules = randomSheet();
+  styled(rules, 'relational style');
+  for (let step = 0; step < 4; step++) {
+    const changes = Array.from({ length: 2 + random(4) }, randomChange);
+    styled(rules, `after ${changes.join(', ')}`);
+  }
+}
+
+// WebKit ignored a selector with a combinator inside :not() in rules for pseudo-elements, which
+// then matched every element
+sheet.textContent = '.t:not(.o .t)::before { order: 1; content: "x" } .t:not(.o .t) { z-index: 1 }';
+root.innerHTML = '<p class="t"></p><div class="o"><p class="t"></p></div>';
+const [outside, within] = root.querySelectorAll('.t');
+check(':not(complex)::before outside', getComputedStyle(outside, '::before').order === '1');
+check(':not(complex)::before within', getComputedStyle(within, '::before').order === '0' && getComputedStyle(within).zIndex === 'auto');
+
+// A sibling is restyled also when the element's whole subtree already is, here for its id
+sheet.textContent = '#known b { order: 1 } [data-open] + .panel { order: 2 } .open ~ .panel { z-index: 3 }';
+root.innerHTML = '<p></p><i class="panel"></i>';
+const [opener, panel] = root.children;
+check('closed', getComputedStyle(panel).order === '0');
+opener.id = 'known';
+opener.setAttribute('data-open', '');
+opener.className = 'open';
+check('open', getComputedStyle(panel).order === '2' && getComputedStyle(panel).zIndex === '3');
+
+// :nth-last-child(n of S) matches only elements of S, also the root, and what is below them follows
+// a change of their position
+sheet.textContent = ':nth-last-child(1 of .none) { order: 1 } :nth-last-child(1 of .t) b { order: 2 }';
+root.innerHTML = '<p class="t"><b></b></p>';
+const [below] = root.querySelectorAll('b');
+check(':nth-last-child(n of S) on the root', getComputedStyle(document.documentElement).order === '0');
+check(':nth-last-child(n of S) as an ancestor', getComputedStyle(below).order === '2');
+root.append(dress(document.createElement('p')));
+root.lastChild.className = 't';
+check('after a later sibling came', getComputedStyle(below).order === '0');
+
+// Shadow trees and scopes
+root.innerHTML = '<div class="out host" id="host"></div><i class="out"><a href="" class="v">l</a></i>';
+const shadow = document.getElementById('host').attachShadow({ mode: 'open' });
+shadow.innerHTML = `<style>
+  .out .in { order: 1 } .host > .in { order: 2 } :not(.zz) > .top { z-index: 3 }
+  :host .deep { order: 4 } :host(.out) > .top > .in { z-index: 5 } :host-context(.nothing) .in { z-index: 6 }
+  :nth-last-child(1 of .in) { column-count: 6 } :nth-last-child(1 of .top) { order: 9 }
+  :is(:host) > .top { flex-grow: 7 } :is(.host) .top { flex-grow: 8 }
+</style><b class="top"><b class="in">1<b class="deep">2</b></b></b>`;
+const value = (selector, p) => getComputedStyle(shadow.querySelector(selector)).getPropertyValue(p);
+check('no rule crosses the shadow root', value('.in', 'order') === '0');
+check('no child of the shadow root has a parent', value('.top', 'z-index') === 'auto');
+check(':host is an ancestor', value('.deep', 'order') === '4');
+check(':nth-last-child(n of S) at the top of a shadow tree', value('.top', 'column-count') === 'auto' && value('.top', 'order') === '9');
+check(':host() is a parent', value('.in', 'z-index') === '5');
+check('query in a shadow tree', shadow.querySelectorAll('.out .in').length === 0 && shadow.querySelectorAll('.top > .in').length === 1);
+const link = root.querySelector('.v');
+check(':visited stays private', link.matches(':link') && !link.matches(':visited') && root.querySelectorAll('i :not(:visited)').length === 1);
+check(':scope', root.querySelectorAll(':scope > .out').length === 2 && root.querySelectorAll(':scope .v').length === 1);
+const svg = document.createElementNS('http://www.w3.org/2000/svg', 'linearGradient');
+root.append(svg);
+check('a name with capitals of another namespace', root.querySelector('linearGradient') === svg);
+
+console.log('SELECTORS done=' + (failures.length ? '`' + failures.join(' | ') + '`' : 'ok'));
+});
+</script>

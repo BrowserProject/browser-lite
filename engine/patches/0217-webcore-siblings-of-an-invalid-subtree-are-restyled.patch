@@ -1,0 +1,29 @@
+diff --git a/Source/WebCore/dom/Element.cpp b/Source/WebCore/dom/Element.cpp
+index d839a6f6e..b1a153a0d 100644
+--- a/Source/WebCore/dom/Element.cpp
++++ b/Source/WebCore/dom/Element.cpp
+@@ -4928,7 +4928,8 @@ bool Element::needsStyleInvalidation() const
+     if (!inRenderedDocument())
+         return false;
+     // If :has() is present a change in an element may affect elements outside its subtree.
+-    if (styleValidity() >= Style::Validity::SubtreeInvalid && !Style::Scope::forNode(*this).usesHasPseudoClass())
++    // browser-lite: so it may when the style of a later sibling depended on this element.
++    if (styleValidity() >= Style::Validity::SubtreeInvalid && !affectsNextSiblingElementStyle() && !Style::Scope::forNode(*this).usesHasPseudoClass())
+         return false;
+     if (document().documentElement() && document().documentElement()->styleValidity() >= Style::Validity::SubtreeInvalid)
+         return false;
+diff --git a/Source/WebCore/style/StyleInvalidator.cpp b/Source/WebCore/style/StyleInvalidator.cpp
+index 87639cb8f..93abde401 100644
+--- a/Source/WebCore/style/StyleInvalidator.cpp
++++ b/Source/WebCore/style/StyleInvalidator.cpp
+@@ -221,6 +221,10 @@ void Invalidator::invalidateStyleForTree(Element& root, SelectorMatchingState* s
+ 
+ void Invalidator::invalidateStyleForDescendants(Element& root, SelectorMatchingState* selectorMatchingState)
+ {
++    // browser-lite: all of them are restyled anyway.
++    if (root.styleValidity() >= Validity::SubtreeInvalid)
++        return;
++
+     Vector<Element*, 20> parentStack;
+     RefPtr previousElement = &root;
+     for (auto it = descendantsOfType<Element>(root).begin(); it; ) {
