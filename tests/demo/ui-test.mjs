@@ -550,9 +550,10 @@ check(
   printEvents.join(','),
 );
 await tab.keyboard.press('Escape');
+// The page gets the key first, the demo what it leaves
 check(
   'preview closed with Esc',
-  await tab.evaluate(() => document.getElementById('print-preview').hidden),
+  await waitFor(() => tab.evaluate(() => document.getElementById('print-preview').hidden)),
 );
 await tab.locator('#tab-list .tab.active .title').click();
 await tab.keyboard.press('Control+p');
