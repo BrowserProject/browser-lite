@@ -988,8 +988,11 @@ const JSInstruction* instructionAt(const JSInstruction* pc, int offset)
 constexpr unsigned maximumDepth = 1000;
 thread_local unsigned depth;
 
+// Shallow nesting needs no probe (unprobedCompiledDepth, set before the first code compiles)
+thread_local unsigned shallowDepth;
+
 // Within one outermost run of compiled code (a script, an event handler): the depth below which
-// calls need no probe (a shallow one, or 8 beyond the last one found with room) and the one found
+// calls need no probe (the shallow one, or 8 beyond the last one found with room) and the one found
 // without room (0: none). Each with the shadow stack pointer there: the C++ that nests between two
 // runs of compiled code (getters, a sort's comparator, proxies) does not count as depth, but
 // this much more shadow stack needs a new probe (like shadowStep in MachineStack.cpp).
@@ -1006,9 +1009,10 @@ bool roomForCompiledCode()
 {
     auto stack = reinterpret_cast<uintptr_t>(currentStackPointer());
     if (!depth) {
-        trustedDepth = unprobedCompiledDepth();
+        trustedDepth = shallowDepth;
         trustedStack = stack;
         crampedDepth = 0;
+        return true;
     }
     if (depth >= maximumDepth)
         return false;
@@ -17392,6 +17396,7 @@ bool ensureRuntime(VM& vm)
     if (logsCompiles())
         dataLogLn("[jit] runtime: ", bytes.size(), " bytes, ", created->types.size(), " helpers");
     runtime = WTF::move(created);
+    shallowDepth = unprobedCompiledDepth();
     return true;
 }
 
