@@ -3,6 +3,7 @@
  * cross-origin isolation headers are in `@browser-lite/server/static`, tokens in
  * `@browser-lite/server/token`.
  */
+export type { Grant } from './grant.js';
 export type { RelayPolicy } from './policy.js';
 export {
   createProfileStore,

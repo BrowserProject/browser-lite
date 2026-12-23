@@ -33,6 +33,7 @@ before(async () => {
         })
       : await serveStatic(req, res, site, {
           cacheControl: (p) => (p === '/data.bin' ? 'max-age=60' : 'no-cache'),
+          contentSecurityPolicy: "default-src 'self'",
           useAsDictionary: (p) => (p === '/app.js' ? 'match="/app*.js"' : undefined),
         });
     if (!handled) res.writeHead(404).end();
@@ -43,6 +44,16 @@ before(async () => {
 after(() => {
   server.close();
   fs.rmSync(site, { recursive: true, force: true });
+});
+
+test('contentSecurityPolicy goes with HTML files, also on 304', async () => {
+  const index = await request(port, '/');
+  assert.equal(index.headers['content-security-policy'], "default-src 'self'");
+  const cached = await request(port, '/', { headers: { 'If-None-Match': index.headers.etag } });
+  assert.equal(cached.status, 304);
+  assert.equal(cached.headers['content-security-policy'], "default-src 'self'");
+  const script = await request(port, '/app.js');
+  assert.equal(script.headers['content-security-policy'], undefined);
 });
 
 test('coiHeaders and contentType', () => {

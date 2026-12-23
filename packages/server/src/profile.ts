@@ -11,6 +11,7 @@ import path from 'node:path';
 import { pipeline, Readable } from 'node:stream';
 import { pathToFileURL } from 'node:url';
 import zlib from 'node:zlib';
+import { type Grant, grantOf } from './grant.js';
 import { securityHeaders } from './headers.js';
 import { hostCheck } from './hosts.js';
 
@@ -32,7 +33,7 @@ export interface ProfileStoreOptions {
    * `@browser-lite/server/token` with audience `'profile'`. The profile holds the user's
    * sign-ins: pass `() => true` only for a store reachable by its user alone.
    */
-  authorize(req: IncomingMessage, url: URL): boolean | Promise<boolean>;
+  authorize(req: IncomingMessage, url: URL): boolean | Grant | Promise<boolean | Grant>;
   /** Where warnings and unexpected errors go. Default `console`. */
   logger?: Pick<Console, 'warn' | 'error'>;
 }
@@ -41,6 +42,8 @@ export interface ProfileStoreOptions {
 export interface ProfileStore {
   /** Answers requests under `path` and resolves true when done; false for other paths. */
   handle(req: IncomingMessage, res: ServerResponse): Promise<boolean>;
+  /** Whether the profile can be written now, for a readiness check. */
+  ready(): Promise<boolean>;
   /** Waits for pending writes. */
   close(): Promise<void>;
 }
@@ -68,6 +71,8 @@ const JSON_LIMIT = MB;
 const PREF_NAME = /^[a-z][a-z0-9-]{0,31}$/;
 const PREF_COUNT = 32;
 const PREFS_LIMIT = 4 * MB;
+/** How long an answer of `ready()` counts: every check writes a file. */
+const READY_MS = 2000;
 // Of a refused body (413) this much is still read and dropped, so the client finishes sending and
 // gets the answer: closing with unread data resets the connection and the answer can get lost.
 // Larger bodies are cut off.
@@ -78,6 +83,8 @@ const ERROR_STATUS: Record<string, number> = {
   EISDIR: 400,
   EEXIST: 400,
   ENOSPC: 507,
+  EDQUOT: 507,
+  EFBIG: 507,
   EROFS: 503,
   EACCES: 503,
   EPERM: 503,
@@ -229,16 +236,31 @@ export function createProfileStore(o: ProfileStoreOptions): ProfileStore {
     return run;
   };
 
-  async function writeAtomic(file: string, data: string): Promise<void> {
+  // A complete file in tmp/, to be renamed to its place
+  async function writeTmp(data: string): Promise<string> {
     const tmp = tmpFile();
-    await fs.writeFile(tmp, data, { flush: true });
-    await fs.rename(tmp, file);
+    try {
+      await fs.writeFile(tmp, data, { flush: true });
+    } catch (error) {
+      await fs.rm(tmp, { force: true });
+      throw error;
+    }
+    return tmp;
   }
-  const saveProfile = () => writeAtomic(profileFile, JSON.stringify(profile));
-  const changed = () => {
-    profile.updated = Date.now();
-    return saveProfile();
-  };
+
+  // Changes profile.json together with what apply renames or deletes. The new profile.json is on
+  // disk before, so with a full disk nothing changes
+  async function commit(changes: Partial<Profile>, apply?: () => Promise<void>): Promise<void> {
+    const next = { ...profile, ...changes };
+    const tmp = await writeTmp(JSON.stringify(next));
+    try {
+      await apply?.();
+      await fs.rename(tmp, profileFile);
+    } finally {
+      await fs.rm(tmp, { force: true });
+    }
+    profile = next;
+  }
   const fresh = () => ({ id: crypto.randomUUID(), created: Date.now(), updated: Date.now() });
 
   // Other files in files/ do not belong to the profile and are never sent
@@ -275,16 +297,27 @@ export function createProfileStore(o: ProfileStoreOptions): ProfileStore {
       device: null,
       opened: null,
     };
-    await saveProfile();
+    await commit({});
     bytes = (await listFiles()).reduce((sum, file) => sum + file.size, 0);
   }
-  const ready = init().then(
+  const initialized = init().then(
     () => true,
     (error: Error) => {
       logger.warn(`profile in ${dir} not writable, ${base} answers 503: ${error.message}`);
       return false;
     },
   );
+
+  async function canWrite(): Promise<boolean> {
+    if (!(await initialized)) return false;
+    try {
+      await fs.rm(await writeTmp(JSON.stringify(profile)));
+      return true;
+    } catch {
+      return false;
+    }
+  }
+  let checked = { at: 0, result: Promise.resolve(false) };
 
   // Answer: u32 LE length of the header, header (JSON), contents of all files in a row
   async function open(req: IncomingMessage, res: ServerResponse): Promise<void> {
@@ -293,10 +326,11 @@ export function createProfileStore(o: ProfileStoreOptions): ProfileStore {
     if (type !== 'application/json') throw new HttpError(415);
     const device = field(await receiveJSON(req), 'device');
     const { header, contents } = await serial(async () => {
-      profile.session = `${profile.id}.${crypto.randomUUID()}`;
-      profile.device = typeof device === 'string' ? device.slice(0, 100) : '';
-      profile.opened = Date.now();
-      await saveProfile();
+      await commit({
+        session: `${profile.id}.${crypto.randomUUID()}`,
+        device: typeof device === 'string' ? device.slice(0, 100) : '',
+        opened: Date.now(),
+      });
       const files: { path: string; size: number }[] = [];
       const contents: Buffer[] = [];
       for (const file of await listFiles()) {
@@ -340,13 +374,14 @@ export function createProfileStore(o: ProfileStoreOptions): ProfileStore {
   async function putFile(req: IncomingMessage, res: ServerResponse, rel: string): Promise<void> {
     checkSession(req);
     const tmp = tmpFile();
-    let stored = false;
     try {
       const handle = await fs.open(tmp, 'wx');
       let size: number;
       try {
-        size = await receive(req, FILE_LIMIT, (chunk) => handle.write(chunk));
+        // writeFile goes on after a write the disk took only in part, write does not
+        size = await receive(req, FILE_LIMIT, (chunk) => handle.writeFile(chunk));
         await handle.sync();
+        if ((await handle.stat()).size !== size) throw new HttpError(507);
       } finally {
         await handle.close();
       }
@@ -356,13 +391,13 @@ export function createProfileStore(o: ProfileStoreOptions): ProfileStore {
         const old = await fileSize(target);
         if (bytes - old + size > maxBytes) throw new HttpError(507);
         await fs.mkdir(path.dirname(target), { recursive: true });
-        await fs.rename(tmp, target);
-        stored = true;
-        bytes += size - old;
-        await changed();
+        await commit({ updated: Date.now() }, async () => {
+          await fs.rename(tmp, target);
+          bytes += size - old;
+        });
       });
     } finally {
-      if (!stored) await fs.rm(tmp, { force: true });
+      await fs.rm(tmp, { force: true });
     }
     send(res, 204);
   }
@@ -382,7 +417,8 @@ export function createProfileStore(o: ProfileStoreOptions): ProfileStore {
           break;
         }
       }
-      await changed();
+      // Deleted first: that makes room on a full disk
+      await commit({ updated: Date.now() });
     });
     send(res, 204);
   }
@@ -405,8 +441,12 @@ export function createProfileStore(o: ProfileStoreOptions): ProfileStore {
       let total = Buffer.byteLength(data);
       for (const other of names) if (other !== name) total += await fileSize(prefFile(other));
       if (total > PREFS_LIMIT) throw new HttpError(507);
-      await writeAtomic(prefFile(name), data);
-      await changed();
+      const tmp = await writeTmp(data);
+      try {
+        await commit({ updated: Date.now() }, () => fs.rename(tmp, prefFile(name)));
+      } finally {
+        await fs.rm(tmp, { force: true });
+      }
     });
     send(res, 204);
   }
@@ -425,13 +465,15 @@ export function createProfileStore(o: ProfileStoreOptions): ProfileStore {
     await serial(async () => {
       checkSession(req);
       const old = tmpFile();
-      await fs.rename(filesDir, old);
-      await fs.mkdir(filesDir);
-      for (const name of all ? await prefNames() : (listed as string[]))
-        await fs.rm(prefFile(name), { force: true });
-      bytes = 0;
-      Object.assign(profile, fresh(), { resetBy: profile.session ?? undefined });
-      await saveProfile();
+      await commit({ ...fresh(), resetBy: profile.session ?? undefined }, async () => {
+        const empty = tmpFile();
+        await fs.mkdir(empty);
+        await fs.rename(filesDir, old);
+        await fs.rename(empty, filesDir);
+        bytes = 0;
+        for (const name of all ? await prefNames() : (listed as string[]))
+          await fs.rm(prefFile(name), { force: true });
+      });
       await fs.rm(old, { recursive: true, force: true });
     });
     send(res, 204);
@@ -488,8 +530,9 @@ export function createProfileStore(o: ProfileStoreOptions): ProfileStore {
     url: URL,
     route: string,
   ): Promise<void> {
-    if (!hostAllowed(req.headers.host) || !(await authorize(req, url))) throw new HttpError(403);
-    if (!(await ready)) throw new HttpError(503);
+    if (!hostAllowed(req.headers.host) || !grantOf(await authorize(req, url)))
+      throw new HttpError(403);
+    if (!(await initialized)) throw new HttpError(503);
     const method = req.method;
     if (route === 'open' && method === 'POST') return open(req, res);
     if (route === 'info' && method === 'GET') return info(res);
@@ -537,8 +580,12 @@ export function createProfileStore(o: ProfileStoreOptions): ProfileStore {
       }
       return true;
     },
+    ready() {
+      if (Date.now() - checked.at >= READY_MS) checked = { at: Date.now(), result: canWrite() };
+      return checked.result;
+    },
     async close() {
-      await ready;
+      await initialized;
       await queue;
     },
   };

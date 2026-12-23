@@ -20,7 +20,7 @@ import { authorizeToken } from '@browser-lite/server/token';
 
 const secret = process.env.RELAY_SECRET;
 // Your backend signs tokens after its own login, one per audience:
-// signToken({ secret, ttlSeconds: 60, audience: 'relay', subject: user })
+// signToken({ secret, ttlSeconds: 600, audience: 'relay', subject: user })
 const relay = createRelay({ authorize: authorizeToken({ secret, audience: 'relay' }) });
 const profile = createProfileStore({
   dir: '/var/lib/browser-lite',
@@ -50,15 +50,17 @@ its audience, so a relay token never opens the profile with the user's sign-ins.
 
 | Export | |
 | --- | --- |
-| `createRelay(options)` | Wisp relay; `handleUpgrade(req, socket, head)` returns false for other paths, `close()` |
-| `createProfileStore({ dir, authorize, path?, maxBytes?, hosts?, logger? })` | profile under `path` (default `/profile/`, protocol below); `handle(req, res)`, `close()`. `authorize(req, url)` is required like for the relay (the profile holds the sign-ins; `() => true` only for a store reachable by its user alone) |
+| `createRelay(options)` | Wisp relay; `handleUpgrade(req, socket, head)` returns false for other paths, `metrics()` gives the counters as text for Prometheus, `close()` |
+| `createProfileStore({ dir, authorize, path?, maxBytes?, hosts?, logger? })` | profile under `path` (default `/profile/`, protocol below); `handle(req, res)`, `ready()` (whether it can be written now), `close()`. `authorize(req, url)` is required like for the relay (the profile holds the sign-ins; `() => true` only for a store reachable by its user alone) |
 
 `RelayOptions`: `authorize(req, url)` (required, may be async; pass `() => true` for an open
-relay), `path` (`/wisp/`), `allowedOrigins` (full origins, `'*'`, or a function; default: the
+relay; a `Grant` `{ expires?, subject? }` allows until `expires`, ms since the epoch, then it is called
+again with the fresh token of `WispTransport` in the request of the upgrade, whose cookies are the old ones), `path` (`/wisp/`), `allowedOrigins` (full origins, `'*'`, or a function; default: the
 host of `Origin` equals `Host`; requests without `Origin` pass), `hosts` (host names besides IP
 addresses and `localhost`, `.suffix` for all names ending so; other `Host` headers get 403;
 default every host), `clientAddress(req)` (default the socket address; behind a proxy read the
-proxy's header), `policy`, `logger`.
+proxy's header), `dnsServers` (`address` or `address:port`; default those of the system),
+`policy`, `logger`.
 
 `RelayPolicy` (per relay instance, so several relays with different rules can run in one
 process):
@@ -69,19 +71,22 @@ process):
 | `ports` | `[80, 443, 8080, 8443]` | allowed target ports, or `'any'` |
 | `streamsPerConnection` | 256 | open streams per WebSocket |
 | `streamsPerHost` | 64 | open streams per WebSocket to one host name and port |
-| `connectionsPerIp` | 16 | WebSockets per client address (HTTP 429 beyond); a `WispTransport` uses 3 by default |
+| `lookupsPerConnection` | 64 | names one WebSocket may look up with DNS queries at the same time (cached ones do not count) |
+| `lookupTimeoutMs` | 10000 | ends the lookup of a name |
+| `connectionsPerIp` | 16 | accepted WebSockets per client address, for IPv6 per /64 network (HTTP 429 beyond; clients refused for their token do not count); a `WispTransport` uses 3 by default. A connection that broke without closing counts until the relay notices, at most 60 s |
 | `maxPayload` | 64 KiB + 5 | largest WebSocket message (the largest packet of `WispTransport`) |
+| `expiryGraceMs` | 600000 | how long a connection whose grant expired may stay. `WispTransport` is asked for a fresh token every 15 s meanwhile (four times in a shorter grace time), which renews the connection. Afterwards the streams end, what is on the way is still delivered, and the connection is closed (4401). 0 leaves no time to renew |
 | `idleTimeoutMs` | 0 | close streams without traffic after this time; 0 never |
 
 `@browser-lite/server/static`: `serveStatic(req, res, root, { urlPath?, cacheControl?, corp?,
-useAsDictionary? })` (GET/HEAD, `.br`/`.gz` next to the file, or `<file>.<sha256 hex>.dcz` when
+contentSecurityPolicy?, useAsDictionary? })` (GET/HEAD, `.br`/`.gz` next to the file, or `<file>.<sha256 hex>.dcz` when
 the browser offers that dictionary (`Available-Dictionary`, Compression Dictionary Transport),
-ETag/304, single byte ranges; `useAsDictionary(urlPath)` gives the `Use-As-Dictionary` header;
+ETag/304, single byte ranges; `contentSecurityPolicy` goes with HTML files; `useAsDictionary(urlPath)` gives the `Use-As-Dictionary` header;
 resolves false when it sent nothing), `coiHeaders({ corp? })` (COOP, COEP, CORP),
 `contentType(path)`.
 
 `@browser-lite/server/token`: `signToken({ secret, ttlSeconds, audience, subject? })` (claims
-`{ exp, aud, sub? }`), `verifyToken(secret, token, audience)` (`{ subject? }` or null),
+`{ exp, aud, sub? }`), `verifyToken(secret, token, audience)` (a `Grant` or null),
 `authorizeToken({ token?, secret?, audience? })` (the static token, or a token signed for
 `audience`, required with `secret`; read from the WebSocket subprotocol `bl-token.<base64url>`
 or `Authorization: Bearer`, never from the URL; static tokens need 16 characters, secrets 32).
@@ -89,7 +94,7 @@ or `Authorization: Bearer`, never from the URL; static tokens need 16 characters
 ## Command
 
 `browser-lite-server` serves the relay under `/wisp/`, optionally a site and the profile, and
-`/healthz`, on one port. SIGTERM and SIGINT close connections and end with code 0. The server
+`/healthz` and `/readyz`, on one port. SIGTERM and SIGINT close connections and end with code 0. The server
 image (`SERVER_IMAGE:<version>` of `versions.env`, `Dockerfile` target `server`) runs it as user
 `node` with a healthcheck and the same variables, but `PORT` is 8080 there:
 `docker run -p 8080:8080 -e RELAY_SECRET=... -e ALLOWED_HOSTS=browser.example.com <image>`.
@@ -98,6 +103,7 @@ image (`SERVER_IMAGE:<version>` of `versions.env`, `Dockerfile` target `server`)
 | --- | --- |
 | `PORT`, `HOST` | default `5001`, `127.0.0.1` without credentials or `0.0.0.0` with a token or secret |
 | `SITE_DIR` | directory of the built site (for example `tools/package-demo.sh`); `/engine/` is cached as immutable, so every engine version needs its own folder below it, and so are files of `/assets/` with a content hash in their name like Vite writes them (`index-Vc6q4Bex.js`); every file of `/engine/<hash>/` is a dictionary for the same path of the next engine (`.dcz` deltas of `tools/engine-deltas.mjs`) |
+| `SITE_CSP` | `Content-Security-Policy` of the site's HTML files; default the policy of [embedding.md](../../docs/embedding.md#content-security-policy) with the additions of the demo, `off` sends none. It allows only a relay of the same origin: for another one set the whole policy with its origin in `connect-src` |
 | `PROFILE_DIR` | directory of the profile; without it `/profile/` answers 404 |
 | `PROFILE_MAX_MB` | limit of the profile, default 64 |
 | `ALLOWED_HOSTS` | host names of relay and profile besides IP addresses and `localhost`, comma separated (`.ts.net` matches all names ending so); other `Host` headers get 403 (DNS rebinding) |
@@ -105,11 +111,26 @@ image (`SERVER_IMAGE:<version>` of `versions.env`, `Dockerfile` target `server`)
 | `RELAY_SECRET` | secret (at least 32 characters) for tokens made with `signToken`: audience `relay` for the relay, `profile` for the profile |
 | `RELAY_ALLOWED_ORIGINS` | allowed origins, comma separated, `*` for any; default same host |
 | `RELAY_TRUST_PROXY` | number of reverse proxies in front; the client address is read from `X-Forwarded-For` |
+| `RELAY_CONNECTIONS_PER_IP`, `RELAY_STREAMS_PER_CONNECTION`, `RELAY_STREAMS_PER_HOST`, `RELAY_LOOKUPS_PER_CONNECTION` | limits of `RelayPolicy`, same defaults |
+| `RELAY_EXPIRY_GRACE`, `RELAY_IDLE_TIMEOUT` | `expiryGraceMs` and `idleTimeoutMs` in seconds, default 600 and 0 (never) |
 | `RELAY_ALLOW_LOCAL` | `1`: local addresses and all ports, for tests only |
+| `METRICS_ADDRESS` | `<host>:<port>` that serves `/metrics`, default none; without a token, so only an internal address |
 
 Without `RELAY_TOKEN` and `RELAY_SECRET` relay and profile are open to everyone who reaches the
 server: only for internal use. Prefer short-lived signed tokens (`RELAY_SECRET`) over a static
 `RELAY_TOKEN`.
+
+## Operation
+
+- `/healthz` answers 200 while the process runs, `/readyz` only while the profile can be written
+  too (else 503; it writes a small file at most every 2 s). A restart helps against a failing
+  `/healthz`, hardly against a full disk.
+- `/metrics` has the prefix `browser_lite_relay_`: `connections` and `streams` (open now),
+  `connections_total`, `streams_total`, `refused_connections_total` by `reason` (`host`, `origin`,
+  `address-limit`, `unauthorized`, `shutdown`), `failed_streams_total` by `reason`
+  ([PROTOCOL.md](../transport-wisp/PROTOCOL.md#close-reasons)), `bytes_total` by `direction` and
+  the histogram `lookup_seconds`. `relay.metrics()` gives the same text to your own server.
+- Neither the log nor the counters contain tokens, client addresses or target hosts.
 
 ## Security
 
@@ -120,6 +141,13 @@ Threat model and production checklist: [docs/security.md](../../docs/security.md
   the name itself and connects only to the checked addresses (no DNS rebinding) with Happy
   Eyeballs like a browser (RFC 8305): families interleaved, the next address after 250 ms or as
   soon as an attempt fails, earlier attempts keep running.
+- Names are resolved with DNS queries of the relay's own (`node:dns` `Resolver`), not in the thread
+  pool of `dns.lookup`: a name without an answer ends after `lookupTimeoutMs` or with its stream
+  and holds nobody else up. IPv4 addresses wait at most 500 ms for the IPv6 ones, IPv6 addresses
+  alone wait for IPv4 until `lookupTimeoutMs`, because the server may have no IPv6. Answers are
+  cached for their TTL (at most 1000 names, 5 minutes).
+  `localhost` is always loopback; the system's hosts file counts only with
+  `allowPrivateAddresses`, its search domains never.
 - Only TCP streams and allowed ports; reasons for failed streams are sent to the client
   ([PROTOCOL.md](../transport-wisp/PROTOCOL.md)).
 - The origin check protects against cross-site WebSocket hijacking, not against DNS rebinding
@@ -133,7 +161,8 @@ Threat model and production checklist: [docs/security.md](../../docs/security.md
 Exactly one browser profile: cookies, localStorage and small IndexedDBs (paths as in `/data` of
 the engine) and the prefs of the page (JSON values by name). Under `dir`:
 `profile.json` (id, active session, device), `files/<path>`, `prefs/<name>.json`, `tmp/`. Every
-file is written atomically (tmp, fsync, rename). If the directory is not writable the server
+file is written atomically (tmp, fsync, rename). On a full disk writing answers 507 and changes
+neither the file nor `profile.json`. If the directory is not writable the server
 still runs and the endpoint answers 503. The paths below use the default `path`.
 
 | Request | |

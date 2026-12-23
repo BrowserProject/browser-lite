@@ -21,6 +21,8 @@ export interface SessionTab {
   readonly sessionHistory: SessionHistory | null;
 }
 
+// In sessionStorage the tabs of this window, which a reload of the demo brings back; in localStorage
+// those of the window that changed last, for a new window
 const KEY = 'bl-session';
 
 // Per tab also back/forward: at most 25 entries around the current one
@@ -48,11 +50,29 @@ export function sessionEntry(tab: SessionTab): Omit<SessionEntry, 'active'> {
   };
 }
 
+/**
+ * The entry a tab gets in the saved session. The engine restores no data: or blob: page of a back
+ * list, so a tab on one comes back at the page before it. Without one a data: page comes back by its
+ * address, any other tab not (null).
+ */
+function savedEntry(tab: SessionTab): Omit<SessionEntry, 'active'> | null {
+  const entry = sessionEntry(tab);
+  if (!isInternal(entry.url)) return entry;
+  const { entries, index } = entry.history ?? { entries: [], index: -1 };
+  for (let i = index; i >= 0; i--) {
+    const page = entries[i];
+    if (page && !isInternal(page.url))
+      return { ...entry, url: page.url, title: page.title, history: { entries, index: i } };
+  }
+  return entry.url.startsWith('data:') ? { ...entry, history: undefined } : null;
+}
+
 // Each back/forward update supplies a new history object. Most events only change one
 // tab, and a stopped navigation can leave the entire session unchanged.
 const encoded = new WeakMap<SessionTab, SessionTab & { active: boolean; json: string }>();
 let saved: string[] | null = null;
 
+/** The tab as JSON, empty when nothing of it can come back. */
 function encode(tab: SessionTab, active: boolean): string {
   const last = encoded.get(tab);
   const { sessionURL, title, sessionHistory, pinned } = tab;
@@ -65,7 +85,8 @@ function encode(tab: SessionTab, active: boolean): string {
     last.active === active
   )
     return last.json;
-  const json = JSON.stringify({ ...sessionEntry(tab), active });
+  const entry = savedEntry(tab);
+  const json = entry ? JSON.stringify({ ...entry, active }) : '';
   encoded.set(tab, { sessionURL, title, sessionHistory, pinned, active, json });
   return json;
 }
@@ -74,39 +95,55 @@ window.addEventListener('storage', (event) => {
   if (event.key === KEY || event.key === null) saved = null;
 });
 
-/** Save immediately for crash recovery, including the order of tabs and their scroll positions. */
-export function saveSession(tabs: readonly SessionTab[], active: SessionTab | null): void {
-  const list = tabs.filter((tab) => !isInternal(tab.sessionURL));
-  const rows = list.map((tab) => encode(tab, tab === active));
-  if (saved?.length === rows.length && rows.every((row, i) => row === saved?.[i])) return;
+function write(value: string): void {
+  sessionStorage.setItem(KEY, value);
+  localStorage.setItem(KEY, value);
+}
+
+/**
+ * Save immediately for crash recovery, including the order of tabs and their scroll positions.
+ * True when the saved session of this window holds a tab.
+ */
+export function saveSession(tabs: readonly SessionTab[], active: SessionTab | null): boolean {
+  const rows = tabs.map((tab) => encode(tab, tab === active)).filter(Boolean);
+  if (saved?.length === rows.length && rows.every((row, i) => row === saved?.[i]))
+    return rows.length > 0;
   try {
-    localStorage.setItem(KEY, `{"tabs":[${rows.join(',')}],"time":${Date.now()}}`);
+    write(`{"tabs":[${rows.join(',')}],"time":${Date.now()}}`);
     saved = rows;
+    return rows.length > 0;
   } catch (error) {
     saved = null;
-    if (!(error instanceof DOMException && error.name === 'QuotaExceededError')) return;
-    // Prefer the current tabs to a stale session. The live back lists stay intact for a later save.
-    const compact = list.map((tab) => ({
-      url: tab.sessionURL,
-      title: tab.title,
-      pinned: tab.pinned,
-      active: tab === active,
-    }));
+    if (!(error instanceof DOMException && error.name === 'QuotaExceededError')) return false;
+    // Prefer the current tabs to a stale session, without back lists and data: pages. The live back
+    // lists stay intact for a later save.
+    const compact = tabs.flatMap((tab) => {
+      const entry = savedEntry(tab);
+      return entry && !isInternal(entry.url)
+        ? { ...entry, history: undefined, active: tab === active }
+        : [];
+    });
     try {
-      localStorage.setItem(KEY, JSON.stringify({ tabs: compact, time: Date.now() }));
-    } catch {}
+      write(JSON.stringify({ tabs: compact, time: Date.now() }));
+      return compact.length > 0;
+    } catch {
+      return false;
+    }
   }
 }
 
 /**
- * The tabs of the last session that come back at the start: all of them when `whole` is asked
- * for and the settings restore the session (`whole` true), else like Chrome only the pinned ones.
+ * The tabs of the last session of this window, in a new window of the last window, that come back
+ * at the start: all of them when `whole` is asked for and the settings restore the session (`whole`
+ * true), else like Chrome only the pinned ones.
  */
 export function sessionToRestore(whole: boolean): { tabs: SessionEntry[]; whole: boolean } {
-  const stored = readJSON<{ tabs?: SessionEntry[] } | null>(KEY, null)?.tabs;
+  type Stored = { tabs?: SessionEntry[] } | null;
+  const stored = (readJSON<Stored>(KEY, null, true) ?? readJSON<Stored>(KEY, null))?.tabs;
   const tabs: SessionEntry[] = [];
   for (const entry of Array.isArray(stored) ? stored : []) {
-    if (typeof entry?.url !== 'string' || isInternal(entry.url)) continue;
+    if (typeof entry?.url !== 'string') continue;
+    if (isInternal(entry.url) && !entry.url.startsWith('data:')) continue;
     if (typeof entry.title !== 'string') entry.title = '';
     const history = entry.history;
     if (

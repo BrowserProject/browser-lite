@@ -25,6 +25,7 @@
 #include "ServiceWorkerWasm.h"
 #include "Spelling.h"
 #include "UserContent.h"
+#include "VideoOverlay.h"
 #include "VisitedLinks.h"
 #include "WebPlatformExtras.h"
 #include "WebCodecsWasm.h"
@@ -488,6 +489,7 @@ WebView::~WebView()
 {
     viewsByID().remove(m_id);
     ScreenGeometry::forgetView(m_id);
+    VideoOverlay::forgetView(m_id);
     forgetWorkerCanvas(m_id);
     if (m_page) {
         if (RefPtr frame = m_page->localMainFrame())
@@ -768,6 +770,10 @@ void WebView::applyPendingScrolls(IntRect& presented)
                 copyRow(y);
         }
         presented.unite(deviceArea);
+        for (FloatRect hole : VideoOverlay::moveHoles(m_id, deviceArea, { dx, dy })) {
+            hole.scale(1 / m_deviceScaleFactor);
+            m_damage.unite(enclosingIntRect(hole));
+        }
     }
 }
 
@@ -1021,7 +1027,15 @@ bool WebView::renderFrame(IntRect* dirtyOut)
     auto restorePaintBehavior = makeScopeExit([&] {
         view->setPaintBehavior(paintBehavior);
     });
+    // Videos the host shows behind the canvas clear their holes into the frame
+    std::optional<VideoOverlay::Frame> videoFrame;
+    if (!m_gpuSurface)
+        videoFrame.emplace(m_id, *canvas, m_pixels.span().data());
+    Region painted;
     for (auto& rect : damage.rects()) {
+        FloatRect device = rect;
+        device.scale(m_deviceScaleFactor);
+        painted.unite(enclosingIntRect(device));
         canvas->save();
         canvas->scale(m_deviceScaleFactor, m_deviceScaleFactor);
         canvas->clipRect(SkRect::MakeXYWH(rect.x(), rect.y(), rect.width(), rect.height()));
@@ -1030,6 +1044,8 @@ bool WebView::renderFrame(IntRect* dirtyOut)
         view->paint(context, rect);
         canvas->restore();
     }
+    if (videoFrame)
+        videoFrame->shown(&painted);
 
     m_page->didCompleteRenderingUpdateDisplay();
     m_page->didCompleteRenderingFrame();
@@ -2417,8 +2433,12 @@ void WebView::restoreHistory(const String& data)
     auto array = object ? object->getArray("entries"_s) : nullptr;
     if (!frame || !array || !array->length())
         return;
+    int requested = object->getInteger("index"_s).value_or(0);
+    int position = -1;
+    size_t index = 0;
     Vector<Ref<HistoryItem>> items;
     for (auto& entry : *array) {
+        ++position;
         auto item = entry->asObject();
         if (!item)
             continue;
@@ -2429,11 +2449,13 @@ void WebView::restoreHistory(const String& data)
         Ref historyItem = HistoryItem::create(m_page->historyItemClient(), url.string(), item->getString("title"_s));
         // Restored when the page of the entry has loaded, like after back and forward
         historyItem->setScrollPosition({ item->getInteger("scrollX"_s).value_or(0), item->getInteger("scrollY"_s).value_or(0) });
+        // Entries left out above move the others up
+        if (position <= requested)
+            index = items.size();
         items.append(WTF::move(historyItem));
     }
     if (items.isEmpty())
         return;
-    size_t index = std::min<size_t>(std::max(object->getInteger("index"_s).value_or(0), 0), items.size() - 1);
     Ref current = items[index];
     static_cast<BackForwardList&>(m_page->backForward().client()).restore(WTF::move(items), index);
     // Like back/forward: loads the entry without creating a new one

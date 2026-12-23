@@ -31,15 +31,15 @@ EM_JS(int, bl_host_layer_ready, (int viewId, unsigned key), {
     return target && target.layers && target.layers.canvases.has(key) ? 1 : 0;
 });
 
-// An empty canvas shows the view canvas underneath
+// The view canvas shows the layer again, and the host removes this one
 EM_JS(void, bl_host_layer_forget, (int viewId, unsigned key), {
     var target = Module.blCanvases && Module.blCanvases.get(viewId);
     var layers = target && target.layers;
     if (!layers)
         return;
     var layer = layers.canvases.get(key);
-    if (layer && layer.bitmapContext)
-        Module.blEmptyBitmap(layer.bitmapContext);
+    if (layer)
+        Module.blReleaseCanvas(layer);
     layers.canvases.delete(key);
     layers.wanted.delete(key);
 });
@@ -48,10 +48,7 @@ EM_JS(void, bl_host_layers_forget, (int viewId), {
     var target = Module.blCanvases && Module.blCanvases.get(viewId);
     if (!target || !target.layers)
         return;
-    target.layers.canvases.forEach(function (layer) {
-        if (layer.bitmapContext)
-            Module.blEmptyBitmap(layer.bitmapContext);
-    });
+    target.layers.canvases.forEach(Module.blReleaseCanvas);
     target.layers = null;
 });
 

@@ -26,7 +26,7 @@ import { compactLayout } from './layout.js';
 import { debug } from './params.js';
 import { printing, showPreview } from './print-preview.js';
 import { focusPrompt, showPromptsOf } from './prompts.js';
-import { uiReloading } from './reload.js';
+import { leaveStartUrl, uiReloading } from './reload.js';
 import { runtime } from './runtime.js';
 import { type SessionEntry, type SessionTab, saveSession, sessionEntry } from './session.js';
 import { searchEngine, searchURL, settings, startSettings } from './settings.js';
@@ -184,15 +184,21 @@ export class Tab implements SessionTab {
     return this.element.querySelector(selector) as T;
   }
 
-  /** Back/forward for the session: the one to load until the tab's document commits. */
-  get sessionHistory(): SessionHistory | null {
-    const waiting = this.pending ?? this.restoring;
-    return waiting ? waiting.history : this.history;
+  /** What the session keeps until the tab's first document, or the one it restores, commits. */
+  private get waiting(): { url: string; history: SessionHistory | null } | null {
+    const { pendingURL } = this.view;
+    const first = isBlank(this.url) && pendingURL ? { url: pendingURL, history: null } : null;
+    return this.pending ?? this.restoring ?? first;
   }
 
-  /** Address for the session: the one to load until the tab's document commits. */
+  /** Back/forward for the session. */
+  get sessionHistory(): SessionHistory | null {
+    return this.waiting ? this.waiting.history : this.history;
+  }
+
+  /** Address for the session. */
   get sessionURL(): string {
-    return (this.pending ?? this.restoring)?.url ?? this.url;
+    return this.waiting?.url ?? this.url;
   }
 
   get isActive(): boolean {
@@ -762,6 +768,9 @@ export function activate(tab: Tab): void {
     showActiveInStrip(tab.element);
     return;
   }
+  // The first tab of a start: what the user types into the address bar since then goes on there
+  const address = byId('address');
+  const typing = !active && document.activeElement === address;
   const now = Date.now();
   tab.lastActive = now;
   if (active) {
@@ -781,12 +790,11 @@ export function activate(tab: Tab): void {
   showPromptsOf(tab.view);
   showFindOf(tab.view);
   // The address bar shows the address of this tab, or the edit it kept
-  const address = byId('address');
-  if (document.activeElement === address) address.blur();
+  if (!typing && document.activeElement === address) address.blur();
   updateToolbar(tab);
   syncHostHistory();
   tab.updateTitle();
-  if (!enterAddress(tab)) focusPage();
+  if (!enterAddress(tab) && !typing) focusPage();
 }
 
 /** A restored or discarded tab loads its page, with back/forward like before. */
@@ -934,6 +942,7 @@ function removeTab(tab: Tab): void {
     syncHostHistory();
     return;
   }
+  leaveAddress(tab);
   active = null;
   // Like Chrome and Firefox: back to the tab it came from, else the right neighbour, else the left
   const next =
@@ -1005,7 +1014,8 @@ export function discardForMemory(): Tab | null {
 
 /** Saves the session, but not after a crash: the last good state stays for the restart. */
 export function persistSession(): void {
-  if (!runtime.stopped && runtime.browser?.state === 'ready') saveSession(list, active);
+  if (runtime.stopped || runtime.browser?.state !== 'ready') return;
+  if (saveSession(list, active)) leaveStartUrl();
 }
 
 /**

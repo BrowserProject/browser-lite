@@ -144,8 +144,9 @@ ran before the messages of ports and workers posted before its deadline) comes a
     small change goes only into the host canvases of the tiles it touches, none on a video hole
     of `VideoOverlay.cpp`, or of a region fitted to damage that keeps coming there; all drawn in
     one framebuffer size, `Gpu::FrameSize::SharedByTiles`, each in its top left corner; emptied with a
-    transparent bitmap, `Module.blEmptyBitmap` in `engine-pre.js`, since Safari 18 keeps showing a
-    canvas after `transferFromImageBitmap(null)`), `HostLayers.cpp` (layers that only animate
+    transparent bitmap of the canvas's size, `Module.blEmptyBitmap` in `engine-pre.js`, since Safari
+    18 keeps showing a canvas after `transferFromImageBitmap(null)` and Samsung Internet the pixels
+    a smaller one does not cover; dropped canvases shrink first, `Module.blReleaseCanvas`), `HostLayers.cpp` (layers that only animate
     their opacity and transform get host canvases whose animation the host runs; plain layers
     drawn after one over it go into a cover canvas above it; patch 0132 starts the animations a
     layer gets in one commit on one clock reading, so they share a timeline), `ScrollingWasm.cpp`
@@ -165,8 +166,8 @@ ran before the messages of ports and workers posted before its deadline) comes a
     `PlatformStrategies.cpp`, `ErrorPage.cpp`
   - Storage: `Storage.cpp`, `MemoryVFS.cpp` (SQLite in memory, written by its storage thread),
     `CookieJarWasm.cpp` (`document.cookie` and the Cookie Store API, which SameSite cookies a
-    document may use, #764), `BroadcastChannels.cpp` (BroadcastChannel between the views and
-    workers, #765), `CryptoKeys.cpp` (CryptoKeys in `structuredClone`,
+    document may use, #785), `BroadcastChannels.cpp` (BroadcastChannel between the views and
+    workers, #793), `CryptoKeys.cpp` (CryptoKeys in `structuredClone`,
     `postMessage` and IndexedDB of pages and workers),
     `CacheStorageWasm.cpp` (Cache API of pages and workers, only on the engine thread),
     `FileSystemStorageWasm.cpp` (OPFS of the pages), `FileAccessCache.cpp`, `LazyFiles.cpp`
@@ -174,7 +175,8 @@ ran before the messages of ports and workers posted before its deadline) comes a
     it), `CollationData.cpp` (ICU's collation data in memory once the first page loaded, #659),
     `LazyIdleLoad.cpp` (the files of `lazy-idle.txt` in memory one after the other while the
     pages' loads and the user are quiet, #703), `InterfaceObjects.cpp` (the interface objects of a
-    window read ahead in a realm of the engine's own in idle time, #709),
+    window read ahead in a realm of the engine's own in idle time, #709), `ThreadStop.cpp` (the
+    threads leave their waits at the end of the engine, #770),
     `FontPrefetch.cpp`
     (the fonts and dictionaries the rendered text outside Latin-1 needs, fetched side by side), `FontArrival.cpp`
     (fallback fonts the text went on without arrived: only the text that may take them is laid
@@ -193,8 +195,8 @@ ran before the messages of ports and workers posted before its deadline) comes a
     `PlatformResources.cpp` (WebCore's own images: broken image icon, text area corner)
   - `media/`: `<video>`/`<audio>`, MSE, MediaStream (as many cameras and microphones as the host
     has, its device opened before `getUserMedia` resolves, #647), MediaRecorder, WebCodecs, VideoFrame,
-    `VideoOverlay.cpp` (holes of videos the host shows behind the canvas, punched only once the
-    host's video has a frame), `MediaMenu.cpp` (the video and audio of the context menu and its
+    `VideoOverlay.cpp` (holes of videos the host shows behind the canvas, punched by the compositor
+    or, without WebGL, by the painting on the CPU, only once the host's video has a frame), `MediaMenu.cpp` (the video and audio of the context menu and its
     Loop, Show controls, the host player for Copy video frame and Picture in picture through the
     polyfill's window), frame counts of
     `getVideoPlaybackQuality()` from the host element,
@@ -271,8 +273,9 @@ The full list is `abi.json`; the rules behind it:
   The `commit` event reports `errorPage: '<kind>'`.
 - Crashes: a thread that traps or aborts writes its error with the stack into engine memory
   before the error event reaches the main thread; `Module.blCrashReason()` returns it.
-- Shutdown: `Module.blShutdown()` closes all transport streams, terminates all engine threads
-  and ends the main thread's wait for their messages, so the host can drop the module (a pending
+- Shutdown: `Module.blShutdown()` closes all transport streams, lets the engine threads leave
+  their waits (`src/ThreadStop.cpp`: Safari does not end a worker inside one, #770), terminates
+  them and ends the main thread's wait for their messages, so the host can drop the module (a pending
   wait keeps the page alive in Firefox, #291).
 
 Building: `tools/build-webcore.sh` ([docs/build.md](../docs/build.md)). Threads, storage, media

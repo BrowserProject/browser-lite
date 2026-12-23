@@ -1,8 +1,7 @@
 # Files of lazy/ that many sites need soon: the engine fetches them in the background once it
-# runs (engine/src/main.cpp), so a page finds them in the HTTP cache instead of waiting a round
-# trip for each (#240). From 30 common sites: Arimo regular 20 and bold 12 (Arial, Helvetica), Noto
-# Serif regular 15 and bold 13, Noto Sans Mono 8, Tinos 6 (Times). An italic was read by 3 of them,
-# the others by 2 at most (#781).
+# runs (engine/src/main.cpp), so a page does not wait a round trip for each (#240). From 30 common
+# sites: Arimo regular 20 and bold 12 (Arial, Helvetica), Noto Serif regular 15 and bold 13, Noto
+# Sans Mono 8, Tinos 6 (Times). An italic was read by 3 of them, the others by 2 at most (#781).
 lazy/fonts/text/Arimo-Regular.000.ttf
 lazy/fonts/text/Arimo-Bold.000.ttf
 lazy/fonts/text/NotoSerif-Regular.000.ttf

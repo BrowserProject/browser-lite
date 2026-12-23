@@ -268,7 +268,12 @@ async function scriptDownloaded(scriptUrl: string, factory: Promise<Factory>): P
     scriptUrl,
     'resource',
   ) as PerformanceResourceTiming[];
-  return !entries.length || entries.some((entry) => entry.transferSize > 0);
+  // From the cache a file has no transferSize. In Safari it has 300 bytes, without a body, when the
+  // service worker answers and the file is not on the disk yet
+  return (
+    !entries.length ||
+    entries.some(({ transferSize, encodedBodySize }) => transferSize > 0 && encodedBodySize > 0)
+  );
 }
 
 const PROGRESS_INTERVAL_MS = 100;

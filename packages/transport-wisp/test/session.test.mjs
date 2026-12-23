@@ -5,6 +5,8 @@ import { setImmediate as settle } from 'node:timers/promises';
 import { WispTransport } from '../dist/index.js';
 
 const handshake = Uint8Array.of(3, 0, 0, 0, 0, 128, 0, 0, 0).buffer;
+/** The relay asks for a fresh token. */
+const tokenRequest = Uint8Array.of(16, 0, 0, 0, 0).buffer;
 
 function setup(t, token) {
   t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
@@ -188,4 +190,56 @@ test('a stream opened by a token provider shares the pending connection', async 
   sockets[0].receive(handshake);
   await settle();
   assert.equal(sockets[0].packets.filter((packet) => packet[0] === 1).length, 1);
+});
+
+const tokensSent = (socket) =>
+  socket.packets.filter((p) => p[0] === 16).map((p) => Buffer.from(p.subarray(5)).toString());
+
+test('a fresh token goes over the WebSocket that asked for it, not over a later one', async (t) => {
+  let calls = 0;
+  let release;
+  const late = new Promise((resolve) => {
+    release = resolve;
+  });
+  const { transport, sockets } = setup(t, () => (++calls === 3 ? late : `token ${calls}`));
+  transport.preconnect();
+  await settle();
+  sockets[0].receive(handshake);
+  sockets[0].receive(tokenRequest);
+  await settle();
+  assert.deepEqual(tokensSent(sockets[0]), ['token 2']);
+  sockets[0].receive(tokenRequest);
+  await settle();
+  // Long after the last drop: reconnects at once
+  t.mock.timers.tick(5000);
+  sockets[0].onclose();
+  await settle();
+  sockets[1].receive(handshake);
+  release('late');
+  await settle();
+  assert.deepEqual(sockets.map(tokensSent), [['token 2'], []]);
+});
+
+test('without a token the answer is empty, a provider that fails gives none', async (t) => {
+  const { transport, sockets } = setup(t);
+  transport.preconnect();
+  await settle();
+  sockets[0].receive(handshake);
+  sockets[0].receive(tokenRequest);
+  await settle();
+  assert.deepEqual(tokensSent(sockets[0]), ['']);
+  t.mock.timers.reset();
+  let calls = 0;
+  const failing = setup(t, () => {
+    if (++calls > 1) throw new Error('no token');
+    return 'first';
+  });
+  failing.transport.preconnect();
+  await settle();
+  failing.sockets[0].receive(handshake);
+  failing.sockets[0].receive(tokenRequest);
+  await settle();
+  assert.equal(calls, 2);
+  assert.deepEqual(tokensSent(failing.sockets[0]), []);
+  assert.equal(failing.transport.connected, true);
 });

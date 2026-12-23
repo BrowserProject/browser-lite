@@ -25,8 +25,8 @@ npm run dev -w @browser-lite/demo                         # http://localhost:517
 ```
 
 The Vite dev server sends the COOP/COEP headers, serves the engine under `/engine/` from
-`BL_ENGINE_DIR` (default `build/webcore/bin` of the repository) and `sw.js`, `media-sw.js` and
-`download-sw.js` of the core at the root, and forwards `/wisp/` and `/profile/` to `BL_SERVER` (default
+`BL_ENGINE_DIR` (default `build/webcore/bin` of the repository) and `sw.js` of the core with its
+parts at the root, and forwards `/wisp/` and `/profile/` to `BL_SERVER` (default
 `http://localhost:5001`). `tools/package-demo.sh <engine-dir> <out>` builds the folder for
 `SITE_DIR` of `browser-lite-server`: the Vite build with `VITE_ENGINE_BASE=engine/<hash>/` and
 the engine in `engine/<hash>/`. The engine is never bundled; the core loads it at runtime.
@@ -35,12 +35,12 @@ the engine in `engine/<hash>/`. The engine is never bundled; the core loads it a
 
 | Parameter | |
 | --- | --- |
-| `url` | opens this address instead of the last session, read like text typed into the address bar; after a host restart the session comes back, with this address in front if startup was interrupted before tabs opened |
+| `url` | opens this address instead of the last session, read like text typed into the address bar. Once the session holds its tab the parameter leaves the address, so a reload brings all tabs back (unless the settings do not restore the session); after a host restart the session comes back, with this address in front if startup was interrupted before tabs opened |
 | `token` | access token, stored per relay host in localStorage (relay and profile of that host) and removed from the address; when the relay refuses the stored one (missing or old), the demo asks for the access code instead of showing lost connections (`access.ts`, #344); a server that answers but accepts no connection (its limit per address, or no relay there) is named in the status line |
 | `log=1` | engine log in the console |
 | `gpu=0`, `compositing=0`, `safepointgc=0\|debug`, `httpcache=0`, `scripttimeout=<s>`, `fcdebug=<level>` | engine switches for debugging |
 | `debug=1` | `browser.debug`, the engine test hooks and `window.blTest` |
-| `relay` | only with `debug=1`: another relay for this load, never stored |
+| `relay` | only with `debug=1`: another relay for this load, never stored; the Content Security Policy of `browser-lite-server` allows only its own one unless `SITE_CSP` names the other in `connect-src` |
 | `env` | only with `debug=1`: `KEY=value,...` unchanged as `engine.env` (`BL_*`, `JSC_*`, `FC_*`); `createBrowser` refuses switches the core owns (so `BL_EXTRA_CA` never comes from a link) and the demo shows the error |
 
 An extra CA certificate only comes through code: with `debug=1` a test sets
@@ -76,7 +76,7 @@ tokens at the top are the only place for colors (tonal surfaces, the blue accent
 mode), the type scale of the system fonts (no font download), spacing, radii, three shadow levels
 and motion. Every button draws a state layer of `currentColor` (8% hover, 12% pressed) over its
 own color, the icons are inline SVG of `icons.ts` (`currentColor`, one stroke width), hover styles
-only apply where the pointer can hover (`@media (hover: hover)`, a tap leaves no grey circle),
+only apply with a mouse or trackpad (`(hover: hover) and (pointer: fine)`, a tap leaves no grey circle),
 keyboard focus shows a ring (`:focus-visible`), and tabs, menus, sheets and dialogs appear with
 short transitions that `prefers-reduced-motion` turns off. No `backdrop-filter` and no animated
 shadows, for weak phones. The base rules set what Safari 18's own style sheet sets differently
@@ -228,7 +228,8 @@ select popup) are in the same sheet.
   when the demo is reloaded or closed right after a scroll (#452) or the tab is closed right
   after one (#453). Session saves reuse the unchanged tabs' encoded back lists and skip
   unchanged snapshots. If storage fills up, the demo retries with just the tabs, titles,
-  active flag and pins. A broken back list leaves the tab's address restorable.
+  active flag and pins. A broken back list leaves the tab's address restorable. A tab on a `data:` or
+  `blob:` page is saved at the page of its back list before it.
   Dragging a tab with the mouse or a pen moves it along the strip like in Chrome and Firefox
   (`tab-drag.ts`): past 5 px it follows the pointer, takes the place of a neighbour once it
   covers half of it and slides into its place when released; a click only activates, the cross
@@ -371,7 +372,8 @@ Settings, bookmarks, permission decisions, the zoom per site (pref `site-zoom`, 
 default zoom) and the extensions' data are prefs of the profile on the server
 (`@browser-lite/profile`, so they follow to other devices; "Delete site data" also clears the
 permissions and the zoom per site); history, the downloads list, the session and the access
-tokens stay in localStorage of this device. Pages store in the OPFS namespace `browserlite`.
+tokens stay in localStorage of this device. A window also keeps its session in sessionStorage: a
+reload or restart brings back its own tabs, a new window those of the window that saved last. Pages store in the OPFS namespace `browserlite`.
 
 The prefs of the server only arrive in `storage.beforeStart`, after the engine options are fixed:
 the engine starts with the settings of the last start on this device, takes changed user agent,

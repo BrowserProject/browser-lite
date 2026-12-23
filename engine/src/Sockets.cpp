@@ -28,6 +28,7 @@
 //   same lock.
 
 #include "config.h"
+#include "Sockets.h"
 
 #include <algorithm>
 #include <arpa/inet.h>
@@ -90,6 +91,8 @@ namespace {
 
 constexpr int maxDescriptors = 4096; // FS.MAX_OPEN_FDS of Emscripten
 constexpr size_t maxQueuedSend = 8 << 20;
+
+std::atomic<double> transportLostAt { 0 }; // lastTransportLoss
 
 // Why a transport stream ended: the transport's CloseReason strings in this
 // order, mapped by engine/js/sockets.js
@@ -521,6 +524,8 @@ EMSCRIPTEN_KEEPALIVE void bl__socket_closed(int id, int reason)
         socket.pendingError = errorForCloseReason(closeReason, !connecting);
     else if (connecting)
         socket.pendingError = ECONNRESET;
+    if (closeReason == CloseReason::TransportDown && !connecting)
+        transportLostAt = MonotonicTime::now().secondsSinceEpoch().value();
     socket.remoteClosed = true;
     socket.state = Socket::State::Closed;
     changed.notify_all();
@@ -928,3 +933,8 @@ int __wrap_select(int count, fd_set* readSet, fd_set* writeSet, fd_set* errorSet
 }
 
 } // extern "C"
+
+MonotonicTime BrowserLite::lastTransportLoss()
+{
+    return MonotonicTime::fromRawSeconds(transportLostAt.load());
+}

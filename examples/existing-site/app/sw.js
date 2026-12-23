@@ -30,3 +30,7 @@ self.addEventListener('fetch', (event) => {
     Response.json({ worker: 'example-site', scope: registration.scope }, { headers: isolation }),
   );
 });
+
+// After the site's own fetch logic, which so keeps the first word: takes the engine and the files
+// of the site from the HTTP cache in Safari, which otherwise downloads them on every start.
+importScripts('cache-sw.js');
