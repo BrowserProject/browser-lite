@@ -808,11 +808,12 @@ thread:
 
 | Page | Restyle of all | Relayout | Queries | Load |
 |---|---|---|---|---|
-| CNN | -16 / -15 % | -14 / -9 % | -37 / -47 % | -11 / -13 % |
-| GitHub | -4 / 0 % | -2 / -7 % | -38 / -31 % | -8 / -5 % |
-| Wikipedia | -5 / -5 % | -9 / -14 % | -32 / -24 % | -4 / +1 % |
+| CNN | -17 / -8 % | -14 / -1 % | -35 / -29 % | -9 / -8 % |
+| GitHub | -1 / -1 % | -2 / +4 % | -36 / -29 % | -6 / +4 % |
+| Wikipedia | -5 / -2 % | -9 / -5 % | -30 / -14 % | -3 / -4 % |
 
-The machine was busy, so the cycles vary; load times of live sites show no difference. An id and a
+The machine was busy, so the cycles vary by about 10 %. The new functions have no branch hints yet
+(`engine/branch-hints.txt`). Load times of live sites showed no gain. An id and a
 class changed at once on 2500 elements with sibling rules take 18 % more instructions, because
 their siblings are restyled now (#798).
 
