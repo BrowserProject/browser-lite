@@ -42,8 +42,6 @@ class LocalFrameView;
 class Page;
 class ScrollingCoordinator;
 class Settings;
-class Text;
-struct SimpleRange;
 class WeakPtrImplWithEventTargetData;
 }
 
@@ -422,16 +420,13 @@ private:
     ErrorPage::Kind m_errorPageKind { ErrorPage::Kind::Network };
     void updateFavicon(bool pageLoaded);
     void notifyDocumentState();
-    void markMatches(const Vector<WebCore::SimpleRange>&);
-    void unmarkMatches();
+    void repaintMatches();
 
     bool m_isLoading { false };
     bool m_progressShown { false };
     // The finger that is down
     std::optional<WebCore::PointerID> m_touchPointer;
     Vector<std::pair<WebCore::PointerID, WeakPtr<WebCore::Document, WebCore::WeakPtrImplWithEventTargetData>>> m_touchDocuments;
-    // The texts whose matches find() marked
-    Vector<WeakPtr<WebCore::Text, WebCore::WeakPtrImplWithEventTargetData>> m_markedTexts;
     // Where a long press asked for the context menu; it opens when the finger lifts
     std::optional<WebCore::DoublePoint> m_longPressMenu;
     std::optional<WebCore::DoublePoint> m_lastPointerPoint;
