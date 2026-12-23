@@ -116,8 +116,11 @@ if (ENVIRONMENT_IS_PTHREAD) {
         return loaded;
       };
     }
+    // Not an async function: as one it kept a chunk's module after the end of the engine in WebKit
+    // and Firefox (tests/core/engine-release-test.mjs)
     return WebAssembly.instantiate(module, { bl_primary: wasmExports }).then((instance) => {
-      blDeferred.instances[chunk] ??= instance;
+      // The engine may have ended meanwhile: the instance would keep its memory and code
+      if (!ABORT) blDeferred.instances[chunk] ??= instance;
     });
   };
 }
