@@ -2273,6 +2273,9 @@ browser (Safari keeps Cmd+L, T and W for itself).
   420 flex or 180 inline-block boxes, a regular expression of 1600 nested groups, a selector of 1000
   nested `:is()`. These recursions check no stack. Firefox and Playwright's WebKit lay out 25000
   nested blocks and 370 inline-block boxes.
+- With damage tracking a box that rotates while it moves can leave 1 to 8 pixels of an earlier frame
+  at its edge (2026-12-23, `damage-test` "animation like the whole view", about one of ten runs on a
+  busy machine, also before patches 0210 to 0218).
 - A text field that gets its focus ring back when its view is shown again is not repainted
   whole (local, 2026-11-18, found by `damage-test` "changed while hidden"): rows of the old
   unfocused border stay at the top edge of the ring, with and without damage tracking, in 32 to
