@@ -78,6 +78,9 @@ static void bl_lazy_fetch(const char* path, uint8_t* buffer, size_t size, void* 
         var url = locateFile(UTF8ToString($0));
         _free($0);
         var done = (data) => {
+            // After the end of the engine
+            if (ABORT)
+                return;
             var ok = !!data && data.length == $2;
             if (ok)
                 HEAPU8.set(data, $1);

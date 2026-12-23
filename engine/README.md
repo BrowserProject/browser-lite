@@ -275,7 +275,8 @@ The full list is `abi.json`; the rules behind it:
 - Shutdown: `Module.blShutdown()` closes all transport streams, lets the engine threads leave
   their waits (`src/ThreadStop.cpp`: Safari does not end a worker inside one, #770), terminates
   them and ends the main thread's wait for their messages, so the host can drop the module (a pending
-  wait keeps the page alive in Firefox, #291).
+  wait keeps the page alive in Firefox, #291). Last it clears the module's own variables: a callback
+  that still waits would keep the memory and the compiled code (#801).
 
 Building: `tools/build-webcore.sh` ([docs/build.md](../docs/build.md)). Threads, storage, media
 and GC in context: [docs/architecture.md](../docs/architecture.md).

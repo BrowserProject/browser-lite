@@ -182,6 +182,9 @@ if (ENVIRONMENT_IS_PTHREAD) {
   // hold its memory: without them the memory goes with the next garbage
   // collection, also while the host still holds a worker (the canvases of its
   // views belong to one) or the page waits in the back-forward cache.
+  // There Safari also keeps every callback that still waits (Atomics.waitAsync, timers) until the
+  // page comes back or goes, and each is a closure of this module: so its variables let go of the
+  // memory, the code and the instances, about 400 MB in Safari.
   Module.blShutdown = () => {
     Module.blTransport = null;
     if (typeof blSockets !== 'undefined')
@@ -198,6 +201,20 @@ if (ENVIRONMENT_IS_PTHREAD) {
     ABORT = true;
     if (typeof _pthread_self === 'function')
       PThread.clearMailboxAwait(_pthread_self());
+    releaseWasm();
+  };
+
+  // What a late callback still calls does nothing
+  const releaseWasm = () => {
+    assignWasmExports(new Proxy({}, { get: () => () => 0 }));
+    wasmExports = wasmModule = wasmTable = null;
+    wasmTableMirror = [];
+    wasmImports = {};
+    PThread.tlsInitFunctions = [];
+    blDeferred.modules = [];
+    blDeferred.instances = [];
+    wasmMemory = { buffer: new ArrayBuffer(0) };
+    updateMemoryViews();
   };
 }
 

@@ -29,7 +29,8 @@ fragmented responses, stale writes, interrupted handshakes and silent connection
 `deep-recursion-test.mjs` gives WebKit's threads the 512 KB stack of an iPhone (`ulimit -s`).
 
 `threads-stop-test.mjs` checks that every engine thread leaves its waits at the end of the
-engine, `engine-cache-test.mjs` that later starts download no engine file again and report no
+engine, `engine-release-test.mjs` that nothing of it stays while a callback of it is still held,
+`engine-cache-test.mjs` that later starts download no engine file again and report no
 download, and `lazy-files-test.mjs` that each lazy file is requested once. Both count the requests
 with the proxy of `lib/front-proxy.mjs` (`front` option of `startStack`). `own-worker-test.mjs`
 starts the engine on a site whose own service worker adds the isolation headers.
