@@ -56,7 +56,7 @@ Real devices on BrowserStack, demo builds of the working tree:
   accents as characters of their own (#812), digits rolling out of a masked box stay hidden (#783).
 - A page in Arial shows within 300 ms of its first layout when the requests of its fonts get no
   answer, and gets them once they arrive (#811).
-- Loading (#786 to #792, 2026-12-22, engine with and without the changes in turn, medians, Chromium
+- Loading (#786 to #791, 2026-12-22, engine with and without the changes in turn, medians, Chromium
   on a server at a load of about 100). First page right after a start from the cache, 17 runs each:
   CNN paints after 1.5 instead of 1.9 s (slowest run 2.4 instead of 5.9 s) and loads as fast. Two
   Wikipedia articles, 20 runs: paint 1.5 instead of 1.8 s, load 4.8 s in both. In an earlier series
