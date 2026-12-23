@@ -15,10 +15,13 @@ export function storage(key: string, value?: string | null, session = false): st
   }
 }
 
-/** JSON value of a localStorage key, `fallback` when missing or broken. */
-export function readJSON<T>(key: string, fallback: T): T {
+/**
+ * JSON value of a localStorage key (sessionStorage with `session`), `fallback` when missing or
+ * broken.
+ */
+export function readJSON<T>(key: string, fallback: T, session = false): T {
   try {
-    const value = localStorage.getItem(key);
+    const value = (session ? sessionStorage : localStorage).getItem(key);
     return value ? (JSON.parse(value) as T) : fallback;
   } catch {
     return fallback;

@@ -1,6 +1,6 @@
 # Files of lazy/ that load into memory in idle time once a page loaded (engine/src/LazyIdleLoad.cpp),
-# most widely needed first, so that their first read needs no synchronous request inside a long
-# task. Chosen from the synchronous reads (debug log "[lazy] ... from <caller>") of Cloudflare
+# most widely needed first, so that their first read waits for no request inside a long
+# task. Chosen from the reads that waited (debug log "[lazy] ... from <caller>") of Cloudflare
 # Turnstile's challenge, 20min.ch, blick.ch and 14 common sites (#703): the emoji slices that canvas
 # fingerprints draw (smileys on 7 of them, people, animals, travel and the flags of the challenge),
 # Thai (canvas probes and language menus) and ICU's names of languages and regions

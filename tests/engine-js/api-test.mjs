@@ -5,9 +5,11 @@ import v8 from 'node:v8';
 import vm from 'node:vm';
 import { createBridgeSim, MAX_CALL_DEPTH, MAX_MEMORY_PAGES } from './bridge-sim.mjs';
 import {
+  MANY_RESULT,
   MEMORY64_RESULT,
   MULTI_MEMORY_RESULT,
   code,
+  manyRun,
   memory64Module,
   memory64Run,
   multiMemoryModule,
@@ -139,6 +141,10 @@ const memory64 = wasm(sec(5, [0x04, 1]));
 const twoMemories = wasm(sec(5, [0x00, 1], [0x00, 1]));
 check('validate: shared memory', WebAssembly.validate(sharedMemory) && !W.validate(sharedMemory));
 check('validate: memory64, several memories', W.validate(memory64) && W.validate(twoMemories));
+
+// More imports and exports than the shared buffers of the bridge hold (Pyodide's main module)
+const manyResult = manyRun(W);
+check('a module with 3000 imports and exports', manyResult === MANY_RESULT, manyResult);
 
 // A shared Memory of a page only serves its scripts, no module takes it
 const shared = new W.Memory({ shared: true, initial: 1, maximum: 2 });

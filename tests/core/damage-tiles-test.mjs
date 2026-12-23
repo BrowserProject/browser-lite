@@ -12,10 +12,11 @@
 // background color, as on edition.cnn.com) gets a region, one canvas fitted to it, and the tiles
 // under it get empty; what it shows is what a whole frame shows. Two regions of other sizes drawn
 // every frame keep the size of the compositor's framebuffer (each frame lies in its top left
-// corner).
-// Like Safari 18, the engine's workers here keep a canvas's last frame after
-// transferFromImageBitmap(null): Safari reads such a canvas back empty but keeps showing the frame,
-// so tiles emptied that way showed stale pieces of earlier frames and pages on iPhones.
+// corner). A region without damage for a while is dropped and its canvas holds no pixels.
+// The engine's workers here keep a canvas's last frame after transferFromImageBitmap(null), like
+// Safari 18, and after a bitmap smaller than the canvas, like Samsung Internet (it replaces only the
+// pixels the bitmap covers): tiles emptied that way showed stale pieces of earlier frames and pages
+// on phones.
 //
 //   node tests/core/damage-tiles-test.mjs [engine-dir]
 import {
@@ -33,6 +34,8 @@ import {
   serveBytes,
   startStack,
   timeLimit,
+  trackWorkerCanvases,
+  viewCanvases,
   waitFor,
   watchErrors,
 } from '../lib/index.mjs';
@@ -229,8 +232,8 @@ const framebufferSizes = async (page, ms) => {
     const proto = OffscreenCanvas.prototype;
     const transfer = proto.transferToImageBitmap;
     proto.transferToImageBitmap = function () {
-      // Not the 1x1 canvas that empties tiles
-      if (this.width * this.height > 1) {
+      // Not the 2D canvas that empties tiles
+      if (!this.getContext('2d')) {
         this.blSendsFrames = true;
         stats.frames++;
       }
@@ -260,16 +263,18 @@ const framebufferSizes = async (page, ms) => {
     });
 };
 
-// In a worker of the engine: transferFromImageBitmap(null) keeps the frame shown, as on screen in
-// Safari 18, so the readback of the test sees what Safari shows
-const keepFrameOnNull = (worker) =>
+// In a worker of the engine: transferFromImageBitmap keeps the frame shown after null and after a
+// smaller bitmap, as on screen in Safari 18 and Samsung Internet, so the readback of the test sees
+// what they show
+const keepFrameLikePhones = (worker) =>
   worker
     .evaluate(() => {
       const proto = globalThis.ImageBitmapRenderingContext?.prototype;
       if (!proto) return;
       const transfer = proto.transferFromImageBitmap;
       proto.transferFromImageBitmap = function (bitmap) {
-        if (bitmap !== null) transfer.call(this, bitmap);
+        const { width, height } = this.canvas;
+        if (bitmap && bitmap.width >= width && bitmap.height >= height) transfer.call(this, bitmap);
       };
     })
     .catch(() => {});
@@ -281,7 +286,7 @@ for (const ratio of [1, 2]) {
     viewport: { width: 800, height: 600 },
     deviceScaleFactor: ratio,
   });
-  page.on('worker', keepFrameOnNull);
+  page.on('worker', keepFrameLikePhones);
   watchErrors(page);
   const results = collect(page);
   check(`ratio ${ratio}: page loaded`, await openHost(page, stack.app({ url: siteURL })));
@@ -417,7 +422,8 @@ clip = await recordClip(browser, 3);
 // A region (ratio 1)
 {
   const page = await browser.newPage({ viewport: { width: 800, height: 600 } });
-  page.on('worker', keepFrameOnNull);
+  page.on('worker', keepFrameLikePhones);
+  const heldCanvases = trackWorkerCanvases(page);
   watchErrors(page);
   check('region: page loaded', await openHost(page, stack.app({ url: `${siteURL}pulse` })));
   // The canvases over the box: regions (not of the tile size) and whether each shows something
@@ -428,8 +434,7 @@ clip = await recordClip(browser, 3);
         .map((canvas) => {
           const x = Number.parseFloat(canvas.style.left);
           const y = Number.parseFloat(canvas.style.top);
-          // The size it was made with: an emptied canvas holds 1x1 pixels, a drawn one may hold
-          // a larger frame
+          // The size it was made with: it may hold a larger frame
           const width = Number.parseFloat(canvas.style.width);
           const height = Number.parseFloat(canvas.style.height);
           const probe = document.createElement('canvas');
@@ -511,6 +516,36 @@ clip = await recordClip(browser, 3);
     'region: it showed what a whole frame shows',
     differentPixels(whole, fromRegion) === 0,
     `${differentPixels(whole, fromRegion)} different pixels`,
+  );
+
+  // Another small box changes on: the regions go (DamageTiles.cpp hotSpotFrames)
+  await evalPage(
+    page,
+    `for (const box of document.querySelectorAll('.pulse')) box.remove();
+    const dot = document.createElement('div');
+    dot.style.cssText = 'position:absolute;left:10px;top:10px;width:10px;height:10px';
+    document.body.append(dot);
+    let frame = 0;
+    const paint = () => {
+      dot.style.background = frame++ % 2 ? '#0f0' : '#f00';
+      requestAnimationFrame(paint);
+    };
+    paint();`,
+  );
+  const regionCount = () =>
+    page.evaluate(
+      () =>
+        [...document.querySelectorAll('[data-bl-tiles] canvas')].filter(
+          (canvas) => canvas.style.width !== '128px',
+        ).length,
+    );
+  await waitFor(async () => (await regionCount()) === 0, 30000, 250);
+  await page.waitForTimeout(300);
+  const [held, inPage] = [await heldCanvases(), await viewCanvases(page)];
+  check(
+    'region: dropped regions hold no pixels',
+    (await regionCount()) === 0 && held > 0 && held <= inPage,
+    `${await regionCount()} regions, ${held} canvases with pixels in the workers, ${inPage} in the page`,
   );
   await page.close();
 }

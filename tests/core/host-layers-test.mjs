@@ -9,7 +9,8 @@
 // its canvas. Layers that also scale and move (Wikipedia's pulsating dot) get host layers whose
 // transform the host runs, unless the animation leaves their clip. At device pixel ratio 1 and 2.
 // A layer whose transform and opacity animations took long to add (many keyframes) gets one too:
-// the animations of one CSS animation start on one clock reading (patch 0132).
+// the animations of one CSS animation start on one clock reading (patch 0132). Host layers put back
+// hold no pixels: their canvases are garbage the engine's idle worker rarely collects.
 //
 //   node tests/core/host-layers-test.mjs [engine-dir]
 import {
@@ -23,6 +24,8 @@ import {
   serve,
   startStack,
   timeLimit,
+  trackWorkerCanvases,
+  viewCanvases,
   waitFor,
   watchErrors,
 } from '../lib/index.mjs';
@@ -206,6 +209,7 @@ for (const ratio of [1, 2]) {
       viewport: { width: 800, height: 600 },
       deviceScaleFactor: ratio,
     });
+    const heldCanvases = trackWorkerCanvases(page);
     watchErrors(page);
     const results = collect(page);
     check(
@@ -213,11 +217,11 @@ for (const ratio of [1, 2]) {
       await openHost(page, stack.app({ url: siteURL, env })),
     );
     await results.wait('ready');
-    return page;
+    return { page, heldCanvases };
   };
 
   // The reference: every tick of the fading boxes is a frame
-  const reference = await open('BL_HOST_LAYERS=0');
+  const { page: reference } = await open('BL_HOST_LAYERS=0');
   await reference.waitForTimeout(1500);
   await evalPage(reference, `document.getElementById('veiled').getAnimations()[0].pause()`);
   await reference.waitForTimeout(300);
@@ -225,7 +229,7 @@ for (const ratio of [1, 2]) {
   const referenceLayers = (await hostLayers(reference)).length;
   await reference.close();
 
-  const page = await open('');
+  const { page, heldCanvases } = await open('');
   let layers = [];
   await waitFor(async () => (layers = await hostLayers(page)).length >= BOXES + 1, 15000, 200);
   await page.waitForTimeout(500);
@@ -259,6 +263,12 @@ for (const ratio of [1, 2]) {
     `${label}: the host layers showed what the view shows`,
     (await hostLayers(page)).length === 0 && difference.pixels === 0,
     JSON.stringify(difference),
+  );
+  const [held, inPage] = [await heldCanvases(), await viewCanvases(page)];
+  check(
+    `${label}: the canvases of the host layers put back hold no pixels`,
+    held > 0 && held <= inPage,
+    `${held} canvases with pixels in the workers, ${inPage} in the page`,
   );
 
   // Running again, then scrolled: back into the frames, then host layers at the new place
@@ -316,7 +326,7 @@ for (const ratio of [1, 2]) {
   await page.close();
 
   // Layers that scale and move: the host runs their transform too
-  const transformReference = await open('BL_HOST_LAYERS=0');
+  const { page: transformReference } = await open('BL_HOST_LAYERS=0');
   await evalPage(transformReference, `document.getElementById('grows').getAnimations()[0].pause()`);
   await transformReference.waitForTimeout(1500);
   const transformReferenceFrames = await framesIn(transformReference, 2000);

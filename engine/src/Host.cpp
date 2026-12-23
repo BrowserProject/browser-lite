@@ -21,15 +21,16 @@ EM_JS(int, bl_js_present_in_worker, (int viewId, const uint8_t* pixels, int widt
     if (!target)
         return 0;
     // After the GPU path (GpuRaster.cpp) the canvas already has a
-    // bitmaprenderer: then go through a scratch canvas, always the whole frame
+    // bitmaprenderer: then go through a scratch canvas, always the whole frame.
+    // With alpha: a frame has holes where the host shows a video (VideoOverlay.h)
     if (!target.ctx && !target.bitmapContext)
-        target.ctx = target.canvas.getContext("2d", { alpha: false });
+        target.ctx = target.canvas.getContext("2d");
     if (target.ctx)
         Module.blPutFrame(target.ctx, pixels, width, height, x, y, w, h);
     else {
         if (!target.scratch) {
             target.scratch = new OffscreenCanvas(width, height);
-            target.scratchCtx = target.scratch.getContext("2d", { alpha: false });
+            target.scratchCtx = target.scratch.getContext("2d");
         }
         Module.blPutFrame(target.scratchCtx, pixels, width, height, 0, 0, width, height);
         if (target.canvas.width != width)
@@ -45,31 +46,17 @@ EM_JS(int, bl_js_has_worker_canvas, (int viewId), {
     return Module.blCanvases && Module.blCanvases.has(viewId) ? 1 : 0;
 });
 
-// A closed view's canvas gets a last frame of 1x1 pixels: the frame shown
-// before stays in this worker and in the GPU process until the canvas is
-// garbage collected, and this mostly idle worker rarely collects (about 15 MB
-// per closed view of 1000x700 pixels).
+// The canvases of a closed view
 EM_JS(void, bl_js_forget_worker_canvas, (int viewId), {
     var target = Module.blCanvases && Module.blCanvases.get(viewId);
     if (!target)
         return;
     Module.blCanvases.delete(viewId);
     if (target.tiles)
-        target.tiles.canvases.forEach(function (tile) {
-            if (tile.bitmapContext)
-                Module.blEmptyBitmap(tile.bitmapContext);
-        });
+        target.tiles.canvases.forEach(Module.blReleaseCanvas);
     if (target.layers)
-        target.layers.canvases.forEach(function (layer) {
-            if (layer.bitmapContext)
-                Module.blEmptyBitmap(layer.bitmapContext);
-        });
-    target.canvas.width = 1;
-    target.canvas.height = 1;
-    if (target.ctx)
-        target.ctx.fillRect(0, 0, 1, 1);
-    else if (target.bitmapContext)
-        Module.blEmptyBitmap(target.bitmapContext);
+        target.layers.canvases.forEach(Module.blReleaseCanvas);
+    Module.blReleaseCanvas(target);
     if (target.scratch) {
         target.scratch.width = 0;
         target.scratch.height = 0;

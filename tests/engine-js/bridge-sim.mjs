@@ -277,11 +277,13 @@ export function createBridgeSim() {
       return m && m.realm === id ? m : undefined;
     };
     const bridge = {
-      host(op, pairs) {
+      host(op, pairs, results) {
         for (const guest of released.splice(0)) guests.delete(guest);
-        const n = writePairs(argsBuffer, pairs, realm);
-        const count = hostApi.dispatch(id, op, argsBuffer, n, outBuffer, CAP);
-        return readPairs(outBuffer, count);
+        const args = pairs.length / 2 > CAP ? malloc((pairs.length / 2) * SLOT) : argsBuffer;
+        const out = results > CAP ? malloc(results * SLOT) : outBuffer;
+        const n = writePairs(args, pairs, realm);
+        const count = hostApi.dispatch(id, op, args, n, out, Math.max(results, CAP));
+        return readPairs(out, count);
       },
       memoryCreate: (initial, maximum) => memoryCreate(id, initial, maximum),
       // No alias possible in node: a copy

@@ -219,8 +219,8 @@ of mouse, pointer, touch, wheel and drag events and to `ChromeClient::rootViewTo
 events from touches take the touch point's screen position (patch 0167; WebKit's GLib code used the
 view position). The screen (`bl_set_screen`) has the host's `availLeft`, `availTop` (and `left`,
 `top` where the host has them), turned with the host's orientation (iOS keeps the sizes of
-portrait), and a host with a coarse pointer and no hover makes it a mobile screen, for which the
-engine takes WebKitGTK's mobile user agent and platform (#670). A window moved without input is
+portrait), and a host whose primary pointer is coarse makes it a mobile screen, for which the
+engine takes WebKitGTK's mobile user agent and platform (#670, #765). A window moved without input is
 noticed at the next pointer event, resize or focus. Before #634 the engine reported the view as the
 window at 0, 0 and every `screenX` equal to `clientX`, which DataDome's captcha takes for a
 synthetic event.
@@ -266,6 +266,8 @@ start ([apps/demo](../apps/demo/README.md), #565). Restore without loading on th
 uses the same recovery as a repeated crash: the saved tabs wait for activation behind a new tab
 (#727). If the host ended the demo before the
 first tabs opened, the start address goes in front of the recovered session once (#717).
+Every window of the demo restores its own tabs (sessionStorage), a new one those of the window that
+saved last (localStorage, #767).
 The demo caches the encoded history of each unchanged tab. If the whole session will not
 fit, a compact save keeps the tab list and active tab without dropping live history (#738).
 During a provisional load, the completed document that still matches the current history
@@ -366,7 +368,11 @@ shows something shows the view as it is: a frame draws again each one its damage
 empties it when the canvases of the frame cover all of it where the view canvas is out of date. A
 frame whose tiles touch the hole of a video the host shows (see Media), in
 this frame or in the last whole one, is shown whole too, while videos elsewhere in the page leave
-the tiles alone (#550); other frames composite the whole view and empty the tiles (with a transparent bitmap of 1x1 pixels: after `transferFromImageBitmap(null)` Safari 18 keeps showing the tile's last frame, #463).
+the tiles alone (#550); other frames composite the whole view and empty the tiles (with a
+transparent bitmap of the tile's size: Safari 18 keeps showing the tile's last frame after
+`transferFromImageBitmap(null)`, and Samsung Internet what a smaller bitmap does not cover, #463, #764).
+A canvas the engine is done with (region, tile, host layer, view) shrinks to 1x1 pixels first, so it
+holds no buffer until the worker collects it (`Module.blReleaseCanvas`).
 A layer that only animates its opacity and transform (pulsing skeleton placeholders, Wikipedia's
 pulsating dot) is shown by the host browser itself once it stood still for about 20 frames
 (`HostLayers.cpp`, `view-host-layers.ts`, patches 0104 and 0117, #478, #518): a canvas of its own
@@ -501,8 +507,12 @@ click, a new field) the page's text before it in its paragraph (the engine's `ca
 it reaches the page as Backspaces and inserted text, so an Android keyboard's Backspace and
 suggestions, which edit that text, work (#411), also on text that was there before. When a composition starts with
 a suffix already at the caret, the core waits for the field to change. An appended copy gets a
-preview, edits of the existing word use the field difference (#720). The field
-carries the page field's `autocapitalize`, `autocorrect` and `spellcheck` as the engine resolves
+preview, edits of the existing word use the field difference (#720). Plain keys beside a marked word
+(a hardware keyboard on Android) come with input events that are no composition input: the page gets
+the word as entered text, then their change of the field. Enter, Tab, Escape and the keys that move the
+caret end the composition and go to the page unless the input method took them (key code 229, #766);
+the page gets the keyup only of keys whose keydown it got.
+The field carries the page field's `autocapitalize`, `autocorrect` and `spellcheck` as the engine resolves
 them in `text-input` (the HTML spec's used hints with the form's as fallback, sentences and on
 without one, none and off in URL, email and password fields), so keyboards start a sentence or a
 name with a capital and offer suggestions like in a native field. iOS decides the capital only at
@@ -798,7 +808,7 @@ dropped it), on HTTP/1.1 `Host` first and `Connection` last (curl); the TCP/IP f
 the relay's. All loaders share one request path (`LoaderStrategy.cpp`: cookies, at most 20
 redirects, CORS and CSP for pings). Whether a request is same-site for SameSite cookies comes from
 WebCore, for loads the engine starts itself from the engine, and a redirect over another site ends
-it (patch 0193, #764). A shared or service worker counts for the top site of the frame that started
+it (patch 0193, #785). A shared or service worker counts for the top site of the frame that started
 it (patch 0197, #782). The responses carry curl's load timing up to the headers like
 `NetworkDataTaskCurl`, which `performance.timing` reads, converted from the time origin like the
 timeline's entries (patch 0178), and an https load on an open connection has `fetchStart` as its
@@ -924,9 +934,13 @@ Read-only files outside `/data`: `engine.data` (Noto Sans regular and bold, font
 cache, CA list) in memory, and `/lazy`, files of `lazy/` next to the engine that load on first
 use: `/lazy/icu`, the ICU data beyond the core linked into `engine.wasm` (`engine/icu-core.txt`,
 #228), `/lazy/fonts`, Arimo, Tinos and Cousine for Arial, Times and Courier (#781), Noto Serif,
-Mono, the italics, more scripts, symbols, mathematics, Chinese, Japanese, Korean and emoji (#229), and `/lazy/dictionaries`, the spell checker's (#624). `LazyFiles.cpp` lists them from an index (sizes, so `stat`
-needs no request) and fetches a file whole with a synchronous request on its first read, so only
-pages that need a locale, collation, dictionary, charset converter or font download it.
+Mono, the italics, more scripts, symbols, mathematics, Chinese, Japanese, Korean and emoji (#229),
+and `/lazy/dictionaries`, the spell checker's (#624).
+`LazyFiles.cpp` lists them from an index (sizes, so `stat` needs no request) and fetches a file
+whole on its first read, so only pages that need a locale, collation, dictionary, charset converter
+or font download it. The page main thread fetches every file into engine memory; the read waits for
+it (at most 8 s), and files fetched ahead of need are taken from there, so each is requested once
+and no read depends on the host's HTTP cache (#772). At most 12 MB wait there for a first read.
 fontconfig's cache in `engine.data` already describes every font of `/lazy/fonts`, so finding a
 font for a character reads no font file; a family is matched with the bindings fontconfig stores
 for its names instead of a match per name (patch 0176, #645); Chinese, Japanese and Korean are cut into the slices of
@@ -940,14 +954,14 @@ a group (a CJK font's most frequent slices, the data of an ICU locale): the firs
 others in parallel. Once the engine runs it fetches the files of `engine/lazy-prefetch.txt` and
 the ICU groups of the user's languages in the background (#240). Once the first page loaded, ICU's
 collation data (`coll/ucadata.icu`, `coll/root.res` and the user's languages, about 0.96 MB) loads
-into memory in the background (`engine/src/CollationData.cpp`, `preloadLazyFiles`), so the first
+into memory in the background (`engine/src/CollationData.cpp`), so the first
 `Intl.Collator` or `localeCompare` waits for no request (#659). After that the files of `engine/lazy-idle.txt` (the emoji
 slices that canvas fingerprints draw, Thai, ICU's names of languages and regions, 4.5 MB) load
 into memory one after the other, each once the pages' loads and the user were quiet for a second,
 not with Save-Data or when memory is short (`engine/src/LazyIdleLoad.cpp`, #703). The chain runs on
 the page main thread and a file's first read takes it from memory on any thread, so a challenge's
 canvas text and `Intl.DisplayNames` in a long task of the engine thread wait for no request. With
-the debug log every synchronous read names the page's API or the library that read (`[lazy] <path>
+the debug log every read that waited names the page's API or the library that read (`[lazy] <path>
 ... from OffscreenCanvasRenderingContext2D.measureText`). The first read the layout waits
 for scans the rendered text outside Latin-1 and fetches the fonts and dictionaries it needs side
 by side (#252, #485);
@@ -1016,7 +1030,14 @@ counts as dropped as well (`media-quality.ts`), so adaptive players lower the qu
 copies fall behind (#538). A hole the compositor cannot punch
 straight into the framebuffer (opacity, blend mode, color filter, perspective, inside the
 offscreen surface of an effect) is refused and that player goes back to copied frames painted
-into the tiles (#217), as do all players with `BL_VIDEO_OVERLAY=0` or without compositing. Copied
+into the tiles (#217), as do all players with `BL_VIDEO_OVERLAY=0` or without compositing. Without
+WebGL 2 the engine thread paints the view on the CPU, and painting the video clears the same hole
+there (`VideoOverlay::paint`; refused inside a layer of an effect), so a playing video needs no
+painting at all; a scroll that moves the hole paints it again for its new place, and one that ends
+up outside the view is released (#768). When a page
+is left, the engine ends its players at the commit while the view still shows its last frame: the
+core keeps the host `<video>`, paused, until a frame without the hole is shown or the view is hidden
+(#769). Copied
 frames keep the alpha of transparent VP8, VP9 and HEVC videos (RGBA, not premultiplied, #442).
 The host reads a copied frame off its main thread: it takes a `VideoFrame` of its `<video>` and a
 module worker (`frame-reader-worker.ts`) draws it at the size on screen and reads the pixels, the

@@ -312,6 +312,11 @@ const isCharacter = (e: KeyboardEvent) => !e.ctrlKey && !e.metaKey && e.key.leng
 const isTyping = (e: KeyboardEvent) =>
   isCharacter(e) || ((e.key === 'Backspace' || e.key === 'Delete') && !e.ctrlKey && !e.metaKey);
 
+// A key that types nothing and that the input method left alone during a composition (the keys it
+// takes have the key code 229): it acts on the page, with the marked text entered
+const leavesComposition = (e: KeyboardEvent) =>
+  e.keyCode !== 229 && /^(Enter|Tab|Escape|Home|End|Page(Up|Down)|Arrow\w+)$/.test(e.key);
+
 const isPasteShortcut = (e: KeyboardEvent) =>
   (e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'v';
 
@@ -398,6 +403,10 @@ export function textEdit(from: string, to: string): { backspaces: number; insert
  * (Gboard's Backspace, a suggestion that replaces the word), and every change of the field reaches
  * the page as Backspaces and inserted text. In an emptied field Gboard's Backspace changed
  * nothing, so it never reached the page. The field's traits are the page field's (`imeTraits`).
+ *
+ * On Android the word before the caret can stay marked as a composition while plain keys (a hardware
+ * keyboard) type beside it: their input events are no composition input, so the page gets the word as
+ * entered text and then their change of the field.
  */
 export function createImeField(
   view: ViewImpl,
@@ -440,20 +449,21 @@ export function createImeField(
   let moved = false;
   // Entered text when the composition began: the engine shows the composition after it
   let compositionBase: string | null = null;
-  // Android can mark an existing word as composing without changing the field. Only the
-  // input event distinguishes this from typing the same text again.
+  // The text the engine shows as the composition
+  let previewed = '';
+  // The marked text is entered in the page already: Android can mark an existing word as composing
+  // without changing the field. Only the input event distinguishes this from typing the same text
+  // again.
   let existingWord = false;
-  // The Enter key down moved to the next field: its key up stays out of the page as well
-  let nextFieldKey = false;
+  // The keys held down and whether the page got their keydown: a key the input method took, Enter for
+  // the next field and the paste shortcut keep their keyup out of the page as well
+  const keysDown = new Map<string, boolean>();
+  const keyId = (e: KeyboardEvent) => e.code || e.key;
   // The last keydown was the menu key or Shift+F10: the page got it and the engine opens the menu
   let menuKeySent = false;
+  const isComposition = (e: KeyboardEvent) => e.isComposing || composing;
   const isTextInput = (e: KeyboardEvent) =>
-    e.isComposing ||
-    composing ||
-    e.key === 'Dead' ||
-    e.key === 'Process' ||
-    e.key === 'Unidentified' ||
-    e.keyCode === 229;
+    e.key === 'Dead' || e.key === 'Process' || e.key === 'Unidentified' || e.keyCode === 229;
   const on = <K extends keyof HTMLElementEventMap>(
     type: K,
     listener: (event: HTMLElementEventMap[K]) => void,
@@ -495,12 +505,33 @@ export function createImeField(
     });
   };
 
+  // The page gets the composition as entered text
+  const confirm = (text: string) => {
+    view.userInput(false);
+    view.keys.run({
+      page: () => host.module._bl_confirm_composition(view.id, host.text(text)),
+      host: () => editHostField(0, text),
+    });
+    entered = (compositionBase ?? entered) + text;
+    compositionBase = null;
+  };
+  // The input method marks text that the page now has as entered text
+  const enterPreview = () => {
+    if (compositionBase !== null) confirm(previewed);
+    existingWord = true;
+  };
+
   // Autofill and some on-screen keyboards send key events without a key: no key to forward
   on('keydown', (e) => {
     if (typeof e.key !== 'string') return;
     menuKeySent = false;
+    keysDown.set(keyId(e), false);
     // Paste: wait for the paste event, it carries the content
-    if (isPasteShortcut(e) || isTextInput(e)) return;
+    if (isPasteShortcut(e) || isTextInput(e) || (isComposition(e) && !leavesComposition(e))) return;
+    if (composing) {
+      enterPreview();
+      composing = existingWord = false;
+    }
     view.userInput(false);
     menuKeySent = isMenuKey(e);
     // The keyboard's character enters the field: it no longer follows the page's text, whose
@@ -511,11 +542,11 @@ export function createImeField(
       traits.typed();
     } else forget(isTyping(e));
     if (view.nextFieldOnEnter && isOnScreenEnter(e)) {
-      nextFieldKey = true;
       e.preventDefault();
       view.keys.run({ page: () => host.module._bl_focus_next_field(view.id) });
       return;
     }
+    keysDown.set(keyId(e), true);
     view.keys.run({ page: () => sendKey(view, 0, e), host: () => keyToHost('keydown', e) });
     if (entersField) {
       const { value, selectionStart, selectionEnd } = ime;
@@ -526,12 +557,11 @@ export function createImeField(
     if (e.key !== 'F5' && e.key !== 'F12') e.preventDefault();
   });
   on('keyup', (e) => {
-    if (typeof e.key !== 'string' || isPasteShortcut(e) || isTextInput(e)) return;
-    if (nextFieldKey && e.key === 'Enter') {
-      nextFieldKey = false;
-      e.preventDefault();
-      return;
-    }
+    if (typeof e.key !== 'string') return;
+    // Without a keydown here (the focus moved while the key was down) it goes to the page like in Chrome
+    const sent = keysDown.get(keyId(e)) ?? !isComposition(e);
+    keysDown.delete(keyId(e));
+    if (!sent || isTextInput(e)) return;
     view.keys.run({ page: () => sendKey(view, 1, e), host: () => keyToHost('keyup', e) });
     e.preventDefault();
   });
@@ -553,6 +583,7 @@ export function createImeField(
   });
   const preview = (text: string) => {
     compositionBase ??= entered;
+    previewed = text;
     view.keys.run({
       page: () =>
         host.module._bl_set_composition(view.id, host.text(text), text.length, text.length),
@@ -566,25 +597,17 @@ export function createImeField(
     if (!existingWord) preview(text);
   });
   on('compositionend', (e) => {
-    composing = false;
-    if (existingWord) {
-      existingWord = false;
-      sync();
-      return;
-    }
-    view.userInput(false);
-    const text = e.data || '';
-    view.keys.run({
-      page: () => host.module._bl_confirm_composition(view.id, host.text(text)),
-      host: () => editHostField(0, text),
-    });
-    entered = (compositionBase ?? entered) + text;
-    compositionBase = null;
+    // Not after a key that left the composition, which entered its text
+    if (composing && !existingWord) confirm(e.data || '');
+    composing = existingWord = false;
     sync();
   });
   on('input', (e) => {
     const input = e as InputEvent;
-    if (existingWord) {
+    if (composing && !/Composition/.test(input.inputType)) {
+      enterPreview();
+      sync();
+    } else if (existingWord) {
       if (input.data && ime.value === entered + input.data) {
         existingWord = false;
         preview(input.data);

@@ -12,8 +12,9 @@ export interface ScreenPoint {
 
 /**
  * Screen, color scheme (prefers-color-scheme), touch screen, pointer and pixel ratio for the
- * pages, all from the host: a phone or tablet (coarse pointer without hover) is a mobile screen,
- * for which the engine also takes WebKitGTK's mobile user agent. The screen turns with the host
+ * pages, all from the host: a phone or tablet (its primary pointer is coarse; Samsung Internet
+ * reports hover with it) is a mobile screen, for which the engine also takes WebKitGTK's mobile user
+ * agent. A touch laptop's primary pointer is its trackpad or mouse. The screen turns with the host
  * (screen.orientation and its change event). prefers-reduced-motion and prefers-contrast follow
  * the host too.
  *
@@ -29,7 +30,6 @@ export class Screen {
   private readonly moreContrast = matchMedia('(prefers-contrast: more)');
   private readonly lessContrast = matchMedia('(prefers-contrast: less)');
   private readonly coarse = matchMedia('(pointer: coarse)');
-  private readonly noHover = matchMedia('(hover: none)');
   private readonly landscape = matchMedia('(orientation: landscape)');
   private window = '';
   // The host's viewport on the screen as its last pointer event showed it (null: none yet)
@@ -61,7 +61,6 @@ export class Screen {
       this.moreContrast,
       this.lessContrast,
       this.coarse,
-      this.noHover,
       this.landscape,
     ];
     for (const query of queries) query.addEventListener('change', () => this.send(), { signal });
@@ -114,7 +113,7 @@ export class Screen {
     const flags =
       (dark ? 1 : 0) |
       (navigator.maxTouchPoints > 0 ? 2 : 0) |
-      (this.coarse.matches && this.noHover.matches ? 4 : 0) |
+      (this.coarse.matches ? 4 : 0) |
       (this.reducedMotion.matches ? 8 : 0) |
       (this.moreContrast.matches ? 16 : 0) |
       (this.lessContrast.matches ? 32 : 0);

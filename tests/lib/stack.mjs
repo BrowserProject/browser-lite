@@ -6,6 +6,7 @@ import { createProfileStore, createRelay } from '@browser-lite/server';
 import { serveStatic } from '@browser-lite/server/static';
 import { readConfig } from '../../packages/server/dist/cli/config.js';
 import { VERBOSE, engineDir } from './env.mjs';
+import { frontProxy } from './front-proxy.mjs';
 import { serve } from './pages.mjs';
 import { startServer, stopProcess, tempDir } from './processes.mjs';
 import { coreSite, demoSite } from './site.mjs';
@@ -19,13 +20,16 @@ const DEMO_CSP = readConfig({}).siteCsp.replace(/connect-src [^;]+/, '$& ws://12
  * Starts page server and relay. app 'core': tests/core/host, app 'demo': apps/demo with the
  * browser profile on the server in a new empty folder (stack.profileDir). allowLocal lets the
  * relay reach local addresses (the test servers); without it, it runs like on the server.
- * A second device is a second Chromium context at the same stack.
+ * A second device is a second Chromium context at the same stack. `front` puts the proxy of
+ * front-proxy.mjs with these options in front of the page server, stack.engineRequests then has the
+ * paths of the requests for engine files with their count.
  */
 export async function startStack({
   app = 'core',
   token = '',
   allowLocal = true,
   engine = engineDir,
+  front = null,
 } = {}) {
   const demo = app === 'demo';
   const profileDir = demo ? tempDir('server-profile') : null;
@@ -36,7 +40,8 @@ export async function startStack({
     SITE_CSP: demo ? DEMO_CSP : 'off',
     ...(profileDir ? { PROFILE_DIR: profileDir } : {}),
   });
-  const origin = `http://localhost:${page.port}`;
+  const proxy = front && (await frontProxy(page.port, front));
+  const origin = `http://localhost:${proxy?.port ?? page.port}`;
   const relayEnv = {
     RELAY_TOKEN: token,
     RELAY_ALLOWED_ORIGINS: origin,
@@ -48,6 +53,7 @@ export async function startStack({
     token,
     profileDir,
     origin,
+    engineRequests: proxy?.requests,
     pageServer: page.child,
     relay: relay.child,
     relayPort: relay.port,

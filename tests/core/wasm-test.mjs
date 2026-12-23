@@ -9,6 +9,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import {
+  MANY_RESULT,
   MEMORY64_RESULT,
   MULTI_MEMORY_RESULT,
   source as wasmBytes,
@@ -129,6 +130,7 @@ const symbolsBefore = symbols();
     fixed.grow(1);
     result('detach', transfer + ',' + copy.byteLength + ',' + new Uint8Array(fixed.buffer)[10] + ',' + before.byteLength + ',' + fixed.buffer.byteLength);
     result('limit', errorName(() => new WebAssembly.Memory({ initial: 65536 })) + ',' + errorName(() => new WebAssembly.Memory({ initial: 1, maximum: 65536 }).grow(40000)));
+    result('many', manyRun(WebAssembly));
     // Pyodide sleeps on a shared memory with Atomics.wait in a worker
     const shared = new WebAssembly.Memory({ shared: true, initial: 1, maximum: 2 });
     const sharedBuffer = shared.buffer;
@@ -401,6 +403,11 @@ check(
   (await result('shared')) ===
     'SharedArrayBuffer,undefined,65536,131072,7,RangeError,LinkError,DataCloneError,timed-outtrue',
   results.get('shared'),
+);
+check(
+  'a module with 3000 imports and exports',
+  (await result('many')) === MANY_RESULT,
+  results.get('many'),
 );
 check(
   'several memories',

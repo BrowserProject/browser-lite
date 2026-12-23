@@ -49,7 +49,7 @@ before the engine download and reports missing features.
 | Response | Headers |
 |---|---|
 | The page with the browser, and in an iframe setup the top-level page | `Cross-Origin-Opener-Policy: same-origin`, `Cross-Origin-Embedder-Policy: require-corp` |
-| Worker and worklet scripts (`engine.js`, `sw.js`, `media-sw.js`, `audio-worklet.js`, `frame-reader-worker.js`, `opfs-writer.js`) | Same as the page |
+| Worker and worklet scripts (`engine.js`, `sw.js` and its parts, `audio-worklet.js`, `frame-reader-worker.js`, `opfs-writer.js`) | Same as the page |
 | Every subresource of the page | Same-origin, or `Cross-Origin-Resource-Policy` (`cross-origin` for shared CDNs) or CORS |
 
 The simplest rule: send COOP, COEP and CORP with every response of the browser route. That is
@@ -159,18 +159,25 @@ Pages inside the engine are not affected by this policy; the engine enforces the
 
 ## Service worker
 
-Needed for `<video>` and `<audio>` with media files (`media-sw.js`) and for downloads that stream
-into the host browser's downloads (`download-sw.js`); the core never registers one.
+Needed for `<video>` and `<audio>` with media files (`media-sw.js`), for downloads that stream
+into the host browser's downloads (`download-sw.js`) and for the HTTP cache in Safari
+(`cache-sw.js`); the core never registers one.
 
-- No own service worker: serve `@browser-lite/core/sw/sw.js`, `@browser-lite/core/sw/media-sw.js`
-  and `@browser-lite/core/sw/download-sw.js` (package exports, files in `dist/sw/`) from one
-  folder and pass `serviceWorker: { url: '/sw.js' }` (scope default: the folder of the URL).
+- No own service worker: serve `sw.js`, `media-sw.js`, `download-sw.js` and `cache-sw.js`
+  (package exports `@browser-lite/core/sw/<file>`, files in `dist/sw/`) from one folder and pass
+  `serviceWorker: { url: '/sw.js' }` (scope default: the folder of the URL).
 - Own service worker: call `importScripts('media-sw.js', 'download-sw.js')` before adding your own
   `fetch` listener, register the worker yourself and pass `serviceWorker: { registration }`. The
   parts add their own `fetch` and `message` listeners, answer only URLs below `bl-media/` and
   `bl-download/` relative to the scope and messages with a `bl` field, and touch no lifecycle.
   Your own fetch logic must leave those URLs alone and keep COOP/COEP/CORP on the responses it
-  produces.
+  produces. Every other request is yours, also those for the engine files: your listener may serve
+  them offline or add the headers.
+- Safari does not look into its HTTP cache for a request that a worker with a `fetch` listener
+  leaves alone, so it downloads the engine on every start (#771). Call
+  `importScripts('cache-sw.js')` after adding your own `fetch` listener: in Safari it answers what
+  that one left alone, the requests for the engine files (`engine.*` and `lazy/`) and for the
+  scripts, styles, fonts and images of the site.
 - A download (`Download.save()`, every download without a `download` listener) opens a hidden
   frame on `<scope>bl-download/...`; the worker answers its navigation with an attachment whose
   body streams the bytes the page posts (sandboxed, never shown), so the host browser saves the
