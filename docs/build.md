@@ -130,7 +130,8 @@ changes that add or rename much engine code (a WebKit update), or when
 `tests/core/deferred-test.mjs` finds the start needing a chunk; a deferred function still works,
 a thread only waits for its chunk when it needs one
 before that download is through. Whatever the sites run, OpenSSL, curl, nghttp2, SQLite and the
-JPEG, PNG and WebP decoders count as part of the start: a local page of the tool uses them (#787).
+JPEG, PNG and WebP decoders and the painting on the CPU of hosts without WebGL 2 count as part of the
+start: a local page of the tool uses them (#787).
 Functions no larger than a trampoline (24 bytes) always stay. `--add` only marks what a scenario
 ran as hot in the existing list (the page with text in other scripts whose fonts are held back,
 the page of the libraries, and given addresses):
