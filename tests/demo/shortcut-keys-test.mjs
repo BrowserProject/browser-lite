@@ -1,7 +1,9 @@
 // Keys typed right after a shortcut the page gets first (Ctrl+L, Ctrl+F) while the page is busy:
 // they wait in the host until the engine answered the shortcut's keydown, like in Chrome, and go
 // to whatever has the focus then. The address and find bars get every letter and the page none;
-// when the page handles the shortcut itself, the letters after it reach the page in order.
+// when the page handles the shortcut itself, the letters after it reach the page in order. On a Mac
+// the menu and the tooltips name the shortcuts with the Cmd symbol, or Control where the browser or
+// the system keeps the Cmd key.
 //
 //   node tests/demo/shortcut-keys-test.mjs [engine-dir]
 import {
@@ -86,6 +88,44 @@ check(
   'letters after a shortcut the page handles reach the page in order',
   own.page === 'abc' && own.active !== 'address',
   JSON.stringify(own),
+);
+
+const names = async (tab) => {
+  await tab.click('#menu-button');
+  return tab.evaluate(() => ({
+    menu: [...document.querySelectorAll('.panel-menu-item kbd')].map((key) => key.textContent),
+    titles: ['new-tab', 'bookmark'].map((id) => document.getElementById(id).title),
+  }));
+};
+const named = (shown, menu, titles) =>
+  shown.menu.join(' ') === menu && shown.titles.join() === titles;
+const pcNames = await names(page);
+check(
+  'the menu and the tooltips name the shortcuts',
+  named(
+    pcNames,
+    'Ctrl+T Ctrl+H Ctrl+Shift+O Ctrl+J Ctrl+F Ctrl+S Ctrl+P Ctrl+Shift+Del',
+    'New tab (Ctrl+T),Bookmark this page (Ctrl+D)',
+  ),
+  JSON.stringify(pcNames),
+);
+await page.close();
+const mac = await browser.newPage({ viewport: { width: 1000, height: 700 } });
+await mac.addInitScript(() =>
+  Object.defineProperty(Navigator.prototype, 'platform', { get: () => 'MacIntel' }),
+);
+const macResults = collect(mac);
+await mac.goto(stack.app({ url: siteURL }));
+await macResults.wait('ready', TIMEOUT);
+const macNames = await names(mac);
+check(
+  'on a Mac with the symbols of its keys',
+  named(
+    macNames,
+    '\u2303T \u2303H \u21e7\u2318O \u2318J \u2318F \u2318S \u2318P \u21e7\u2318\u232b',
+    'New tab (\u2303T),Bookmark this page (\u2318D)',
+  ),
+  JSON.stringify(macNames),
 );
 
 await browser.close();

@@ -5,6 +5,7 @@ import { isBookmarked } from './bookmarks.js';
 import { setIcon } from './icons.js';
 import { compactLayout } from './layout.js';
 import { startSettings } from './settings.js';
+import { shortcutTitle } from './shortcut-labels.js';
 import { showMenuZoom } from './side-panel.js';
 import type { Tab } from './tabs.js';
 import { byId, element, isInternal } from './util.js';
@@ -60,8 +61,9 @@ export function updateStar(url: string): void {
   const marked = isBookmarked(url);
   setIcon(star, marked ? 'star-filled' : 'star');
   star.classList.toggle('active', marked);
-  star.title = marked ? 'Edit bookmark (Ctrl+D)' : 'Bookmark this page (Ctrl+D)';
-  star.setAttribute('aria-label', marked ? 'Edit bookmark' : 'Bookmark this page');
+  const label = marked ? 'Edit bookmark' : 'Bookmark this page';
+  star.title = shortcutTitle(label, 'Ctrl+D');
+  star.setAttribute('aria-label', label);
   star.disabled = isInternal(url);
   followBookmarkBubble(url);
 }
