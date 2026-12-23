@@ -7,7 +7,9 @@
 // the frames of both, a video hidden and shown again gets its hole back, the frames copied into
 // the engine are read off the host's main thread (a worker, where the host has VideoFrame), and a
 // page that was left keeps the last picture of its video until the next page paints (before, its
-// hole was white from the commit on); then the host's <video> is gone, also when the view is hidden.
+// hole was white from the commit on), also when the page unloads the video itself while it is left, like
+// YouTube (the document counts as hidden then, and the video of a hidden page went at once); then the
+// host's <video> is gone, also when the view is hidden.
 //
 //   node tests/core/video-overlay-test.mjs [engine-dir]
 import {
@@ -66,11 +68,33 @@ const draw = setInterval(() => {
 }, 200);
 </script>`;
 
+// Left like YouTube: the document is hidden, and an update of the video's renderer (any new poster)
+// tells its player so before the player ends. No canvas reads this video, it would count as visible.
+// The page lies like the one above scrolled by 100 px
+const UNLOADS = `<!doctype html><title>Unloads its video</title><body style="margin:0;background:#fff">
+<video id="video" src="/clip.webm" muted loop playsinline autoplay style="position:absolute;left:40px;top:-60px;width:320px;height:240px"></video>
+<div style="position:absolute;left:150px;top:30px;width:40px;height:40px;background:rgb(0,0,255)"></div>
+<script>
+addEventListener('pagehide', () =>
+  document.addEventListener('visibilitychange', () => {
+    console.log('RESULT unloaded=' + document.hidden);
+    video.pause();
+    video.poster = '';
+    video.removeAttribute('src');
+    video.load();
+  }),
+);
+</script>`;
+
 // The stylesheet of /next answers when the test lets it: until then the page left stays in view
 const heldStyles = [];
 const { url: siteURL } = await serve((req, res) => {
   if (req.url === '/') {
     res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }).end(PAGE);
+    return;
+  }
+  if (req.url === '/unloads') {
+    res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }).end(UNLOADS);
     return;
   }
   if (req.url === '/next') {
@@ -296,43 +320,52 @@ async function run(label, params) {
 
   // Leaving the page: the next one commits and waits for its stylesheet; the page left, known by its
   // blue box, stays in view meanwhile (at most 4 s) with its video
-  await page.evaluate(() => {
-    window.blCommitted = false;
+  await page.evaluate(() =>
     window.blTest.view().on('commit', () => {
       window.blCommitted = true;
       window.blPlacedAtCommit = window.blPlacedVideos();
+    }),
+  );
+  const leave = async (what) => {
+    await page.evaluate(() => {
+      window.blCommitted = false;
+      window.blTest.eval("location.href = '/next'");
     });
-    window.blTest.eval("location.href = '/next'");
-  });
-  const origin = await canvasOrigin(page);
-  const left = [];
-  await waitFor(
-    async () => {
-      const committed = await page.evaluate(() => window.blCommitted);
-      const pixel = await screenPixel(page, origin.x + 250, origin.y + 30);
-      const boxShows = isBlue(await screenPixel(page, origin.x + 170, origin.y + 50));
-      if (committed && boxShows) left.push(pixel);
-      return committed && !boxShows;
-    },
-    30000,
-    50,
-  );
-  const atCommit = await page.evaluate(() => window.blPlacedAtCommit);
-  check(
-    `${label}: the page left keeps the picture of its video until the next page paints`,
-    atCommit === 1 && left.every(isRed),
-    `${atCommit} videos at the commit, ${JSON.stringify(left)}`,
-  );
-  await waitFor(() => heldStyles.length > 0, 20000);
-  for (const answer of heldStyles.splice(0)) answer();
-  const next = await waitForScreen(250, 30, isBlue);
-  check(`${label}: then the next page shows`, isBlue(next), JSON.stringify(next));
-  await waitFor(async () => (await placedVideos()) === 0, 5000);
-  check(
-    `${label}: and the video is gone`,
-    (await placedVideos()) === 0,
-    `${await placedVideos()} videos`,
-  );
+    const origin = await canvasOrigin(page);
+    const left = [];
+    await waitFor(
+      async () => {
+        const committed = await page.evaluate(() => window.blCommitted);
+        const pixel = await screenPixel(page, origin.x + 250, origin.y + 30);
+        const boxShows = isBlue(await screenPixel(page, origin.x + 170, origin.y + 50));
+        if (committed && boxShows) left.push(pixel);
+        return committed && !boxShows;
+      },
+      30000,
+      50,
+    );
+    const atCommit = await page.evaluate(() => window.blPlacedAtCommit);
+    check(
+      `${label}: ${what} keeps the picture of its video until the next page paints`,
+      atCommit === 1 && left.every(isRed),
+      `${atCommit} videos at the commit, ${JSON.stringify(left)}`,
+    );
+    await waitFor(() => heldStyles.length > 0, 20000);
+    for (const answer of heldStyles.splice(0)) answer();
+    const next = await waitForScreen(250, 30, isBlue);
+    check(`${label}: ${what}: then the next page shows`, isBlue(next), JSON.stringify(next));
+    await waitFor(async () => (await placedVideos()) === 0, 5000);
+    check(
+      `${label}: ${what}: and the video is gone`,
+      (await placedVideos()) === 0,
+      `${await placedVideos()} videos`,
+    );
+  };
+  await leave('the page left');
+  await page.evaluate((url) => window.blTest.load(url), new URL('/unloads', siteURL).href);
+  await waitForScreen(250, 30, isRed);
+  await leave('a page that unloads its video when left');
+  check(`${label}: that page was hidden then`, (await result('unloaded', 5000)) === 'true');
 
   // Left again, but the view is hidden before the next page paints
   results.delete('playing');

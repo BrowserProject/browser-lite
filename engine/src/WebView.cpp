@@ -2283,6 +2283,18 @@ void WebView::pinch(PinchPhase phase, float factor, FloatPoint focus)
         m_pinch = std::nullopt;
 }
 
+// WebCore repaints only the box of a match when it marks or unmarks it, but the highlight is as high
+// as the highest text of its line: a strip of it would stay. Everything shown is painted again instead
+// of following how each highlight is painted (shifted text, vertical writing, frames, layers).
+void WebView::repaintMatches()
+{
+    for (RefPtr<Frame> frame = m_page->mainFrame(); frame; frame = frame->tree().traverseNext()) {
+        RefPtr localFrame = dynamicDowncast<LocalFrame>(*frame);
+        if (CheckedPtr renderView = localFrame ? localFrame->contentRenderer() : nullptr)
+            renderView->repaintViewAndCompositedLayers();
+    }
+}
+
 // Find on the page (Ctrl+F): mark all matches, jump to the next one, report "match x of y" to
 // the host with the text it belongs to, so the host can drop the answer of an earlier search.
 // One pass lists and marks the matches; it looks for one more than the count reported, so the
@@ -2292,6 +2304,7 @@ void WebView::find(const String& text, bool backwards, bool again)
 {
     m_page->unmarkAllTextMatches();
     if (text.isEmpty()) {
+        repaintMatches();
         notifyHost(m_id, "find", "{\"text\":\"\",\"matches\":0,\"index\":0,\"more\":false}"_s);
         return;
     }
@@ -2306,6 +2319,7 @@ void WebView::find(const String& text, bool backwards, bool again)
             localFrame->editor().setMarkedTextMatchesAreHighlighted(true);
     }
     auto matches = m_page->findTextMatches(text, { FindOption::CaseInsensitive }, maxMatches + 1, true);
+    repaintMatches();
     auto found = m_page->findString(text, options);
     size_t count = std::min<size_t>(matches.ranges.size(), maxMatches);
     unsigned index = 0;
@@ -2324,6 +2338,7 @@ void WebView::find(const String& text, bool backwards, bool again)
 void WebView::stopFind()
 {
     m_page->unmarkAllTextMatches();
+    repaintMatches();
 }
 
 // History for the session (back/forward after a restart or discard). Each entry has the scroll

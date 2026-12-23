@@ -1,4 +1,4 @@
-# Status (2026-12-22)
+# Status (2026-12-23)
 
 Where the project stands, what was measured, what is open. Numbers like #142 refer to
 [decisions.md](decisions.md); real sites are in [compatibility.md](compatibility.md).
@@ -17,7 +17,7 @@ Where the project stands, what was measured, what is open. Numbers like #142 ref
 - [Device checks](compatibility.md#device-checks-2026-12-13) cover seven BrowserStack
   configurations. The iPhone stack overflow on GitHub is fixed (#748, #749).
 
-## Verification on 2026-12-22
+## Verification on 2026-12-22 and 2026-12-23
 
 Real devices on BrowserStack, demo builds of the working tree:
 
@@ -34,10 +34,20 @@ Real devices on BrowserStack, demo builds of the working tree:
 - Windows Firefox on BrowserStack, which has no WebGL: a VP8 clip of 1280x720 at 60 frames per second
   plays with 60.2 frames and 0.2 dropped per second (#768). YouTube dropped two thirds there before;
   its video was not measured again.
+- Pixel 9, Chrome: a playing YouTube video keeps its last picture until the next page paints (#805).
+- Pixel 9 and Windows Edge: umlauts, the euro sign and @ typed by WebDriver arrive in a text area
+  (#806). Edge: no strip of the highlight stays on Wikipedia after Escape (#807, with the first fix,
+  which repainted only the lines).
 - iPhone 15, iOS 27: a bitmap of the canvas's size empties a canvas, `null` still does not (#764).
 
 ## What works
 
+- A YouTube video keeps its last picture while the next page loads: before, its area turned white
+  (#805).
+- Text whose keydown has no `key` (umlauts typed by WebDriver, injected text) reaches page fields
+  (#806).
+- No strip of the highlight stays beside a match when the find bar closes, also of shifted text and
+  in vertical writing (#807).
 - A start on a slow device keeps its storage: the lock is given up only when another tab holds it
   (#774).
 - Every window of the demo brings back its own tabs after a reload, also a `data:` page opened with
