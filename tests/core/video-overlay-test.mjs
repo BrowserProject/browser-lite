@@ -8,7 +8,8 @@
 // the engine are read off the host's main thread (a worker, where the host has VideoFrame), and a
 // page that was left keeps the last picture of its video until the next page paints (before, its
 // hole was white from the commit on), also when the page unloads the video itself while it is left, like
-// YouTube (the document counts as hidden then, and the video of a hidden page went at once); then the
+// YouTube (the document counts as hidden then, and the video of a hidden page went at once), and also
+// when it is left while it scrolls (the page left went at once, the view was white); then the
 // host's <video> is gone, also when the view is hidden.
 //
 //   node tests/core/video-overlay-test.mjs [engine-dir]
@@ -326,7 +327,11 @@ async function run(label, params) {
       window.blPlacedAtCommit = window.blPlacedVideos();
     }),
   );
-  const leave = async (what) => {
+  const leave = async (what, whileScrolling = false) => {
+    let scrolls = whileScrolling;
+    const scrolling = (async () => {
+      for (let i = 0; scrolls; i++) await page.mouse.wheel(0, i % 2 ? 3 : -3);
+    })();
     await page.evaluate(() => {
       window.blCommitted = false;
       window.blTest.eval("location.href = '/next'");
@@ -344,10 +349,12 @@ async function run(label, params) {
       30000,
       50,
     );
+    scrolls = false;
+    await scrolling;
     const atCommit = await page.evaluate(() => window.blPlacedAtCommit);
     check(
       `${label}: ${what} keeps the picture of its video until the next page paints`,
-      atCommit === 1 && left.every(isRed),
+      atCommit === 1 && left.length > 0 && left.every(isRed),
       `${atCommit} videos at the commit, ${JSON.stringify(left)}`,
     );
     await waitFor(() => heldStyles.length > 0, 20000);
@@ -366,6 +373,14 @@ async function run(label, params) {
   await waitForScreen(250, 30, isRed);
   await leave('a page that unloads its video when left');
   check(`${label}: that page was hidden then`, (await result('unloaded', 5000)) === 'true');
+
+  // The scrolling thread moves the layers of the page while the engine takes them apart
+  await page.evaluate((url) => window.blTest.load(url), siteURL);
+  await waitForScreen(250, 100, isRed);
+  await page.evaluate(() => window.blTest.eval('scrollTo(0, 100)'));
+  await waitForScreen(250, 30, isRed);
+  await page.mouse.move(600, 500);
+  await leave('a page left while it scrolls', true);
 
   // Left again, but the view is hidden before the next page paints
   results.delete('playing');

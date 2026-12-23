@@ -950,8 +950,11 @@ void FrameLoaderClient::transitionToCommittedForNewPage(InitializingIframe)
     Ref frame = m_frameLoader->frame();
     RefPtr oldView = frame->view();
     IntSize size = oldView ? oldView->size() : IntSize { };
-    if (frame->isMainFrame())
+    if (frame->isMainFrame()) {
         size = m_view->size();
+        // createView() takes the layers of the page left apart
+        m_view->holdLastFrame();
+    }
     frame->createView(size, std::nullopt, { }, false);
     if (RefPtr view = frame->view())
         view->setCanHaveScrollbars(true);

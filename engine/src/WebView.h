@@ -285,6 +285,9 @@ public:
     // its load ends or paintHoldingLimit passed. Rendering updates go on, only nothing new is
     // shown
     void holdPaintForNewPage();
+    // Before the layers of the page left are taken apart (LayerTreeHostWasm::holdLayerStates). Not
+    // for the initial empty document: its frames get the compositor ready before the first page comes
+    void holdLastFrame();
     // Back/forward cache: the commit of a cached page, then the page back in the frame
     void willRestoreFromCache();
     void didRestoreFromCache();

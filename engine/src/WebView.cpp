@@ -835,6 +835,9 @@ GraphicsLayerFactory* WebView::graphicsLayerFactory() const
 void WebView::attachRootGraphicsLayer(GraphicsLayer* layer)
 {
     if (m_layerTreeHost) {
+        // A page that goes into the back/forward cache loses its layers before the commit
+        if (!layer)
+            holdLastFrame();
         m_layerTreeHost->setRootCompositingLayer(layer);
         return;
     }
@@ -2539,6 +2542,13 @@ void WebView::didCommitLoad()
 // Chrome's limit for a new page that has not painted yet (new_content_rendering_timeout): after it
 // the view shows the new page as it is
 static constexpr Seconds paintHoldingLimit = 4_s;
+
+void WebView::holdLastFrame()
+{
+    RefPtr frame = mainFrame();
+    if (m_layerTreeHost && frame && frame->loader().stateMachine().committedFirstRealDocumentLoad())
+        m_layerTreeHost->holdLayerStates();
+}
 
 void WebView::holdPaintForNewPage()
 {
