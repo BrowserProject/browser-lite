@@ -1,8 +1,9 @@
-// Lazy fonts of other scripts (#255 in docs/decisions.md, setLazyWaitLimit in
-// engine/src/LazyFiles.cpp): a page whose text needs one that is still on the way does not wait
-// for it longer than the wait limit; once the font arrives, only the text that may take it is
-// laid out again (engine/src/FontArrival.cpp), also in a page that waits in the back/forward
-// cache meanwhile.
+// Lazy fonts (#255 and #811 in docs/decisions.md, setLazyWaitLimit in engine/src/LazyFiles.cpp): a
+// page whose text needs one that is still on the way does not wait for it longer than the wait
+// limit; once the font arrives, the text that may take it is laid out again
+// (engine/src/FontArrival.cpp), also in a page that waits in the back/forward cache meanwhile. With
+// the fonts of Arial and Courier, which most pages use: requests without an answer and failed ones,
+// which are not sent again at once, and the text of a canvas, which waits for one, but only once.
 //
 //   node tests/core/fonts-test.mjs [engine-dir]
 import {
@@ -46,6 +47,53 @@ addEventListener('pageshow', (event) => {
 const PAGES = {
   '/': page('thai', 'สวัสดีครับ'),
   '/georgian': page('georgian', 'გამარჯობა'),
+  // Regular, bold and italic text in Arial, widths on demand
+  '/arial': `<!doctype html><title>Arial</title><body style="margin:20px;font:16px Arial">
+<h1>Bold text</h1><p><i>Italic</i> <span id="text">The quick brown fox jumps over the lazy dog 0123456789</span></p>
+<script>
+const start = performance.now();
+document.body.offsetHeight;
+console.log('RESULT arialblocked=' + (performance.now() - start));
+const width = () => document.getElementById('text').getBoundingClientRect().width;
+console.log('RESULT arialfirst=' + width());
+const timer = setInterval(() => {
+  if (Math.abs(width() - 410.03) > 1) return;
+  clearInterval(timer);
+  console.log('RESULT ariallaidout=' + width());
+}, 100);
+</script>`,
+  // Text of a canvas in Courier and of one in a worker in Times, measured again and again
+  '/courier': `<!doctype html><title>Courier</title><script>
+const context = document.createElement('canvas').getContext('2d');
+const measure = (font) => {
+  const start = performance.now();
+  context.font = font;
+  const { width } = context.measureText('iiiiiiiiii');
+  return { width, ms: performance.now() - start };
+};
+const waited = ['20px "Courier New"', 'bold 20px "Courier New"', '30px "Courier New"'].map(measure);
+console.log('RESULT couriertimes=' + JSON.stringify(waited.map(({ ms }) => Math.round(ms))));
+const timer = setInterval(() => {
+  const { width } = measure('20px "Courier New"');
+  if (Math.abs(width - 120) > 1) return;
+  clearInterval(timer);
+  console.log('RESULT courierthere=' + width);
+}, 100);
+const worker = new Worker(URL.createObjectURL(new Blob([\`
+const context = new OffscreenCanvas(10, 10).getContext('2d');
+setInterval(() => {
+  context.font = '20px "Times New Roman"';
+  postMessage(context.measureText('iiiiiiiiii').width);
+}, 100);\`])));
+let first = true;
+worker.onmessage = ({ data }) => {
+  if (first) console.log('RESULT workerfirst=' + data);
+  first = false;
+  if (Math.abs(data - 55.6) > 0.5) return;
+  worker.terminate();
+  console.log('RESULT workerthere=' + data);
+};
+</script>`,
   '/other': '<!doctype html><title>Other</title><script>console.log("RESULT other=1")</script>',
 };
 const { url: siteURL } = await serve((req, res) => {
@@ -66,24 +114,29 @@ const arrivals = () =>
     .filter((blocks) => blocks !== undefined)
     .map(Number);
 
-// A font of lazy/fonts/scripts: every request waits until released
+// The requests of a font (its files in lazy/fonts) wait until released, or fail until then
 const HOLD_MS = 5000;
-function holdFont(name) {
+function holdFont(files, { fail = false } = {}) {
   const font = { requests: 0, releasedAt: 0, release: () => {} };
   const released = new Promise((resolve) => {
     font.release = resolve;
   }).then(() => {
     font.releasedAt = Date.now();
   });
-  context.route(`**/lazy/fonts/scripts/${name}-*`, async (route) => {
+  context.route(`**/lazy/fonts/${files}`, async (route) => {
     font.requests++;
+    if (fail && !font.releasedAt) return route.fulfill({ status: 503 });
     await released;
     await route.continue();
   });
   return font;
 }
 
-const thai = holdFont('NotoSansThai');
+const thai = holdFont('scripts/NotoSansThai-*');
+const arimo = holdFont('text/Arimo-*');
+const cousine = holdFont('text/Cousine-Bold.*');
+const tinos = holdFont('text/Tinos-*');
+const failing = holdFont('text/Cousine-Regular.*', { fail: true });
 check('browser starts', await openHost(tab, stack.app({ url: siteURL, log: '1' })));
 const first = await results.wait('thaifirst', HOLD_MS + 10000);
 check(
@@ -108,7 +161,7 @@ setTimeout(thai.release, HOLD_MS);
 
   // A page left for another one before its font arrives comes back from the back/forward cache
   // with its text laid out with the font
-  const georgian = holdFont('NotoSansGeorgian');
+  const georgian = holdFont('scripts/NotoSansGeorgian-*');
   await tab.evaluate((url) => window.blTest.load(url), `${siteURL}georgian`);
   const before = await results.wait('georgianfirst', HOLD_MS + 10000);
   check(
@@ -129,6 +182,50 @@ setTimeout(thai.release, HOLD_MS);
     restored !== null && restored !== before,
     `${before} -> ${restored}`,
   );
+}
+
+// Fonts of a family: the text shows with Noto Sans until they are there
+await tab.evaluate((url) => window.blTest.load(url), `${siteURL}arial`);
+{
+  const blocked = await results.wait('arialblocked', 60000);
+  check(
+    'text in Arial does not wait for requests without an answer',
+    Number(blocked) < 4000,
+    `${blocked} ms`,
+  );
+  const width = Number(await results.wait('arialfirst', 5000));
+  check('it shows with a font that is there', width > 420, `${width} px`);
+  await tab.waitForTimeout(2000);
+  check(
+    'every file is requested once',
+    arimo.requests === 3,
+    `${arimo.requests} requests for regular, bold and italic`,
+  );
+  arimo.release();
+  const laidOut = await results.wait('ariallaidout', 20000);
+  check('once the font is there the text is laid out again with it', laidOut !== null, laidOut);
+}
+
+// The text of a canvas waits, the page reads its width at once
+await tab.evaluate((url) => window.blTest.load(url), `${siteURL}courier`);
+{
+  const times = JSON.parse(await results.wait('couriertimes', 60000));
+  check(
+    'the text of a canvas waits once for a font without an answer, not for one that failed',
+    times[0] < 4000 && times[1] > 6000 && times[2] < 4000,
+    `${times.join(', ')} ms`,
+  );
+  const inWorker = await results.wait('workerfirst', 60000);
+  check('the text of a worker goes on too', Number(inWorker) > 0, `${inWorker} px`);
+  const before = failing.requests;
+  check('a failed font is not requested again at once', before <= 2, `${before} requests`);
+  failing.release();
+  cousine.release();
+  tinos.release();
+  const width = await results.wait('courierthere', 60000);
+  check('a failed font is fetched again after a while', width !== null, width);
+  const later = await results.wait('workerthere', 60000);
+  check('the worker has its font once it is there', later !== null, later);
 }
 
 await browser.close();

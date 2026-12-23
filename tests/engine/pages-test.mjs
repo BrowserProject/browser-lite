@@ -12,7 +12,8 @@
 //   font-stacks.html  unknown families skipped in a stack, also 200 in a row, Apple and system
 //                  names mapped, also before another generic family (patch 0176)
 //   font-metrics.html  Arial, Times and Courier have the widths and line heights of every desktop
-//                  browser, text in other scripts stays in its family (patch 0198)
+//                  browser, text in other scripts, also from local(), and letters with accents of their own
+//                  stay in their family (patch 0198)
 //   symbols.html   arrows, mathematical operators and letters have a glyph
 //   control-painting.html  focus rings follow border-radius (patch 0194), appearance: none hides
 //                  the clear button of a search field (patch 0195): check-control-painting.mjs
@@ -152,12 +153,11 @@ const CASES = [
   { name: 'stack', wait: 'STACK done' },
   { name: 'limits', wait: 'LIMITS done' },
   { name: 'hang', wait: 'HANG done', env: { BL_SCRIPT_TIMEOUT: '2' } },
-  // The fonts have all the time they need, on a busy machine too
-  { name: 'lazy', wait: 'LAZY done', env: { BL_FALLBACK_FONT_WAIT: '-1' } },
+  { name: 'lazy', wait: 'LAZY done' },
   { name: 'svg-use', size: [400, 40], wait: 'SVGUSE done' },
   { name: 'font-stacks', wait: 'FONTS done' },
   { name: 'font-metrics', size: [800, 600], wait: 'FONT-METRICS done' },
-  { name: 'symbols', wait: 'SYMBOLS done', env: { BL_FALLBACK_FONT_WAIT: '-1' } },
+  { name: 'symbols', wait: 'SYMBOLS done' },
   { name: 'computed-style', wait: 'COMPUTED done' },
   { name: 'localized-strings', wait: 'L10N done' },
   { name: 'absent-properties', wait: 'ABSENT done' },
@@ -173,7 +173,7 @@ const CASES = [
   { name: 'transform-presence', size: [800, 600], wait: 'TRANSFORM done' },
   { name: 'replaced-percent-heights', size: [1280, 800], wait: 'REPLACED done' },
   { name: 'image-load-events', wait: 'IMGLOAD done' },
-  { name: 'canvas-text-fonts', wait: 'CANVASFONTS done' },
+  { name: 'canvas-text-fonts', wait: 'CANVASFONTS done', env: { BL_FALLBACK_FONT_WAIT: '300' } },
   { name: 'route-styles', size: [800, 600], wait: 'ROUTESTYLES done' },
   { name: 'hover-states', size: [400, 600], wait: 'HOVERSTATES done' },
   { name: 'touch-targets', size: [400, 600], wait: 'TOUCHTARGETS done' },
@@ -275,7 +275,13 @@ for (const { name, label = name, size = [200, 200], wait, env = {}, check, expec
       ...size.map(String),
     ],
     {
-      env: { ...process.env, ...(wait ? { RENDER_WAIT_FOR: wait } : {}), ...env },
+      // The fonts have all the time they need, on a busy machine too
+      env: {
+        ...process.env,
+        BL_FALLBACK_FONT_WAIT: '-1',
+        ...(wait ? { RENDER_WAIT_FOR: wait } : {}),
+        ...env,
+      },
       encoding: 'utf8',
       maxBuffer: 64 << 20,
     },

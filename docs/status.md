@@ -49,11 +49,13 @@ Real devices on BrowserStack, demo builds of the working tree:
 
 ## What works
 
-- Shown wrong before, found by comparing 91 sites with Chromium: Pyodide 314 starts (#776, #810), arrows
-  and mathematical symbols have glyphs (#777), focus rings follow rounded corners (#778), pages hide
-  the clear button of a search field (#779), a slow web font counts as loading (#780), Arial, Times
-  and Courier have the metrics of desktop browsers (#781), digits rolling out of a masked box stay
-  hidden (#783).
+- Shown wrong before, found by comparing 91 sites with Chromium: Pyodide 314 starts (#776, #810),
+  arrows and mathematical symbols have glyphs (#777), focus rings follow rounded corners (#778),
+  pages hide the clear button of a search field (#779), a slow web font counts as loading (#780),
+  Arial, Times and Courier have the metrics of desktop browsers (#781), also from `local()` and with
+  accents as characters of their own (#812), digits rolling out of a masked box stay hidden (#783).
+- A page in Arial shows within 300 ms of its first layout when the requests of its fonts get no
+  answer, and gets them once they arrive (#811).
 - Loading (#786 to #792, 2026-12-22, engine with and without the changes in turn, medians, Chromium
   on a server at a load of about 100). First page right after a start from the cache, 17 runs each:
   CNN paints after 1.5 instead of 1.9 s (slowest run 2.4 instead of 5.9 s) and loads as fast. Two

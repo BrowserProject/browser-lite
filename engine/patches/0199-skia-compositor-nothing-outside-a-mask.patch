@@ -1,8 +1,31 @@
 diff --git a/Source/WebCore/platform/graphics/skia/SkiaCompositingLayer.cpp b/Source/WebCore/platform/graphics/skia/SkiaCompositingLayer.cpp
-index 7723a6d..8d4c67a 100644
+index 7723a6d43fe38d522f9560f028bb707065765161..195e27b6d9b4819afb4703975833e8d13e114f46 100644
 --- a/Source/WebCore/platform/graphics/skia/SkiaCompositingLayer.cpp
 +++ b/Source/WebCore/platform/graphics/skia/SkiaCompositingLayer.cpp
-@@ -1449,7 +1449,8 @@ sk_sp<SkImage> SkiaCompositingLayer::maskImage()
+@@ -1435,6 +1435,22 @@ static void clipRectIgnoringCanvasMatrix(SkCanvas& canvas, const IntRect& rect)
+     canvas.setMatrix(matrix);
+ }
+ 
++// Clips to a rectangle a matrix maps to the coordinates of the canvas. Pixels it only covers in part
++// stay whole when its edges are parallel to theirs: what shows inside has edges of its own there.
++static void clipMappedRect(SkCanvas& canvas, const SkRect& rect, const SkMatrix& matrix)
++{
++    auto toDevice = SkMatrix::Concat(canvas.getLocalToDeviceAs3x3(), matrix);
++    if (toDevice.rectStaysRect()) {
++        // The tolerance is for the rounding of the matrices
++        auto deviceRect = toDevice.mapRect(rect).makeInset(0.01, 0.01).roundOut();
++        if (!deviceRect.intersect(canvas.getDeviceClipBounds()))
++            deviceRect.setEmpty();
++        clipRectIgnoringCanvasMatrix(canvas, IntRect(deviceRect));
++        return;
++    }
++    canvas.clipPath(SkPath::Rect(rect).makeTransform(matrix), true);
++}
++
+ sk_sp<SkImage> SkiaCompositingLayer::maskImage()
+ {
+     if (m_maskImage)
+@@ -1449,7 +1465,8 @@ sk_sp<SkImage> SkiaCompositingLayer::maskImage()
      rect.scale(scale);
  
      auto* grContext = PlatformDisplay::sharedDisplay().skiaGrContext();
@@ -12,13 +35,18 @@ index 7723a6d..8d4c67a 100644
      auto surface = SkSurfaces::RenderTarget(grContext, skgpu::Budgeted::kNo, imageInfo, 0, kTopLeft_GrSurfaceOrigin, nullptr);
      if (!surface)
          return nullptr;
-@@ -1613,7 +1614,8 @@ void SkiaCompositingLayer::paintWithMaskAndBackdrop(SkCanvas& canvas, PaintConte
+@@ -1613,8 +1630,13 @@ void SkiaCompositingLayer::paintWithMaskAndBackdrop(SkCanvas& canvas, PaintConte
  
          if (shouldClipPath)
              canvas.clipPath(m_mask->m_clipPath->makeTransform(matrix), true);
 -        else if (auto maskShader = maskImage->makeShader(SkiaUtilities::samplingOptionsForMatrix(SkMatrix::Concat(canvas.getLocalToDeviceAs3x3(), matrix)), &matrix))
-+        // Nothing shows outside the mask, also no child that has moved out of it
-+        else if (auto maskShader = maskImage->makeShader(SkTileMode::kDecal, SkTileMode::kDecal, SkiaUtilities::samplingOptionsForMatrix(SkMatrix::Concat(canvas.getLocalToDeviceAs3x3(), matrix)), &matrix))
++        else if (auto maskShader = maskImage->makeShader(SkiaUtilities::samplingOptionsForMatrix(SkMatrix::Concat(canvas.getLocalToDeviceAs3x3(), matrix)), &matrix)) {
++            // Nothing shows outside the mask, also no child that has moved out of it: the shader
++            // repeats the edge of its image there. With transparent pixels instead (kDecal) an
++            // enlarged mask fades out at its edges.
++            clipMappedRect(canvas, SkRect::Make(maskImage->bounds()), matrix);
              canvas.clipShader(maskShader);
++        }
      }
  
+     if (m_backdrop.filter && context.paintingBackdropForLayer != this)
