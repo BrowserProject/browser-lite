@@ -1,0 +1,641 @@
+diff --git a/Source/WebCore/css/SelectorChecker.cpp b/Source/WebCore/css/SelectorChecker.cpp
+index f0c1f9705..9572c2f78 100644
+--- a/Source/WebCore/css/SelectorChecker.cpp
++++ b/Source/WebCore/css/SelectorChecker.cpp
+@@ -96,7 +96,7 @@ static bool matchesActiveViewTransitionTypePseudoClass(const Element& element, c
+ }
+ 
+ struct SelectorChecker::LocalContext {
+-    LocalContext(const CSSSelector& selector, const Element& element, VisitedMatchType visitedMatchType, std::optional<Style::PseudoElementIdentifier> requestedPseudoElement)
++    LocalContext(const CSSSelector& selector, const Element& element, VisitedMatchType visitedMatchType, const Style::PseudoElementIdentifier* requestedPseudoElement)
+         : selector(&selector)
+         , element(&element)
+         , visitedMatchType(visitedMatchType)
+@@ -104,11 +104,13 @@ struct SelectorChecker::LocalContext {
+         , requestedPseudoElement(requestedPseudoElement)
+     { }
+ 
++    // Copied for every step of a selector, so nothing here counts references: matching never
++    // changes the tree and the caller keeps the element alive.
+     const CSSSelector* selector;
+-    CheckedPtr<const Element> element;
++    const Element* element;
+     VisitedMatchType visitedMatchType;
+     const CSSSelector* firstSelectorOfTheFragment;
+-    std::optional<Style::PseudoElementIdentifier> requestedPseudoElement;
++    const Style::PseudoElementIdentifier* requestedPseudoElement;
+     bool isMatchElement { true };
+     bool isSubjectOrAdjacentElement { true };
+     bool inFunctionalPseudoClass { false };
+@@ -121,6 +123,18 @@ struct SelectorChecker::LocalContext {
+     bool isNegation { false };
+ };
+ 
++// browser-lite: matchIteratively() matches without recursion and without a context per step, which
++// the CSS JIT of other ports does better but which does not exist here. It gives up on the few
++// selectors that depend on where a rule comes from or on visited links (isUnsupported), then
++// matchRecursively() decides.
++struct SelectorChecker::IterativeState {
++    const PseudoElementType* requestedPseudoElement { nullptr };
++    bool isUnsupported { false };
++    bool isMatchElement { true };
++    bool isSubjectOrAdjacentElement { true };
++    bool inFunctionalPseudoClass { false };
++};
++
+ static inline void addStyleRelation(SelectorChecker::CheckingContext& checkingContext, const Element& element, Style::Relation::Type type, unsigned value = 1)
+ {
+     ASSERT(value == 1 || type == Style::Relation::NthChildIndex || type == Style::Relation::AffectedByEmpty);
+@@ -236,28 +250,44 @@ bool SelectorChecker::match(const CSSSelector& selector, const Element& element,
+ {
+     ASSERT_WITH_SECURITY_IMPLICATION(!selector.destructorHasBeenCalled());
+ 
+-    auto requestedPseudoElement = checkingContext.requestedPseudoElement();
+-    LocalContext context(selector, element, checkingContext.resolvingMode == SelectorChecker::Mode::QueryingRules ? VisitedMatchType::Disabled : VisitedMatchType::Enabled, requestedPseudoElement);
++    auto requestedPseudoElementType = checkingContext.requestedPseudoElementType();
++    EnumSet<PseudoElementType> collectedPseudoElements;
++    auto matchType = MatchType::Element;
+ 
+-    if (checkingContext.styleScopeOrdinal == Style::ScopeOrdinal::Shadow) {
+-        ASSERT(element.shadowRoot());
+-        // Rules coming from the element's shadow tree must match :host pseudo class.
+-        context.mustMatchHostPseudoClass = true;
++    IterativeState state { .requestedPseudoElement = requestedPseudoElementType, .isUnsupported = checkingContext.styleScopeOrdinal == Style::ScopeOrdinal::Shadow };
++    if (!state.isUnsupported) {
++        if (matchIteratively(checkingContext, selector, element, state, collectedPseudoElements)) {
++            if (collectedPseudoElements)
++                matchType = MatchType::VirtualPseudoElementOnly;
++        } else if (!state.isUnsupported)
++            return false;
+     }
+ 
+-    EnumSet<PseudoElementType> collectedPseudoElements;
+-    MatchResult result = matchRecursively(checkingContext, context, collectedPseudoElements);
+-    if (result.match != Match::SelectorMatches)
+-        return false;
++    if (state.isUnsupported) {
++        collectedPseudoElements = { };
++        auto requestedPseudoElement = checkingContext.requestedPseudoElement();
++        LocalContext context(selector, element, checkingContext.resolvingMode == SelectorChecker::Mode::QueryingRules ? VisitedMatchType::Disabled : VisitedMatchType::Enabled, requestedPseudoElement ? &*requestedPseudoElement : nullptr);
++
++        if (checkingContext.styleScopeOrdinal == Style::ScopeOrdinal::Shadow) {
++            ASSERT(element.shadowRoot());
++            // Rules coming from the element's shadow tree must match :host pseudo class.
++            context.mustMatchHostPseudoClass = true;
++        }
+ 
+-    if (requestedPseudoElement)
+-        return collectedPseudoElements.contains(requestedPseudoElement->type);
++        MatchResult result = matchRecursively(checkingContext, context, collectedPseudoElements);
++        if (result.match != Match::SelectorMatches)
++            return false;
++        matchType = result.matchType;
++    }
++
++    if (requestedPseudoElementType)
++        return collectedPseudoElements.contains(*requestedPseudoElementType);
+ 
+     if (collectedPseudoElements) {
+         if (checkingContext.resolvingMode == Mode::ResolvingStyle)
+             checkingContext.publicPseudoElements = collectedPseudoElements & allPublicPseudoElementTypes;
+ 
+-        return checkingContext.resolvingMode == Mode::StyleInvalidation || result.matchType == MatchType::Element;
++        return checkingContext.resolvingMode == Mode::StyleInvalidation || matchType == MatchType::Element;
+     }
+     return true;
+ }
+@@ -269,7 +299,7 @@ bool SelectorChecker::matchHostPseudoClass(const CSSSelector& selector, const El
+ 
+     if (auto* selectorList = selector.selectorList()) {
+         ASSERT(selectorList->size() == 1);
+-        LocalContext context(selectorList->first(), element, VisitedMatchType::Enabled, std::nullopt);
++        LocalContext context(selectorList->first(), element, VisitedMatchType::Enabled, nullptr);
+         context.inFunctionalPseudoClass = true;
+         context.pseudoElementEffective = false;
+         EnumSet<PseudoElementType> ignoredPseudoElements;
+@@ -436,7 +466,7 @@ SelectorChecker::MatchResult SelectorChecker::matchRecursively(CheckingContext&
+         if (!context.selector->hasDescendantOrChildRelation())
+             nextContext.visitedMatchType = VisitedMatchType::Disabled;
+ 
+-        nextContext.requestedPseudoElement = std::nullopt;
++        nextContext.requestedPseudoElement = nullptr;
+ 
+         bool allowMultiplePseudoElements = relation == CSSSelector::Relation::ShadowDescendant;
+         // Virtual pseudo element is only effective in the rightmost fragment.
+@@ -791,6 +821,239 @@ static inline bool NODELETE tagMatches(const Element& element, const CSSSelector
+     return namespaceURI == starAtom() || namespaceURI == element.namespaceURI();
+ }
+ 
++bool SelectorChecker::attributeMatches(const Element& element, const CSSSelector& selector) const
++{
++    if (!element.hasAttributes())
++        return false;
++
++    const QualifiedName& attr = selector.attribute();
++    bool caseSensitive = [&] {
++        switch (selector.attributeMatchType()) {
++        case CSSSelector::AttributeMatchType::CaseInsensitive:
++            return false;
++        case CSSSelector::AttributeMatchType::CaseSensitive:
++            return true;
++        case CSSSelector::AttributeMatchType::Default:
++            return !(m_documentIsHTML && element.isHTMLElement() && !HTMLDocument::isCaseSensitiveAttribute(attr));
++        }
++        ASSERT_NOT_REACHED();
++        return true;
++    }();
++
++    return anyAttributeMatches(element, selector, attr, caseSensitive);
++}
++
++static bool canMatchShadowHost(const CSSSelector& selector)
++{
++    switch (selector.pseudoClass()) {
++    case CSSSelector::PseudoClass::Host:
++    case CSSSelector::PseudoClass::Scope:
++        return true;
++    case CSSSelector::PseudoClass::Has:
++        // Not without :host next to it.
++        return false;
++    default:
++        break;
++    }
++    auto* selectorList = selector.selectorList();
++    if (!selectorList)
++        return false;
++    for (auto& firstSelector : *selectorList) {
++        for (auto* subselector = &firstSelector; subselector; subselector = subselector->precedingInComplexSelector()) {
++            if (subselector->match() == CSSSelector::Match::PseudoClass && canMatchShadowHost(*subselector))
++                return true;
++        }
++    }
++    return false;
++}
++
++ALWAYS_INLINE bool SelectorChecker::checkOneIteratively(CheckingContext& checkingContext, const CSSSelector& selector, const CSSSelector& firstSelectorOfTheCompound, const Element& element, IterativeState& state, EnumSet<PseudoElementType>& collectedPseudoElements) const
++{
++    auto matchesAnyInList = [&] {
++        for (auto& subselector : *selector.selectorList()) {
++            auto substate = state;
++            substate.requestedPseudoElement = nullptr;
++            substate.inFunctionalPseudoClass = true;
++            bool matches = matchIteratively(checkingContext, subselector, element, substate, collectedPseudoElements);
++            if (substate.isUnsupported) {
++                state.isUnsupported = true;
++                return false;
++            }
++            if (matches)
++                return true;
++        }
++        return false;
++    };
++
++    switch (selector.match()) {
++    case CSSSelector::Match::Tag:
++        return tagMatches(element, selector);
++    case CSSSelector::Match::Class:
++        return element.hasClassName(selector.value());
++    case CSSSelector::Match::Id:
++        return element.idForStyleResolution() == selector.value();
++    case CSSSelector::Match::Exact:
++    case CSSSelector::Match::Set:
++    case CSSSelector::Match::List:
++    case CSSSelector::Match::Hyphen:
++    case CSSSelector::Match::Contain:
++    case CSSSelector::Match::Begin:
++    case CSSSelector::Match::End:
++        return attributeMatches(element, selector);
++    case CSSSelector::Match::PseudoClass:
++        switch (selector.pseudoClass()) {
++        case CSSSelector::PseudoClass::Not:
++            return !matchesAnyInList();
++        case CSSSelector::PseudoClass::Is:
++        case CSSSelector::PseudoClass::Where:
++        case CSSSelector::PseudoClass::WebKitAny:
++            return matchesAnyInList();
++        case CSSSelector::PseudoClass::Host:
++        case CSSSelector::PseudoClass::Scope:
++        case CSSSelector::PseudoClass::Visited:
++            state.isUnsupported = true;
++            return false;
++        default: {
++            LocalContext context(selector, element, VisitedMatchType::Disabled, nullptr);
++            context.firstSelectorOfTheFragment = &firstSelectorOfTheCompound;
++            context.isMatchElement = state.isMatchElement;
++            context.isSubjectOrAdjacentElement = state.isSubjectOrAdjacentElement;
++            context.inFunctionalPseudoClass = state.inFunctionalPseudoClass;
++            auto matchType = MatchType::Element;
++            return checkOne(checkingContext, context, matchType);
++        }
++        }
++    case CSSSelector::Match::PseudoElement: {
++        // Only those that need no further check and that end the subject.
++        bool endsCompound = !selector.precedingInComplexSelector() || selector.relation() != CSSSelector::Relation::Subselector;
++        if (state.inFunctionalPseudoClass || !state.isMatchElement || !endsCompound)
++            break;
++        switch (selector.pseudoElement()) {
++        case CSSSelector::PseudoElement::After:
++        case CSSSelector::PseudoElement::Backdrop:
++        case CSSSelector::PseudoElement::Before:
++        case CSSSelector::PseudoElement::FirstLetter:
++        case CSSSelector::PseudoElement::FirstLine:
++        case CSSSelector::PseudoElement::Marker:
++        case CSSSelector::PseudoElement::Selection:
++            if (checkingContext.resolvingMode == Mode::QueryingRules)
++                return false;
++            collectedPseudoElements.add(*CSSSelector::stylePseudoElementTypeFor(selector.pseudoElement()));
++            return true;
++        default:
++            break;
++        }
++        break;
++    }
++    default:
++        break;
++    }
++    state.isUnsupported = true;
++    return false;
++}
++
++bool SelectorChecker::matchIteratively(CheckingContext& checkingContext, const CSSSelector& firstSelector, const Element& firstElement, IterativeState& state, EnumSet<PseudoElementType>& collectedPseudoElements) const
++{
++    // Where to go on when a compound does not match: only the nearest descendant and the nearest
++    // subsequent-sibling combinator can still change the result.
++    struct Retry {
++        const CSSSelector* selector { nullptr };
++        const Element* element { nullptr };
++    };
++    Retry ancestorRetry;
++    Retry siblingRetry;
++
++    // Above the top-level elements of a shadow tree only :host can match.
++    auto failAboveTopLevelElement = [&](const Element& topLevelElement, const CSSSelector* selector) {
++        for (; selector && topLevelElement.isInShadowTree(); selector = selector->precedingInComplexSelector()) {
++            if (selector->match() == CSSSelector::Match::PseudoClass && canMatchShadowHost(*selector))
++                state.isUnsupported = true;
++        }
++        return false;
++    };
++
++    auto* compound = &firstSelector;
++    auto* element = &firstElement;
++    while (true) {
++        auto* selector = compound;
++        bool matches = checkOneIteratively(checkingContext, *selector, *compound, *element, state, collectedPseudoElements);
++        auto* next = selector->precedingInComplexSelector();
++        while (matches && next && selector->relation() == CSSSelector::Relation::Subselector) {
++            selector = next;
++            next = selector->precedingInComplexSelector();
++            matches = checkOneIteratively(checkingContext, *selector, *compound, *element, state, collectedPseudoElements);
++        }
++        if (state.isUnsupported) [[unlikely]]
++            return false;
++
++        if (matches) {
++            if (!next)
++                return true;
++
++            auto relation = selector->relation();
++            if (state.requestedPseudoElement) {
++                if (!collectedPseudoElements.contains(*state.requestedPseudoElement))
++                    return false;
++                state.requestedPseudoElement = nullptr;
++            }
++
++            switch (relation) {
++            case CSSSelector::Relation::DescendantSpace:
++            case CSSSelector::Relation::Child: {
++                state.isMatchElement = false;
++                state.isSubjectOrAdjacentElement = false;
++                siblingRetry = { };
++                auto* parent = element->parentElement();
++                if (!parent)
++                    return failAboveTopLevelElement(*element, next);
++                element = parent;
++                if (relation == CSSSelector::Relation::DescendantSpace)
++                    ancestorRetry = { next, element };
++                compound = next;
++                continue;
++            }
++            case CSSSelector::Relation::DirectAdjacent:
++            case CSSSelector::Relation::IndirectAdjacent:
++                addStyleRelation(checkingContext, *element, state.isMatchElement ? Style::Relation::AffectedByPreviousSibling : Style::Relation::DescendantsAffectedByPreviousSibling);
++                state.isMatchElement = false;
++                element = element->previousElementSibling();
++                if (element) {
++                    addStyleRelation(checkingContext, *element, Style::Relation::AffectsNextSibling);
++                    if (relation == CSSSelector::Relation::IndirectAdjacent)
++                        siblingRetry = { next, element };
++                    compound = next;
++                    continue;
++                }
++                siblingRetry = { };
++                break;
++            default:
++                state.isUnsupported = true;
++                return false;
++            }
++        }
++
++        if (siblingRetry.selector) {
++            element = siblingRetry.element->previousElementSibling();
++            if (element) {
++                addStyleRelation(checkingContext, *element, Style::Relation::AffectsNextSibling);
++                siblingRetry.element = element;
++                compound = siblingRetry.selector;
++                continue;
++            }
++            siblingRetry = { };
++        }
++
++        if (!ancestorRetry.selector)
++            return false;
++        auto* parent = ancestorRetry.element->parentElement();
++        if (!parent)
++            return failAboveTopLevelElement(*ancestorRetry.element, ancestorRetry.selector);
++        element = parent;
++        ancestorRetry.element = parent;
++        compound = ancestorRetry.selector;
++    }
++}
++
+ bool SelectorChecker::checkOne(CheckingContext& checkingContext, LocalContext& context, MatchType& matchType) const
+ {
+     CheckedRef element = *context.element;
+@@ -819,26 +1082,8 @@ bool SelectorChecker::checkOne(CheckingContext& checkingContext, LocalContext& c
+         return element->idForStyleResolution() == selector.value();
+     }
+ 
+-    if (selector.isAttributeSelector()) {
+-        if (!element->hasAttributes())
+-            return false;
+-
+-        const QualifiedName& attr = selector.attribute();
+-        bool caseSensitive = [&] {
+-            switch (selector.attributeMatchType()) {
+-            case CSSSelector::AttributeMatchType::CaseInsensitive:
+-                return false;
+-            case CSSSelector::AttributeMatchType::CaseSensitive:
+-                return true;
+-            case CSSSelector::AttributeMatchType::Default:
+-                return !(m_documentIsHTML && element->isHTMLElement() && !HTMLDocument::isCaseSensitiveAttribute(attr));
+-            }
+-            ASSERT_NOT_REACHED();
+-            return true;
+-        }();
+-
+-        return anyAttributeMatches(element, selector, attr, caseSensitive);
+-    }
++    if (selector.isAttributeSelector())
++        return attributeMatches(element, selector);
+ 
+     if (selector.match() == CSSSelector::Match::ForgivingUnknown || selector.match() == CSSSelector::Match::ForgivingUnknownNestContaining)
+         return false;
+@@ -865,6 +1110,7 @@ bool SelectorChecker::checkOne(CheckingContext& checkingContext, LocalContext& c
+             for (auto& subselector : *selectorList) {
+                 LocalContext subcontext(context);
+                 subcontext.isNegation = !context.isNegation;
++                subcontext.requestedPseudoElement = nullptr;
+                 subcontext.inFunctionalPseudoClass = true;
+                 subcontext.pseudoElementEffective = false;
+                 subcontext.selector = &subselector;
+@@ -995,7 +1241,7 @@ bool SelectorChecker::checkOne(CheckingContext& checkingContext, LocalContext& c
+                     subcontext.pseudoElementEffective = context.pseudoElementEffective;
+                     subcontext.selector = &subselector;
+                     subcontext.firstSelectorOfTheFragment = &subselector;
+-                    subcontext.requestedPseudoElement = std::nullopt;
++                    subcontext.requestedPseudoElement = nullptr;
+                     EnumSet<PseudoElementType> localcollectedPseudoElements;
+                     MatchResult result = matchRecursively(checkingContext, subcontext, localcollectedPseudoElements);
+                     context.matchedHostPseudoClass |= subcontext.matchedHostPseudoClass;
+@@ -1672,7 +1918,7 @@ bool SelectorChecker::matchHasArgumentSelector(CheckingContext& checkingContext,
+             }
+         }
+ #endif
+-        LocalContext hasContext(hasSelector, elementToCheck, VisitedMatchType::Disabled, std::nullopt);
++        LocalContext hasContext(hasSelector, elementToCheck, VisitedMatchType::Disabled, nullptr);
+         hasContext.inFunctionalPseudoClass = true;
+         hasContext.pseudoElementEffective = false;
+ 
+diff --git a/Source/WebCore/css/SelectorChecker.h b/Source/WebCore/css/SelectorChecker.h
+index 7d5aebd70..da2cb76df 100644
+--- a/Source/WebCore/css/SelectorChecker.h
++++ b/Source/WebCore/css/SelectorChecker.h
+@@ -95,6 +95,7 @@ public:
+ 
+         void setRequestedPseudoElement(Style::PseudoElementIdentifier);
+         std::optional<Style::PseudoElementIdentifier> NODELETE requestedPseudoElement() const;
++        const PseudoElementType* requestedPseudoElementType() const { return hasRequestedPseudoElement ? &pseudoElementType : nullptr; }
+ 
+     private:
+         friend class SelectorCompiler::SelectorCodeGenerator;
+@@ -137,6 +138,11 @@ public:
+     
+ private:
+     MatchResult matchRecursively(CheckingContext&, LocalContext&, EnumSet<PseudoElementType>&) const;
++
++    struct IterativeState;
++    bool matchIteratively(CheckingContext&, const CSSSelector&, const Element&, IterativeState&, EnumSet<PseudoElementType>&) const;
++    bool checkOneIteratively(CheckingContext&, const CSSSelector&, const CSSSelector& firstSelectorOfTheCompound, const Element&, IterativeState&, EnumSet<PseudoElementType>&) const;
++    bool attributeMatches(const Element&, const CSSSelector&) const;
+     bool checkOne(CheckingContext&, LocalContext&, MatchType&) const;
+     bool matchSelectorList(CheckingContext&, const LocalContext&, const Element&, const CSSSelectorList&) const;
+     bool matchHasPseudoClass(CheckingContext&, const Element&, const CSSSelectorList&, bool matchingHost) const;
+diff --git a/Source/WebCore/dom/SelectorQuery.cpp b/Source/WebCore/dom/SelectorQuery.cpp
+index b5ba38f61..ebc8cb33f 100644
+--- a/Source/WebCore/dom/SelectorQuery.cpp
++++ b/Source/WebCore/dom/SelectorQuery.cpp
+@@ -31,6 +31,7 @@
+ #include "CSSTokenizer.h"
+ #include "CommonAtomStrings.h"
+ #include "ElementAncestorIteratorInlines.h"
++#include "ElementTraversal.h"
+ #include "HTMLBaseElement.h"
+ #include "HTMLDocument.h"
+ #include "HTMLNames.h"
+@@ -72,6 +73,56 @@ enum class IdMatchingType : uint8_t {
+     Filter
+ };
+ 
++// browser-lite: the elements below a root without counting references: a query changes no tree and
++// writing to every node of a large page costs more than looking at it.
++class ElementsWithin {
++public:
++    explicit ElementsWithin(const ContainerNode& root)
++        : m_root(root)
++    {
++    }
++
++    class Iterator {
++    public:
++        Iterator(Element* element, const ContainerNode& root)
++            : m_element(element)
++            , m_root(root)
++        {
++        }
++        Element& operator*() const { return *m_element; }
++        Iterator& operator++()
++        {
++            m_element = ElementTraversal::next(*m_element, &m_root);
++            return *this;
++        }
++        bool operator==(std::nullptr_t) const { return !m_element; }
++
++    private:
++        Element* m_element;
++        const ContainerNode& m_root;
++    };
++    Iterator begin() const { return { ElementTraversal::firstWithin(m_root), m_root }; }
++    static constexpr std::nullptr_t end() { return nullptr; }
++
++private:
++    const ContainerNode& m_root;
++};
++
++// browser-lite: false if already the first simple selector of the subject rules the element out.
++static ALWAYS_INLINE bool mayMatchSubject(const CSSSelector& selector, const Element& element)
++{
++    switch (selector.match()) {
++    case CSSSelector::Match::Tag: {
++        auto& localName = selector.tagQName().localName();
++        return element.localName() == localName || element.localName() == selector.tagLowercaseLocalName() || localName == starAtom();
++    }
++    case CSSSelector::Match::Class:
++        return element.hasClassName(selector.value());
++    default:
++        return true;
++    }
++}
++
+ template<typename Output> static ALWAYS_INLINE void appendOutputForElement(Output& output, Element& element)
+ {
+     if constexpr (std::is_same_v<Output, Element*>) {
+@@ -171,13 +222,44 @@ SelectorDataList::SelectorDataList(const CSSSelectorList& selectorList)
+         m_matchType = CompilableMultipleSelectorMatch;
+ }
+ 
++static bool containsHasPseudoClass(const CSSSelector& firstSelector)
++{
++    for (auto* selector = &firstSelector; selector; selector = selector->precedingInComplexSelector()) {
++        if (selector->match() != CSSSelector::Match::PseudoClass)
++            continue;
++        if (selector->pseudoClass() == CSSSelector::PseudoClass::Has)
++            return true;
++        if (auto* selectorList = selector->selectorList(); selectorList && std::ranges::any_of(*selectorList, containsHasPseudoClass))
++            return true;
++    }
++    return false;
++}
++
++// browser-lite: the state of a query across elements holds a filter of 4 KB, only :has() uses it.
++struct QueryMatchingState {
++    explicit QueryMatchingState(const auto& selectors)
++    {
++        if (std::ranges::any_of(selectors, [](auto& data) { return containsHasPseudoClass(data.selector); }))
++            state.emplace();
++    }
++    Style::SelectorMatchingState* get() { return state ? &*state : nullptr; }
++
++    std::optional<Style::SelectorMatchingState> state;
++};
++
++static SelectorChecker::CheckingContext queryCheckingContext(const ContainerNode& rootNode, Style::SelectorMatchingState* selectorMatchingState)
++{
++    SelectorChecker::CheckingContext checkingContext(SelectorChecker::Mode::QueryingRules);
++    checkingContext.scope = rootNode.isDocumentNode() ? nullptr : &rootNode;
++    // Providing SelectorMatchingState allows cross-element optimizations like caching for :has() matches.
++    checkingContext.selectorMatchingState = selectorMatchingState;
++    return checkingContext;
++}
++
+ inline bool SelectorDataList::selectorMatches(const SelectorData& selectorData, Element& element, const ContainerNode& rootNode, Style::SelectorMatchingState* selectorMatchingState) const
+ {
+     SelectorChecker selectorChecker(element.document());
+-    SelectorChecker::CheckingContext selectorCheckingContext(SelectorChecker::Mode::QueryingRules);
+-    selectorCheckingContext.scope = rootNode.isDocumentNode() ? nullptr : &rootNode;
+-    // Providing SelectorMatchingState allows cross-element optimizations like caching for :has() matches.
+-    selectorCheckingContext.selectorMatchingState = selectorMatchingState;
++    auto selectorCheckingContext = queryCheckingContext(rootNode, selectorMatchingState);
+ 
+     return selectorChecker.match(selectorData.selector, element, selectorCheckingContext);
+ }
+@@ -193,11 +275,14 @@ bool SelectorDataList::matches(Element& targetElement) const
+ 
+ RefPtr<Element> SelectorDataList::closest(Element& targetElement) const
+ {
+-    Style::SelectorMatchingState selectorMatchingState;
++    QueryMatchingState selectorMatchingState(m_selectors);
++
++    SelectorChecker selectorChecker(targetElement.document());
++    auto checkingContext = queryCheckingContext(targetElement, selectorMatchingState.get());
+ 
+     for (Ref currentElement : lineageOfType<Element>(targetElement)) {
+         for (auto& selector : m_selectors) {
+-            if (selectorMatches(selector, currentElement, targetElement, &selectorMatchingState))
++            if (selectorChecker.match(selector.selector, currentElement, checkingContext))
+                 return currentElement;
+         }
+     }
+@@ -320,15 +405,15 @@ static inline void elementsForLocalName(const ContainerNode& rootNode, const Ato
+     }
+ 
+     if (localName == lowercaseLocalName) {
+-        for (Ref element : descendantsOfType<Element>(const_cast<ContainerNode&>(rootNode))) {
+-            if (element->tagQName().localName() == localName) {
++        for (auto& element : ElementsWithin(rootNode)) {
++            if (element.tagQName().localName() == localName) {
+                 appendOutputForElement(output, element);
+                 if constexpr (std::is_same_v<OutputType, Element*>)
+                 return;
+             }
+         }
+     } else {
+-        for (Ref element : descendantsOfType<Element>(const_cast<ContainerNode&>(rootNode))) {
++        for (auto& element : ElementsWithin(rootNode)) {
+             if (localNameMatches(element, localName, lowercaseLocalName)) {
+                 appendOutputForElement(output, element);
+                 if constexpr (std::is_same_v<OutputType, Element*>)
+@@ -387,8 +472,8 @@ ALWAYS_INLINE void SelectorDataList::executeSingleClassNameSelectorData(const Co
+     ASSERT(isSingleClassNameSelector(selectorData.selector));
+ 
+     const AtomString& className = selectorData.selector.value();
+-    for (Ref element : descendantsOfType<Element>(const_cast<ContainerNode&>(rootNode))) {
+-        if (element->hasClassName(className)) {
++    for (auto& element : ElementsWithin(rootNode)) {
++        if (element.hasClassName(className)) {
+             appendOutputForElement(output, element);
+             if constexpr (std::is_same_v<OutputType, Element*>)
+                 return;
+@@ -458,10 +543,12 @@ ALWAYS_INLINE void SelectorDataList::executeSingleSelectorData(const ContainerNo
+ {
+     ASSERT(m_selectors.size() == 1);
+ 
+-    Style::SelectorMatchingState selectorMatchingState;
++    QueryMatchingState selectorMatchingState(m_selectors);
++    SelectorChecker selectorChecker(rootNode.document());
++    auto checkingContext = queryCheckingContext(rootNode, selectorMatchingState.get());
+ 
+-    for (Ref element : descendantsOfType<Element>(const_cast<ContainerNode&>(searchRootNode))) {
+-        if (selectorMatches(selectorData, element, rootNode, &selectorMatchingState)) {
++    for (auto& element : ElementsWithin(searchRootNode)) {
++        if (mayMatchSubject(selectorData.selector, element) && selectorChecker.match(selectorData.selector, element, checkingContext)) {
+             appendOutputForElement(output, element);
+             if constexpr (std::is_same_v<OutputType, Element*>)
+                 return;
+@@ -472,11 +559,13 @@ ALWAYS_INLINE void SelectorDataList::executeSingleSelectorData(const ContainerNo
+ template<typename OutputType>
+ ALWAYS_INLINE void SelectorDataList::executeSingleMultiSelectorData(const ContainerNode& rootNode, OutputType& output) const
+ {
+-    Style::SelectorMatchingState selectorMatchingState;
++    QueryMatchingState selectorMatchingState(m_selectors);
++    SelectorChecker selectorChecker(rootNode.document());
++    auto checkingContext = queryCheckingContext(rootNode, selectorMatchingState.get());
+ 
+-    for (Ref element : descendantsOfType<Element>(const_cast<ContainerNode&>(rootNode))) {
++    for (auto& element : ElementsWithin(rootNode)) {
+         for (auto& selector : m_selectors) {
+-            if (selectorMatches(selector, element, rootNode, &selectorMatchingState)) {
++            if (mayMatchSubject(selector.selector, element) && selectorChecker.match(selector.selector, element, checkingContext)) {
+                 appendOutputForElement(output, element);
+                 if constexpr (std::is_same_v<OutputType, Element*>)
+                     return;

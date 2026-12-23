@@ -149,6 +149,13 @@ An attribute of an element that a `<use>` clones reaches the clones in place, li
 would have it (not for a `use`, `symbol` or `svg` element, ids and references); WebKit built the
 use's whole shadow tree again for every attribute, which Lottie changes every frame (patch 0175,
 #642).
+Selectors are matched by an interpreter (the CSS JIT of other ports makes machine code).
+`SelectorChecker` runs almost all of them in one loop with two places to go back to, the nearest
+descendant and the nearest `~` combinator, where WebKit recursed with a copied context per step;
+`:host`, `:scope`, `:visited` and rare pseudo-elements still take that path. DOM queries share one
+checker, look at the first simple selector first and count no references on the elements they
+pass (patch 0210, #794). A rule is tested against the ancestor filter before anything else
+(patch 0211).
 `CompressionStream` and
 `DecompressionStream` take every `BufferSource`, also one of another realm such as an iframe's
 `Uint8Array`: WebKit's builtin refused chunks that failed `instanceof ArrayBuffer` of its own
