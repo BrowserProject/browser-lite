@@ -5,7 +5,8 @@
 // (engine/src/wasm/WasmBridge.cpp) to the WASM engine of the browser
 // (engine/js/wasm-host.js). Evaluated on the first access to "WebAssembly"
 // and called with the bridge:
-//   bridge.host(op, pairs) -> pairs      command to the host side
+//   bridge.host(op, pairs, results) -> pairs  command to the host side; results: how many values
+//                                        it may give back, for a module with many exports
 //   bridge.memoryCreate(pages, max)      memory in the engine memory -> id
 //   bridge.memoryBuffer(id)              ArrayBuffer directly on the memory
 //   bridge.memoryGrow(id, pages)         -> old size or -1
@@ -114,8 +115,8 @@
   }
 
   // Run a command, throw errors of the host side as errors here
-  function run(op, values) {
-    const result = decode(host(op, encode(values)));
+  function run(op, values, results = 0) {
+    const result = decode(host(op, encode(values), results + 1));
     const status = result[0];
     if (status === 0)
       return result.slice(1);
@@ -582,7 +583,7 @@
         if (!limits.imported)
           memories.push(createMemory(Object.create(Memory.prototype), limits));
       }
-      const result = run(2, [ref(module, 'module', 'Module'), ...memories.map(memoryId), ...imports]);
+      const result = run(2, [ref(module, 'module', 'Module'), ...memories.map(memoryId), ...imports], info.exports.length + 1);
       const exports = Object.create(null);
       let next = 1;
       for (const entry of info.exports) {

@@ -197,6 +197,20 @@ export const memory64Run = (e) =>
     .map(outcome)
     .join(',');
 
+// 3000 imported functions, all exported again: calls the first and the last
+export const MANY_RESULT = '3000,0,2999';
+export const manyRun = (WebAssembly) => {
+  const numbers = Array.from({ length: 3000 }, (_, i) => i);
+  const bytes = wasm(
+    sec(1, [0x60, 0, 1, 0x7f]),
+    sec(2, ...numbers.map((i) => [...str('e'), ...str('i' + i), 0, 0])),
+    sec(7, ...numbers.map((i) => [...str('x' + i), 0, ...leb(i)])),
+  );
+  const e = Object.fromEntries(numbers.map((i) => ['i' + i, () => i]));
+  const { exports } = new WebAssembly.Instance(new WebAssembly.Module(bytes), { e });
+  return [Object.keys(exports).length, exports.x0(), exports.x2999()].join();
+};
+
 // Source text of all helpers for a test page
 export const source = Object.entries({
   leb,
@@ -209,6 +223,7 @@ export const source = Object.entries({
   outcome,
   multiMemoryRun,
   memory64Run,
+  manyRun,
 })
   .map(([name, fn]) => `const ${name} = ${fn};`)
   .join('\n');

@@ -30,7 +30,7 @@ Where the project stands, what was measured, what is open. Numbers like #142 ref
 
 ## What works
 
-- Shown wrong before, found by comparing 91 sites with Chromium: Pyodide 314 starts (#776), arrows
+- Shown wrong before, found by comparing 91 sites with Chromium: Pyodide 314 starts (#776, #785), arrows
   and mathematical symbols have glyphs (#777), focus rings follow rounded corners (#778), pages hide
   the clear button of a search field (#779), a slow web font counts as loading (#780), Arial, Times
   and Courier have the metrics of desktop browsers (#781), digits rolling out of a masked box stay
