@@ -79,6 +79,9 @@ Real devices on BrowserStack, demo builds of the working tree:
   (#806).
 - No strip of the highlight stays beside a match when the find bar closes, also of shifted text and
   in vertical writing (#807).
+- Pages left right after `img.decode()` no longer stay in memory (#821). 150 rounds of the soak
+  test's pages, then a full GC, Chromium: 1 document with and 5 without the fix, 12 with the image
+  decoder threads of #788 and only the page with images.
 - Back and forward work the same with WebKit 2.54.5 as with 2.54.1; the demo's tests that failed
   left a page before its load event (#820).
 - A start on a slow device keeps its storage: the lock is given up only when another tab holds it
@@ -557,7 +560,8 @@ Real devices on BrowserStack, demo builds of the working tree:
   by old words on the C stack that the conservative GC scans (#296; soak test 0 of 15 local runs
   with pages that stay, before about 1 in 5; in CI 40 of 40 soak checks of 11 runs clean up to
   2026-11-02), and no longer by microtasks that waited when the page was left (#388: spiegel.de
-  left after 4 s stayed within 1 to 10 visits in each of 9 runs, now in none of 25 visits), JS heap blocks from slabs so that freed ones are
+  left after 4 s stayed within 1 to 10 visits in each of 9 runs, now in none of 25 visits) or by load
+  events of images that waited (#821), JS heap blocks from slabs so that freed ones are
   reused: after 48 heavy page loads in one tab 985 instead of 1235 MB of engine memory (#329),
   and the garbage of a long script is collected while it runs, also inside the generic calls of
   compiled code and without JSC's 256 MB bursts (#448): Cloudflare's Turnstile on kaufland.de no

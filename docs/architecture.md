@@ -560,7 +560,8 @@ load and error events of images (WebKit's shared `EventSender`, which dispatched
 one in one task) go out in passes of at most 16 ms like WebCore's timers, ending early when input
 waits, and a document's load event waits for those of its images like in Blink instead of
 dispatching the rest at once before it (patch 0159, #614): carousels such as Swiper lay the page
-out in each image's load listener. Hidden
+out in each image's load listener. The events of a page in the back/forward cache wait until it
+comes back or goes for good (patch 0230, #821). Hidden
 views wait while the user works in a visible one (#364, see Threads). Waiting mouse moves coalesce (#350)
 into one move whose `PointerEvent.getCoalescedEvents()` lists them all, each with its own position,
 movement and time; every other trusted pointermove lists itself (#492).

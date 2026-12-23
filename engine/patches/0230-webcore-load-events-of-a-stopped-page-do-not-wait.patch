@@ -1,0 +1,63 @@
+diff --git a/Source/WebCore/dom/Document.cpp b/Source/WebCore/dom/Document.cpp
+index 602fe6921..5a37b4904 100644
+--- a/Source/WebCore/dom/Document.cpp
++++ b/Source/WebCore/dom/Document.cpp
+@@ -3980,18 +3980,22 @@ void Document::suspendActiveDOMObjects(ReasonForSuspension why)
+     platformSuspendOrStopActiveDOMObjects();
+ }
+ 
++// browser-lite: load and error events held while suspended (EventSender)
++static void resumePendingElementLoadEvents()
++{
++    ImageLoader::resumePendingLoadEvents();
++    HTMLLinkElement::resumePendingLoadEvents();
++    HTMLStyleElement::resumePendingLoadEvents();
++}
++
+ void Document::resumeActiveDOMObjects(ReasonForSuspension why)
+ {
+     if (m_documentTaskGroup)
+         m_documentTaskGroup->resume();
+     ScriptExecutionContext::resumeActiveDOMObjects(why);
+     resumeDeviceMotionAndOrientationUpdates();
+-    // browser-lite: load and error events held while suspended (EventSender)
+-    if (!activeDOMObjectsAreSuspended()) {
+-        ImageLoader::resumePendingLoadEvents();
+-        HTMLLinkElement::resumePendingLoadEvents();
+-        HTMLStyleElement::resumePendingLoadEvents();
+-    }
++    if (!activeDOMObjectsAreSuspended())
++        resumePendingElementLoadEvents();
+     // FIXME: For iOS, do we need to add content change observers that were removed in Document::suspendActiveDOMObjects()?
+ }
+ 
+@@ -4001,6 +4005,8 @@ void Document::stopActiveDOMObjects()
+         m_documentTaskGroup->markAsReadyToStop();
+     ScriptExecutionContext::stopActiveDOMObjects();
+     platformSuspendOrStopActiveDOMObjects();
++    if (activeDOMObjectsAreSuspended())
++        resumePendingElementLoadEvents();
+ 
+     if (RefPtr eventLoop = m_eventLoop)
+         eventLoop->removeMutationObserversForContext(*this);
+diff --git a/Source/WebCore/dom/EventSender.h b/Source/WebCore/dom/EventSender.h
+index e185894fc..d31430579 100644
+--- a/Source/WebCore/dom/EventSender.h
++++ b/Source/WebCore/dom/EventSender.h
+@@ -213,10 +213,13 @@ template<typename T, typename WeakPtrImpl> void EventSender<T, WeakPtrImpl>::dis
+         if (!task.sender)
+             continue;
+         WeakPtr sender = task.sender;
+-        // browser-lite: no event in a document that waits, resumeEvents() goes on
+-        if (sender->document().activeDOMObjectsAreSuspended())
++        // browser-lite: no event in a document that waits, resumeEvents() goes on. One that was
++        // suspended until its end (dropped from the back/forward cache) waits for nothing more: the
++        // sender stays alive until its event is through, and it keeps the document.
++        Ref document = sender->document();
++        if (document->activeDOMObjectsAreSuspended() && !document->activeDOMObjectsAreStopped())
+             m_dispatchSoonList.append(WTF::move(task));
+-        else if (!page || sender->document().page() == page) {
++        else if (!page || document->page() == page) {
+             sender->dispatchPendingEvent(this, task.eventType);
+             dispatched = true;
+         } else {
