@@ -1,5 +1,5 @@
 // Input and page interaction in the demo UI (the engine side is tests/core/input-test.mjs): native
-// downloads and the status line of a failed one, mailto: to the host browser, popups as tabs,
+// downloads and the status line of a failed one, mailto: to the host browser without another window, popups as tabs,
 // dialogs in the page with the origin, suppressed in background tabs and limited in bursts, the context menu
 // of the ui package, the <select> popup (mouse, keyboard, Esc), the suggestions of a datalist,
 // the link status bubble and the tooltip, the hidden color and date inputs of the host (closed
@@ -187,31 +187,47 @@ check(
   String(missingStatus),
 );
 
-// 3) mailto: goes to the host browser (window.open with noopener), the page stays without a load
-// error
+// 3) mailto: goes to the host browser as a navigation that leaves nothing (its beforeunload shows it):
+// no window, no question although the page has a beforeunload listener, no load error
 await page.evaluate(() => {
-  window.__opened = [];
-  window.open = (...args) => {
-    window.__opened.push(args);
-    return null;
-  };
+  window.externals = 0;
+  addEventListener('beforeunload', () => window.externals++);
+  window.blTest.eval('onbeforeunload = (e) => e.preventDefault()');
 });
+await page.waitForFunction(() => !!window.onbeforeunload, null, { timeout: 10000 });
+const questions = [];
+const onQuestion = (dialog) => {
+  questions.push(dialog.type());
+  dialog.dismiss();
+};
+page.on('dialog', onQuestion);
+const demoURL = page.url();
 await page.mouse.click(...(await at(610, 158)));
 const opened = await page
-  .waitForFunction(() => window.__opened.length > 0, null, { timeout: 10000 })
-  .then(
-    () => page.evaluate(() => window.__opened[0]),
-    () => null,
-  );
+  .waitForFunction(() => window.externals, null, { timeout: 10000 })
+  .then((handle) => handle.jsonValue())
+  .catch(() => 0);
+await page.waitForTimeout(1000);
+check('mailto: to the host browser', opened === 1, `${opened} navigations`);
+check('mailto: no other window', page.context().pages().length === 1);
 check(
-  'mailto: to the host browser',
-  opened?.[0] === 'mailto:info@example.com?subject=Hello' &&
-    opened?.[1] === '_blank' &&
-    opened?.[2] === 'noopener',
-  JSON.stringify(opened),
+  'mailto: the demo stays, without a question',
+  page.url() === demoURL && !questions.length,
+  `${page.url()} ${questions}`,
 );
-const status = await page.evaluate(() => document.getElementById('status').textContent);
-check('mailto: no error in the status line', !status.startsWith('Error'), status);
+const statusText = () => page.evaluate(() => document.getElementById('status').textContent);
+check(
+  'mailto: named in the status line',
+  (await statusText()) === 'Opened externally: mailto:info@example.com?subject=Hello',
+  await statusText(),
+);
+// Browsers would load this one themselves and show an error page in place of the demo
+await page.evaluate(() => window.blTest.eval("document.getElementById('mail').href = 'ws://x/'"));
+await page.mouse.click(...(await at(610, 158)));
+await page.waitForTimeout(1000);
+check('a ws: link leaves the demo alone', page.url() === demoURL, page.url());
+page.off('dialog', onQuestion);
+await page.evaluate(() => window.blTest.eval('onbeforeunload = null'));
 
 // 4) Popup (target=_blank) becomes a new tab
 await page.mouse.click(...(await at(40, 138)));

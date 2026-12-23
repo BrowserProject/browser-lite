@@ -11,6 +11,7 @@ import { addBlockedPopup, type BlockedPopup, updatePopupsButton } from './blocke
 import { rememberClosed, takeClosed } from './closed-tabs.js';
 import { engineRunning, openOnStart, restartAfterCrash } from './engine-state.js';
 import { ui } from './extensions.js';
+import { openExternal } from './external-url.js';
 import {
   defaultFavicon,
   hostOf,
@@ -333,8 +334,7 @@ export class Tab implements SessionTab {
     });
     // mailto:, tel:, app links: the host browser hands them to the system (with its question)
     this.on('external-url', (event) => {
-      window.open(event.url, '_blank', 'noopener');
-      setStatus(`Opened externally: ${event.url}`);
+      if (openExternal(event.url)) setStatus(`Opened externally: ${event.url}`);
     });
     // Files of an upload, drop or paste the page did not get
     this.on('files-skipped', (event) => {
