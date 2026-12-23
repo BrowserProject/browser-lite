@@ -35,6 +35,16 @@ Where the project stands, what was measured, what is open. Numbers like #142 ref
   the clear button of a search field (#779), a slow web font counts as loading (#780), Arial, Times
   and Courier have the metrics of desktop browsers (#781), digits rolling out of a masked box stay
   hidden (#783).
+- Loading (#786 to #792, 2026-12-22, engine with and without the changes in turn, medians, Chromium
+  on a server at a load of about 100). First page right after a start from the cache, 17 runs each:
+  CNN paints after 1.5 instead of 1.9 s (slowest run 2.4 instead of 5.9 s) and loads as fast. Two
+  Wikipedia articles, 20 runs: paint 1.5 instead of 1.8 s, load 4.8 s in both. In an earlier series
+  of 17 runs the one on Switzerland loaded after 7.4 instead of 6.4 s (runs overlap): more of its
+  scripts run after the first paint. 60 scripts of one HTTP/1.1 server 522 instead of 798 ms,
+  `decode()` of 24 photos 455 instead of 642 ms and at most 30 instead of 644 ms without the page's
+  event loop. 2000 requests to one server take 4.1 instead of 6.1 s with a quarter less CPU of the
+  network thread. An upload keeps its `load` event when the server answers early (40 of 40, 27 of 40
+  without the fix in #786).
 - Cookies with `SameSite=Strict` or `Lax` stay out of requests other sites start (#764), and
   BroadcastChannel messages reach the other tabs, frames and workers of an origin (#765).
   `samesite-cookies-test.mjs` and `broadcast-channel-test.mjs` fail on the engine of 5cf7b89.
@@ -1920,6 +1930,10 @@ browser (Safari keeps Cmd+L, T and W for itself).
 
 ## Open: features
 
+- An upload whose server answers 4xx or 5xx before it has everything stops after about 130 KB and
+  ends only when the server gives the stream up (a minute with Node), without the upload's `load`
+  event; Chromium sends the rest. curl stops sending there unless `CURLOPT_KEEP_SENDING_ON_ERROR`
+  is set (2026-12-22, HTTP/2).
 - SameSite cookies (#764): a link the host opens in a new tab (Ctrl or middle click, context menu)
   loads like a typed address, so `Strict` cookies go along; Chrome leaves them out. It needs the
   page the link comes from in `createView` of the core. A restored session also counts every
