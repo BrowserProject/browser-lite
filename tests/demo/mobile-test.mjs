@@ -424,6 +424,10 @@ if (chromiumOnly('long press on a link (CDP Input.dispatchTouchEvent)')) {
   await screenshot(tab, 'mobile-link-menu');
   await tab.keyboard.press('Escape');
 }
+// A mouse on the touch screen (WebDriver taps with one): it leaves no link address over the bar
+await tab.mouse.move(origin.x + 100, origin.y + 230);
+await tab.waitForTimeout(1000);
+check('a mouse over a link shows no address', await tab.locator('.bl-link-status').isHidden());
 await tab.mouse.click(origin.x + 100, origin.y + 230, { button: 'right' });
 const openLink = tab.locator('.bl-context-menu button[data-bl-item=open-link]');
 await openLink.waitFor({ timeout: 10000 }).catch(() => {});

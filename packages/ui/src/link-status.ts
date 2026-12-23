@@ -4,8 +4,9 @@ import { displayURL } from './url-display.js';
 
 /**
  * Shows the address of the link under the mouse in a bubble (bottom left by stylesheet), like
- * Chrome; a tapped link shows none (the view's `hover` event). Typically for the active view
- * only. Returns a function that removes the bubble.
+ * Chrome; a tapped link shows none (the view's `hover` event), also not while the host's primary
+ * pointer is a touch screen: a mouse there may only tap and leave without a last move. Typically
+ * for the active view only. Returns a function that removes the bubble.
  * Element: `.bl-link-status`, hidden while there is no link.
  */
 export function linkStatus(view: View, options?: UiOptions): () => void {
@@ -14,7 +15,9 @@ export function linkStatus(view: View, options?: UiOptions): () => void {
   bubble.dataset.blView = String(view.id);
   bubble.hidden = true;
   root.append(bubble);
-  const show = (url: string | null) => {
+  const touchScreen = matchMedia('(pointer: coarse)');
+  const show = (link: string | null) => {
+    const url = touchScreen.matches ? null : link;
     bubble.textContent = url ? displayURL(url) : '';
     bubble.hidden = !url;
   };
