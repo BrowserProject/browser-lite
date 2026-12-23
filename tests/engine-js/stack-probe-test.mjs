@@ -6,19 +6,16 @@ import vm from 'node:vm';
 
 const file = new URL('../../engine/jit/MachineStack.cpp', import.meta.url);
 const body = readFileSync(file, 'utf8')
-  .split('probeMachineStack, (int bytes), {')[1]
+  .split('probeMachineStack, (int bytes, int safari), {')[1]
   .split('\n});')[0];
 const reserve = 94 * 1024;
 const jit = 214 * 1024;
-const safari =
-  'Mozilla/5.0 (iPhone) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/604.1';
 
 // A worker whose stack has room for the calls up to the argument `depth`
-function worker(depth, userAgent) {
+function worker(depth, safari) {
   const calls = [];
-  const probe = vm.runInNewContext(`(bytes) => {${body}}`, {
+  const probe = vm.runInNewContext(`(bytes) => ((bytes, safari) => {${body}})(bytes, ${safari})`, {
     ENVIRONMENT_IS_PTHREAD: true,
-    navigator: userAgent && { userAgent },
     performance,
     WebAssembly: {
       Module: WebAssembly.Module,
@@ -40,16 +37,14 @@ function worker(depth, userAgent) {
   return { probe, calls };
 }
 
-for (const userAgent of [undefined, `${safari} Chrome/140`]) {
-  assert.equal(worker(308, userAgent).probe(reserve), 1);
-  assert.equal(worker(307, userAgent).probe(reserve), 0);
-  assert.equal(worker(308, userAgent).probe(jit), 0);
-  assert.equal(worker(702, userAgent).probe(jit), 1);
-}
+assert.equal(worker(308, false).probe(reserve), 1);
+assert.equal(worker(307, false).probe(reserve), 0);
+assert.equal(worker(308, false).probe(jit), 0);
+assert.equal(worker(702, false).probe(jit), 1);
 // 3 and 7 frames, the last call runs one frame too
-const iphone = worker(6, safari);
+const iphone = worker(6, true);
 assert.equal(iphone.probe(reserve), 1);
 assert.equal(iphone.probe(jit), 1);
 assert.deepEqual(iphone.calls, [2, 6]);
-assert.equal(worker(1, safari).probe(reserve), 0);
-assert.equal(worker(5, safari).probe(jit), 0);
+assert.equal(worker(1, true).probe(reserve), 0);
+assert.equal(worker(5, true).probe(jit), 0);

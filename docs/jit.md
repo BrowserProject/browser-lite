@@ -802,10 +802,11 @@ never baked into the code (the GC resets inline caches).
   whose `op_catch` takes the exception like the interpreter's; otherwise the compiled function
   returns a status and the interpreter unwinds.
 - **Machine stack**: compiled calls nest on the host's stack, which JSC does not see and which V8
-  would stop halfway. Past 64 levels a probe (`MachineStack.cpp`: a WASM recursion of known
-  frame size) checks for 214 KB of room at every 8 levels beyond the deepest checked one
-  (per outermost run); without room the interpreter takes the calls. JSC's own recursion checks
-  probe too (patch 0075, [architecture](architecture.md#javascript)).
+  would stop halfway. Past 64 levels, in Safari past 8, a probe (`MachineStack.cpp`: a WASM
+  recursion of known frame size) checks for 214 KB of room at every 8 levels beyond the last
+  checked one (per outermost run), and after C++ that took 4 KB of shadow stack in between;
+  without room the interpreter takes the calls, which nest only in the JS stack (#800). JSC's own
+  recursion checks probe too (patch 0075, [architecture](architecture.md#javascript)).
 - **GC**: at its safepoints (trap checks, calls) every live value is in the frame and the
   `CLoopStack` pointer is current, as in the interpreter (#60); the register cache keeps values in
   WASM locals only between safepoints, and nothing lives only in WASM locals across

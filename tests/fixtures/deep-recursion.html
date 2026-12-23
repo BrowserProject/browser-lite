@@ -1,0 +1,101 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Deep recursion</title>
+<style>
+  body { font: 18px system-ui }
+</style>
+<p>Starting</p>
+<pre></pre>
+<script>
+  // Recursion like React's over the component tree: a small function that is compiled soon and
+  // a large one that stays in the interpreter for long call each other
+  let source = '';
+  for (let i = 0; i < 120; i++)
+    source += `case ${i}: { const p = fiber.props, s = p.a + ${i}; fiber.flags |= s & 7; if (p.b === s) fiber.lanes = p.b * s; else fiber.key = p.a; break; }\n`;
+  const { commit, commitChildren } = new Function(`
+    function commitChildren(parent) {
+      let count = 0;
+      for (let child = parent.child; child; child = child.sibling) count += commit(child);
+      return count;
+    }
+    function commit(fiber) {
+      if (fiber.tag < 0) return 1;
+      switch (fiber.tag) { ${source} }
+      return commitChildren(fiber) + 1;
+    }
+    return { commit, commitChildren };
+  `)();
+
+  const leaf = () => ({ tag: -1, props: { a: 1, b: 2 }, flags: 0, child: null, sibling: null });
+  function tree(depth) {
+    let child = leaf();
+    for (let i = 1; i < depth; i++) {
+      child.sibling = leaf();
+      child = { tag: i % 120, props: { a: i, b: i }, flags: 0, child, sibling: null };
+    }
+    return child;
+  }
+  // Functions that are all compiled, with many values that live across the call
+  const names = Array.from({ length: 40 }, (_, i) => `v${i}`);
+  const wide = new Function(
+    `return function wide(n) { if (!n) return 0; const ${names.map((v, i) => `${v} = n + ${i}`)}; const below = wide(n - 1); return below + 1 + (${names.join(' + ')}) * 0; }`,
+  )();
+  // C++ between the calls: a comparator that sorts, a getter
+  const sorting = (n) => {
+    if (!n) return 0;
+    let below = 0;
+    [2, 1].sort(() => ((below = sorting(n - 1)), 1));
+    return below + 1;
+  };
+  const getting = (n) => {
+    const object = { get below() { return n ? getting(n - 1) : -1; } };
+    return Reflect.get(object, 'below') + 1;
+  };
+
+  const lines = [];
+  function report(name, value) {
+    lines.push(`${name}: ${value}`);
+    document.querySelector('pre').textContent = lines.join('\n');
+    console.log(`RESULT ${name}=${value}`);
+  }
+  // The deepest of these recursions that ends without a RangeError
+  function deepest(run, depths) {
+    const passed = depths.filter((depth) => {
+      try {
+        return run(depth) === depth;
+      } catch (error) {
+        if (!(error instanceof RangeError)) throw error;
+      }
+    });
+    return passed.pop() ?? 0;
+  }
+
+  async function run() {
+    const pause = () => new Promise((resolve) => setTimeout(resolve, 50));
+    // Only the small function of the pair warms up
+    const childless = { child: null };
+    for (let i = 0; i < 40; i++) {
+      for (let k = 0; k < 500; k++) commitChildren(childless);
+      for (let k = 0; k < 300; k++) wide(3);
+      for (let k = 0; k < 100; k++) sorting(3) + getting(3);
+      await pause();
+    }
+    // 2 * depth - 1 fibers in a tree of this depth
+    const fibers = (depth) => (commit(tree(depth)) + 1) / 2;
+    const plain = [50, 100, 200, 400, 1000, 2000, 5000];
+    report('react', deepest(fibers, plain));
+    await pause();
+    report('wide', deepest(wide, plain));
+    await pause();
+    report('sorting', deepest(sorting, [5, 10, 20, 40]));
+    await pause();
+    report('getting', deepest(getting, [5, 10, 20, 40]));
+    await pause();
+    // Again after the deep ones, whose functions are compiled by now
+    report('again', deepest(fibers, plain));
+    document.querySelector('p').textContent = document.title = 'Passed deep recursion';
+    report('done', 'yes');
+  }
+  run();
+</script>

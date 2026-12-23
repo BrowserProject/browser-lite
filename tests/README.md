@@ -17,13 +17,16 @@
 modules with `wasm/build.sh`, `wasm-bytes.mjs`, `certs.mjs`, `features.html` for the parity test,
 `device.html` for a tap and guest APIs, `scroll-list.html` for animation callback intervals
 ([device checks](../docs/compatibility.md#device-checks-2026-12-13)),
-`nested-layout.html` for deep block layout on load and reload (also the Safari device check),
+`nested-layout.html` for deep block layout on load and reload and `deep-recursion.html` for deep
+recursion of page scripts (both also Safari device checks),
 the `avif-*.avif` pictures of `core/avif-test.mjs`).
 
 The core suite includes `start-cancel-test.mjs` (failed downloads while waiting for the
 storage lock or writing a profile, corrupt Wasm and retry on the same page). The demo address
 bar test covers history reuse and invalidation. The profile and transport suites include
 fragmented responses, stale writes, interrupted handshakes and silent connections.
+
+`deep-recursion-test.mjs` gives WebKit's threads the 512 KB stack of an iPhone (`ulimit -s`).
 
 `threads-stop-test.mjs` checks that every engine thread leaves its waits at the end of the
 engine, `engine-cache-test.mjs` that later starts download no engine file again and report no

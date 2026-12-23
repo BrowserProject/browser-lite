@@ -16,4 +16,7 @@ void prepareMachineStackProbes();
 // Whether the machine stack has room for 214 KB more. Costs about 8 us: a probe.
 bool machineStackHasRoom();
 
+// How many levels of compiled code nest without a probe
+unsigned unprobedCompiledDepth();
+
 } // namespace JSC

@@ -989,32 +989,40 @@ constexpr unsigned maximumDepth = 1000;
 thread_local unsigned depth;
 
 // Within one outermost run of compiled code (a script, an event handler): the depth below which
-// calls need no probe (64, or 8 beyond the deepest depth found with room) and the depth found
-// without room (0: none)
-constexpr unsigned shallowDepth = 64;
-thread_local unsigned trustedDepth = shallowDepth;
+// calls need no probe (a shallow one, or 8 beyond the last one found with room) and the one found
+// without room (0: none). Each with the shadow stack pointer there: the C++ that nests between two
+// runs of compiled code (getters, a sort's comparator, proxies) does not count as depth, but
+// this much more shadow stack needs a new probe (like shadowStep in MachineStack.cpp).
+thread_local unsigned trustedDepth;
+thread_local uintptr_t trustedStack;
 thread_local unsigned crampedDepth;
+thread_local uintptr_t crampedStack;
+constexpr uintptr_t uncountedStack = 4 * KB;
 
 // Room for one more level of compiled code: shallow nesting cannot run out; deeper, within one
 // outermost run, depths up to the deepest one with room are trusted and every 8 levels beyond it
 // probed, so code that recurses around one depth does not probe on every call
 bool roomForCompiledCode()
 {
+    auto stack = reinterpret_cast<uintptr_t>(currentStackPointer());
     if (!depth) {
-        trustedDepth = shallowDepth;
+        trustedDepth = unprobedCompiledDepth();
+        trustedStack = stack;
         crampedDepth = 0;
     }
     if (depth >= maximumDepth)
         return false;
-    if (depth < trustedDepth)
+    if (depth < trustedDepth && stack + uncountedStack >= trustedStack)
         return true;
-    if (crampedDepth && depth >= crampedDepth)
+    if (crampedDepth && depth >= crampedDepth && stack < crampedStack + uncountedStack)
         return false;
     if (!machineStackHasRoom()) {
         crampedDepth = depth;
+        crampedStack = stack;
         return false;
     }
     trustedDepth = std::min(depth + 8, maximumDepth);
+    trustedStack = stack;
     return true;
 }
 

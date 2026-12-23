@@ -14,6 +14,19 @@
 
 namespace JSC {
 
+// Safari: its workers have about 330 KB of machine stack left when a script runs, and its first
+// tier takes 16 bytes for each local (Chromium 480 KB and 8 bytes, Firefox 1 MB)
+EM_JS(int, isSafari, (), {
+    const agent = typeof navigator == 'undefined' ? "" : navigator.userAgent;
+    return agent.includes('AppleWebKit') && !agent.includes('Chrom');
+});
+
+static bool safari()
+{
+    static const bool value = isSafari();
+    return value;
+}
+
 // Whether the machine stack has room for `bytes` more: 0 no, 1 yes (measured by a recursion),
 // 2 yes (measured by a frame, which costs nearly nothing). A probe is a WASM function that the
 // browser stops with a RangeError where it would not fit, caught right here with nothing of the
@@ -35,7 +48,7 @@ namespace JSC {
 // - Safari: its optimizing tier makes the frames of the recursion 84 bytes, so the probe found
 //   room where there was none and the stack overflowed (GitHub and Wikipedia on an iPhone 15).
 //   There the recursion runs frames of 32 KB like the one above, whose size every tier keeps.
-EM_JS(int, probeMachineStack, (int bytes), {
+EM_JS(int, probeMachineStack, (int bytes, int safari), {
     const fits = (probe, argument) => {
         try {
             probe(argument);
@@ -104,8 +117,6 @@ EM_JS(int, probeMachineStack, (int bytes), {
         };
         const frameBytes = 94 * 1024;
 
-        const agent = typeof navigator == 'undefined' ? "" : navigator.userAgent;
-        const safari = agent.includes('AppleWebKit') && !agent.includes('Chrom');
         const levelBytes = 32 * 1024;
         const { a: nest } = new WebAssembly.Instance(
             new WebAssembly.Module(module(safari ? large(levelBytes) : recursion))).exports;
@@ -156,12 +167,19 @@ EM_JS(int, probeMachineStack, (int bytes), {
 // Declared in engine/src/main.cpp, which calls it (MachineStack.h is private to JavaScriptCore)
 void prepareMachineStackProbes()
 {
-    MAIN_THREAD_ASYNC_EM_ASM({ probeMachineStack(94 * 1024); });
+    MAIN_THREAD_ASYNC_EM_ASM({ probeMachineStack(94 * 1024, $0); }, safari());
 }
 
 bool machineStackHasRoom()
 {
-    return probeMachineStack(214 * 1024);
+    return probeMachineStack(214 * 1024, safari());
+}
+
+// 64 levels take up to 200 KB in Safari (a level that goes through the interpreter 3 KB), which
+// left React's recursion a RangeError from the next recursion check (#800)
+unsigned unprobedCompiledDepth()
+{
+    return safari() ? 8 : 64;
 }
 
 // A probe holds while the shadow stack grows by less than this: deep C++ recursion took 2.5
@@ -199,7 +217,7 @@ bool machineStackAllowsRecursion(void* stackPointer)
     auto pointer = reinterpret_cast<uintptr_t>(stackPointer);
     if (probedAt && pointer + shadowStep >= probedAt && pointer < probedAt + reset && ++checks < checksPerProbe)
         return true;
-    int probe = probeMachineStack(reserveBytes);
+    int probe = probeMachineStack(reserveBytes, safari());
     if (!probe)
         return false;
     probedAt = pointer;
