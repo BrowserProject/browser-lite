@@ -1,6 +1,8 @@
 // The find bar on a long page: the count always belongs to the text in the bar (a result of an
 // earlier search never shows next to new text), opening the bar again does not search the old
-// text before the new one, and a count past the engine's limit of 1000 shows as "1000+".
+// text before the new one, a count past the engine's limit of 1000 shows as "1000+", and in lines
+// with a larger font next to the match the highlights are as high as that and go with the bar, without
+// a strip left above the text.
 //
 //   node tests/demo/find-test.mjs [engine-dir]
 import {
@@ -11,6 +13,7 @@ import {
   finish,
   launch,
   serve,
+  shownPixel,
   startStack,
   timeLimit,
   watchErrors,
@@ -29,11 +32,18 @@ for (let i = 0; i < 3000; i++) {
   lines.push(`<div>${line}</div>`);
 }
 const totals = { k: '1000+', q: '100', j: '150' };
+// Two matches at the left edge, each in a line of 60 px with a text of 40 px
+const HIGH_LINES = `<!doctype html><title>high lines</title><style>
+  body { margin: 40px 0; font: 16px/60px monospace }
+  b { font-size: 40px }
+</style><div>findme <b>first</b></div><div>findme <b>again</b></div><script>console.log('RESULT high=1')</script>`;
 const { url: siteURL } = await serve((req, res) =>
   res
     .writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' })
     .end(
-      `<!doctype html><title>long</title><body style="font:12px monospace">${lines.join('')}<script>console.log('RESULT ready=1')</script>`,
+      req.url === '/high'
+        ? HIGH_LINES
+        : `<!doctype html><title>long</title><body style="font:12px monospace">${lines.join('')}<script>console.log('RESULT ready=1')</script>`,
     ),
 );
 
@@ -136,6 +146,42 @@ check(
   shown.length > 0 && stale.length === 0,
   JSON.stringify(stale.slice(0, 5)),
 );
+
+// The highlight of a match that is not selected is yellow, the selected one green to blue
+await page.keyboard.press('Escape');
+await page.evaluate((url) => window.blTest.load(url), new URL('/high', siteURL).href);
+check('page with high lines loaded', (await results.wait('high', 20000)) === '1');
+await page.waitForTimeout(500);
+const highlighted = async () => {
+  const rows = [];
+  for (let y = 38; y < 164; y += 2) {
+    const [r, g, b] = (await shownPixel(page, 2, y)) ?? [];
+    if (g > 150 && b < 130 && r > 100) rows.push(y);
+  }
+  return rows;
+};
+const rowsUntil = async (test) => {
+  let rows = [];
+  for (let i = 0; i < 20; i++) {
+    rows = await highlighted();
+    if (test(rows)) break;
+    await page.waitForTimeout(250);
+  }
+  return rows;
+};
+// The box of the text at 16 px is less than 30 px high, that at 40 px more than 40
+const high = (rows) =>
+  [rows.filter((y) => y < 100), rows.filter((y) => y > 100)].every((line) => line.length > 20);
+await page.mouse.click(box.x + 300, box.y + 300);
+await openBar('Control+f');
+await page.keyboard.press('Control+a');
+await page.keyboard.type('findme');
+check('high lines: both found', await countIs(/^1 of 2$/), await count());
+const marked = await rowsUntil(high);
+check('high lines: highlights as high as the larger text', high(marked), marked.join());
+await page.keyboard.press('Escape');
+const left = await rowsUntil((rows) => !rows.length);
+check('high lines: no highlight left after the bar closed', left.length === 0, left.join());
 
 await browser.close();
 finish();

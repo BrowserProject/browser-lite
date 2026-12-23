@@ -67,6 +67,8 @@
 #include <WebCore/HandleUserInputEventResult.h>
 #include <WebCore/LinkIconCollector.h>
 #include <WebCore/LinkIconType.h>
+#include <WebCore/InlineIteratorTextBox.h>
+#include <WebCore/LineSelection.h>
 #include <WebCore/LocalFrame.h>
 #include <WebCore/LocalFrameInlines.h>
 #include <WebCore/LocalFrameView.h>
@@ -99,6 +101,7 @@
 #include <WebCore/RenderLayerScrollableArea.h>
 #include "RenderListBox.h"
 #include <WebCore/RenderObjectInlines.h>
+#include <WebCore/RenderText.h>
 #include <WebCore/RenderView.h>
 #include <WebCore/RenderWidget.h>
 #include <WebCore/ResourceRequest.h>
@@ -2283,6 +2286,47 @@ void WebView::pinch(PinchPhase phase, float factor, FloatPoint focus)
         m_pinch = std::nullopt;
 }
 
+// The highlight of a match is as high as the highest text of its line, but WebCore repaints only the
+// box of the match's own text when it marks or unmarks one: a strip stayed over the text
+static void repaintLines(const Text& text)
+{
+    CheckedPtr renderer = text.renderer();
+    if (!renderer)
+        return;
+    LayoutRect lines;
+    CheckedPtr<const RenderBlockFlow> block;
+    for (auto& box : InlineIterator::textBoxesFor(*renderer)) {
+        auto line = box.lineBox();
+        block = &line->formattingContextRoot();
+        lines.unite(enclosingLayoutRect(LineSelection::physicalRect(*line)));
+    }
+    if (block)
+        block->repaintRectangle(lines);
+}
+
+void WebView::markMatches(const Vector<SimpleRange>& ranges)
+{
+    for (auto& range : ranges) {
+        for (Ref node : intersectingNodes(range)) {
+            RefPtr text = dynamicDowncast<Text>(node);
+            // Several matches in one text follow each other
+            if (!text || (!m_markedTexts.isEmpty() && m_markedTexts.last() == text.get()))
+                continue;
+            repaintLines(*text);
+            m_markedTexts.append(*text);
+        }
+    }
+}
+
+void WebView::unmarkMatches()
+{
+    for (auto& marked : std::exchange(m_markedTexts, { })) {
+        if (RefPtr text = marked.get())
+            repaintLines(*text);
+    }
+    m_page->unmarkAllTextMatches();
+}
+
 // Find on the page (Ctrl+F): mark all matches, jump to the next one, report "match x of y" to
 // the host with the text it belongs to, so the host can drop the answer of an earlier search.
 // One pass lists and marks the matches; it looks for one more than the count reported, so the
@@ -2290,7 +2334,7 @@ void WebView::pinch(PinchPhase phase, float factor, FloatPoint focus)
 // cached result of WebKit's CachedMatchFinder serves the next and previous match.
 void WebView::find(const String& text, bool backwards, bool again)
 {
-    m_page->unmarkAllTextMatches();
+    unmarkMatches();
     if (text.isEmpty()) {
         notifyHost(m_id, "find", "{\"text\":\"\",\"matches\":0,\"index\":0,\"more\":false}"_s);
         return;
@@ -2306,6 +2350,7 @@ void WebView::find(const String& text, bool backwards, bool again)
             localFrame->editor().setMarkedTextMatchesAreHighlighted(true);
     }
     auto matches = m_page->findTextMatches(text, { FindOption::CaseInsensitive }, maxMatches + 1, true);
+    markMatches(matches.ranges);
     auto found = m_page->findString(text, options);
     size_t count = std::min<size_t>(matches.ranges.size(), maxMatches);
     unsigned index = 0;
@@ -2323,7 +2368,7 @@ void WebView::find(const String& text, bool backwards, bool again)
 
 void WebView::stopFind()
 {
-    m_page->unmarkAllTextMatches();
+    unmarkMatches();
 }
 
 // History for the session (back/forward after a restart or discard). Each entry has the scroll
