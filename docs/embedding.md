@@ -75,7 +75,7 @@ isolation.
 - After an update Chrome can load the new engine as deltas against the old one (Compression
   Dictionary Transport, #244): `browser-lite-server` marks the engine files as dictionaries and
   sends the `.dcz` files of `tools/engine-deltas.mjs` (`tools/package-demo.sh <engine> <out>
-  <previous>`), about 1 MB instead of 9.4 MB for `engine.wasm`. Keep the previous engine folder
+  <previous>`), about 1 MB instead of 9.7 MB for `engine.wasm`. Keep the previous engine folder
   for a while, open tabs still load chunks and `lazy/` files from it.
 - `engine.wasm` and the chunks `engine.deferred-<n>.wasm` as `application/wasm` (streaming compilation),
   precompressed. Sizes of a
@@ -83,14 +83,14 @@ isolation.
 
 | File | Raw | Brotli |
 |---|---|---|
-| `engine.wasm` (what the start and common pages run) | about 47 MB | about 9.4 MB |
-| `engine.deferred-<n>.wasm` (21 chunks of the rest, loaded after the start, #238) | about 27 MB | about 5.6 MB |
+| `engine.wasm` (what the start and common pages run) | about 47 MB | about 9.7 MB |
+| `engine.deferred-<n>.wasm` (25 chunks of the rest, loaded after the start, #238) | about 32 MB | about 6.7 MB |
 | `engine.data` (Noto Sans, CA bundle, fontconfig, HRTF data) | about 2.7 MB | about 0.6 MB |
 | `engine.js` | about 0.3 MB | about 0.06 MB |
-| `lazy/icu/` (ICU data beyond the linked core, 2585 files, loaded on first use) | about 17 MB | about 6 MB |
-| `lazy/fonts/` (Arimo, Tinos, Cousine, Noto Serif, Mono, italics, scripts, symbols, CJK and emoji slices, 694 files, loaded on first use) | about 29 MB | |
+| `lazy/icu/` (ICU data beyond the linked core, 2564 files, loaded on first use) | about 17 MB | about 6 MB |
+| `lazy/fonts/` (Arimo, Tinos, Cousine, Noto Serif, Mono, italics, scripts, symbols, CJK and emoji slices, 694 files, loaded on first use) | about 29 MB | about 17 MB |
 
-A first visit transfers about 10 MB with Brotli before the engine starts and 5.6 MB more in the
+A first visit transfers about 10 MB with Brotli before the engine starts and 6.7 MB more in the
 background; a page that needs code of a chunk before it arrived waits for that chunk (#238). Later visits come from the HTTP cache and Chrome's code cache (about 16 MB
 of compiled engine code from the second start on). `createBrowser` requests the three files at
 once, one request each, while the storage lock and `storage.beforeStart` run (the engine compiles,
