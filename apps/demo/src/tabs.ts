@@ -331,7 +331,8 @@ export class Tab implements SessionTab {
       if (event.disposition === 'background') openBackgroundTab(event.url, this);
       else openLinkTab(event.url, this);
     });
-    // mailto:, tel:, app links: the host browser hands them to the system (with its question)
+    // mailto:, tel:, app links: the host browser hands them to the system (with its question). Never
+    // a navigation of the demo itself: a web mailer or an error page would take its place (#808)
     this.on('external-url', (event) => {
       window.open(event.url, '_blank', 'noopener');
       setStatus(`Opened externally: ${event.url}`);

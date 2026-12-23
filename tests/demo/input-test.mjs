@@ -187,31 +187,45 @@ check(
   String(missingStatus),
 );
 
-// 3) mailto: goes to the host browser (window.open with noopener), the page stays without a load
-// error
+// 3) Addresses of other apps go to the host browser in a window of their own (noopener). The demo's
+// page never navigates for them (its beforeunload would show it): a web mailer that handles mailto:,
+// the fallback address of an intent: or an error page would take the place of the demo
 await page.evaluate(() => {
   window.__opened = [];
   window.open = (...args) => {
     window.__opened.push(args);
     return null;
   };
+  window.__left = 0;
+  addEventListener('beforeunload', () => window.__left++);
 });
-await page.mouse.click(...(await at(610, 158)));
-const opened = await page
-  .waitForFunction(() => window.__opened.length > 0, null, { timeout: 10000 })
-  .then(
-    () => page.evaluate(() => window.__opened[0]),
-    () => null,
+for (const url of [
+  'mailto:info@example.com?subject=Hello',
+  'intent://x#Intent;scheme=none;S.browser_fallback_url=https%3A%2F%2Fother.example;end',
+  'ws://x/',
+]) {
+  const scheme = url.slice(0, url.indexOf(':') + 1);
+  await page.evaluate((url) => {
+    window.__opened = [];
+    window.blTest.eval(`document.getElementById('mail').href = ${JSON.stringify(url)}`);
+  }, url);
+  await page.mouse.click(...(await at(610, 158)));
+  await page
+    .waitForFunction(() => window.__opened.length > 0, null, { timeout: 10000 })
+    .catch(() => {});
+  const { opened, left, status } = await page.evaluate(() => ({
+    opened: window.__opened,
+    left: window.__left,
+    status: document.getElementById('status').textContent,
+  }));
+  check(
+    `${scheme} to the host browser in its own window`,
+    JSON.stringify(opened) === JSON.stringify([[url, '_blank', 'noopener']]),
+    JSON.stringify(opened),
   );
-check(
-  'mailto: to the host browser',
-  opened?.[0] === 'mailto:info@example.com?subject=Hello' &&
-    opened?.[1] === '_blank' &&
-    opened?.[2] === 'noopener',
-  JSON.stringify(opened),
-);
-const status = await page.evaluate(() => document.getElementById('status').textContent);
-check('mailto: no error in the status line', !status.startsWith('Error'), status);
+  check(`${scheme} the demo's page does not navigate`, left === 0, `${left} navigations`);
+  check(`${scheme} in the status line`, status === `Opened externally: ${url}`, status);
+}
 
 // 4) Popup (target=_blank) becomes a new tab
 await page.mouse.click(...(await at(40, 138)));

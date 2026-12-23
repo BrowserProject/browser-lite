@@ -420,6 +420,7 @@ private:
     ErrorPage::Kind m_errorPageKind { ErrorPage::Kind::Network };
     void updateFavicon(bool pageLoaded);
     void notifyDocumentState();
+    void repaintMatches();
 
     bool m_isLoading { false };
     bool m_progressShown { false };

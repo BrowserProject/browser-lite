@@ -59,6 +59,7 @@ import { profile, runtime } from './runtime.js';
 import { sessionToRestore } from './session.js';
 import { needsNewEngine, type StartSettings, updateStartSettings } from './settings.js';
 import { openSettings } from './settings-page.js';
+import { shortcutTitle } from './shortcut-labels.js';
 import { installShortcuts } from './shortcuts.js';
 import { initSidePanel, panelOpen, togglePanel } from './side-panel.js';
 import { initTabDrag } from './tab-drag.js';
@@ -465,6 +466,7 @@ fitVisualViewport();
 keepPageSizeWhileEditing(byId('pages'));
 hideBarWhileScrolling();
 renderIcons();
+byId('new-tab').title = shortcutTitle('New tab', 'Ctrl+T');
 // Where the chrome ends (side panel and menu start there) and how high it is (the sheets of the
 // phone layout sit on its bar at the bottom)
 new ResizeObserver(() => {

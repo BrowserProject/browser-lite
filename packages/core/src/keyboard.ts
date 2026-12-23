@@ -306,6 +306,15 @@ export function unhandledKey(data: Record<string, unknown>): UnhandledKey {
   };
 }
 
+// The names of the UI Events specification
+const isNamedKey = (key: string) => /^[A-Z][A-Za-z0-9]+$/.test(key);
+// A key whose text only the host knows: it goes to the input method, has no key (WebDriver, tools
+// that inject text: its `key` is empty) or types more than one character (a dead key that does
+// not combine, an emoji). The host enters the text into the IME field
+const isTextInput = (e: KeyboardEvent) =>
+  e.keyCode === 229 ||
+  ['Dead', 'Process', 'Unidentified'].includes(e.key) ||
+  (e.key.length !== 1 && !isNamedKey(e.key));
 // A key that enters a character
 const isCharacter = (e: KeyboardEvent) => !e.ctrlKey && !e.metaKey && e.key.length === 1;
 // A key that types or deletes text: the caret moves along, not elsewhere
@@ -462,8 +471,6 @@ export function createImeField(
   // The last keydown was the menu key or Shift+F10: the page got it and the engine opens the menu
   let menuKeySent = false;
   const isComposition = (e: KeyboardEvent) => e.isComposing || composing;
-  const isTextInput = (e: KeyboardEvent) =>
-    e.key === 'Dead' || e.key === 'Process' || e.key === 'Unidentified' || e.keyCode === 229;
   const on = <K extends keyof HTMLElementEventMap>(
     type: K,
     listener: (event: HTMLElementEventMap[K]) => void,

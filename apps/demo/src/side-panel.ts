@@ -21,6 +21,7 @@ import {
 import { type IconName, icon } from './icons.js';
 import { compactLayout } from './layout.js';
 import { ZOOM_LEVELS } from './settings.js';
+import { shortcutLabel } from './shortcut-labels.js';
 import { byId, element } from './util.js';
 import { zoomLabel } from './zoom.js';
 
@@ -306,7 +307,7 @@ function renderMenu(): void {
       icon(name),
       element('span', { className: 'panel-menu-label', textContent: label }),
     );
-    if (key) button.append(element('kbd', { textContent: key }));
+    if (key) button.append(element('kbd', { textContent: shortcutLabel(key) }));
     button.dataset.item = id;
     button.setAttribute('role', 'menuitem');
     button.addEventListener('click', action);

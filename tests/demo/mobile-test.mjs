@@ -424,6 +424,21 @@ if (chromiumOnly('long press on a link (CDP Input.dispatchTouchEvent)')) {
   await screenshot(tab, 'mobile-link-menu');
   await tab.keyboard.press('Escape');
 }
+// A mouse or trackpad on a device whose primary pointer is the touch screen hovers like on a desktop
+await tab.mouse.move(origin.x + 100, origin.y + 230);
+await tab
+  .locator('.bl-link-status:visible')
+  .waitFor({ timeout: 10000 })
+  .catch(() => {});
+check(
+  'a mouse over a link shows its address on a touch device',
+  await tab.evaluate(
+    (url) =>
+      matchMedia('(pointer: coarse)').matches &&
+      document.querySelector('.bl-link-status:not([hidden])')?.textContent === url,
+    new URL('four', siteURL).href,
+  ),
+);
 await tab.mouse.click(origin.x + 100, origin.y + 230, { button: 'right' });
 const openLink = tab.locator('.bl-context-menu button[data-bl-item=open-link]');
 await openLink.waitFor({ timeout: 10000 }).catch(() => {});

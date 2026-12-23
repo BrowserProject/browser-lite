@@ -523,7 +523,8 @@ preview, edits of the existing word use the field difference (#720). Plain keys 
 (a hardware keyboard on Android) come with input events that are no composition input: the page gets
 the word as entered text, then their change of the field. Enter, Tab, Escape and the keys that move the
 caret end the composition and go to the page unless the input method took them (key code 229, #766);
-the page gets the keyup only of keys whose keydown it got.
+the page gets the keyup only of keys whose keydown it got. A keydown whose `key` is empty or neither
+one character nor the name of a key leaves its text to the field too (#806).
 The field carries the page field's `autocapitalize`, `autocorrect` and `spellcheck` as the engine resolves
 them in `text-input` (the HTML spec's used hints with the form's as fallback, sentences and on
 without one, none and off in URL, email and password fields), so keyboards start a sentence or a
@@ -1055,7 +1056,7 @@ painting at all; a scroll that moves the hole paints it again for its new place,
 up outside the view is released (#768). When a page
 is left, the engine ends its players at the commit while the view still shows its last frame: the
 core keeps the host `<video>`, paused, until a frame without the hole is shown or the view is hidden
-(#769). Copied
+(#769), also when the page being left, which counts as hidden, tells its video so before (#805). Copied
 frames keep the alpha of transparent VP8, VP9 and HEVC videos (RGBA, not premultiplied, #442).
 The host reads a copied frame off its main thread: it takes a `VideoFrame` of its `<video>` and a
 module worker (`frame-reader-worker.ts`) draws it at the size on screen and reads the pixels, the
