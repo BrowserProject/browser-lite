@@ -570,6 +570,8 @@ await one.context.route('**/profile/**', (route) => route.abort());
 one.results.clear();
 await one.page.goto(stack.app({ url: siteA + 'write' }));
 check('without the server: data written', (await one.results.wait('written')) === '1');
+// The page before this one may have saved something until it was left
+const reachable = await info();
 const offline = await one.page
   .waitForFunction(
     () => document.getElementById('status').textContent.includes('Profile server not reachable'),
@@ -608,9 +610,11 @@ check(
     (localKept ? '' : ` files ${JSON.stringify(await opfsFiles(one.page, 'localstorage'))}`),
 );
 check('without the server: the setting stays', (await searchEngine(one.page)) === 'startpage');
+profile = await info();
 check(
   'without the server: nothing uploaded',
-  (await info()).files.length === 0 && !serverPrefs('settings'),
+  JSON.stringify(profile.files) === JSON.stringify(reachable.files) && !serverPrefs('settings'),
+  `${JSON.stringify(paths(profile))} ${JSON.stringify(serverPrefs('settings'))}`,
 );
 await one.context.unroute('**/profile/**');
 await reopen(one);
