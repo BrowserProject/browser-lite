@@ -60,7 +60,10 @@ in `ALL_PORTS`, `Source/cmake/OptionsWasm.cmake` and a `PlatformWasm.cmake` per 
 `engine/patches/` ([build.md](build.md)). WebKit's UI strings with placeholders (validation
 messages, the file input's "2 files", time labels of media controls) are formatted with WTF's
 `StringPrintStream` (`vsnprintf`, also positional `%1$d`) and take the same UTF-8 texts as the
-GLib ports (patch 0076, #363). Layout lays a box with a percentage height out again only when
+GLib ports (patch 0076, #363). WTF compares strings, hashes 16 bit text, finds set bits and
+reduces vectors with WASM SIMD (`CPU(WASM_SIMD128)`, patch 0212, #795), and the UTF-8 decoder
+copies ASCII in blocks of 16 bytes (patch 0215, #797). A line looks for fallback fonts only for
+characters outside Latin-1 or missing in the primary font (patch 0214, #796). Layout lays a box with a percentage height out again only when
 what its percentages resolve against changed, not on every layout of its parent or of the block
 they resolve against, and a flex item with such descendants only after it was measured in the
 same layout (patch 0098, #461). A transform that comes or goes on a positioned box, which has a
@@ -149,6 +152,15 @@ An attribute of an element that a `<use>` clones reaches the clones in place, li
 would have it (not for a `use`, `symbol` or `svg` element, ids and references); WebKit built the
 use's whole shadow tree again for every attribute, which Lottie changes every frame (patch 0175,
 #642).
+Selectors are matched by an interpreter (the CSS JIT of other ports makes machine code).
+`SelectorChecker` runs almost all of them in one loop with two places to go back to, the nearest
+descendant and the nearest `~` combinator, where WebKit recursed with a copied context per step;
+`:host`, `:scope`, `:visited` and rare pseudo-elements still take that path. DOM queries share one
+checker, look at the first simple selector first and count no references on the elements they
+pass (patch 0210, #794). A rule is tested against the ancestor filter before anything else
+(patch 0211). A change of an element whose subtree is restyled anyway still reaches the later
+siblings that depend on it, and `:nth-last-child(n of S)` works on the root and at the top of a
+shadow tree (patches 0217 and 0218, #798).
 `CompressionStream` and
 `DecompressionStream` take every `BufferSource`, also one of another realm such as an iframe's
 `Uint8Array`: WebKit's builtin refused chunks that failed `instanceof ArrayBuffer` of its own
@@ -1263,7 +1275,8 @@ a recursion of known frame size fails: a WASM recursion counts how deep the stac
 one stops short of the end and calls the frame there, about 1 ms per thread; the page main thread
 makes the probes first, so V8 compiles the frame there once for all threads (#658). A one-character `replace` on a
 deep rope string (a string built by appending) probes too and then replaces in the resolved string
-(#368). The parser and the bytecode generator take the else branches of a conditional chain
+(#368). `JSON.parse` recurses 128 levels and parses deeper values without recursion (patch 0213,
+#795). The parser and the bytecode generator take the else branches of a conditional chain
 (`a ? b : c ? d : ...`, webpack's map of chunk names) in a loop, and the parser gives up at once
 when out of stack instead of retrying other readings of a deep literal at every level (patch
 0109, #499). Recursion through C++ (a getter calling a getter, proxies, `toString`, a `sort`

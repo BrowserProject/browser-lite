@@ -812,6 +812,21 @@ From `tests/compat/site-test.mjs`, time from the start of the UI, 3 runs each on
 Engine ready after about 2 s locally. Real sites vary a lot (ads, changing content): compare
 performance with several runs and inclusive times from profiles, not only load time.
 
+Style and layout with patches 0210 to 0218 against the engine before them (2026-12-23, pages saved
+without scripts, both engines open and in turns, median of 7), instructions / cycles of the engine
+thread:
+
+| Page | Restyle of all | Relayout | Queries | Load |
+|---|---|---|---|---|
+| CNN | -17 / -8 % | -14 / -1 % | -35 / -29 % | -9 / -8 % |
+| GitHub | -1 / -1 % | -2 / +4 % | -36 / -29 % | -6 / +4 % |
+| Wikipedia | -5 / -2 % | -9 / -5 % | -30 / -14 % | -3 / -4 % |
+
+The machine was busy, so the cycles vary by about 10 %. The new functions have no branch hints yet
+(`engine/branch-hints.txt`). Load times of live sites showed no gain. An id and a
+class changed at once on 2500 elements with sibling rules take 18 % more instructions, because
+their siblings are restyled now (#798).
+
 ## Measurements (slow network)
 
 `tests/bench/slow-start.mjs` (packaged demo behind a link of 150 ms, 5/1 Mbit, medians, this
@@ -2269,6 +2284,13 @@ browser (Safari keeps Cmd+L, T and W for itself).
   `vmEntryToJavaScript`, `CLoop::execute` and the slow path). Calling getters and setters from
   the interpreter and the JIT like JS calls would lift it for those; the other paths re-enter
   through C++ in JavaScriptCore itself.
+- Deep trees still end the engine (2026-12-23, Chromium): the layout of about 350 nested blocks,
+  420 flex or 180 inline-block boxes, a regular expression of 1600 nested groups, a selector of 1000
+  nested `:is()`. These recursions check no stack. Firefox and Playwright's WebKit lay out 25000
+  nested blocks and 370 inline-block boxes.
+- With damage tracking a box that rotates while it moves can leave 1 to 8 pixels of an earlier frame
+  at its edge (2026-12-23, `damage-test` "animation like the whole view", about one of ten runs on a
+  busy machine, also before patches 0210 to 0218).
 - A text field that gets its focus ring back when its view is shown again is not repainted
   whole (local, 2026-11-18, found by `damage-test` "changed while hidden"): rows of the old
   unfocused border stay at the top edge of the ring, with and without damage tracking, in 32 to

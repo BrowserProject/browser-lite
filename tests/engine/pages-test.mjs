@@ -18,6 +18,12 @@
 //   control-painting.html  focus rings follow border-radius (patch 0194), appearance: none hides
 //                  the clear button of a search field (patch 0195): check-control-painting.mjs
 //   computed-style.html  getComputedStyle() without a renderer: selectors match exactly (patch 0069)
+//   selector-matching.html  random selectors on random trees against a plain matcher in the page
+//                  (patches 0210, 0217, 0218): querySelectorAll(), matches(), closest(), rules of a
+//                  style sheet, also for ::before, restyles after classes, attributes and children
+//                  changed one at a time and together, also with :has(), shadow trees
+//   utf8-decoder.html  ASCII runs of every length and alignment between other characters and broken
+//                  bytes, whole and in pieces (patch 0215)
 //   localized-strings.html  UI strings with placeholders filled: validation messages (patch 0076)
 //   absent-properties.html  missing properties of module namespaces and named properties are not
 //                  cached as absent (patch 0085), with the JIT and in the interpreter alone
@@ -159,6 +165,8 @@ const CASES = [
   { name: 'font-metrics', size: [800, 600], wait: 'FONT-METRICS done' },
   { name: 'symbols', wait: 'SYMBOLS done' },
   { name: 'computed-style', wait: 'COMPUTED done' },
+  { name: 'selector-matching', wait: 'SELECTORS done' },
+  { name: 'utf8-decoder', wait: 'UTF8 done' },
   { name: 'localized-strings', wait: 'L10N done' },
   { name: 'absent-properties', wait: 'ABSENT done' },
   { name: 'percent-heights', size: [1000, 700], wait: 'PERCENT done' },

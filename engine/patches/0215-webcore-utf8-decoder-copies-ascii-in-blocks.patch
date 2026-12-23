@@ -1,0 +1,67 @@
+diff --git a/Source/WebCore/PAL/pal/text/TextCodecASCIIFastPath.h b/Source/WebCore/PAL/pal/text/TextCodecASCIIFastPath.h
+index a70cd92e5..2e847819b 100644
+--- a/Source/WebCore/PAL/pal/text/TextCodecASCIIFastPath.h
++++ b/Source/WebCore/PAL/pal/text/TextCodecASCIIFastPath.h
+@@ -26,6 +26,8 @@
+ 
+ #pragma once
+ 
++#include <algorithm>
++#include <wtf/SIMDHelpers.h>
+ #include <wtf/StdLibExtras.h>
+ #include <wtf/text/ASCIIFastPath.h>
+ 
+@@ -75,4 +77,25 @@ inline void copyASCIIMachineWord(std::span<char16_t> destination, std::span<cons
+     ASCIIFastPathByteFiller<sizeof(WTF::MachineWord)>::copy(destination, source);
+ }
+ 
++// browser-lite: copies the ASCII characters at the start of the source in blocks of 16, a machine
++// word is only 4 bytes on wasm32. The destination has room for one character per byte of the source,
++// so the block with the first other byte is copied whole and only its ASCII start counts.
++template<typename CharacterType>
++inline void copyLeadingASCII(std::span<CharacterType>& destination, std::span<const uint8_t>& source)
++{
++    constexpr size_t blockSize = SIMD::stride<uint8_t>;
++    auto lastASCII = SIMD::splat<uint8_t>(0x7f);
++    while (source.size() >= blockSize) {
++        auto block = source.first<blockSize>();
++        auto end = SIMD::findFirstNonZeroIndex(SIMD::greaterThan(SIMD::load(block.data()), lastASCII));
++        // Vectorized by the compiler: the size is known.
++        std::ranges::copy(block, destination.template first<blockSize>().begin());
++        size_t length = end.value_or(blockSize);
++        skip(source, length);
++        skip(destination, length);
++        if (end)
++            return;
++    }
++}
++
+ } // namespace PAL
+diff --git a/Source/WebCore/PAL/pal/text/TextCodecUTF8.cpp b/Source/WebCore/PAL/pal/text/TextCodecUTF8.cpp
+index 53bca4671..813a9e617 100644
+--- a/Source/WebCore/PAL/pal/text/TextCodecUTF8.cpp
++++ b/Source/WebCore/PAL/pal/text/TextCodecUTF8.cpp
+@@ -334,6 +334,11 @@ String TextCodecUTF8::decode(std::span<const uint8_t> bytes, bool flush, bool st
+         while (!source.empty()) {
+             if (isASCII(source[0])) {
+                 // Fast path for ASCII. Most UTF-8 text will be ASCII.
++                copyLeadingASCII(destination, source);
++                if (source.empty())
++                    break;
++                if (!isASCII(source[0]))
++                    continue;
+                 if (WTF::isAlignedToMachineWord(source.data())) {
+                     while (source.data() < alignedEnd) {
+                         auto chunk = reinterpretCastSpanStartTo<const WTF::MachineWord>(source);
+@@ -419,6 +424,11 @@ upConvertTo16Bit:
+         while (!source.empty()) {
+             if (isASCII(source[0])) {
+                 // Fast path for ASCII. Most UTF-8 text will be ASCII.
++                copyLeadingASCII(destination16, source);
++                if (source.empty())
++                    break;
++                if (!isASCII(source[0]))
++                    continue;
+                 if (WTF::isAlignedToMachineWord(source.data())) {
+                     while (source.data() < alignedEnd) {
+                         auto chunk = reinterpretCastSpanStartTo<const WTF::MachineWord>(source);

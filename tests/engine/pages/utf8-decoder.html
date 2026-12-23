@@ -1,0 +1,43 @@
+<!doctype html>
+<title>UTF-8 decoder</title>
+<!-- The decoder copies ASCII in blocks of 16 bytes and stops at the first other byte (patch 0215):
+     runs of ASCII of every length and alignment between other characters, whole and in pieces that
+     cut characters and blocks, with broken bytes, against the text the bytes were made from -->
+<script>
+let seed = 20261222;
+const random = (n) => {
+  seed = (Math.imul(seed, 1103515245) + 12345) & 0x7fffffff;
+  return (seed >> 8) % n;
+};
+// Characters of one to four bytes; Latin-1 alone stays an 8 bit string
+const SETS = [['a'], ['\u00e4', '\u00ff'], ['\u00e4', '\u0416'], ['\u00df', '\u4eca', '\u{1f600}']];
+// Bytes of no character, each gives one U+FFFD before the ASCII that follows
+const BROKEN = [[0xff], [0xc3], [0xe4, 0xbb], [0xf0, 0x9f, 0x98], [0x80]];
+const encoder = new TextEncoder();
+const failures = [];
+for (let round = 0; round < 3000; round++) {
+  const others = SETS[round % SETS.length], breaks = round % 5 === 4;
+  const bytes = Array(random(17)).fill(0x2e);
+  let text = '.'.repeat(bytes.length);
+  for (let run = random(8); run >= 0; run--) {
+    const ascii = Array.from({ length: random(40) }, () => String.fromCharCode(32 + random(95))).join('');
+    const broken = breaks && !random(3);
+    const other = others[random(others.length)];
+    bytes.push(...encoder.encode(ascii), ...(broken ? [...BROKEN[random(BROKEN.length)], 0x7c] : encoder.encode(other)));
+    text += ascii + (broken ? '\ufffd|' : other);
+  }
+  const start = random(16), data = new Uint8Array(start + bytes.length);
+  data.set(bytes, start);
+  const input = data.subarray(start);
+  if (new TextDecoder().decode(input) !== text) failures.push(`whole ${round}`);
+  const decoder = new TextDecoder();
+  let pieces = '';
+  for (let at = 0; at < input.length; ) {
+    const end = Math.min(input.length, at + 1 + random(50));
+    pieces += decoder.decode(input.subarray(at, end), { stream: true });
+    at = end;
+  }
+  if (pieces + decoder.decode() !== text) failures.push(`pieces ${round}`);
+}
+console.log('UTF8 done=' + (failures.length ? failures.slice(0, 8).join('/').replaceAll(' ', '_') : 'ok'));
+</script>
