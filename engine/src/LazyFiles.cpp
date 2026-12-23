@@ -114,8 +114,9 @@ namespace {
 // 10 s: the read fails, ICU falls back to the root locale and text to other fonts
 constexpr double maximumWait = 8000;
 // A request that failed and that a read had needed is sent again after this time, then after twice
-// as long each time
+// as long each time up to the maximum, so it comes soon after the network is back
 constexpr Seconds firstRetry = 5_s;
+constexpr Seconds maximumRetryDelay = 30_s;
 // Once the first of the files the text went on without is there, the others may take this long
 // before the text is laid out again without them
 constexpr Seconds arrivalWindow = 1_s;
@@ -266,7 +267,7 @@ private:
                 if (startFetch(LazyPriority::Normal))
                     awaitArrival();
             });
-            m_retryDelay = m_retryDelay * 2;
+            m_retryDelay = std::min(m_retryDelay * 2, maximumRetryDelay);
         });
     }
 
