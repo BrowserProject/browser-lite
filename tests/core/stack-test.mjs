@@ -1,8 +1,8 @@
 // Deep recursion through C++ (patch 0075, engine/jit/MachineStack.cpp): chains of proxies, getters,
 // toString and nested objects for JSON.stringify fill the browser's machine stack long before
 // JSC's own limit; the page gets a RangeError it can catch like in Chromium, the engine keeps
-// running. A one-character replace on a deep rope string and JSON.parse of deep arrays give the
-// same result as in Chromium (#368). Shallow chains still work. Long conditional chains (webpack's
+// running. A one-character replace on a deep rope string and JSON.parse of deep arrays (8 and 16
+// bit text) give the same result as in Chromium (#368, #795). Shallow chains still work. Long conditional chains (webpack's
 // map of chunk names on walmart.com) parse and run without recursion, a deep literal fails with a
 // RangeError in time instead of retrying its alternatives at every level, and recursions that
 // take no shadow stack or follow a deeper one get a RangeError instead of crashing the engine.
@@ -64,10 +64,10 @@ function stackCases() {
     const r = s.replace(search, 'Y');
     return `${r.length}${r.slice(0, 2)}${r.slice(-2)}`;
   };
-  const parse = (n) => {
-    let a = JSON.parse('['.repeat(n) + ']'.repeat(n));
+  const parse = (n, text = '[]') => {
+    let a = JSON.parse(`${'['.repeat(n)}${JSON.stringify(text)}${']'.repeat(n)}`);
     let depth = 0;
-    while (a.length) {
+    while (a !== text) {
       a = a[0];
       depth++;
     }
@@ -149,6 +149,8 @@ function stackCases() {
   run('ropeReplaceDeep', () => ropeReplace(100000, 'z'));
   run('ropeReplaceDeepFound', () => ropeReplace(100000, 'b'));
   run('parseDeep', () => parse(100000));
+  // 16 bit text has a parser of its own
+  run('parseDeepWide', () => parse(100000, '\u4e2d'));
   run('arraysDeep', () => nested('[', ']', 100000));
   run('objectsDeep', () => nested('({a:', '})', 100000));
   run('parensDeep', () => nested('(', ')', 100000));

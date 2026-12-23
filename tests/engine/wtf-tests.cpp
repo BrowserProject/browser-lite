@@ -8,11 +8,20 @@
 #include <wtf/TZoneMalloc.h>
 
 #include <cstdio>
+#include <wtf/BitSet.h>
 #include <wtf/MainThread.h>
 #include <wtf/MonotonicTime.h>
 #include <wtf/RedBlackTree.h>
 #include <wtf/RunLoop.h>
+#include <wtf/SIMDHelpers.h>
 #include <wtf/StdLibExtras.h>
+#include <wtf/Vector.h>
+#include <wtf/text/ASCIIFastPath.h>
+#include <wtf/text/FastCharacterComparison.h>
+#include <wtf/text/StringCommon.h>
+#include <wtf/text/StringHasher.h>
+#include <wtf/text/StringHasherInlines.h>
+#include <wtf/text/StringImpl.h>
 
 namespace {
 
@@ -109,6 +118,109 @@ void monotonicTimeIsFine()
     report("monotonic-time-never-goes-back", monotonic, "MonotonicTime::now() went back");
 }
 
+// The paths CPU(WASM_SIMD128) turns on give the results of plain loops: set bits, equal strings
+// of every length and alignment, the same hash for 8 and 16 bit characters, vector lanes.
+void bitAndTextPathsAgreeWithPlainLoops()
+{
+    unsigned state = 1;
+    auto random = [&](unsigned limit) {
+        state = state * 1103515245 + 12345;
+        return (state >> 16) % limit;
+    };
+
+    bool bitsAgree = true;
+    for (unsigned round = 0; round < 400; ++round) {
+        WTF::BitSet<517> bits;
+        for (unsigned i = random(40); i--;)
+            bits.set(random(517));
+        size_t start = random(517);
+        Vector<size_t> expected;
+        Vector<size_t> expectedFromStart;
+        for (size_t i = 0; i < 517; ++i) {
+            if (!bits.get(i))
+                continue;
+            expected.append(i);
+            if (i >= start)
+                expectedFromStart.append(i);
+        }
+        Vector<size_t> found;
+        Vector<size_t> foundFromStart;
+        bits.forEachSetBit([&](size_t i) { found.append(i); });
+        bits.forEachSetBit(start, [&](size_t i) { foundFromStart.append(i); });
+        bitsAgree = bitsAgree && found == expected && foundFromStart == expectedFromStart;
+        bitsAgree = bitsAgree && bits.findBit(start, true) == (expectedFromStart.isEmpty() ? 517 : expectedFromStart[0]);
+        size_t clear = start;
+        while (clear < 517 && bits.get(clear))
+            ++clear;
+        bitsAgree = bitsAgree && bits.findBit(start, false) == clear;
+    }
+    report("set-bits", bitsAgree, "a set bit was missed or invented");
+
+    bool equalAgrees = true;
+    bool ignoringCaseAgrees = true;
+    bool orderAgrees = true;
+    bool hashAgrees = true;
+    bool latin1Agrees = true;
+    for (unsigned round = 0; round < 4000; ++round) {
+        std::array<Latin1Character, 96> narrow;
+        std::array<char16_t, 96> wide;
+        std::array<Latin1Character, 96> otherNarrow;
+        std::array<char16_t, 96> otherWide;
+        size_t offset = random(9);
+        size_t otherOffset = random(9);
+        size_t length = random(80);
+        for (size_t i = 0; i < length; ++i) {
+            auto character = static_cast<Latin1Character>(random(8) ? 'A' + random(58) : random(256));
+            narrow[offset + i] = character;
+            wide[offset + i] = character;
+            otherNarrow[otherOffset + i] = character;
+            otherWide[otherOffset + i] = character;
+        }
+        auto a8 = std::span<const Latin1Character> { narrow }.subspan(offset, length);
+        auto a16 = std::span<const char16_t> { wide }.subspan(offset, length);
+        auto b8 = std::span<const Latin1Character> { otherNarrow }.subspan(otherOffset, length);
+        auto b16 = std::span<const char16_t> { otherWide }.subspan(otherOffset, length);
+        equalAgrees = equalAgrees && WTF::equal(a8.data(), b8) && WTF::equal(a16.data(), b16);
+        hashAgrees = hashAgrees && StringHasher::computeHashAndMaskTop8Bits<Latin1Character>(a8) == StringHasher::computeHashAndMaskTop8Bits<char16_t>(b16);
+        latin1Agrees = latin1Agrees && WTF::charactersAreAllLatin1(a16);
+        if (!length)
+            continue;
+        size_t changed = random(length);
+        otherNarrow[otherOffset + changed] ^= 0x20;
+        otherWide[otherOffset + changed] ^= 0x20;
+        bool isLetter = isASCIIAlpha(narrow[offset + changed]);
+        equalAgrees = equalAgrees && !WTF::equal(a8.data(), b8) && !WTF::equal(a16.data(), b16);
+        ignoringCaseAgrees = ignoringCaseAgrees && WTF::equalIgnoringASCIICase(a8, b8) == isLetter && WTF::equalIgnoringASCIICase(a16, b16) == isLetter;
+        orderAgrees = orderAgrees && (WTF::codePointCompare(a16, b16) < 0) == (a16[changed] < b16[changed]) && (WTF::codePointCompare(a8, b8) < 0) == (a8[changed] < b8[changed]);
+        wide[offset + changed] = 0x100 + random(0xff00);
+        latin1Agrees = latin1Agrees && !WTF::charactersAreAllLatin1(a16);
+    }
+    report("strings-equal", equalAgrees, "equal() differs from a comparison by character");
+    report("strings-equal-ignoring-case", ignoringCaseAgrees, "equalIgnoringASCIICase() differs from a comparison by character");
+    report("strings-order", orderAgrees, "codePointCompare() differs from the first different character");
+    report("string-hash-of-both-widths", hashAgrees, "an 8 bit string and its 16 bit twin have different hashes");
+    report("characters-all-latin1", latin1Agrees, "charactersAreAllLatin1() is wrong");
+
+    bool lanesAgree = true;
+    for (unsigned lanes = 0; lanes < 1 << 16; lanes += 1 + random(40)) {
+        std::array<uint8_t, 16> bytes;
+        for (unsigned i = 0; i < 16; ++i)
+            bytes[i] = lanes & (1 << i) ? 0xff : 0;
+        auto vector = WTF::SIMD::load(bytes.data());
+        auto first = WTF::SIMD::findFirstNonZeroIndex(vector);
+        auto last = WTF::SIMD::findLastNonZeroIndex(vector);
+        lanesAgree = lanesAgree && WTF::SIMD::isNonZero(vector) == !!lanes && !!first == !!lanes && !!last == !!lanes;
+        if (lanes)
+            lanesAgree = lanesAgree && *first == std::countr_zero(lanes) && *last == 31 - std::countl_zero(lanes);
+    }
+    report("vector-lanes", lanesAgree, "a wrong lane was found");
+
+    const Latin1Character text[] = { 'c', 'o', 'n', 't', 'e', 'n', 't' };
+    const char16_t wideText[] = { 'c', 'o', 'n', 't', 'e', 'n', 't' };
+    report("short-literals", compareCharacters(text, 'c', 'o', 'n', 't', 'e', 'n', 't') && !compareCharacters(text, 'c', 'o', 'n', 't', 'e', 'n', 'd')
+        && compareCharacters(wideText, 'c', 'o', 'n', 't', 'e') && !compareCharacters(wideText, 'c', 'o', 'n', 'd', 'e'), "compareCharacters() is wrong");
+}
+
 } // namespace
 
 int main()
@@ -117,6 +229,7 @@ int main()
     removedNodeKeepsNoLinks();
     timerRestartsAfterChildDestroyed();
     monotonicTimeIsFine();
+    bitAndTextPathsAgreeWithPlainLoops();
     std::printf("%s\n", failures ? "WTF tests failed" : "WTF tests ok");
     return failures ? 1 : 0;
 }
