@@ -168,13 +168,10 @@ export class Player {
 
   private place(placement: VideoPlacement): void {
     const view = placement.matrix ? this.host.view(placement.view) : undefined;
-    if (!view || this.hidden) {
-      this.placement = view ? placement : null;
-      unplaceVideo(this.video, this.host.container);
-      return;
-    }
-    this.placement = placement;
-    placeVideo(this.video, view, placement);
+    this.placement = view ? placement : null;
+    // A page that is left counts as hidden for its videos while the view goes on showing it
+    if (view && (view.visibleNow || !this.hidden)) placeVideo(this.video, view, placement);
+    else unplaceVideo(this.video, this.host.container);
   }
 
   private send(object: Record<string, unknown>): void {
@@ -479,9 +476,9 @@ export class Player {
     });
   }
 
-  /** The view whose frame has a hole for this video, 0 without one. */
-  get shownIn(): number {
-    return this.placement && !this.hidden ? this.placement.view : 0;
+  /** The view whose frame has a hole for this video. */
+  get placedIn(): ViewImpl | undefined {
+    return this.placement ? this.host.view(this.placement.view) : undefined;
   }
 
   /** The engine's player is gone: nothing plays any more, the last picture stays where it is. */
@@ -550,7 +547,7 @@ export class MediaService extends Service {
       views.set(view.id, view);
       view.menuVideo = (id) => players.get(id)?.video;
       view.dropLeftVideos = () => {
-        for (const [id, player] of leaving) if (player.shownIn === view.id) drop(id);
+        for (const [id, player] of leaving) if (player.placedIn === view) drop(id);
       };
       signal.addEventListener('abort', () => {
         view.dropLeftVideos?.();
@@ -635,7 +632,7 @@ export class MediaService extends Service {
       }
       if (type === 'destroy') {
         players.delete(id);
-        if (!views.get(player.shownIn)?.visibleNow) player.destroy();
+        if (!player.placedIn?.visibleNow) player.destroy();
         else {
           player.stop();
           leaving.set(id, player);
