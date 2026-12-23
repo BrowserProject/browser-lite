@@ -7,7 +7,8 @@
 // much engine code (a WebKit update), or when tests/core/deferred-test.mjs finds the start
 // needing a chunk: functions newer than the list stay in engine.wasm. The start includes a page
 // with text in Arial and other scripts whose fonts come late (#255: the text goes on without them)
-// and a host with cameras and a microphone.
+// and a host with cameras and a microphone. Also a host without WebGL, which shows the frames of the
+// CPU, and there the end of a page with a form.
 // Each part also runs on an emulated iPhone (touch, mobile pages, the demo's iPhone identity),
 // whose code a desktop never runs: without it an iPhone's first start waited 1.3 s for a chunk (#342).
 // The start also includes a page that runs the libraries of the network thread and the image
@@ -27,6 +28,7 @@ import { brotliCompressSync, gzipSync } from 'node:zlib';
 import { makeCerts } from '../tests/fixtures/certs.mjs';
 import {
   launchProfile,
+  NO_WEBGL,
   SWIFTSHADER,
   serve,
   startStack,
@@ -56,6 +58,11 @@ const SITES = [
   'https://weather.com/',
   'https://www.openstreetmap.org/',
 ];
+
+// Hot also when no recording ran them, because the start does only when something comes late: the
+// wait for the compositor thread (Compositor::start), and a storage file that is replaced while it
+// is still in memory only
+const LATE_START = new Set(['usleep', 'wasmfs::MemoryDataFile::~MemoryDataFile()']);
 
 const { values: options, positionals } = parseArgs({
   allowPositionals: true,
@@ -208,12 +215,12 @@ const PHONE = {
  * One start of Chromium with the app, then the pages one after the other; resolves what ran
  * (function index -> ran on the page main thread). lateFonts: the lazy fonts arrive after the
  * text went on without them. phone: an emulated iPhone that scrolls with touch gestures.
- * gpu: false paints on the CPU, like in a host without WebGL 2.
+ * webGL: false for a host without it, which shows the frames of the CPU painter.
  */
 async function scenario(stack, profile, pages, options = {}) {
   const context = await launchProfile({
     dir: profile,
-    args: SWIFTSHADER,
+    args: options.webGL === false ? NO_WEBGL : SWIFTSHADER,
     ...(options.phone ? PHONE : { viewport: { width: 1280, height: 860 } }),
   });
   await context.addInitScript((pem) => {
@@ -226,7 +233,7 @@ async function scenario(stack, profile, pages, options = {}) {
   }
 }
 
-async function record(context, stack, pages, { lateFonts = false, phone = false, gpu = true }) {
+async function record(context, stack, pages, { lateFonts = false, phone = false }) {
   await withCaptureDevices(context);
   if (lateFonts)
     await context.route('**/lazy/fonts/**', async (route) => {
@@ -249,7 +256,7 @@ async function record(context, stack, pages, { lateFonts = false, phone = false,
     traceConfig: { includedCategories: ['v8.wasm', 'disabled-by-default-v8.wasm.detailed'] },
     transferMode: 'ReportEvents',
   });
-  await page.goto(stack.app({ url: pages[0], ...(gpu ? {} : { gpu: '0' }) }));
+  await page.goto(stack.app({ url: pages[0] }));
   await page.waitForFunction(() => window.blTest?.browser?.ready, null, { timeout: TIMEOUT });
   for (const [index, url] of pages.entries()) {
     if (index) await page.evaluate((address) => window.blTest.load(address), url);
@@ -304,7 +311,11 @@ for (const phone of [false, true]) {
   const libraries = tempDir('hot-profile');
   merge(start, await scenario(demo, libraries, [librariesPage], { phone }));
   merge(start, await scenario(demo, libraries, [librariesPage], { phone }));
-  merge(start, await scenario(demo, libraries, [librariesPage], { phone, gpu: false }));
+  merge(start, await scenario(demo, libraries, [librariesPage], { phone, webGL: false }));
+  merge(
+    start,
+    await scenario(demo, tempDir('hot-profile'), [local.url, fontsPage], { webGL: false, phone }),
+  );
   if (options.add) continue;
   const profile = tempDir('hot-profile');
   merge(start, await scenario(demo, profile, [local.url], { phone }));
@@ -338,7 +349,11 @@ const list = options.add ? readHotList(options.out) : new Map();
 for (const [index, name] of names) {
   if (index < importedFunctions) continue;
   const hash = nameHash(name);
-  const hot = start.has(index) || main.get(index) || (counts.get(index) ?? 0) >= MIN_SITES;
+  const hot =
+    LATE_START.has(name) ||
+    start.has(index) ||
+    main.get(index) ||
+    (counts.get(index) ?? 0) >= MIN_SITES;
   if (hot) list.set(hash, { main: !!main.get(index) || !!list.get(hash)?.main, cold: false });
   else if (!list.has(hash) && !options.add) list.set(hash, { main: false, cold: true });
 }

@@ -21,6 +21,7 @@ import {
   finish,
   launch,
   load,
+  NO_WEBGL,
   openHost,
   serve,
   startStack,
@@ -152,5 +153,24 @@ await page.waitForTimeout(1000);
 check('no further request for it', requests === before, `${before} -> ${requests}`);
 
 await browser.close();
+// A host without WebGL shows the frames of the CPU painter, other code from the first frame on
+if (chromiumOnly('a start without WebGL')) {
+  const plain = await launch({ args: NO_WEBGL });
+  const host = await plain.newPage();
+  const shown = collect(host);
+  let asked = 0;
+  await host.route('**/engine.deferred-*.wasm', () => {
+    asked++;
+  });
+  await openHost(host, stack.app({ url: new URL('simple', siteURL).href }));
+  const loaded = await shown.wait('simple', 60000);
+  await host.waitForTimeout(1000);
+  check(
+    'without WebGL the start and a simple page need no deferred code either',
+    loaded === '1' && asked === 1,
+    `${asked} chunk requests`,
+  );
+  await plain.close();
+}
 secure.close();
 finish();
