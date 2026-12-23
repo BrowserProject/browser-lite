@@ -35,10 +35,11 @@ class FakePage {
 function fieldOver(text) {
   const page = new FakePage(text);
   const module = {
-    _bl_key(_view, type, key) {
+    _bl_key(_view, type, key, _code, text) {
       if (type === 1) page.keyups.push(key);
       if (type !== 0) return;
       page.keys.push(key);
+      if (key.length === 1) page.text += text;
       if (key === 'Backspace') page.text = page.text.slice(0, -1);
     },
     _bl_insert_text(_view, inserted) {
@@ -207,4 +208,86 @@ test('IME field: a marked word can still be replaced, also after a plain key', (
   assert.equal(field.page.shown, 'ab dwarvess');
   field.unmark('s');
   assert.equal(field.page.text, 'ab dwarvess');
+});
+
+// Keydowns of hosts and the text the host inserts unless they are prevented. The first one is
+// recorded with the W3C key event viewer in Edge, the others follow the UI Events specification
+// and what it leaves to the browsers
+const CHARACTERS = [
+  // A keydown without a key: tools that type through WebDriver or SendInput (Chromium)
+  { host: 'WebDriver in Edge', down: { key: '', code: '', keyCode: 0 }, text: '\u00f6' },
+  { host: 'injected text', down: { key: '', code: '', keyCode: 231 }, text: '\u{1f600}' },
+  { host: 'Windows Firefox', down: { key: '\u00f6', code: '', keyCode: 0 }, text: '\u00f6' },
+  // AltGr: the browsers take Ctrl and Alt off the character, an Option character keeps Alt
+  { host: 'Windows AltGr+Q', down: { key: '@', code: 'KeyQ', keyCode: 81 }, text: '@' },
+  { host: 'Linux AltGr+E', down: { key: '\u20ac', code: 'KeyE', keyCode: 69 }, text: '\u20ac' },
+  {
+    host: 'macOS Option+L',
+    down: { key: '@', code: 'KeyL', keyCode: 76, altKey: true },
+    text: '@',
+  },
+  // The letter after a dead key, and a dead key that does not combine with it
+  { host: 'Windows dead key', down: { key: '\u00e9', code: 'KeyE', keyCode: 69 }, text: '\u00e9' },
+  {
+    host: 'Firefox dead key',
+    down: { key: '\u00b4x', code: 'KeyX', keyCode: 88 },
+    text: '\u00b4x',
+  },
+  // A key of two characters (Arabic layout), a key with an emoji on it
+  {
+    host: 'Arabic layout',
+    down: { key: '\u0644\u0627', code: 'KeyB', keyCode: 66 },
+    text: '\u0644\u0627',
+  },
+  { host: 'emoji key', down: { key: '\u{1f600}', code: 'KeyE', keyCode: 0 }, text: '\u{1f600}' },
+  // Emoji panels and pickers: with a key of the input method or without any key event
+  {
+    host: 'Windows emoji panel',
+    down: { key: 'Process', code: '', keyCode: 229 },
+    text: '\u{1f468}\u200d\u{1f469}\u200d\u{1f467}',
+  },
+  { host: 'macOS emoji picker', down: null, text: '\u{1f44d}\u{1f3fd}' },
+];
+
+test('IME field: every character of a host reaches the page once', () => {
+  for (const { host, down, text } of CHARACTERS) {
+    const field = fieldOver('J');
+    const event = down && field.send('keydown', down);
+    if (!event?.defaultPrevented) {
+      field.ime.value += text;
+      field.send('input', { inputType: 'insertText', data: text, isComposing: false });
+    }
+    if (down) field.send('keyup', down);
+    assert.equal(field.page.text, `J${text}`, host);
+  }
+});
+
+test('IME field: a dead key alone types nothing, its composition does', () => {
+  const field = fieldOver('caf');
+  const dead = { key: 'Dead', code: 'Quote', keyCode: 229 };
+  assert.equal(field.send('keydown', dead).defaultPrevented, false);
+  field.send('compositionstart', { data: '' });
+  field.send('compositionupdate', { data: '\u00b4' });
+  field.send('keyup', dead);
+  assert.equal(field.page.text, 'caf');
+  field.send('keydown', { key: '\u00e9', code: 'KeyE', keyCode: 229, isComposing: true });
+  field.compose('\u00e9', '');
+  field.unmark('\u00e9');
+  field.send('keyup', { key: 'e', code: 'KeyE', keyCode: 69 });
+  assert.equal(field.page.text, 'caf\u00e9');
+  assert.deepEqual(field.page.keyups, []);
+});
+
+test('IME field: named keys stay keys of the page', () => {
+  const field = fieldOver('');
+  for (const key of ['Shift', 'AltGraph', 'ArrowLeft', 'F2', 'AudioVolumeUp', 'Clear'])
+    assert.equal(field.send('keydown', { key, code: key, keyCode: 0 }).defaultPrevented, true, key);
+  assert.deepEqual(field.page.keys, [
+    'Shift',
+    'AltGraph',
+    'ArrowLeft',
+    'F2',
+    'AudioVolumeUp',
+    'Clear',
+  ]);
 });
