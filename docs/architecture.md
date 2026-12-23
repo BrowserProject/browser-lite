@@ -1228,17 +1228,16 @@ proxies, `toString`, `JSON.stringify`) fills the machine stack long before the s
 JSC's recursion checks also probe the machine stack (patch 0075, `engine/jit/MachineStack.cpp`,
 #354): the page gets a RangeError instead of the engine crashing. A check asks for 94 KB
 of room (#374), enough to throw and little enough for the deep scripts of Instagram or Twitch.
-In Safari the probe nests frames of 32 KB, whose size does not depend on its tiers (#749). Its
-workers have about 330 KB left when a script runs (iPhone 15), and a level of compiled code that
-goes through the interpreter takes 3 to 4 KB there, so compiled code hands over to the
-interpreter earlier ([JIT](jit.md), #800).
-Elsewhere the probe is a WASM function with a frame that large, whose prologue alone checks it against the
+The probe is a WASM function with a frame that large, whose prologue alone checks it against the
 browser's limit (about 0.1 us); it holds for at most 64 checks and while the shadow stack stays
 within 4 KB below and 16 KB above its point, so recursions that take no shadow stack or follow a
 deeper one are probed too (#500). Each thread trusts that frame once a test showed it fails where
 a recursion of known frame size fails: a WASM recursion counts how deep the stack goes, a second
 one stops short of the end and calls the frame there, about 1 ms per thread; the page main thread
-makes the probes first, so V8 compiles the frame there once for all threads (#658). A one-character `replace` on a
+makes the probes first, so V8 compiles the frame there once for all threads (#658). Safari trusts
+the frame at once and has a second one for the JIT's 214 KB (#802): its workers have about 330 KB left when
+a script runs (iPhone 15), and a level of compiled code that goes through the interpreter takes 3 to
+4 KB there, so compiled code hands over to the interpreter earlier ([JIT](jit.md), #800). A one-character `replace` on a
 deep rope string (a string built by appending) probes too and then replaces in the resolved string
 (#368). The parser and the bytecode generator take the else branches of a conditional chain
 (`a ? b : c ? d : ...`, webpack's map of chunk names) in a loop, and the parser gives up at once

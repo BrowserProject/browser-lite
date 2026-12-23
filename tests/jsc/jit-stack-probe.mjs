@@ -10,7 +10,7 @@ const beside = (name) => new URL(name, import.meta.url);
 const jsc = process.argv[2];
 let failed = false;
 
-// The probes of each task by their kind, for example { walk7: '', walk30: 'frame frame frame' }
+// The kinds of the probes of each task, for example { walk7: [], walk80: ['recursion'] }
 function probes(env) {
   const { stdout, stderr } = spawnSync(
     process.execPath,

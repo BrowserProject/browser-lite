@@ -111,9 +111,12 @@ Real devices on BrowserStack, demo builds of the working tree:
 - Page scripts recurse as deep in Safari on iPhone and iPad as in the interpreter (#800). GitHub, BBC
   News, 20min.ch and Galaxus on an iPhone 15 (BrowserStack, 2026-12-23): no "Maximum call stack size
   exceeded" in 24 loads, 14 in 9 loads before. GitHub's Releases, Contributors and Languages fill in.
-  Speed in the `jsc` shell (V8) unchanged within the noise of a loaded machine (medians of 24 runs
-  within 3 %).
-- An ended engine leaves nothing behind in Safari's back-forward cache (#801). With Wikipedia's German
+  Again none in 12 loads with the cheaper probe of #802, which gives short tasks their speed back.
+  Medians per microtask on a loaded machine, before #800, with #800 and now: a recursion of 30 levels
+  in WebKit 3, 60 and 5 us, of 60 levels 5, 104 and 8 us; a small sort in Chromium 1.4, 25 and 1.8 us.
+  On the iPhone 30 levels take 1.2 us, 60 levels 2 us.
+- An ended engine leaves nothing behind in Safari's back-forward cache (#801), also when it ends while
+  deferred code is on its way. With Wikipedia's German
   article on Switzerland and GitHub in turn, an iPhone 15 made 24, 12 and 12 starts in three device
   sessions and an iPad 10 made 24 (with the other three sites too), none ended by iOS. Before, iOS
   ended 4 of 47 starts. In WebKit on Linux the process peaks at 1.6 instead of 2.4 GB over ten starts.
@@ -2180,6 +2183,10 @@ browser (Safari keeps Cmd+L, T and W for itself).
 
 ## Test coverage
 
+- `engine-release-test.mjs` sometimes ends with "Target crashed" in Firefox on a loaded machine
+  (2026-12-23), also with engines from before #800 and #801 (1 of 22 runs). Firefox itself reads a null
+  pointer in a worker thread, always at the same place in `libxul.so`, right after the engine ended.
+  Workers that only idle or compile WebAssembly at their end did not reproduce it.
 - Safari on iPad 10 and iPhone 15 (BrowserStack, 2026-12-12): a first script sometimes
   failed with a RangeError before registering its click handler. The probe took cold frames for
   a full stack; frames of a known size do not depend on the tier (#749).
