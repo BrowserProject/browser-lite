@@ -14,6 +14,9 @@ if (!BROWSERS[BROWSER]) throw new Error(`BL_BROWSER=${BROWSER}: chromium, firefo
 /** Headless Chromium has no WebGL without these flags (ignored in Firefox). */
 export const SWIFTSHADER = ['--use-angle=swiftshader', '--enable-unsafe-swiftshader'];
 
+/** Chromium switches for a host without WebGL, also in workers: the engine paints on the CPU. */
+export const NO_WEBGL = ['--disable-gpu', '--disable-software-rasterizer'];
+
 // Firefox preferences that stand in for the Chromium switches of the tests; other switches are
 // dropped. Firefox has no clipboard permission, the testing pref lets pages read without a prompt.
 // Sound starts without a gesture, like in headless Chromium.

@@ -10,6 +10,12 @@ Where the project stands, what was measured, what is open. Numbers like #142 ref
   8.24 copies the list WebKit appends to (#784, fixed). The measurements below are from the engines
   before it.
 - `engine/hot-functions.txt` and `engine/branch-hints.txt` are renewed for WebKit 2.54.5.
+- Verification of 2026-12-23 on two busy machines (load 50 to 150): in Chromium 71 of 102 core and
+  47 of 48 demo suites pass on the first run. Alone, each of the others passes or fails on the engine
+  of main too (frame rates and waiting times). 30 real sites load; Bing's results stay empty now and
+  then, on main as well.
+- A start without WebGL waited for a chunk with the renewed list of hot functions, main's did not.
+  The recorder now starts such a host too, and knows what only a slow start runs (#814).
 - The update drops the stored cookies once: the cookie database has a new schema (#785).
 - Open: the update targets in [security.md](security.md#security-updates) are proposed, not
   confirmed (#763), and the gaps of SameSite cookies [below](#open-features).

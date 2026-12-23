@@ -3,6 +3,7 @@
 export { TIMEOUT, VERBOSE, buildDir, engineDir, root } from './env.mjs';
 export {
   BROWSER,
+  NO_WEBGL,
   SWIFTSHADER,
   chromiumOnly,
   emulateTouchPoints,

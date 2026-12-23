@@ -7,7 +7,8 @@
 // much engine code (a WebKit update), or when tests/core/deferred-test.mjs finds the start
 // needing a chunk: functions newer than the list stay in engine.wasm. The start includes a page
 // with text in Arial and other scripts whose fonts come late (#255: the text goes on without them)
-// and a host with cameras and a microphone.
+// and a host with cameras and a microphone. Also a host without WebGL, which shows the frames of the
+// CPU, and there the end of a page with a form.
 // Each part also runs on an emulated iPhone (touch, mobile pages, the demo's iPhone identity),
 // whose code a desktop never runs: without it an iPhone's first start waited 1.3 s for a chunk (#342).
 // --add runs only that page and the given urls and marks what ran as hot in the existing list.
@@ -19,6 +20,7 @@ import { setTimeout } from 'node:timers/promises';
 import { parseArgs } from 'node:util';
 import {
   launchProfile,
+  NO_WEBGL,
   SWIFTSHADER,
   serve,
   startStack,
@@ -48,6 +50,11 @@ const SITES = [
   'https://weather.com/',
   'https://www.openstreetmap.org/',
 ];
+
+// Hot also when no recording ran them, because the start does only when something comes late: the
+// wait for the compositor thread (Compositor::start), and a storage file that is replaced while it
+// is still in memory only
+const LATE_START = new Set(['usleep', 'wasmfs::MemoryDataFile::~MemoryDataFile()']);
 
 const { values: options, positionals } = parseArgs({
   allowPositionals: true,
@@ -121,12 +128,12 @@ const PHONE = {
 /**
  * One start of Chromium with the app, then the pages one after the other; resolves what ran
  * (function index -> ran on the page main thread). lateFonts: the lazy fonts arrive after the
- * text went on without them. phone: an emulated iPhone that scrolls with touch gestures.
+ * text went on without them. webGL: false for a host without it. phone: an emulated iPhone that scrolls with touch gestures.
  */
 async function scenario(stack, profile, pages, options = {}) {
   const context = await launchProfile({
     dir: profile,
-    args: SWIFTSHADER,
+    args: options.webGL === false ? NO_WEBGL : SWIFTSHADER,
     ...(options.phone ? PHONE : { viewport: { width: 1280, height: 860 } }),
   });
   try {
@@ -210,6 +217,10 @@ for (const phone of [false, true]) {
     start,
     await scenario(demo, tempDir('hot-profile'), [fontsPage], { lateFonts: true, phone }),
   );
+  merge(
+    start,
+    await scenario(demo, tempDir('hot-profile'), [local.url, fontsPage], { webGL: false, phone }),
+  );
   if (options.add) continue;
   const profile = tempDir('hot-profile');
   merge(start, await scenario(demo, profile, [local.url], { phone }));
@@ -243,7 +254,11 @@ const list = options.add ? readHotList(options.out) : new Map();
 for (const [index, name] of names) {
   if (index < importedFunctions) continue;
   const hash = nameHash(name);
-  const hot = start.has(index) || main.get(index) || (counts.get(index) ?? 0) >= MIN_SITES;
+  const hot =
+    LATE_START.has(name) ||
+    start.has(index) ||
+    main.get(index) ||
+    (counts.get(index) ?? 0) >= MIN_SITES;
   if (hot) list.set(hash, { main: !!main.get(index) || !!list.get(hash)?.main, cold: false });
   else if (!list.has(hash) && !options.add) list.set(hash, { main: false, cold: true });
 }
