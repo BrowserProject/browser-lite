@@ -1,10 +1,10 @@
 // Input and page interaction in the demo UI (the engine side is tests/core/input-test.mjs): native
 // downloads and the status line of a failed one, mailto: to the host browser, popups as tabs,
-// dialogs in the page with the origin, suppressed in background tabs and limited in bursts, the context menu
-// of the ui package, the <select> popup (mouse, keyboard, Esc), the suggestions of a datalist,
-// the link status bubble and the tooltip, the hidden color and date inputs of the host (closed
-// when the page removes the field), the find bar, zoom shortcuts, Ctrl + mouse wheel with the zoom
-// indicator and fullscreen of the page area.
+// dialogs in the page with the origin, suppressed in background tabs and limited in bursts, the
+// context menu of the ui package, the <select> popup (mouse, keyboard, Esc, the element restyled
+// during the press), the suggestions of a datalist, the link status bubble and the tooltip, the
+// hidden color and date inputs of the host (closed when the page removes the field), the find bar,
+// zoom shortcuts, Ctrl + mouse wheel with the zoom indicator and fullscreen of the page area.
 //
 //   node tests/demo/input-test.mjs [engine-dir]
 import { readFileSync } from 'node:fs';
@@ -429,6 +429,23 @@ check(
     !results.has('select') &&
     (await page.evaluate(() => !document.querySelector('.bl-select-popup'))),
 );
+// The page restyles the element while the button is down (a transition, :hover)
+popupShown = await selectPopup();
+await page.locator('.bl-select-popup .bl-option', { hasText: 'One' }).hover();
+await page.mouse.down();
+await page.evaluate(() =>
+  window.blTest.eval(
+    "sel.style.color = 'navy'; requestAnimationFrame(() => setTimeout(() => console.log('RESULT restyled=1'), 50))",
+  ),
+);
+await result('restyled');
+await page.mouse.up();
+check(
+  'select: a restyle during the press keeps the choice',
+  popupShown && (await result('select', 10000)) === 'a',
+  results.get('select'),
+);
+await page.keyboard.press('Escape');
 
 // 9b) <input list>: typing shows the suggestions below the field, Down and Enter in the field
 // take one, a click on an entry too, the field keeps the focus
