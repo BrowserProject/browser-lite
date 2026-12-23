@@ -204,6 +204,7 @@ check(
   await titlesAre(other, 'four'),
   String(await titles(other)),
 );
+loaded.length = 0;
 await page.reload({ timeout: TIMEOUT });
 await started();
 check(
@@ -211,6 +212,9 @@ check(
   await titlesAre(page, mine),
   String(await titles()),
 );
+// Its tab in front still loads and changes this window's session: the second is to change last
+await waitLoaded('three');
+await page.waitForTimeout(1500);
 await other.reload({ timeout: TIMEOUT });
 await started(other);
 check(
