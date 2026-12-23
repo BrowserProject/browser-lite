@@ -216,12 +216,9 @@ async function scenario(stack, profile, pages, options = {}) {
     args: SWIFTSHADER,
     ...(options.phone ? PHONE : { viewport: { width: 1280, height: 860 } }),
   });
-  await context.addInitScript(
-    (testOptions) => {
-      window.blTestOptions = testOptions;
-    },
-    { engine: { extraCA: certs.ca }, ...(options.gpu === false ? { gpu: false } : {}) },
-  );
+  await context.addInitScript((pem) => {
+    window.blTestOptions = { engine: { extraCA: pem } };
+  }, certs.ca);
   try {
     return await record(context, stack, pages, options);
   } finally {
@@ -229,7 +226,7 @@ async function scenario(stack, profile, pages, options = {}) {
   }
 }
 
-async function record(context, stack, pages, { lateFonts = false, phone = false }) {
+async function record(context, stack, pages, { lateFonts = false, phone = false, gpu = true }) {
   await withCaptureDevices(context);
   if (lateFonts)
     await context.route('**/lazy/fonts/**', async (route) => {
@@ -252,7 +249,7 @@ async function record(context, stack, pages, { lateFonts = false, phone = false 
     traceConfig: { includedCategories: ['v8.wasm', 'disabled-by-default-v8.wasm.detailed'] },
     transferMode: 'ReportEvents',
   });
-  await page.goto(stack.app({ url: pages[0] }));
+  await page.goto(stack.app({ url: pages[0], ...(gpu ? {} : { gpu: '0' }) }));
   await page.waitForFunction(() => window.blTest?.browser?.ready, null, { timeout: TIMEOUT });
   for (const [index, url] of pages.entries()) {
     if (index) await page.evaluate((address) => window.blTest.load(address), url);
