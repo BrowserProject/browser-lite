@@ -12,7 +12,8 @@
 // whose code a desktop never runs: without it an iPhone's first start waited 1.3 s for a chunk (#342).
 // The start also includes a page that runs the libraries of the network thread and the image
 // decoders (#787), whatever the sites run: those threads never return to their event loop, so they
-// cannot take the chunks the host loads and read and compile each one they need themselves.
+// cannot take the chunks the host loads and read and compile each one they need themselves. That page
+// also runs painted on the CPU, like in a host without WebGL 2.
 // --add runs only these two pages and the given urls and marks what ran as hot in the existing list.
 //
 //   node tools/hot-functions.mjs <engine-dir> [--seconds 25] [--out engine/hot-functions.txt] [--add] [url...]
@@ -205,7 +206,8 @@ const PHONE = {
 /**
  * One start of Chromium with the app, then the pages one after the other; resolves what ran
  * (function index -> ran on the page main thread). holdFonts: the lazy fallback fonts never
- * arrive. phone: an emulated iPhone that scrolls with touch gestures.
+ * arrive. phone: an emulated iPhone that scrolls with touch gestures. gpu: false paints on
+ * the CPU, like in a host without WebGL 2.
  */
 async function scenario(stack, profile, pages, options = {}) {
   const context = await launchProfile({
@@ -213,9 +215,12 @@ async function scenario(stack, profile, pages, options = {}) {
     args: SWIFTSHADER,
     ...(options.phone ? PHONE : { viewport: { width: 1280, height: 860 } }),
   });
-  await context.addInitScript((pem) => {
-    window.blTestOptions = { engine: { extraCA: pem } };
-  }, certs.ca);
+  await context.addInitScript(
+    (testOptions) => {
+      window.blTestOptions = testOptions;
+    },
+    { engine: { extraCA: certs.ca }, ...(options.gpu === false ? { gpu: false } : {}) },
+  );
   try {
     return await record(context, stack, pages, options);
   } finally {
@@ -297,6 +302,7 @@ for (const phone of [false, true]) {
   const libraries = tempDir('hot-profile');
   merge(start, await scenario(demo, libraries, [librariesPage], { phone }));
   merge(start, await scenario(demo, libraries, [librariesPage], { phone }));
+  merge(start, await scenario(demo, libraries, [librariesPage], { phone, gpu: false }));
   if (options.add) continue;
   const profile = tempDir('hot-profile');
   merge(start, await scenario(demo, profile, [local.url], { phone }));
