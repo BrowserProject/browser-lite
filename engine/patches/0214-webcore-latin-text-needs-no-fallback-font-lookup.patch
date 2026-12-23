@@ -1,0 +1,38 @@
+diff --git a/Source/WebCore/layout/formattingContexts/inline/text/TextUtil.cpp b/Source/WebCore/layout/formattingContexts/inline/text/TextUtil.cpp
+index 32f25c20c..ea185d04e 100644
+--- a/Source/WebCore/layout/formattingContexts/inline/text/TextUtil.cpp
++++ b/Source/WebCore/layout/formattingContexts/inline/text/TextUtil.cpp
+@@ -139,6 +139,13 @@ static void fallbackFontsForRunWithIterator(SingleThreadWeakHashSet<const Font>&
+     char32_t currentCharacter = 0;
+     unsigned clusterLength = 0;
+     while (textIterator.consume(currentCharacter, clusterLength)) {
++        // browser-lite: the font cascade remembers which Latin-1 characters the primary font has
++        // (whitespace never measures as a tab here), so most text needs no glyph lookup.
++        constexpr bool whitespaceIsCollapsed = true;
++        if (!isRTL && !isSmallCaps && isLatin1(currentCharacter) && fontCascade.canUseSimplifiedTextMeasuring(currentCharacter, FontVariant::Auto, whitespaceIsCollapsed, primaryFont)) {
++            textIterator.advance(clusterLength);
++            continue;
++        }
+ 
+         auto addFallbackFontForCharacterIfApplicable = [&](auto character) {
+             if (isSmallCaps)
+diff --git a/Source/WebCore/platform/graphics/FontCascade.cpp b/Source/WebCore/platform/graphics/FontCascade.cpp
+index 3e2658e7c..130e0f27a 100644
+--- a/Source/WebCore/platform/graphics/FontCascade.cpp
++++ b/Source/WebCore/platform/graphics/FontCascade.cpp
+@@ -117,6 +117,7 @@ FontCascade& FontCascade::operator=(const FontCascade& other)
+     m_enableKerning = other.m_enableKerning;
+     m_requiresShaping = other.m_requiresShaping;
+     m_fontSelector = other.m_fontSelector;
++    m_canUseSimplifiedTextMeasuringForAutoVariantCache.clearAll();
+     return *this;
+ }
+ 
+@@ -176,6 +177,7 @@ void FontCascade::updateFonts(Ref<FontCascadeFonts>&& fonts) const
+     // FIXME: Ideally we'd only update m_generation if the fonts changed.
+     m_fonts = WTF::move(fonts);
+     m_generation = ++lastFontCascadeGeneration;
++    m_canUseSimplifiedTextMeasuringForAutoVariantCache.clearAll();
+ }
+ 
+ void FontCascade::update(RefPtr<FontSelector>&& fontSelector) const

@@ -61,7 +61,8 @@ in `ALL_PORTS`, `Source/cmake/OptionsWasm.cmake` and a `PlatformWasm.cmake` per 
 messages, the file input's "2 files", time labels of media controls) are formatted with WTF's
 `StringPrintStream` (`vsnprintf`, also positional `%1$d`) and take the same UTF-8 texts as the
 GLib ports (patch 0076, #363). WTF compares strings, hashes 16 bit text, finds set bits and
-reduces vectors with WASM SIMD (`CPU(WASM_SIMD128)`, patch 0212, #795). Layout lays a box with a percentage height out again only when
+reduces vectors with WASM SIMD (`CPU(WASM_SIMD128)`, patch 0212, #795). A line looks for fallback fonts only for
+characters outside Latin-1 or missing in the primary font (patch 0214, #796). Layout lays a box with a percentage height out again only when
 what its percentages resolve against changed, not on every layout of its parent or of the block
 they resolve against, and a flex item with such descendants only after it was measured in the
 same layout (patch 0098, #461). A transform that comes or goes on a positioned box, which has a
