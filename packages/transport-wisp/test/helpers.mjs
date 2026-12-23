@@ -1,6 +1,7 @@
 // Shared helpers of the transport tests (not a test file itself).
 import http from 'node:http';
 import net from 'node:net';
+import { Transform } from 'node:stream';
 import { createRelay } from '@browser-lite/server';
 import { authorizeToken } from '@browser-lite/server/token';
 
@@ -44,11 +45,28 @@ export async function startRelay({ port = 0, token, authorize, policy } = {}) {
   };
 }
 
+/** Passes everything on `ms` later, like a far away server. */
+function delay(ms) {
+  return new Transform({
+    // Everything on the way fits
+    readableHighWaterMark: 64 * 1024 * 1024,
+    writableHighWaterMark: 64 * 1024 * 1024,
+    transform(chunk, _encoding, done) {
+      setTimeout(() => this.push(chunk), ms);
+      done();
+    },
+    flush(done) {
+      setTimeout(done, ms);
+    },
+  });
+}
+
 /**
- * TCP proxy in front of a port; `cut()` drops all its connections like an idle timeout,
- * `freeze()` lets them stay open without passing anything on (new ones work).
+ * TCP proxy in front of a port, with a delay of `delayMs` in each direction; `cut()` drops all
+ * its connections like an idle timeout, `freeze()` lets them stay open without passing anything on
+ * (new ones work).
  */
-export async function startProxy(targetPort) {
+export async function startProxy(targetPort, { delayMs = 0 } = {}) {
   const sockets = new Set();
   const server = net.createServer((client) => {
     const upstream = net.connect(targetPort, '127.0.0.1');
@@ -61,7 +79,8 @@ export async function startProxy(targetPort) {
         upstream.destroy();
       });
     }
-    client.pipe(upstream).pipe(client);
+    if (delayMs) client.pipe(delay(delayMs)).pipe(upstream).pipe(delay(delayMs)).pipe(client);
+    else client.pipe(upstream).pipe(client);
   });
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   return {
@@ -119,7 +138,7 @@ export async function echoOver(transport, echoPort, total, chunkSize = 16384) {
 }
 
 /** A stream that answered an echo (really connected), else null. */
-export async function echoStream(transport, host, port) {
+export async function echoStream(transport, host, port, ms = 5000) {
   const stream = transport.openTCP(host, port);
   const answered = await within(
     new Promise((resolve) => {
@@ -127,7 +146,7 @@ export async function echoStream(transport, host, port) {
       stream.onclose = () => resolve(false);
       stream.onopen = () => stream.send(new Uint8Array([1]));
     }),
-    5000,
+    ms,
     false,
   );
   return answered ? stream : null;
