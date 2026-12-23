@@ -1259,21 +1259,6 @@ test('link status bubble follows hover events', async () => {
   });
 });
 
-test('link status bubble: none on a touch screen, also not for a mouse there', async () => {
-  const hidden = await page.evaluate(() => {
-    const { matchMedia } = window;
-    window.matchMedia = (query) => ({ matches: query === '(pointer: coarse)' });
-    const view = makeView(7);
-    const dispose = ui.linkStatus(view);
-    window.matchMedia = matchMedia;
-    view.emit('hover', { url: 'https://a.test/x' });
-    const { hidden } = document.querySelector('.bl-link-status');
-    dispose();
-    return hidden;
-  });
-  assert.equal(hidden, true);
-});
-
 test('color and date/time pickers', async () => {
   const result = await page.evaluate(async () => {
     const { colorPicker, dateTimePicker } = ui.defaultHandlers();

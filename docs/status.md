@@ -34,8 +34,7 @@ Real devices on BrowserStack, demo builds of the working tree:
 - Windows Firefox on BrowserStack, which has no WebGL: a VP8 clip of 1280x720 at 60 frames per second
   plays with 60.2 frames and 0.2 dropped per second (#768). YouTube dropped two thirds there before;
   its video was not measured again.
-- Pixel 9, Chrome: a playing YouTube video keeps its last picture until the next page paints (#805),
-  and a tapped link leaves no address over the page (#809).
+- Pixel 9, Chrome: a playing YouTube video keeps its last picture until the next page paints (#805).
 - Pixel 9 and Windows Edge: umlauts, the euro sign and @ typed by WebDriver arrive in a text area
   (#806). Edge: no strip of the highlight stays on Wikipedia after Escape (#807).
 - iPhone 15, iOS 27: a bitmap of the canvas's size empties a canvas, `null` still does not (#764).
