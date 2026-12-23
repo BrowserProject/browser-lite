@@ -407,6 +407,15 @@ else
 fi
 rm -rf "$dump"
 
+# How often the JIT probes the machine stack: in Safari from the 8th level on, by a frame, elsewhere
+# neither below 64 levels nor for a sort
+if probes="$(node "$here/jit-stack-probe.mjs" "$jsc" 2>&1)"; then
+    echo "ok    jit-stack-probe (jit)"
+else
+    echo "FAIL  jit-stack-probe (jit): $probes"
+    fail=1
+fi
+
 # The realms of jit-shared-code.js share modules: the second realm's compiles of the script's
 # functions reuse the first one's (the JIT logs each reuse)
 reused="$(BL_JIT=2 node "$jsc" "$here/jit-shared-code.js" 2>&1 | grep -c '^\[jit\] .*module reused' || true)"
