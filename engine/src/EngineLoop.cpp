@@ -20,6 +20,7 @@
 #include "MemoryWatch.h"
 #include "ThreadStop.h"
 #include "UserNavigation.h"
+#include "WebView.h"
 
 #include <algorithm>
 #include <atomic>
@@ -774,8 +775,8 @@ bool inNestedEventLoop()
     return s_nestedEventLoops;
 }
 
-// WTF RunLoop (patch 0072) and WebCore's loops (patch 0074): return between two of their items
-// while urgent work waits
+// WTF RunLoop (patch 0072), WebCore's loops (patch 0074) and timers (patch 0256): return between two
+// of their items while urgent work waits, or for a hidden page's first paint
 extern "C" void bl_wtf_set_run_loop_yield_check(bool (*)());
 
 // The JIT's samples of interpreted code (engine/jit/WasmJIT.cpp): while a large function warms up
@@ -804,11 +805,16 @@ static void atSafepoint(JSC::VM& vm)
         pauseFrameScriptForUser();
 }
 
+static bool tasksWait()
+{
+    return urgentWorkWaiting() || (isEngineThread() && WebView::hiddenPageMayShow());
+}
+
 void initializeEngineLoop()
 {
     RELEASE_ASSERT(isEngineThread());
     installScriptWatchdog();
-    bl_wtf_set_run_loop_yield_check(urgentWorkWaiting);
+    bl_wtf_set_run_loop_yield_check(tasksWait);
     bl_jsc_set_safepoint_work(atSafepoint);
     bl_jsc_set_jit_sample_requester(requestJITSample);
     // Called while the RunLoop holds its lock, possibly from another thread:

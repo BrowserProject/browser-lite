@@ -51,8 +51,10 @@
 #include <WebCore/DocumentView.h>
 #include <WebCore/Editor.h>
 #include <WebCore/EventHandler.h>
+#include <WebCore/ContainerNodeInlines.h>
 #include <WebCore/ContextMenuController.h>
 #include <WebCore/FileChooser.h>
+#include <WebCore/HTMLBodyElement.h>
 #include <WebCore/HTMLInputElement.h>
 #include <WebCore/HitTestResult.h>
 #include <WebCore/Image.h>
@@ -96,6 +98,7 @@
 #include <WebCore/PointerCaptureController.h>
 #include <WebCore/PointerEvent.h>
 #include <WebCore/PointerEventTypeNames.h>
+#include <WebCore/RenderElementStyleInlines.h>
 #include <WebCore/RenderLayerCompositor.h>
 #include <WebCore/RenderLayerScrollableArea.h>
 #include "RenderListBox.h"
@@ -824,6 +827,59 @@ void WebView::checkRenderingStall()
     scheduleRenderingUpdate();
 }
 
+// Before the first paint: whether the page hides all of its content
+static bool pageHidesItself(LocalFrame* frame)
+{
+    RefPtr document = frame ? frame->document() : nullptr;
+    if (!document)
+        return false;
+    auto hides = [](Element* element) {
+        CheckedPtr renderer = element ? element->renderer() : nullptr;
+        return renderer && (!renderer->opacity() || renderer->style().usedVisibility() != Visibility::Visible);
+    };
+    return hides(document->documentElement()) || hides(document->body());
+}
+
+// The view whose page has not painted because it hides itself, as of its last rendering update
+static int s_viewHidingItself;
+
+void WebView::renderingUpdateEnded(MonotonicTime start)
+{
+    m_renderingUpdatedAt = MonotonicTime::now();
+    m_renderingUpdateTime = m_renderingUpdatedAt - start;
+    if (m_firstPaint == FirstPaint::WaitingForLayout && engineConfig().firstPaintEarly && pageHidesItself(mainFrame()))
+        s_viewHidingItself = m_id;
+    else if (s_viewHidingItself == m_id)
+        s_viewHidingItself = 0;
+}
+
+bool WebView::hiddenPageMayShow()
+{
+    auto* view = s_viewHidingItself ? fromID(s_viewHidingItself) : nullptr;
+    return view && view->updateBeforeWaitingTasks();
+}
+
+bool WebView::updateBeforeWaitingTasks()
+{
+    // The waiting tasks get at least as much time as such updates
+    static constexpr Seconds shortUpdate = 4_ms;
+    if (m_firstPaint != FirstPaint::WaitingForLayout || !m_visible || m_inRenderingUpdate || m_updateAhead)
+        return false;
+    RefPtr frame = mainFrame();
+    RefPtr document = frame ? frame->document() : nullptr;
+    if (!document || !document->needsStyleRecalc() || MonotonicTime::now() - m_renderingUpdatedAt < m_renderingUpdateTime - shortUpdate)
+        return false;
+    m_updateAhead = true;
+    scheduleRenderingUpdate();
+    runFrameAnswerOnEngineThread([id = m_id] {
+        if (auto* view = fromID(id)) {
+            view->m_updateAhead = false;
+            view->presentIfNeeded();
+        }
+    });
+    return true;
+}
+
 void WebView::requestComposite()
 {
     requestFrame();
@@ -920,6 +976,7 @@ bool WebView::renderCompositedFrame(IntRect*)
         m_page->updateRendering();
         m_page->finalizeRenderingUpdate({ FinalizeRenderingUpdateFlags::ApplyScrollingTreeLayerPositions });
     }
+    renderingUpdateEnded(start);
     m_touchSelection.update(*m_page);
     // The compositor keeps showing the page left; the layers keep their state until the flush
     // after the hold
@@ -986,6 +1043,7 @@ bool WebView::renderFrame(IntRect* dirtyOut)
         // requestAnimationFrame callbacks, animations, style, layout, ...
         m_page->updateRendering();
         m_page->finalizeRenderingUpdate({ });
+        renderingUpdateEnded(start);
         m_touchSelection.update(*m_page);
         // Changes inside layers damage only the layers
         if (m_layersWithoutCompositor)

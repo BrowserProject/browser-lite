@@ -5,7 +5,9 @@
 // zoom) it decodes again and its fine stripes come out sharp; canvas drawImage at full size gets
 // every pixel. A progressive JPEG and one with EXIF orientation arrive in slow pieces (partial
 // decoding) and show correctly. HTMLImageElement.decode() decodes beside the page: a task the page
-// queues after the call runs before the image is decoded.
+// queues after the call runs before the image is decoded, and an image painted while it decodes
+// does not hold the page (patch 0255). A large animated GIF keeps its first frame for the
+// time the file says, also painted while it decodes.
 // tests/fixtures/progressive.jpg: 1600 x 1200, the quadrants and stripes below, saved with Pillow
 // (quality 85, progressive).
 //
@@ -13,6 +15,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import {
+  BROWSER,
   chromiumOnly,
   SWIFTSHADER,
   canvasOrigin,
@@ -113,6 +116,54 @@ function withOrientation(jpeg, orientation) {
   ]);
 }
 
+// A looping GIF whose frames have one color of the palette each, shown for `seconds`
+function animation(width, height, colors, seconds) {
+  const word = (n) => [n & 0xff, n >> 8];
+  // LZW of one color: each code stands for one pixel more than the code before
+  const pixels = () => {
+    const [CLEAR, END, WIDTH] = [4, 5, 3];
+    const bytes = [];
+    let bits = 0;
+    let count = 0;
+    const emit = (code, size) => {
+      bits |= code << count;
+      for (count += size; count >= 8; count -= 8, bits >>= 8) bytes.push(bits & 0xff);
+    };
+    let size = WIDTH;
+    emit(CLEAR, size);
+    for (let left = width * height, next = END + 1, run = 1; left > 0; run++) {
+      run = Math.min(run, left);
+      emit(run === 1 ? 1 : END + run - 1, size);
+      left -= run;
+      if (next === 4095) {
+        emit(CLEAR, size);
+        [size, next, run] = [WIDTH, END + 1, 0];
+      } else if (next++ >= 1 << size) size++;
+    }
+    emit(END, size);
+    if (count) bytes.push(bits & 0xff);
+    const blocks = [];
+    for (let i = 0; i < bytes.length; i += 255)
+      blocks.push(Math.min(255, bytes.length - i), ...bytes.slice(i, i + 255));
+    return [2, ...blocks, 0];
+  };
+  const frame = pixels();
+  const frames = colors.flatMap((color) => [
+    ...[0x21, 0xf9, 4, 0, ...word(seconds * 100), 0, 0],
+    // A palette of four colors of its own, the second is the frame's
+    ...[0x2c, 0, 0, 0, 0, ...word(width), ...word(height), 0x81],
+    ...[0, 0, 0, ...color, 0, 0, 0, 0, 0, 0],
+    ...frame,
+  ]);
+  return Buffer.from([
+    ...Buffer.from('GIF89a'),
+    ...[...word(width), ...word(height), 0, 0, 0],
+    ...[0x21, 0xff, 11, ...Buffer.from('NETSCAPE2.0'), 3, 1, 0, 0, 0],
+    ...frames,
+    0x3b,
+  ]);
+}
+
 const browser = await launch({ args: SWIFTSHADER });
 const maker = await browser.newPage();
 const picture = async (width, height, stripes, type = 'image/jpeg') =>
@@ -122,6 +173,7 @@ const IMAGES = {
   // Stored 2000 x 1000, shown turned a quarter clockwise (1000 x 2000)
   'exif.jpg': withOrientation(await picture(2000, 1000, false), 6),
   'photo.webp': await picture(4000, 3000, true, 'image/webp'),
+  'animation.gif': animation(4000, 3000, [RED, BLUE], 3),
   'progressive.jpg': fs.readFileSync(path.join(root, 'tests/fixtures/progressive.jpg')),
 };
 await maker.close();
@@ -179,6 +231,60 @@ window.decodeCall = async () => {
   await decoded;
   console.log('RESULT decodeCall=' + Math.round(next) + '/' + Math.round(performance.now() - start));
 };
+// Paints a large image again in every frame while it decodes: the longest time the page's next task
+// waited (the median of three images), and how long the decode takes
+window.paintWhileDecoding = async () => {
+  const loaded = async (query) => {
+    const img = new Image();
+    img.src = '/photo.webp?' + query;
+    await new Promise((resolve) => (img.onload = resolve));
+    return img;
+  };
+  const timed = await loaded('timed');
+  let start = performance.now();
+  await timed.decode();
+  const decode = performance.now() - start;
+  const waits = [];
+  for (let round = 0; round < 3; round++) {
+    const img = await loaded('painted' + round);
+    img.style.cssText = 'left:0;top:320px;width:4000px;height:3000px;outline:2px solid red';
+    document.body.append(img);
+    start = performance.now();
+    const end = start + 3 * decode + 200;
+    let last = start;
+    let longest = 0;
+    const { port1, port2 } = new MessageChannel();
+    const repaint = () => {
+      img.style.outlineColor = img.style.outlineColor === 'red' ? 'green' : 'red';
+      if (performance.now() < end) requestAnimationFrame(repaint);
+    };
+    repaint();
+    await new Promise((resolve) => {
+      port1.onmessage = () => {
+        const now = performance.now();
+        longest = Math.max(longest, now - last);
+        last = now;
+        if (now < end) port2.postMessage(0);
+        else resolve();
+      };
+      port2.postMessage(0);
+    });
+    img.remove();
+    waits.push(longest);
+  }
+  const longest = waits.sort((a, b) => a - b)[1];
+  console.log('RESULT paintWhileDecoding=' + Math.round(longest) + '/' + Math.round(decode));
+};
+// The animation, first also while decode() works on its first frame
+window.animate = async (decodes) => {
+  document.getElementById('animation')?.remove();
+  const img = Object.assign(new Image(), { id: 'animation', src: '/animation.gif?' + decodes });
+  await new Promise((resolve) => (img.onload = resolve));
+  img.style.cssText = 'left:0;top:320px;width:400px;height:300px';
+  if (decodes) void img.decode();
+  document.body.append(img);
+  console.log('RESULT animate' + decodes + '=1');
+};
 </script>`;
 
 // The JPEGs of exif and progressive arrive in four pieces 250 ms apart
@@ -195,9 +301,9 @@ const { url: siteURL } = await serve((req, res) => {
     res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }).end(PAGE);
     return;
   }
-  const type = name.endsWith('.webp') ? 'image/webp' : 'image/jpeg';
+  const type = `image/${path.extname(name).slice(1).replace('jpg', 'jpeg')}`;
   res.writeHead(200, { 'Content-Type': type, 'Cache-Control': 'no-store' });
-  if (name.startsWith('photo.')) {
+  if (!/^(exif|progressive)/.test(name)) {
     res.end(image);
     return;
   }
@@ -315,6 +421,35 @@ check(
   nextTask < decoded / 2,
   `the next task ran after ${nextTask} ms, the image was decoded after ${decoded} ms`,
 );
+
+// Without layers a paint decodes itself: no WebGL in Playwright's WebKit and without a display
+const composites =
+  BROWSER !== 'webkit' &&
+  (await page.evaluate(() => !!new OffscreenCanvas(1, 1).getContext('webgl2')));
+if (composites) {
+  const painted = await small.value('paintWhileDecoding', 'void paintWhileDecoding()');
+  const [longestWait, decodeTime] = painted.split('/').map(Number);
+  check(
+    'painting an image does not wait for its decode',
+    longestWait < 0.7 * decodeTime,
+    `a task waited ${longestWait} ms at most, the decode takes ${decodeTime} ms`,
+  );
+} else console.log('skip painting while an image decodes (no WebGL)');
+
+const frameShown = (color) =>
+  waitFor(async () => near(await pagePixel(page, 200, 470), color, 30), 5000);
+for (const decodes of [true, false]) {
+  await small.value(`animate${decodes}`, `void animate(${decodes})`);
+  const start = Date.now();
+  const firstFrame = await frameShown(RED);
+  await page.waitForTimeout(Math.max(0, 1500 - (Date.now() - start)));
+  const pixel = await pagePixel(page, 200, 470);
+  check(
+    `the first frame of an animation stays for its time${decodes ? ', painted while it decodes' : ''}`,
+    firstFrame && near(pixel, RED, 30) && (await frameShown(BLUE)),
+    `after 1.5 of 3 s: ${pixel}`,
+  );
+}
 
 // 2) Touchpad pinch to 4 at the top left corner: the compositor scales the tiles of the photo
 // decoded at 1/8 (gray stripes), then the engine paints them again at the new scale and decodes

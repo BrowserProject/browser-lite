@@ -71,6 +71,24 @@ function eventLoopBacklog() {
   return finished.finally(() => removeEventListener('message', listener));
 }
 
+// The other way round, in one pass of the event loop: a timer that came due before the second
+// message was posted runs ahead of it (patch 0256)
+function timerBetweenMessages() {
+  const { add, finished } = collect(['first', 'timer', 'second']);
+  const listener = (event) => {
+    if (event.data === 'between-first') add('first');
+    if (event.data === 'between-second') add('second');
+  };
+  addEventListener('message', listener);
+  setTimeout(() => {
+    postMessage('between-first', '*');
+    setTimeout(() => add('timer'), BEFORE);
+    busy(DEADLINE);
+    postMessage('between-second', '*');
+  }, 0);
+  return finished.finally(() => removeEventListener('message', listener));
+}
+
 // A message of a MessagePort whose other end is in the same page
 function portMessage() {
   const { add, finished } = collect(['message', 'timer']);
@@ -188,6 +206,7 @@ async function framePortMessage() {
 const EXPECTED = {
   windowMessage: 'message,timer',
   eventLoopBacklog: 'long,other,message,timer',
+  timerBetweenMessages: 'first,timer,second',
   portMessage: 'message,timer',
   workerMessage: 'message,timer',
   workerPortMessage: 'message,timer',
@@ -200,6 +219,7 @@ const EXPECTED = {
   for (const [name, run] of Object.entries({
     windowMessage,
     eventLoopBacklog,
+    timerBetweenMessages,
     portMessage,
     workerMessage,
     workerPortMessage,

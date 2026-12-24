@@ -1,0 +1,71 @@
+diff --git a/Source/WebCore/platform/graphics/BitmapImageSource.cpp b/Source/WebCore/platform/graphics/BitmapImageSource.cpp
+index 41f4d36e8..16d9d05a8 100644
+--- a/Source/WebCore/platform/graphics/BitmapImageSource.cpp
++++ b/Source/WebCore/platform/graphics/BitmapImageSource.cpp
+@@ -497,6 +497,21 @@ void BitmapImageSource::cacheMetadataAtIndex(unsigned index, SubsamplingLevel su
+ 
+     auto& frame = m_frames[index];
+ 
++#if PLATFORM(WASM)
++    // browser-lite: while another thread decodes the image, a frame without a picture is not complete.
++    // Asking for its alpha would wait for the end of the decode; the answer comes with the picture
++    // (cacheNativeImageAtIndex). Not for animations, which take the duration of the frame from here.
++    if (m_frames.size() == 1 && !frame.nativeImage(std::nullopt) && protect(m_decoder)->isDecodingOnOtherThread()) {
++        frame.m_size = protect(m_decoder)->frameSizeAtIndex(index, subsamplingLevel);
++        frame.m_densityCorrectedSize = protect(m_decoder)->frameDensityCorrectedSizeAtIndex(index);
++        frame.m_subsamplingLevel = subsamplingLevel;
++        frame.m_hasAlpha = true;
++        frame.m_orientation = protect(m_decoder)->frameOrientationAtIndex(index);
++        frame.m_decodingStatus = DecodingStatus::Partial;
++        return;
++    }
++#endif
++
+     protect(m_decoder)->fetchFrameMetaDataAtIndex(index, subsamplingLevel, options, frame);
+ 
+     if (repetitionCount())
+@@ -659,6 +674,16 @@ Expected<Ref<NativeImage>, DecodingStatus> BitmapImageSource::nativeImageAtIndex
+ 
+ Expected<Ref<NativeImage>, DecodingStatus> BitmapImageSource::currentNativeImageForDrawing(SubsamplingLevel subsamplingLevel, const DecodingOptions& options)
+ {
++#if PLATFORM(WASM)
++    // browser-lite: the first frame before the animation starts, which takes the frame's duration: that of
++    // a frame without a picture is 0, and a large first frame was gone at once
++    if (isAnimated() && !hasEverAnimated()) {
++        auto nativeImage = nativeImageAtIndexForDrawing(currentFrameIndex(), subsamplingLevel, { DecodingMode::Synchronous, options.decodingDestination(), options.sizeForDrawing() });
++        if (nativeImage)
++            startAnimation(subsamplingLevel, options);
++        return nativeImage;
++    }
++#endif
+     startAnimation(subsamplingLevel, options);
+ 
+     auto effectiveOptions = options;
+diff --git a/Source/WebCore/platform/graphics/ImageDecoder.h b/Source/WebCore/platform/graphics/ImageDecoder.h
+index db3fb6211..77a8638f3 100644
+--- a/Source/WebCore/platform/graphics/ImageDecoder.h
++++ b/Source/WebCore/platform/graphics/ImageDecoder.h
+@@ -122,6 +122,9 @@ public:
+ 
+     virtual Seconds frameDurationAtIndex(size_t) const = 0;
+     virtual bool frameHasAlphaAtIndex(size_t) const = 0;
++#if PLATFORM(WASM)
++    virtual bool isDecodingOnOtherThread() const { return false; }
++#endif
+ 
+     WEBCORE_EXPORT virtual bool fetchFrameMetaDataAtIndex(size_t, SubsamplingLevel, const DecodingOptions&, ImageFrame&) const;
+ 
+diff --git a/Source/WebCore/platform/image-decoders/ScalableImageDecoder.h b/Source/WebCore/platform/image-decoders/ScalableImageDecoder.h
+index 96a34c050..b1155dd46 100644
+--- a/Source/WebCore/platform/image-decoders/ScalableImageDecoder.h
++++ b/Source/WebCore/platform/image-decoders/ScalableImageDecoder.h
+@@ -130,6 +130,9 @@ public:
+ 
+     // Make the best effort guess to check if the requested frame has alpha channel.
+     bool frameHasAlphaAtIndex(size_t) const override;
++#if PLATFORM(WASM)
++    bool isDecodingOnOtherThread() const final { return m_lock.isLocked(); }
++#endif
+ 
+     Seconds frameDurationAtIndex(size_t) const final;
+ 

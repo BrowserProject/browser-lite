@@ -424,7 +424,10 @@ message, dispatched by a function, that function's), and a task of the page's ev
 it was queued (or that of the function that delivers it), by which WebCore's timer heap orders the
 event loop against the other timers. So a timer that came due during a long task runs after the
 messages of the window, of ports and of workers that were posted before its deadline, like in
-Chrome. A view without a rendering update for two stall checks (2 s
+Chrome. Async scripts have the time the first waiting one was ready, and a pass of the event loop ends
+before a task that is newer than a due timer (patch 0256, #871). While a page that has not painted
+hides itself, a change of its styles runs its rendering update before the waiting tasks
+(`WebView::hiddenPageMayShow`, #871). A view without a rendering update for two stall checks (2 s
 apart, `WebView.cpp`) logs where it and its compositor stand (`stallState`), with the
 compositor's phase and how long it lasts, since the scene started if it never ran (#402). Paint holding like Chrome and Safari (`WebView::holdPaintForNewPage`, #568): from the commit of a
 new page (not after the initial empty document, not for a page from the back/forward cache) the
@@ -477,7 +480,9 @@ like any animation: all while they stay under WebKit's 30 MB cutoff, else the on
 A JPEG drawn at half its size or smaller decodes at 1/2, 1/4 or 1/8 (WebKit's subsampling level,
 libjpeg-turbo scales in the DCT, patch 0054), drawn larger later it decodes again (#270).
 Up to three threads (half the cores) decode the images of all pages, the frames of one image on the
-same one, also for `HTMLImageElement.decode()` (patches 0202 and 0203, #788).
+same one, also for `HTMLImageElement.decode()` (patches 0202 and 0203, #788). The engine thread
+does not wait for them: a still image painted while it decodes counts as not complete (patch 0255,
+#870).
 The decoded frame of an image that is the contents of a compositing layer stays while the layer
 holds it: the memory cache's pruning skips it, as dropping it frees nothing and the layer's next
 update would decode it again on the engine thread (patch 0086, #432).

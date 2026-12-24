@@ -35,6 +35,18 @@ Moto G71, Galaxy S25, Pixel 9, macOS Safari, Windows Firefox, Chrome and Edge. I
   Windows Chrome stayed white in 6 of 35 loads of that page before and in 0 of 38 after, Chromium
   locally in 11 of 138 before and in 0 of 75 after.
 
+## Long steps of 20min.ch and BBC News (2026-12-24)
+
+- The steps of 3 to 4 s on the Moto are single tasks of the page: 20min.ch renders itself with React
+  in one, BBC News in some shorter ones. What they consist of and what was tried is in #872. They
+  are as long as before.
+- 20min.ch hides itself until a script or a timer of 2 s shows it. Both waited behind that step, so
+  the view stayed white as long. Now it paints before (#871), locally after a median 1.3 instead of
+  2.9 s with 1.5 CPUs. In 2 of 9 such loads it still took over 4 s. Not checked on a phone.
+- Painting no longer waits for the decode of a large photo, and the first frame of a large animation
+  stays for its time (#870).
+- Wikipedia, GitHub and BBC News paint and load as fast as before.
+
 ## Verification of 2026-12-23
 
 The state with WebKit 2.54.5, the loading, style and layout work and the device fixes, against the

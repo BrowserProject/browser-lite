@@ -1,0 +1,179 @@
+diff --git a/Source/WebCore/dom/EventLoop.cpp b/Source/WebCore/dom/EventLoop.cpp
+index 763c64a1e..26a4ed96a 100644
+--- a/Source/WebCore/dom/EventLoop.cpp
++++ b/Source/WebCore/dom/EventLoop.cpp
+@@ -29,6 +29,8 @@
+ #include "CommonVM.h"
+ #include "Microtasks.h"
+ #include "ScriptExecutionContextInlines.h"
++#include "ThreadGlobalData.h"
++#include "ThreadTimers.h"
+ #include <JavaScriptCore/JSGlobalObject.h>
+ #include <JavaScriptCore/JSMicrotaskDispatcher.h>
+ #include <JavaScriptCore/MicrotaskQueueInlines.h>
+@@ -242,6 +244,13 @@ static MonotonicTime oldestQueueTime(const EventLoop::TaskVector& tasks)
+     return oldest;
+ }
+ 
++// Whether a timer of WebCore on this thread (a DOM timer, async scripts that are ready) was due then
++static bool timerIsDueBefore(MonotonicTime time)
++{
++    auto& timers = threadGlobalDataSingleton().threadTimers().timerHeap();
++    return !timers.isEmpty() && timers.first()->time < time;
++}
++
+ // When the event loop that schedules itself next runs (WindowEventLoop::scheduleToRun)
+ static thread_local MonotonicTime s_timeToRun;
+ 
+@@ -422,8 +431,9 @@ void EventLoop::run(JSC::VM& vm, std::optional<ApproximateTime> deadline)
+ 
+                 hasReachedDeadline = hasReachedDeadline || (deadline && ApproximateTime::now() > *deadline);
+ #if OS(EMSCRIPTEN)
+-                // browser-lite: input waits, the rest runs after it (at least one task per run)
+-                hasReachedDeadline = hasReachedDeadline || (ranTask && deadline && bl_wtf_input_waiting());
++                // browser-lite: input waits, the rest runs after it (at least one task per run). The
++                // same when a timer was due before this task was queued: it goes first.
++                hasReachedDeadline = hasReachedDeadline || (ranTask && deadline && (bl_wtf_input_waiting() || timerIsDueBefore(queueTime(task))));
+ #endif
+                 if (group->isSuspended() || hasReachedDeadline) {
+                     m_groupsWithSuspendedTasks.add(*group);
+diff --git a/Source/WebCore/dom/ScriptRunner.cpp b/Source/WebCore/dom/ScriptRunner.cpp
+index c3f6d694f..309503941 100644
+--- a/Source/WebCore/dom/ScriptRunner.cpp
++++ b/Source/WebCore/dom/ScriptRunner.cpp
+@@ -91,6 +91,19 @@ void ScriptRunner::queueScriptForExecution(ScriptElement& scriptElement, Loadabl
+     pendingScript->setClient(*this);
+ }
+ 
++#if OS(EMSCRIPTEN)
++// browser-lite: a script that is ready is a task queued then (HTML). The timer is due when the first
++// waiting one was ready, like the event loop's (EventLoop.cpp), so the scripts left for the next run
++// stay ahead of what was queued since, such as a message whose handler renders the whole page.
++void ScriptRunner::scheduleToRun()
++{
++    auto now = MonotonicTime::now();
++    if (!m_readySince)
++        m_readySince = now;
++    m_timer.startOneShot(std::min(0_s, *m_readySince - now));
++}
++#endif
++
+ void ScriptRunner::suspend()
+ {
+     m_timer.stop();
+@@ -99,7 +112,11 @@ void ScriptRunner::suspend()
+ void ScriptRunner::resume()
+ {
+     if (hasPendingScripts() && !m_document->hasActiveParserYieldToken())
++#if OS(EMSCRIPTEN)
++        scheduleToRun();
++#else
+         m_timer.startOneShot(0_s);
++#endif
+ }
+ 
+ void ScriptRunner::documentFinishedParsing()
+@@ -117,7 +134,11 @@ void ScriptRunner::notifyFinished(PendingScript& pendingScript)
+     pendingScript.clearClient();
+ 
+     if (!m_document->hasActiveParserYieldToken())
++#if OS(EMSCRIPTEN)
++        scheduleToRun();
++#else
+         m_timer.startOneShot(0_s);
++#endif
+ }
+ 
+ #if OS(EMSCRIPTEN)
+@@ -129,6 +150,9 @@ void ScriptRunner::timerFired()
+     Ref document = m_document.get();
+ 
+     Vector<Ref<PendingScript>> scripts;
++#if OS(EMSCRIPTEN)
++    auto readySince = std::exchange(m_readySince, std::nullopt);
++#endif
+ 
+     if (document->shouldDeferAsynchronousScriptsUntilParsingFinishes()) {
+         // Scripts not added by the parser are executed asynchronously and yet do not have the 'async' attribute set.
+@@ -139,6 +163,10 @@ void ScriptRunner::timerFired()
+             scripts.append(WTF::move(pendingScript));
+             return true;
+         });
++#if OS(EMSCRIPTEN)
++        if (!m_scriptsToExecuteSoon.isEmpty())
++            m_readySince = readySince;
++#endif
+     } else
+         scripts.swap(m_scriptsToExecuteSoon);
+ 
+@@ -164,7 +192,8 @@ void ScriptRunner::timerFired()
+                 else
+                     m_scriptsToExecuteSoon.insert(0, WTF::move(script));
+             }
+-            m_timer.startOneShot(0_s);
++            m_readySince = readySince;
++            scheduleToRun();
+             return;
+         }
+ #endif
+diff --git a/Source/WebCore/dom/ScriptRunner.h b/Source/WebCore/dom/ScriptRunner.h
+index bf0178f13..e69534247 100644
+--- a/Source/WebCore/dom/ScriptRunner.h
++++ b/Source/WebCore/dom/ScriptRunner.h
+@@ -31,6 +31,7 @@
+ #include <wtf/CheckedRef.h>
+ #include <wtf/Deque.h>
+ #include <wtf/HashSet.h>
++#include <wtf/MonotonicTime.h>
+ #include <wtf/TZoneMalloc.h>
+ #include <wtf/Vector.h>
+ #include <wtf/WeakRef.h>
+@@ -76,6 +77,9 @@ public:
+ 
+ private:
+     void timerFired();
++#if OS(EMSCRIPTEN)
++    void scheduleToRun();
++#endif
+ 
+     void notifyFinished(PendingScript&) override;
+ 
+@@ -84,6 +88,10 @@ private:
+     Vector<Ref<PendingScript>> m_scriptsToExecuteSoon; // https://html.spec.whatwg.org/#set-of-scripts-that-will-execute-as-soon-as-possible
+     HashSet<Ref<PendingScript>> m_pendingAsyncScripts;
+     Timer m_timer;
++#if OS(EMSCRIPTEN)
++    // When the first of the scripts that wait for the timer was ready
++    std::optional<MonotonicTime> m_readySince;
++#endif
+ };
+ 
+ }
+diff --git a/Source/WebCore/platform/ThreadTimers.cpp b/Source/WebCore/platform/ThreadTimers.cpp
+index 118367295..26f858fda 100644
+--- a/Source/WebCore/platform/ThreadTimers.cpp
++++ b/Source/WebCore/platform/ThreadTimers.cpp
+@@ -98,6 +98,10 @@ void ThreadTimers::updateSharedTimer()
+     }
+ }
+ 
++#if OS(EMSCRIPTEN)
++extern "C" bool bl_wtf_input_waiting();
++#endif
++
+ void ThreadTimers::sharedTimerFiredInternal()
+ {
+     ASSERT(isMainThread() || (!isWebThread() && !isUIThread()));
+@@ -150,6 +154,12 @@ void ThreadTimers::sharedTimerFiredInternal()
+ 
+         if (m_shouldBreakFireLoopForRenderingUpdate)
+             break;
++
++#if OS(EMSCRIPTEN)
++        // browser-lite: input waits, or a hidden page that may show itself now (EngineLoop.cpp)
++        if (bl_wtf_input_waiting())
++            break;
++#endif
+     }
+ 
+     m_firingTimers = false;

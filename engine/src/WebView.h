@@ -111,6 +111,11 @@ public:
     void addDamage(const WebCore::IntRect&);
     void scrollDamage(const WebCore::IntSize& delta, const WebCore::IntRect& rectToScroll, const WebCore::IntRect& clipRect);
     void scheduleRenderingUpdate();
+    // Asked between two tasks: a page that hides itself until a script or a timer shows it (the
+    // snippets of A/B testing tools) changed its styles before it painted. Then its rendering
+    // update runs next. It came into view only after the task behind the one that shows it, which
+    // on a slow device renders the whole page for seconds.
+    static bool hiddenPageMayShow();
     // Link under the mouse (ChromeClient): a press on it connects to its origin ahead
     void setHoveredLink(const String& link) { m_hoveredLink = link; }
     // The last mouse event came from a tap: a finger hovers no link for the host (ChromeClient)
@@ -414,6 +419,12 @@ private:
     // compositor thread reports it with the frame that shows it
     enum class FirstPaint : uint8_t { None, WaitingForLayout, WaitingForUpdate };
     FirstPaint m_firstPaint { FirstPaint::None };
+    // After each rendering update; with the last one's end and duration
+    void renderingUpdateEnded(WTF::MonotonicTime start);
+    bool updateBeforeWaitingTasks();
+    bool m_updateAhead { false };
+    WTF::MonotonicTime m_renderingUpdatedAt;
+    WTF::Seconds m_renderingUpdateTime;
     // holdPaintForNewPage: the hold that runs, counted so the limit only ends its own
     bool m_paintHeld { false };
     unsigned m_paintHolds { 0 };
