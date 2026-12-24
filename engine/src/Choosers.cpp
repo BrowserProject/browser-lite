@@ -100,11 +100,14 @@ public:
 private:
     struct Entry {
         WeakPtr<HTMLElement, WeakPtrImplWithEventTargetData> element;
+        // What it says and what it stands for: its text, its group and the value the page gets
         String text;
-        // The group or disabled option above it: the same time means another one below another day
-        String heading;
+        String group;
+        String value;
         // From 1, new for each entry the user has not seen before
         int id;
+
+        bool meansTheSameAs(const Entry& other) const { return text == other.text && group == other.group && value == other.value; }
     };
 
     PopupMenuWasm(WebView& view, HTMLSelectElement* select)
@@ -198,10 +201,9 @@ static String entryText(const HTMLElement& element)
     return { };
 }
 
-// An entry keeps its id as long as it is the same element with the same text and heading (a group
-// or, as many pages do it, a disabled option). While all texts of the list are the same, no heading
-// changed, only an option above got disabled. Pages also write such a list again with new elements,
-// which then take over the ids.
+// An entry keeps its id as long as it is the same element and means the same: pages also reuse the
+// elements for other options, for example the times of the next day. Pages that write the same list
+// again with new elements hand the ids on.
 void PopupMenuWasm::identifyEntries(const HTMLSelectElement& select)
 {
     HashMap<const HTMLElement*, const Entry*> known;
@@ -210,27 +212,28 @@ void PopupMenuWasm::identifyEntries(const HTMLSelectElement& select)
             known.set(element, &entry);
     }
 
-    String heading = emptyString();
-    auto entries = WTF::map(select.listItems(), [&heading](auto& element) {
-        String text = entryText(*element);
-        auto* option = dynamicDowncast<HTMLOptionElement>(*element);
-        if (option ? option->ownElementDisabled() : is<HTMLOptGroupElement>(*element))
-            heading = text;
-        return Entry { element, WTF::move(text), heading, 0 };
+    auto entries = WTF::map(select.listItems(), [](auto& element) {
+        Entry entry { element, entryText(*element), { }, { }, 0 };
+        if (auto* option = dynamicDowncast<HTMLOptionElement>(*element)) {
+            entry.value = option->value();
+            if (RefPtr group = dynamicDowncast<HTMLOptGroupElement>(option->parentElement()))
+                entry.group = group->groupLabelText();
+        }
+        return entry;
     });
-    bool sameTexts = std::ranges::equal(entries, m_entries, { }, &Entry::text, &Entry::text);
+    bool sameList = std::ranges::equal(entries, m_entries, [](auto& a, auto& b) { return a.meansTheSameAs(b); });
 
     HashSet<int> kept;
     for (auto& entry : entries) {
         auto* before = known.get(entry.element.get());
-        if (before && before->text == entry.text && (sameTexts || before->heading == entry.heading)) {
+        if (before && before->meansTheSameAs(entry)) {
             entry.id = before->id;
             kept.add(entry.id);
         }
     }
     for (size_t i = 0; i < entries.size(); ++i) {
         if (!entries[i].id)
-            entries[i].id = sameTexts && !kept.contains(m_entries[i].id) ? m_entries[i].id : ++m_lastEntryId;
+            entries[i].id = sameList && !kept.contains(m_entries[i].id) ? m_entries[i].id : ++m_lastEntryId;
     }
     m_entries = WTF::move(entries);
 }

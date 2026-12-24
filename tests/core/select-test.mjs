@@ -164,6 +164,9 @@ const heading = (label, kind) =>
 const html = (text) => `sel.innerHTML = ${JSON.stringify(text)}`;
 const GROUPS = html(group('Shirts', 'shirt') + group('Pants', 'pants'));
 const HEADINGS = html(heading('Shirts', 'shirt') + heading('Pants', 'pants'));
+const day = (label, kind) =>
+  `<optgroup label="${label}"><option value="${kind}-9" disabled>9:00<option value="${kind}-10">10:00<option value="${kind}-11">11:00</optgroup>`;
+const DAYS = html(day('Mon', 'mon') + day('Tue', 'tue'));
 const SWAP_VALUES = `[...sel.options].filter((option) => !option.disabled).forEach((option, i) => {
   option.value = ['pants-s', 'pants-l', 'shirt-s', 'shirt-l'][i];
 })`;
@@ -233,6 +236,26 @@ const CHANGES = [
     2,
     'shirt-l',
     GROUPS,
+  ],
+  [
+    'drops the first day and reuses the options, the first of each day disabled',
+    `sel.children[0].label = 'Tue'; sel.children[1].label = 'Wed';
+    sel.options[0].value = 'tue-9'; sel.options[1].value = 'tue-10'; sel.options[2].value = 'tue-11'`,
+    3,
+    undefined,
+    DAYS,
+  ],
+  [
+    'marks an option above as sold out',
+    "sel.options[0].disabled = true; sel.options[0].text = 'One (sold out)'",
+    2,
+    'Three',
+  ],
+  [
+    'adds an option and disables one above',
+    "sel.options[0].disabled = true; sel.append(new Option('Four'))",
+    2,
+    'Three',
   ],
 ];
 for (const busy of [0, 500]) {
