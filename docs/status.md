@@ -9,19 +9,44 @@ Where the project stands, what was measured, what is open. Numbers like #142 ref
   BroadcastChannel (#793). The first engine with them sent only one header per request, because curl
   8.24 copies the list WebKit appends to (#784, fixed). The measurements below are from the engines
   before it.
-- `engine/hot-functions.txt` and `engine/branch-hints.txt` are renewed for WebKit 2.54.5.
-- Verification of 2026-12-23 on two busy machines (load 50 to 150): in Chromium 71 of 102 core and
-  47 of 48 demo suites pass on the first run. Alone, each of the others passes or fails on the engine
-  of main too (frame rates and waiting times). 30 real sites load; Bing's results stay empty now and
-  then, on main as well.
+- `engine/hot-functions.txt` and `engine/branch-hints.txt` are renewed for WebKit 2.54.5 with the
+  loading and style work: 46 MB `engine.wasm`, 25 chunks.
 - A start without WebGL waited for a chunk with the renewed list of hot functions, main's did not.
   The recorder now starts such a host too, and knows what only a slow start runs (#814).
-- Open: next to typing, a cross-site frame with short tasks (`frame-pause-test.mjs`, Firefox) stood
-  still for 0.3 to 3.4 s with this engine and 0.3 to 1.8 s with main's, on the same busy machine. It
-  failed more often here (limit 1 s), to be measured again without load.
 - The update drops the stored cookies once: the cookie database has a new schema (#785).
 - Open: the update targets in [security.md](security.md#security-updates) are proposed, not
   confirmed (#763), and the gaps of SameSite cookies [below](#open-features).
+
+## Verification of 2026-12-23
+
+The state with WebKit 2.54.5, the loading, style and layout work and the device fixes, against the
+engine main had in the night before (WebKit 2.54.1), on two busy machines (load 50 to 190).
+
+- First run of every suite: Chromium 105 of 109 core, 48 of 48 demo and 12 of 13 engine tests, `jsc`
+  254 of 254, Firefox with a display and sound as in CI 100 of 109 core and 42 of 48 demo tests,
+  WebKit 9 of 11. Each failure ran again in turn with the other engine: it passed alone, or failed
+  there as well (frame rates and waiting times under load, WebKit without OPFS). `limits` of the
+  engine's pages needs more than the 4 GB of the test container and passes outside.
+- Found this way: a page left while it scrolls turned white at once, on main too (#825).
+- Open, in Firefox with both engines: `background`, `frame-pause` (a frame stands still for 1.6 to
+  2.9 s next to typing, with main's engine 0.7 to 4.0 s, limit 1 s), `heap-above-2gib`, `network`
+  (the offline events), `resize-frame` and `zoom` fail in most runs, Firefox ends in about every
+  second run of `download-stream`, and a page that starts a second engine crashes in about every
+  fourth run (`crash-actions`, `profile`, `ui`, see [below](#test-coverage)).
+- Pages after a start from the cache, Chromium, engines in turn, medians. The first page, 12 to 45
+  runs each: Wikipedia (Switzerland) paints after 1.2 instead of 1.8 s, 20min.ch 4.7 instead of 5.5
+  s, CNN 1.5 instead of 2.0 s, GitHub 1.6 instead of 1.8 s, galaxus.ch 2.0 instead of 2.1 s. A later
+  page, 24 runs: CNN loads in 13.4 instead of 17.2 s, galaxus.ch in 4.2 instead of 6.7 s, the others
+  about as fast.
+- The slower load of Wikipedia in one earlier series was mostly spread: 6.6 instead of 6.3 s over 45
+  runs each (90 % interval of the difference -0.3 to 0.8 s), with 5 % more CPU time until then, as
+  the page is laid out while it still arrives (#826).
+- The engine starts as fast (2.3 s) with 3 % less CPU time. The download is as large: 9.7 instead of
+  9.8 MB before the start and 6.6 instead of 6.5 MB after it.
+- All 54 sites of `sites.txt` load, every screenshot was looked at. Stack Overflow and npm showed
+  the check of Cloudflare and eBay an error page once; all but npm were loaded again and looked the
+  same on both engines. The sites and the runs above come from the engine before #825, 5 rounds with
+  the one after it agree.
 
 ## Verification on 2026-12-13
 
@@ -72,13 +97,12 @@ Real devices on BrowserStack, demo builds of the working tree:
 - Loading (#786 to #791, 2026-12-22, engine with and without the changes in turn, medians, Chromium
   on a server at a load of about 100). First page right after a start from the cache, 17 runs each:
   CNN paints after 1.5 instead of 1.9 s (slowest run 2.4 instead of 5.9 s) and loads as fast. Two
-  Wikipedia articles, 20 runs: paint 1.5 instead of 1.8 s, load 4.8 s in both. In an earlier series
-  of 17 runs the one on Switzerland loaded after 7.4 instead of 6.4 s (runs overlap): more of its
-  scripts run after the first paint. 60 scripts of one HTTP/1.1 server 522 instead of 798 ms,
-  `decode()` of 24 photos 455 instead of 642 ms and at most 30 instead of 644 ms without the page's
-  event loop. 2000 requests to one server take 4.1 instead of 6.1 s with a quarter less CPU of the
-  network thread. An upload keeps its `load` event when the server answers early (40 of 40, 27 of 40
-  without the fix in #786).
+  Wikipedia articles, 20 runs: paint 1.5 instead of 1.8 s, load 4.8 s in both (the long one on
+  Switzerland again [above](#verification-of-2026-12-23), #826). 60 scripts of one HTTP/1.1 server
+  522 instead of 798 ms, `decode()` of 24 photos 455 instead of 642 ms and at most 30 instead of 644
+  ms without the page's event loop. 2000 requests to one server take 4.1 instead of 6.1 s with a
+  quarter less CPU of the network thread. An upload keeps its `load` event when the server answers
+  early (40 of 40, 27 of 40 without the fix in #786).
 - Cookies with `SameSite=Strict` or `Lax` stay out of requests other sites start (#785), and
   BroadcastChannel messages reach the other tabs, frames and workers of an origin (#793).
   `samesite-cookies-test.mjs` and `broadcast-channel-test.mjs` fail on the engine of 5cf7b89.
@@ -2269,7 +2293,10 @@ browser (Safari keeps Cmd+L, T and W for itself).
 - `engine-release-test.mjs` sometimes ends with "Target crashed" in Firefox on a loaded machine
   (2026-12-23), also with engines from before #800 and #801 (1 of 22 runs). Firefox itself reads a null
   pointer in a worker thread, always at the same place in `libxul.so`, right after the engine ended.
-  Workers that only idle or compile WebAssembly at their end did not reproduce it.
+  Workers that only idle or compile WebAssembly at their end did not reproduce it. The demo's tests
+  that start a second engine in the same page end like that more often, whether at the same place was
+  not looked at: `crash-actions-test.mjs` in 17 of 71 runs, with the engine of 2.54.1 in 3 of 17,
+  `ui-test.mjs` in 11 of 16 and 2 of 8.
 - Safari on iPad 10 and iPhone 15 (BrowserStack, 2026-12-12): a first script sometimes
   failed with a RangeError before registering its click handler. The probe took cold frames for
   a full stack; frames of a known size do not depend on the tier (#749).
