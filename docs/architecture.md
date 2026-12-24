@@ -455,7 +455,8 @@ every layer that still names the host, attached or not, forgets it (patch 0113, 
 While the callback of a view transition (`document.startViewTransition`) changes a document, the view
 keeps showing it as it was before: its layers are not committed (patch 0245, #860), and those it
 removes stay with the compositor until the document renders again (`m_layersOfOldState`, patch 0246,
-#861). Without WebGL the changes show as they come (#862).
+#861). Without WebGL, or once the compositor lost its GPU, a transition makes no layers (patch 0248,
+#863) and its changes show as they come.
 A view hidden for 10 s releases its tiles, like Chrome for background tabs: its layers drop their
 backing stores and the compositor their textures, which go back to WebKit's texture pool and are
 deleted 3 s later (patch 0116, #517). In a browser without a GPU of its own (SwiftShader,

@@ -899,8 +899,8 @@ void WebView::attachRootGraphicsLayer(GraphicsLayer* layer)
         m_layerTreeHost->setRootCompositingLayer(layer);
         return;
     }
-    // In Firefox without WebGL some pages got layers anyway (cause unknown, #306): renderFrame
-    // then paints them flattened into the view
+    // Not expected: view transitions made layers here (#306) and no longer do (patch 0248, #863).
+    // Should another way be left, renderFrame paints them flattened into the view
     if (layer && !m_layersWithoutCompositor)
         log("View %d: layers without the compositor, painted flattened", m_id);
     m_layersWithoutCompositor = layer;

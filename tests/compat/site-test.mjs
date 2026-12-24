@@ -53,10 +53,12 @@ const rows = [];
 
 // SITE_DEBUG=1: record the engine log (printed only on problems)
 // SITE_ENV=NAME=value,...: environment of the engine (to compare switches)
+// SITE_GPU=0: like a browser without WebGL
 const params = {
   services: 'default,webrtc',
   ...(process.env.SITE_DEBUG ? { log: '1' } : {}),
   ...(process.env.SITE_ENV ? { env: process.env.SITE_ENV } : {}),
+  ...(process.env.SITE_GPU ? { gpu: process.env.SITE_GPU } : {}),
 };
 
 // Screenshot file of a site: name from host, path and query

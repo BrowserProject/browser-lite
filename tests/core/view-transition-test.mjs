@@ -3,7 +3,9 @@
 // its layers and also layers that came right before the transition; then the changed page shows.
 // Before, an area whose layers went turned empty at once, and a frame that changed meanwhile
 // never showed another change (a YouTube page in a frame stayed white while its video played on).
-// Without WebGL the changes show as they come, but the engine goes on (it ended before).
+// Without WebGL the changes show as they come, but the engine goes on (it ended before), also when
+// the page gets or loses a scrollbar in a transition because the view changes its size, and after
+// the compositor lost its GPU.
 //
 //   node tests/core/view-transition-test.mjs [engine-dir]
 import {
@@ -21,7 +23,7 @@ import {
   waitFor,
 } from '../lib/index.mjs';
 
-timeLimit(TIMEOUT + 180000);
+timeLimit(TIMEOUT + 300000);
 
 const RED = [224, 0, 0];
 const BLUE = [0, 0, 224];
@@ -45,6 +47,12 @@ const cover = (color) => {
 let finish;
 addEventListener('message', ({ data }) => {
   if (data === 'finish') return finish();
+  if (data === 'cover') return cover('#0000e0');
+  if (data === 'hidden') {
+    const { scrollWidth, clientWidth } = document.documentElement;
+    return result('hidden', scrollWidth - clientWidth);
+  }
+  if (data === 'wide') return void (document.body.style.width = '750px');
   if (data === 'renew-and-change') cover('#0000e0');
   const transition = document.startViewTransition(() => {
     cover('#00c000');
@@ -67,7 +75,8 @@ const at = (path) => new URL(path, siteURL).href;
 const stack = await startStack();
 const browser = await launch();
 
-async function run(label, params, composited) {
+// A view of 800x600 with what the cases below need
+async function open(params) {
   const page = await browser.newPage({ viewport: { width: 800, height: 600 } });
   const results = collect(page);
   const pixel = () => shownPixel(page, 400, 300);
@@ -79,8 +88,12 @@ async function run(label, params, composited) {
           .postMessage('${message}', '*')`),
       message,
     );
+  await openHost(page, stack.app({ url: at('/page'), log: '1', ...params }));
+  return { page, results, pixel, shows, post };
+}
 
-  await openHost(page, stack.app({ url: at('/page'), ...params }));
+async function run(label, params, composited) {
+  const { page, results, pixel, shows, post } = await open(params);
   for (const [where, path] of [
     ['page', '/page'],
     ['frame', '/frame'],
@@ -121,8 +134,93 @@ async function run(label, params, composited) {
   await page.close();
 }
 
+// The page is 750 px wide: a view of 700 px needs a horizontal scrollbar, one of 800 px does not
+async function runResized(label, params, composited, prepare = () => {}) {
+  const { page, results, pixel, shows, post } = await open(params);
+  await prepare(page, results, shows);
+  // How much of the width only a scrollbar reaches; null when the engine has ended
+  const hidden = async () => {
+    results.clear();
+    await post('hidden').catch(() => {});
+    const width = await results.wait('hidden', 5000);
+    return width === null ? null : Number(width);
+  };
+  for (const [where, path] of [
+    ['page', '/page'],
+    ['frame', '/frame'],
+  ]) {
+    for (const [when, during] of [
+      ['while the callback runs', true],
+      ['after it', false],
+    ]) {
+      await page.setViewportSize({ width: 800, height: 600 });
+      await page.evaluate((url) => window.blTest.load(url), at(path));
+      const name = `${label}: ${where}: narrower ${when}`;
+      check(`${name}: shows`, await shows(RED), JSON.stringify(await pixel()));
+      await post('wide');
+      check(`${name}: no horizontal scrollbar at first`, (await hidden()) === 0);
+
+      results.clear();
+      await post('change');
+      await results.wait('changed');
+      if (!during) await post('finish');
+      await page.setViewportSize({ width: 700, height: 600 });
+      const narrower = await waitFor(async () => (await hidden()) > 0);
+      check(`${name}: gets a horizontal scrollbar`, narrower);
+      // The engine has ended
+      if (!narrower) return page.close();
+      if (during) await post('finish');
+      check(`${name}: the changed page shows`, await shows(GREEN), JSON.stringify(await pixel()));
+      await page.setViewportSize({ width: 800, height: 600 });
+      check(`${name}: and loses it again`, await waitFor(async () => (await hidden()) === 0));
+      await post('cover');
+      check(`${name}: later changes show`, await shows(BLUE), JSON.stringify(await pixel()));
+    }
+  }
+  if (!composited)
+    check(
+      `${label}: the transitions made no layers`,
+      !results.logs.some((line) => line.includes('layers without the compositor')),
+    );
+  await page.close();
+}
+
+const loseGpu = async (page, results, shows) => {
+  await shows(RED);
+  await page.evaluate(() => window.blTest.browser.debug.gpu('lose'));
+  await waitFor(() => results.logs.some((line) => line.includes('compositing off')), 10000);
+};
+
+// The compositor loses its GPU while the callback runs
+async function runGpuLostMeanwhile() {
+  const { page, results, pixel, shows, post } = await open({});
+  await shows(RED);
+  await post('wide');
+  await post('change');
+  await results.wait('changed');
+  await loseGpu(page, results, shows);
+  await page.setViewportSize({ width: 700, height: 600 });
+  await post('finish').catch(() => {});
+  check(
+    'GPU lost while the callback runs: the changed page shows',
+    await shows(GREEN),
+    JSON.stringify(await pixel()),
+  );
+  await post('cover').catch(() => {});
+  check(
+    'GPU lost while the callback runs: later changes show',
+    await shows(BLUE),
+    JSON.stringify(await pixel()),
+  );
+  await page.close();
+}
+
 await run('compositor', {}, true);
 await run('without WebGL', { gpu: '0' }, false);
+await runResized('compositor', {}, true);
+await runResized('without WebGL', { gpu: '0' }, false);
+await runResized('GPU lost', {}, false, loseGpu);
+await runGpuLostMeanwhile();
 
 await browser.close();
 finish();

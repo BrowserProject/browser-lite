@@ -34,6 +34,9 @@ Moto G71, Galaxy S25, Pixel 9, macOS Safari, Windows Firefox, Chrome and Edge. I
   transition once its app is there, and after one a frame could miss every further change (#860).
   Windows Chrome stayed white in 6 of 35 loads of that page before and in 0 of 38 after, Chromium
   locally in 11 of 138 before and in 0 of 75 after.
+- Fixed since: without WebGL, or after the compositor lost its GPU, the engine ended when the view
+  got narrower in a view transition and the page then needed a horizontal scrollbar (#863). Found
+  with a test page in Chromium, Firefox and WebKit, not on a device.
 
 ## Long steps of 20min.ch and BBC News (2026-12-24)
 
@@ -2485,9 +2488,10 @@ browser (Safari keeps Cmd+L, T and W for itself).
 - The stall log of a view whose compositor never ran (in sweeps a popup of yahoo.com and new
   tabs the host gave no frames) printed the seconds of the monotonic clock as the phase's duration, about
   1.79e9 s; it now counts from the start of the view's scene (#402, `frames-busy-test`).
-- Firefox without WebGL: some pages get layers although the view paints without them (#306): no
-  longer a crash or a white view, they are painted flattened (the engine logs it). Cause not
-  found yet.
+- Pages with layers in a view that paints without them (#306): view transitions made them, on
+  codepen.io too, and no longer do (#863). For airbnb.com, soundcloud.com, chatgpt.com and
+  outlook.live.com it is not proven that this was the cause, they get none today. The engine would
+  still log such layers and paint them flattened.
 - `storage-test.mjs` in Firefox, twice on 2026-10-31: `localStorage` written 400 ms before a crash was
   gone (its 100 ms timer of the engine thread came later); the test waits 1.5 s now.
 - `profile-test.mjs` (demo) in Firefox, on 2026-10-31 and 2026-11-01: with the profile server
