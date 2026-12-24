@@ -14,6 +14,7 @@
 #include <WebCore/ColorBlending.h>
 #include <WebCore/CoordinatedImageBackingStore.h>
 #include <WebCore/Damage.h>
+#include <WebCore/Document.h>
 #include <WebCore/GraphicsLayerCoordinated.h>
 #include <WebCore/LocalFrameView.h>
 #include <WebCore/NativeImage.h>
@@ -800,8 +801,24 @@ void LayerTreeHostWasm::holdLayerStates()
     m_scene->held = true;
 }
 
+void LayerTreeHostWasm::updateShowsOldState()
+{
+    m_showsOldState = false;
+    if (m_view) {
+        m_view->page().forEachDocument([&](Document& document) {
+            m_showsOldState |= document.renderingIsSuppressedForViewTransition();
+        });
+    }
+}
+
 void LayerTreeHostWasm::flush(bool firstPaint)
 {
+    updateShowsOldState();
+    if (!m_showsOldState) {
+        for (auto& layer : std::exchange(m_layersOfOldState, { }))
+            removeLayer(layer);
+    }
+
     flushLayerStates();
 
     if (std::exchange(m_layersChanged, false)) {
@@ -871,8 +888,19 @@ void LayerTreeHostWasm::attachLayer(CoordinatedPlatformLayer& layer)
     m_layersChanged = true;
 }
 
+// The page let go of the layer. In a view transition it is still part of the old state the view shows, and
+// the compositor may not even have taken its tiles yet: it goes once the frame renders again (flush).
 void LayerTreeHostWasm::detachLayer(CoordinatedPlatformLayer& layer)
 {
+    if (m_showsOldState)
+        m_layersOfOldState.add(layer);
+    else
+        removeLayer(layer);
+}
+
+void LayerTreeHostWasm::removeLayer(CoordinatedPlatformLayer& layer)
+{
+    layer.purgeBackingStores();
     {
         Locker locker { m_layersLock };
         m_layers.remove(layer);

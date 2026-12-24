@@ -1,0 +1,29 @@
+diff --git a/Source/WebCore/platform/graphics/texmap/coordinated/CoordinatedPlatformLayer.cpp b/Source/WebCore/platform/graphics/texmap/coordinated/CoordinatedPlatformLayer.cpp
+index 282b4c92a..2ceb26b7e 100644
+--- a/Source/WebCore/platform/graphics/texmap/coordinated/CoordinatedPlatformLayer.cpp
++++ b/Source/WebCore/platform/graphics/texmap/coordinated/CoordinatedPlatformLayer.cpp
+@@ -554,6 +554,11 @@ void CoordinatedPlatformLayer::setContentsImage(NativeImage* image)
+         if (m_imageBackingStore.current && m_imageBackingStore.current->isSameNativeImage(*image))
+             return;
+ 
++#if PLATFORM(WASM)
++        // browser-lite: no compositor shows this layer (needsBackingStore())
++        if (!m_client)
++            return;
++#endif
+         ASSERT(m_client);
+         m_imageBackingStore.current = m_client->imageBackingStore(Ref { *image });
+     } else {
+@@ -833,6 +838,12 @@ bool CoordinatedPlatformLayer::needsBackingStore() const
+     if (!m_owner)
+         return false;
+ 
++#if PLATFORM(WASM)
++    // browser-lite: no compositor shows this layer (a view transition makes layers also without one)
++    if (!m_client)
++        return false;
++#endif
++
+     if (!m_drawsContent || !m_contentsVisible || m_size.isEmpty())
+         return false;
+ 

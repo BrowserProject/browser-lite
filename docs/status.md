@@ -27,10 +27,13 @@ Moto G71, Galaxy S25, Pixel 9, macOS Safari, Windows Firefox, Chrome and Edge. I
 - YouTube at 720p60 drops no frame in Safari and Firefox. Arial and Times have the widths and line
   heights of the host browser.
 - Open, found there: Arabic words sit at different heights and the dots of a final yeh touch the
-  letter, in every browser, also before the update. In Chrome and Edge a YouTube page in a frame
-  turned white when a script switched the video quality (3 of 3). Safari painted one of 8 loads of
+  letter, in every browser, also before the update. Safari painted one of 8 loads of
   Google's consent dialog from misplaced tiles. On the Moto the picture of a page being left once
   lost its lower part. 20min.ch still blocks the Moto for 3 to 4 s at a time while it loads.
+- Fixed since: in Chrome and Edge a YouTube page in a frame turned white. YouTube starts a view
+  transition once its app is there, and after one a frame could miss every further change (#860).
+  Windows Chrome stayed white in 6 of 35 loads of that page before and in 0 of 38 after, Chromium
+  locally in 11 of 138 before and in 0 of 75 after.
 
 ## Verification of 2026-12-23
 

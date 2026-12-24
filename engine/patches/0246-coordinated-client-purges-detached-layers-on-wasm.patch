@@ -1,0 +1,46 @@
+diff --git a/Source/WebCore/platform/graphics/texmap/coordinated/CoordinatedPlatformLayer.cpp b/Source/WebCore/platform/graphics/texmap/coordinated/CoordinatedPlatformLayer.cpp
+index 7f4ae6881..282b4c92a 100644
+--- a/Source/WebCore/platform/graphics/texmap/coordinated/CoordinatedPlatformLayer.cpp
++++ b/Source/WebCore/platform/graphics/texmap/coordinated/CoordinatedPlatformLayer.cpp
+@@ -81,7 +81,17 @@ void CoordinatedPlatformLayer::setOwner(GraphicsLayerCoordinated* owner)
+     if (m_owner)
+         m_client->attachLayer(*this);
+     else {
++#if PLATFORM(WASM)
++        // browser-lite: the client purges the backing stores when it takes the layer out of the
++        // view, which may be later (detachLayer). The owner is gone now.
++        {
++            Locker locker { m_lock };
++            if (m_backingStoreProxy)
++                m_backingStoreProxy->invalidate();
++        }
++#else
+         purgeBackingStores();
++#endif
+         m_client->detachLayer(*this);
+     }
+ }
+diff --git a/Source/WebCore/platform/graphics/texmap/coordinated/CoordinatedPlatformLayer.h b/Source/WebCore/platform/graphics/texmap/coordinated/CoordinatedPlatformLayer.h
+index 2fc4f6a39..3273f9e7c 100644
+--- a/Source/WebCore/platform/graphics/texmap/coordinated/CoordinatedPlatformLayer.h
++++ b/Source/WebCore/platform/graphics/texmap/coordinated/CoordinatedPlatformLayer.h
+@@ -110,6 +110,9 @@ public:
+ 
+     Client& client() const { ASSERT(m_client); return *m_client; }
+     void invalidateClient();
++#if PLATFORM(WASM)
++    void purgeBackingStores();
++#endif
+ 
+     void setOwner(GraphicsLayerCoordinated*);
+     GraphicsLayerCoordinated* owner() const;
+@@ -240,7 +243,9 @@ private:
+     void notifyCompositionRequired();
+ 
+     bool needsBackingStore() const;
++#if !PLATFORM(WASM)
+     void purgeBackingStores();
++#endif
+ 
+ #if ENABLE(DAMAGE_TRACKING)
+     void addDamage(Damage&&) WTF_REQUIRES_LOCK(m_lock);

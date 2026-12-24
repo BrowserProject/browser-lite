@@ -181,6 +181,9 @@ public:
     // firstPaint: it reports WebView::firstPaintShown with the frame that shows
     // this state
     void flush(bool firstPaint = false);
+    // After page->didUpdateRendering(), and by flush(): whether a view transition changes a frame now,
+    // while the view keeps showing it as it was before. The layers the frame removes then stay
+    void updateShowsOldState();
     // Before the layers of the page shown are taken apart: the view keeps its last frame until the
     // next flush(). A frame due would show layers without their children and contents
     void holdLayerStates();
@@ -229,6 +232,7 @@ private:
     Ref<WebCore::GraphicsLayer> createGraphicsLayer(WebCore::GraphicsLayer::Type, WebCore::GraphicsLayerClient&) override;
 
     void flushLayerStates();
+    void removeLayer(WebCore::CoordinatedPlatformLayer&);
 
     WeakPtr<WebView> m_view;
     Ref<CompositorScene> m_scene;
@@ -236,6 +240,9 @@ private:
     Lock m_layersLock;
     HashSet<Ref<WebCore::CoordinatedPlatformLayer>> m_layers WTF_GUARDED_BY_LOCK(m_layersLock);
     HashSet<Ref<WebCore::CoordinatedPlatformLayer>> m_layersToRemove;
+    // Detached, but still shown until the view transition of their frame has changed the page
+    HashSet<Ref<WebCore::CoordinatedPlatformLayer>> m_layersOfOldState;
+    bool m_showsOldState { false };
     // Every layer that names us as its client, attached or not
     ThreadSafeWeakHashSet<WebCore::CoordinatedPlatformLayer> m_clientLayers;
     WebCore::GraphicsLayer* m_rootCompositingLayer { nullptr };

@@ -449,6 +449,10 @@ Each view's layer tree host has its own painting engine and tile threads, whose 
 host through their layer when a tile is done. When a view closes, the engine goes first and waits
 for the jobs it started (they finish without painting, queued tiles ahead are not painted), then
 every layer that still names the host, attached or not, forgets it (patch 0113, #514).
+While the callback of a view transition (`document.startViewTransition`) changes a document, the view
+keeps showing it as it was before: its layers are not committed (patch 0245, #860), and those it
+removes stay with the compositor until the document renders again (`m_layersOfOldState`, patch 0246,
+#861). Without WebGL the changes show as they come (#862).
 A view hidden for 10 s releases its tiles, like Chrome for background tabs: its layers drop their
 backing stores and the compositor their textures, which go back to WebKit's texture pool and are
 deleted 3 s later (patch 0116, #517). In a browser without a GPU of its own (SwiftShader,

@@ -1,0 +1,43 @@
+diff --git a/Source/WebCore/platform/graphics/texmap/coordinated/GraphicsLayerCoordinated.cpp b/Source/WebCore/platform/graphics/texmap/coordinated/GraphicsLayerCoordinated.cpp
+index 4b17c88be..82141a904 100644
+--- a/Source/WebCore/platform/graphics/texmap/coordinated/GraphicsLayerCoordinated.cpp
++++ b/Source/WebCore/platform/graphics/texmap/coordinated/GraphicsLayerCoordinated.cpp
+@@ -1233,6 +1233,13 @@ bool GraphicsLayerCoordinated::needsCommit(CommitState& commitState) const
+ 
+ void GraphicsLayerCoordinated::recursiveCommitChanges(CommitState& commitState, float pageScaleFactor, const FloatPoint& positionRelativeToBase, bool affectedByPageScale)
+ {
++    // browser-lite: the root of a frame whose view transition changes the page unseen. What changed in and
++    // around it meanwhile is due once it renders again, so it keeps a change of its own, which commits all of it.
++    if (renderingIsSuppressedIncludingDescendants()) {
++        m_pendingChanges.add(Change::Geometry);
++        return;
++    }
++
+     if (!needsCommit(commitState))
+         return;
+ 
+@@ -1262,19 +1269,23 @@ void GraphicsLayerCoordinated::recursiveCommitChanges(CommitState& commitState,
+     if (auto replicaLayer = downcast<GraphicsLayerCoordinated>(m_replicaLayer))
+         replicaLayer->commitLayerChanges(childCommitState, pageScaleFactor, baseRelativePosition, affectedByTransformAnimation);
+ 
++    bool hasDescendantsWithPendingChanges = false;
+     bool hasDescendantsWithPendingTilesCreation = false;
+     bool hasDescendantsWithRunningTransformAnimations = false;
+     for (auto& currentChild : children()) {
+         auto& child = downcast<GraphicsLayerCoordinated>(currentChild.get());
+         child.recursiveCommitChanges(childCommitState, pageScaleFactor, positionRelativeToBase, affectedByPageScale);
+ 
++        // browser-lite: of a child that did not commit (above). Without them on every ancestor no commit gets to it.
++        if (!child.m_pendingChanges.isEmpty() || child.m_hasDescendantsWithPendingChanges)
++            hasDescendantsWithPendingChanges = true;
+         if (child.coordinatedPlatformLayer().hasPendingTilesCreation() || child.m_hasDescendantsWithPendingTilesCreation)
+             hasDescendantsWithPendingTilesCreation = true;
+         if (child.isRunningTransformAnimation() || child.m_hasDescendantsWithRunningTransformAnimations)
+             hasDescendantsWithRunningTransformAnimations = true;
+     }
+ 
+-    m_hasDescendantsWithPendingChanges = false;
++    m_hasDescendantsWithPendingChanges = hasDescendantsWithPendingChanges;
+     m_hasDescendantsWithPendingTilesCreation = hasDescendantsWithPendingTilesCreation;
+     m_hasDescendantsWithRunningTransformAnimations = hasDescendantsWithRunningTransformAnimations;
+ }

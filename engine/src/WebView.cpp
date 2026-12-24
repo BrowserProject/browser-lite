@@ -925,6 +925,7 @@ bool WebView::renderCompositedFrame(IntRect*)
     // after the hold
     if (m_paintHeld) {
         m_page->didUpdateRendering();
+        host.updateShowsOldState();
         didComposite();
         return false;
     }
@@ -935,6 +936,7 @@ bool WebView::renderCompositedFrame(IntRect*)
     if (firstPaint && host.isWaitingForCompositor())
         m_firstPaint = FirstPaint::None;
     m_page->didUpdateRendering();
+    host.updateShowsOldState();
     // Nothing to show: the frame is "done" anyway
     if (!host.isWaitingForCompositor())
         didComposite();
