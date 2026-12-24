@@ -1,0 +1,188 @@
+diff --git a/Source/WebCore/style/ElementRuleCollector.cpp b/Source/WebCore/style/ElementRuleCollector.cpp
+index 3ed18cf07..bcfa26e03 100644
+--- a/Source/WebCore/style/ElementRuleCollector.cpp
++++ b/Source/WebCore/style/ElementRuleCollector.cpp
+@@ -109,7 +109,6 @@ ElementRuleCollector::ElementRuleCollector(const Element& element, const ScopeRu
+     , m_dynamicViewTransitionsStyle(ruleSets.dynamicViewTransitionsStyle())
+     , m_selectorMatchingState(selectorMatchingState)
+     , m_mode(mode)
+-    , m_result(MatchResult::create(element.isLink()))
+ {
+     ASSERT(!m_selectorMatchingState || m_selectorMatchingState->selectorFilter.parentStackIsConsistent(element.parentNode()));
+ }
+@@ -119,20 +118,27 @@ ElementRuleCollector::ElementRuleCollector(const Element& element, const RuleSet
+     , m_authorStyle(authorStyle)
+     , m_selectorMatchingState(selectorMatchingState)
+     , m_mode(mode)
+-    , m_result(MatchResult::create(element.isLink()))
+ {
+     ASSERT(!m_selectorMatchingState || m_selectorMatchingState->selectorFilter.parentStackIsConsistent(element.parentNode()));
+ }
+ 
++MatchResult& ElementRuleCollector::result() const
++{
++    if (!m_result)
++        m_result = MatchResult::create(m_element->isLink());
++    return *m_result;
++}
++
+ const MatchResult& ElementRuleCollector::matchResult() const
+ {
+     ASSERT(m_mode == SelectorChecker::Mode::ResolvingStyle);
+-    return m_result;
++    return result();
+ }
+ 
+ Ref<MatchResult> ElementRuleCollector::releaseMatchResult()
+ {
+-    return WTF::move(m_result);
++    result();
++    return m_result.releaseNonNull();
+ }
+ 
+ const Vector<Ref<const StyleRule>>& ElementRuleCollector::matchedRuleList() const
+@@ -260,9 +266,9 @@ void ElementRuleCollector::collectMatchingRules(const MatchRequest& matchRequest
+ 
+     if (element.isLink())
+         collectMatchingRulesForList(ruleSet.linkPseudoClassRules(), matchRequest);
+-    if (matchesFocusPseudoClass(element))
++    if (!ruleSet.focusPseudoClassRules().isEmpty() && matchesFocusPseudoClass(element))
+         collectMatchingRulesForList(ruleSet.focusPseudoClassRules(), matchRequest);
+-    if (matchesFocusVisiblePseudoClass(element))
++    if (!ruleSet.focusVisiblePseudoClassRules().isEmpty() && matchesFocusVisiblePseudoClass(element))
+         collectMatchingRulesForList(ruleSet.focusVisiblePseudoClassRules(), matchRequest);
+ #if ENABLE(FULLSCREEN_API)
+     if (auto* fullscreen = element.document().fullscreenIfExists(); fullscreen && fullscreen->isFullscreen())
+@@ -288,12 +294,12 @@ void ElementRuleCollector::collectMatchingRules(const MatchRequest& matchRequest
+ Vector<MatchedProperties>& ElementRuleCollector::declarationsForOrigin(DeclarationOrigin declarationOrigin)
+ {
+     switch (declarationOrigin) {
+-    case DeclarationOrigin::UserAgent: return m_result->userAgentDeclarations;
+-    case DeclarationOrigin::User: return m_result->userDeclarations;
+-    case DeclarationOrigin::Author: return m_result->authorDeclarations;
++    case DeclarationOrigin::UserAgent: return result().userAgentDeclarations;
++    case DeclarationOrigin::User: return result().userDeclarations;
++    case DeclarationOrigin::Author: return result().authorDeclarations;
+     }
+     ASSERT_NOT_REACHED();
+-    return m_result->authorDeclarations;
++    return result().authorDeclarations;
+ }
+ 
+ void ElementRuleCollector::sortAndTransferMatchedRules(DeclarationOrigin declarationOrigin)
+@@ -641,21 +647,27 @@ inline bool ElementRuleCollector::ruleMatches(const RuleData& ruleData, unsigned
+ 
+ void ElementRuleCollector::collectMatchingRulesForListSlow(const RuleSet::RuleDataVector& rules, const MatchRequest& matchRequest)
+ {
++    // browser-lite: what rejects most rules of a large page comes first and needs nothing but the rule.
++    auto* selectorFilter = m_selectorMatchingState ? &m_selectorMatchingState->selectorFilter : nullptr;
++    bool isForPseudoElement = !!m_pseudoElementRequest;
++    bool hasContainerQueries = matchRequest.ruleSet.hasContainerQueries();
++    bool hasScopeRules = matchRequest.ruleSet.hasScopeRules();
++
+     for (auto& ruleData : rules) {
+-        if (!ruleData.isEnabled()) [[unlikely]]
++        if (isForPseudoElement && !ruleData.canMatchPseudoElement())
+             continue;
+ 
+-        if (!ruleData.canMatchPseudoElement() && m_pseudoElementRequest)
++        if (selectorFilter && selectorFilter->fastRejectSelector(ruleData.descendantSelectorIdentifierHashes()))
+             continue;
+ 
+-        if (m_selectorMatchingState && m_selectorMatchingState->selectorFilter.fastRejectSelector(ruleData.descendantSelectorIdentifierHashes()))
++        if (!ruleData.isEnabled()) [[unlikely]]
+             continue;
+ 
+-        if (matchRequest.ruleSet.hasContainerQueries() && !containerQueriesMatch(ruleData, matchRequest))
++        if (hasContainerQueries && !containerQueriesMatch(ruleData, matchRequest))
+             continue;
+ 
+         std::optional<Vector<ScopingRootWithDistance>> scopingRoots;
+-        if (matchRequest.ruleSet.hasScopeRules()) {
++        if (hasScopeRules) {
+             auto [result, roots] = scopeRulesMatch(ruleData, matchRequest);
+             if (!result)
+                 continue;
+@@ -979,21 +991,22 @@ void ElementRuleCollector::addElementInlineStyleProperties(bool includeSMILPrope
+ 
+ void ElementRuleCollector::addMatchedProperties(MatchedProperties&& matchedProperties, DeclarationOrigin declarationOrigin)
+ {
++    auto& result = this->result();
+     auto& declarations = declarationsForOrigin(declarationOrigin);
+     if (!declarations.isEmpty() && declarations.last() == matchedProperties) {
+         // It might also be beneficial to overwrite the previous declaration (insteading of appending) if it affects the same exact properties.
+         return;
+     }
+     if (matchedProperties.isStartingStyle == IsStartingStyle::Yes)
+-        m_result->hasStartingStyle = true;
++        result.hasStartingStyle = true;
+ 
+-    if (matchedProperties.isCacheable == IsCacheable::Partially && !m_result->isCompletelyNonCacheable) {
++    if (matchedProperties.isCacheable == IsCacheable::Partially && !result.isCompletelyNonCacheable) {
+         for (auto property : matchedProperties.properties.get())
+-            m_result->nonCacheablePropertyIds.append(property.id());
++            result.nonCacheablePropertyIds.append(property.id());
+     }
+     if (matchedProperties.isCacheable == IsCacheable::No) {
+-        m_result->isCompletelyNonCacheable = true;
+-        m_result->nonCacheablePropertyIds.clear();
++        result.isCompletelyNonCacheable = true;
++        result.nonCacheablePropertyIds.clear();
+     }
+ 
+     declarations.append(WTF::move(matchedProperties));
+@@ -1001,9 +1014,9 @@ void ElementRuleCollector::addMatchedProperties(MatchedProperties&& matchedPrope
+ 
+ void ElementRuleCollector::addAuthorKeyframeRules(const StyleRuleKeyframe& keyframe)
+ {
+-    ASSERT(m_result->authorDeclarations.isEmpty());
++    ASSERT(result().authorDeclarations.isEmpty());
+     auto propertyAllowlist = m_pseudoElementRequest ? propertyAllowlistForPseudoElement(m_pseudoElementRequest->type()) : PropertyAllowlist::None;
+-    m_result->authorDeclarations.append({ keyframe.properties(), SelectorChecker::MatchAll, propertyAllowlist });
++    result().authorDeclarations.append({ keyframe.properties(), SelectorChecker::MatchAll, propertyAllowlist });
+ }
+ 
+ }
+diff --git a/Source/WebCore/style/ElementRuleCollector.h b/Source/WebCore/style/ElementRuleCollector.h
+index be79fa2df..37e4aced0 100644
+--- a/Source/WebCore/style/ElementRuleCollector.h
++++ b/Source/WebCore/style/ElementRuleCollector.h
+@@ -65,8 +65,8 @@ public:
+     void setMedium(const MQ::MediaQueryEvaluator& medium) { m_isPrintStyle = medium.isPrintMedia(); }
+ 
+ 
+-    const MatchResult& NODELETE matchResult() const;
+-    Ref<MatchResult> NODELETE releaseMatchResult();
++    const MatchResult& matchResult() const;
++    Ref<MatchResult> releaseMatchResult();
+ 
+     const Vector<Ref<const StyleRule>>& NODELETE matchedRuleList() const;
+ 
+@@ -110,7 +110,7 @@ private:
+ 
+     void sortMatchedRules();
+ 
+-    Vector<MatchedProperties>& NODELETE declarationsForOrigin(DeclarationOrigin);
++    Vector<MatchedProperties>& declarationsForOrigin(DeclarationOrigin);
+     void sortAndTransferMatchedRules(DeclarationOrigin);
+     void transferMatchedRules(DeclarationOrigin, std::optional<ScopeOrdinal> forScope = { });
+ 
+@@ -119,6 +119,9 @@ private:
+ 
+     const Element& element() const { return m_element.get(); }
+ 
++    // browser-lite: created when first used, invalidation only asks whether a rule matches.
++    MatchResult& result() const;
++
+     const Ref<const Element> m_element;
+     Ref<const RuleSet> m_authorStyle;
+     RefPtr<const RuleSet> m_userStyle;
+@@ -136,7 +139,7 @@ private:
+ 
+     // Output.
+     Vector<Ref<const StyleRule>> m_matchedRuleList;
+-    Ref<MatchResult> m_result;
++    mutable RefPtr<MatchResult> m_result; // Through result().
+     Relations m_styleRelations;
+     EnumSet<PseudoElementType> m_matchedPseudoElements;
+ };

@@ -1,8 +1,8 @@
 diff --git a/Source/WebCore/style/StyleTreeResolver.cpp b/Source/WebCore/style/StyleTreeResolver.cpp
-index e81de3811a..9f0e60f675 100644
+index fe78a23c85..9bf0a929e7 100644
 --- a/Source/WebCore/style/StyleTreeResolver.cpp
 +++ b/Source/WebCore/style/StyleTreeResolver.cpp
-@@ -416,12 +416,22 @@ auto TreeResolver::resolveElement(Element& element, const Style::ComputedStyle*
+@@ -418,12 +418,22 @@ auto TreeResolver::resolveElement(Element& element, const Style::ComputedStyle*
          // browser-lite: new fonts give no ::before or ::after a box it did not have.
          if (resolutionType == ResolutionType::FontUpdate && isBeforeOrAfter && !existingPseudoStyle)
              return OptionSet<Change> { };
@@ -30,8 +30,8 @@ index e81de3811a..9f0e60f675 100644
  
          auto pseudoElementChanges = [&]() -> OptionSet<Change> {
              if (pseudoElementUpdate) {
-@@ -501,7 +511,7 @@ auto TreeResolver::resolveElement(Element& element, const Style::ComputedStyle*
-     return { WTF::move(update), descendantsToResolve };
+@@ -521,7 +531,7 @@ static bool isViewTransitionPseudoElementInDisplayNoneTree(const PseudoElementId
+     return false;
  }
  
 -std::optional<ElementUpdate> TreeResolver::resolvePseudoElement(Element& element, const PseudoElementIdentifier& pseudoElementIdentifier, const ElementUpdate& elementUpdate, IsInDisplayNoneTree isInDisplayNoneTree, const Style::ComputedStyle* existingStyle)
@@ -39,7 +39,7 @@ index e81de3811a..9f0e60f675 100644
  {
      ASSERT(pseudoElementIdentifier.type != PseudoElementType::UserAgentPartFallback);
  
-@@ -589,7 +599,9 @@ std::optional<ElementUpdate> TreeResolver::resolvePseudoElement(Element& element
+@@ -609,7 +619,9 @@ std::optional<ElementUpdate> TreeResolver::resolvePseudoElement(Element& element
          if (pseudoSupportsPositionTry)
              resolvedStyle = tryChoosePositionOption(styleable, resolutionContext);
  
@@ -50,7 +50,7 @@ index e81de3811a..9f0e60f675 100644
              // browser-lite: no style for a ::before or ::after that generates no box, unless an
              // animation of the Web Animations API targets it (it may keep the pseudo-element).
              auto isBeforeOrAfter = pseudoElementIdentifier.type == PseudoElementType::Before || pseudoElementIdentifier.type == PseudoElementType::After;
-@@ -937,7 +949,12 @@ ElementUpdate TreeResolver::createAnimatedElementUpdate(ResolvedStyle&& resolved
+@@ -960,7 +972,12 @@ ElementUpdate TreeResolver::createAnimatedElementUpdate(ResolvedStyle&& resolved
  
          if (!styleable.hasKeyframeEffects()) {
              // FIXME: Push after-change style into parent stack instead.
@@ -64,7 +64,7 @@ index e81de3811a..9f0e60f675 100644
              styleable.setHasPropertiesOverridenAfterAnimation(false);
              return { WTF::move(resolvedStyle.style), OptionSet<AnimationImpact> { } };
          }
-@@ -1401,7 +1418,7 @@ bool TreeResolver::explicitlyInheritedPropertiesMayChange(const Element& element
+@@ -1424,7 +1441,7 @@ bool TreeResolver::explicitlyInheritedPropertiesMayChange(const Element& element
          return parent.changedProperties.get(property);
      };
      for (auto& inheritance : scope().resolver->ruleSets().features().explicitInheritances) {
@@ -73,7 +73,7 @@ index e81de3811a..9f0e60f675 100644
              return true;
      }
  
-@@ -1423,26 +1440,29 @@ bool TreeResolver::explicitlyInheritedPropertiesMayChange(const Element& element
+@@ -1446,26 +1463,29 @@ bool TreeResolver::explicitlyInheritedPropertiesMayChange(const Element& element
      return false;
  }
  

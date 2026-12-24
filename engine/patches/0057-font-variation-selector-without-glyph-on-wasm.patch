@@ -32,7 +32,7 @@ index ea605103c9..cb5818e711 100644
 +    // below rarely has the base character and "heart, VS16" showed a box. The system fallback for
 +    // the cluster prefers color fonts here and finds the slice that has it.
 +    if (shouldForceEmojiFont) {
-+        if (RefPtr systemFallback = FontCache::forCurrentThread().systemFallbackForCharacterCluster(m_fontDescription, fallbackRangesAt(0).fontForFirstRange(), IsForPlatformFont::No, FontCache::PreferColoredFont::Yes, stringView)) {
++        if (RefPtr systemFallback = FontCache::forCurrentThread().systemFallbackForCharacterCluster(m_fontDescription, fallbackRangesAt(fonts, 0).fontForFirstRange(), IsForPlatformFont::No, FontCache::PreferColoredFont::Yes, stringView)) {
 +            if (systemFallback->canRenderCombiningCharacterSequence(stringView))
 +                return systemFallback.get();
 +        }

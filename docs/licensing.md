@@ -18,7 +18,8 @@ with our embedder and the libraries of `deps/`. It is therefore a combined work 
 LGPL-2.1 library. `engine.data` contains fonts (Noto, OFL-1.1), the Mozilla CA bundle (MPL-2.0),
 the fontconfig configuration and cache, WebKit's HRTF data `Composite.wav` and our
 `wasm-guest.js`; ICU data (Unicode license) is linked into `engine.wasm` and lies in `lazy/icu/`.
-`lazy/fonts/` holds more Noto fonts (OFL-1.1): copied as they are, or cut into slices with
+`lazy/fonts/` holds more Noto fonts and Arimo, Tinos and Cousine (OFL-1.1, without a reserved font
+name): copied as they are, or cut into slices with
 fonttools that keep the copyright and license in their name table, as the OFL allows.
 `lazy/dictionaries/` holds the spell checker's Hunspell dictionary en_US of SCOWL (Kevin
 Atkinson and others, permissive notices like BSD and MIT, listed in the notices) as LibreOffice

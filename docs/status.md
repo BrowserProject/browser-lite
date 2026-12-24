@@ -3,6 +3,51 @@
 Where the project stands, what was measured, what is open. Numbers like #142 refer to
 [decisions.md](decisions.md); real sites are in [compatibility.md](compatibility.md).
 
+## Security update of 2026-12-22
+
+- WebKit 2.54.5 (#760), the libraries with security fixes (#761, #762), SameSite cookies (#785) and
+  BroadcastChannel (#793). The first engine with them sent only one header per request, because curl
+  8.24 copies the list WebKit appends to (#784, fixed). The measurements below are from the engines
+  before it.
+- `engine/hot-functions.txt` and `engine/branch-hints.txt` are renewed for WebKit 2.54.5 with the
+  loading and style work: 46 MB `engine.wasm`, 25 chunks.
+- A start without WebGL waited for a chunk with the renewed list of hot functions, main's did not.
+  The recorder now starts such a host too, and knows what only a slow start runs (#814).
+- The update drops the stored cookies once: the cookie database has a new schema (#785).
+- Open: the update targets in [security.md](security.md#security-updates) are proposed, not
+  confirmed (#763), and the gaps of SameSite cookies [below](#open-features).
+
+## Verification of 2026-12-23
+
+The state with WebKit 2.54.5, the loading, style and layout work and the device fixes, against the
+engine main had in the night before (WebKit 2.54.1), on two busy machines (load 50 to 190).
+
+- First run of every suite: Chromium 105 of 109 core, 48 of 48 demo and 12 of 13 engine tests, `jsc`
+  254 of 254, Firefox with a display and sound as in CI 100 of 109 core and 42 of 48 demo tests,
+  WebKit 9 of 11. Each failure ran again in turn with the other engine: it passed alone, or failed
+  there as well (frame rates and waiting times under load, WebKit without OPFS). `limits` of the
+  engine's pages needs more than the 4 GB of the test container and passes outside.
+- Found this way: a page left while it scrolls turned white at once, on main too (#825).
+- Open, in Firefox with both engines: `background`, `frame-pause` (a frame stands still for 1.6 to
+  2.9 s next to typing, with main's engine 0.7 to 4.0 s, limit 1 s), `heap-above-2gib`, `network`
+  (the offline events), `resize-frame` and `zoom` fail in most runs, Firefox ends in about every
+  second run of `download-stream`, and a page that starts a second engine crashes in about every
+  fourth run (`crash-actions`, `profile`, `ui`, see [below](#test-coverage)).
+- Pages after a start from the cache, Chromium, engines in turn, medians. The first page, 12 to 45
+  runs each: Wikipedia (Switzerland) paints after 1.2 instead of 1.8 s, 20min.ch 4.7 instead of 5.5
+  s, CNN 1.5 instead of 2.0 s, GitHub 1.6 instead of 1.8 s, galaxus.ch 2.0 instead of 2.1 s. A later
+  page, 24 runs: CNN loads in 13.4 instead of 17.2 s, galaxus.ch in 4.2 instead of 6.7 s, the others
+  about as fast.
+- The slower load of Wikipedia in one earlier series was mostly spread: 6.6 instead of 6.3 s over 45
+  runs each (90 % interval of the difference -0.3 to 0.8 s), with 5 % more CPU time until then, as
+  the page is laid out while it still arrives (#826).
+- The engine starts as fast (2.3 s) with 3 % less CPU time. The download is as large: 9.7 instead of
+  9.8 MB before the start and 6.6 instead of 6.5 MB after it.
+- All 54 sites of `sites.txt` load, every screenshot was looked at. Stack Overflow and npm showed
+  the check of Cloudflare and eBay an error page once; all but npm were loaded again and looked the
+  same on both engines. The sites and the runs above come from the engine before #825, 5 rounds with
+  the one after it agree.
+
 ## Verification on 2026-12-13
 
 - Across successive builds, 467 of 482 completed local Chromium and Firefox suite runs
@@ -42,12 +87,36 @@ Real devices on BrowserStack, demo builds of the working tree:
 
 ## What works
 
+- Shown wrong before, found by comparing 91 sites with Chromium: Pyodide 314 starts (#776, #810),
+  arrows and mathematical symbols have glyphs (#777), focus rings follow rounded corners (#778),
+  pages hide the clear button of a search field (#779), a slow web font counts as loading (#780),
+  Arial, Times and Courier have the metrics of desktop browsers (#781), also from `local()` and with
+  accents as characters of their own (#812), digits rolling out of a masked box stay hidden (#783).
+- A page in Arial shows within 300 ms of its first layout when the requests of its fonts get no
+  answer, and gets them once they arrive (#811).
+- Loading (#786 to #791, 2026-12-22, engine with and without the changes in turn, medians, Chromium
+  on a server at a load of about 100). First page right after a start from the cache, 17 runs each:
+  CNN paints after 1.5 instead of 1.9 s (slowest run 2.4 instead of 5.9 s) and loads as fast. Two
+  Wikipedia articles, 20 runs: paint 1.5 instead of 1.8 s, load 4.8 s in both (the long one on
+  Switzerland again [above](#verification-of-2026-12-23), #826). 60 scripts of one HTTP/1.1 server
+  522 instead of 798 ms, `decode()` of 24 photos 455 instead of 642 ms and at most 30 instead of 644
+  ms without the page's event loop. 2000 requests to one server take 4.1 instead of 6.1 s with a
+  quarter less CPU of the network thread. An upload keeps its `load` event when the server answers
+  early (40 of 40, 27 of 40 without the fix in #786).
+- Cookies with `SameSite=Strict` or `Lax` stay out of requests other sites start (#785), and
+  BroadcastChannel messages reach the other tabs, frames and workers of an origin (#793).
+  `samesite-cookies-test.mjs` and `broadcast-channel-test.mjs` fail on the engine of 5cf7b89.
 - A YouTube video keeps its last picture while the next page loads: before, its area turned white
   (#805).
 - Text whose keydown has no `key` (umlauts typed by WebDriver, injected text) reaches page fields
   (#806).
 - No strip of the highlight stays beside a match when the find bar closes, also of shifted text and
   in vertical writing (#807).
+- Pages left right after `img.decode()` no longer stay in memory (#821). 150 rounds of the soak
+  test's pages, then a full GC, Chromium: 1 document with and 5 without the fix, 12 with the image
+  decoder threads of #788 and only the page with images.
+- Back and forward work the same with WebKit 2.54.5 as with 2.54.1; the demo's tests that failed
+  left a page before its load event (#820).
 - A start on a slow device keeps its storage: the lock is given up only when another tab holds it
   (#774).
 - Every window of the demo brings back its own tabs after a reload, also a `data:` page opened with
@@ -376,9 +445,9 @@ Real devices on BrowserStack, demo builds of the working tree:
   16px, a text field, button and select 24, 24 and 22 px tall like Chrome with the same font
   (before 28, 31 and 34), 13 px checkboxes and radios with Chrome's margins, and borders in
   Chrome's #767676 (4.5:1 on white; Adwaita's were #cdcdcd, 1.6:1, so empty checkboxes and
-  fields were hard to see). Left: the engine ships only Noto Sans, whose taller line makes them
-  3 px taller than Chrome's with Arial, and a text field's default width follows its font's
-  metrics (173 px here, 185 in Chrome with Arial).
+  fields were hard to see). Left: they keep Noto Sans, whose taller line makes them 3 px taller
+  than Chrome's with Arial, and a text field's default width follows its font's metrics (173 px
+  here, 185 in Chrome with Arial).
   Words end where they end in Chrome on Linux (#572): one Ctrl+Backspace on "hello world, "
   leaves "hello world" and on "user@example.com" "user@example." (before, "hello " and
   "user@"), Ctrl+Arrow stops at punctuation, and a double click on "example" selects "example",
@@ -538,7 +607,8 @@ Real devices on BrowserStack, demo builds of the working tree:
   by old words on the C stack that the conservative GC scans (#296; soak test 0 of 15 local runs
   with pages that stay, before about 1 in 5; in CI 40 of 40 soak checks of 11 runs clean up to
   2026-11-02), and no longer by microtasks that waited when the page was left (#388: spiegel.de
-  left after 4 s stayed within 1 to 10 visits in each of 9 runs, now in none of 25 visits), JS heap blocks from slabs so that freed ones are
+  left after 4 s stayed within 1 to 10 visits in each of 9 runs, now in none of 25 visits) or by load
+  events of images that waited (#821), JS heap blocks from slabs so that freed ones are
   reused: after 48 heavy page loads in one tab 985 instead of 1235 MB of engine memory (#329),
   and the garbage of a long script is collected while it runs, also inside the generic calls of
   compiled code and without JSC's 256 MB bursts (#448): Cloudflare's Turnstile on kaufland.de no
@@ -648,8 +718,9 @@ Real devices on BrowserStack, demo builds of the working tree:
   idle time once the first page loaded, so the first page that walks over all of them no longer
   waits for the host to compile about 2000 functions of the bindings (91 to 103 ms, now 21 to 29
   ms, #709).
-- **Fonts**: Noto for about 20 scripts, symbols, Chinese, Japanese, Korean and color emoji
-  (COLRv1), loaded on demand in small slices (#229). Text with an emoji and VS16 keeps its font
+- **Fonts**: Arial, Helvetica, Times and Courier with the widths and line heights of desktop
+  browsers (#781), Noto for about 20 scripts, symbols, mathematics (#777), Chinese, Japanese,
+  Korean and color emoji (COLRv1), loaded on demand in small slices (#229). Text with an emoji and VS16 keeps its font
   when the font cache is purged under memory pressure, before the next paint of it could abort
   the engine (github.com/lovasoa after an emoji page, #434).
 - **Profile on the server**: cookies, localStorage and small IndexedDBs plus app prefs, only the
@@ -803,6 +874,21 @@ From `tests/compat/site-test.mjs`, time from the start of the UI, 3 runs each on
 
 Engine ready after about 2 s locally. Real sites vary a lot (ads, changing content): compare
 performance with several runs and inclusive times from profiles, not only load time.
+
+Style and layout with patches 0210 to 0218 against the engine before them (2026-12-23, pages saved
+without scripts, both engines open and in turns, median of 7), instructions / cycles of the engine
+thread:
+
+| Page | Restyle of all | Relayout | Queries | Load |
+|---|---|---|---|---|
+| CNN | -17 / -8 % | -14 / -1 % | -35 / -29 % | -9 / -8 % |
+| GitHub | -1 / -1 % | -2 / +4 % | -36 / -29 % | -6 / +4 % |
+| Wikipedia | -5 / -2 % | -9 / -5 % | -30 / -14 % | -3 / -4 % |
+
+The machine was busy, so the cycles vary by about 10 %. The new functions have no branch hints yet
+(`engine/branch-hints.txt`). Load times of live sites showed no gain. An id and a
+class changed at once on 2500 elements with sibling rules take 18 % more instructions, because
+their siblings are restyled now (#798).
 
 ## Measurements (slow network)
 
@@ -1965,6 +2051,17 @@ browser (Safari keeps Cmd+L, T and W for itself).
 
 ## Open: features
 
+- An upload whose server answers 4xx or 5xx before it has everything stops after about 130 KB and
+  ends only when the server gives the stream up (a minute with Node), without the upload's `load`
+  event; Chromium sends the rest. curl stops sending there unless `CURLOPT_KEEP_SENDING_ON_ERROR`
+  is set (2026-12-22, HTTP/2).
+- SameSite cookies (#785): a link the host opens in a new tab (Ctrl or middle click, context menu)
+  loads like a typed address, so `Strict` cookies go along; Chrome leaves them out. It needs the
+  page the link comes from in `createView` of the core. A restored session also counts every
+  entry as the user's own navigation. Third-party cookies without the attribute are not blocked.
+- A POST on a kept connection that the server closes at that moment fails instead of going out again
+  on a new one like in Chrome (3 of 45 in a test that sends them right at Node's limit, also before
+  the update of 2026-12-22; GET requests are repeated). curl needs a way to rewind the body.
 - DataDome's slider on www.nytimes.com is passed but the next request is blocked, also with the
   WebKitGTK identity of #667 (2026-11-27, local, headed Chromium host 1280x800 under Xvfb, fresh
   profiles, the slider dragged once like a person: 3 of 3 runs blocked before and after #667;
@@ -2138,8 +2235,8 @@ browser (Safari keeps Cmd+L, T and W for itself).
   its memory back in Safari too, also in the back-forward cache.
 - beforeunload: the host tab asks on close once a view with a listener had input, even if its
   handler would not ask; listeners only in iframes do not ask on close.
-- WebAssembly: shared memory (threads) and JSPI (#153; `validate()` says false, so pages take
-  their variant without); cycles between page and module are freed only with the page or worker.
+- WebAssembly: shared memory in modules (threads) and JSPI (#153; `validate()` says false, so pages
+  take their variant without; a shared `Memory` for scripts alone works, #776); cycles between page and module are freed only with the page or worker.
 - CSS: `url(#...)` and SVG filters on the CPU; filtered layers with children, masks or video
   recompute every frame; a layer with a blur or drop-shadow filter whose contents paint nowhere
   beyond the filter's outsets still cuts their shadows off at its box (WebKit keeps no visual
@@ -2197,7 +2294,10 @@ browser (Safari keeps Cmd+L, T and W for itself).
 - `engine-release-test.mjs` sometimes ends with "Target crashed" in Firefox on a loaded machine
   (2026-12-23), also with engines from before #800 and #801 (1 of 22 runs). Firefox itself reads a null
   pointer in a worker thread, always at the same place in `libxul.so`, right after the engine ended.
-  Workers that only idle or compile WebAssembly at their end did not reproduce it.
+  Workers that only idle or compile WebAssembly at their end did not reproduce it. The demo's tests
+  that start a second engine in the same page end like that more often, whether at the same place was
+  not looked at: `crash-actions-test.mjs` in 17 of 71 runs, with the engine of 2.54.1 in 3 of 17,
+  `ui-test.mjs` in 11 of 16 and 2 of 8.
 - Safari on iPad 10 and iPhone 15 (BrowserStack, 2026-12-12): a first script sometimes
   failed with a RangeError before registering its click handler. The probe took cold frames for
   a full stack; frames of a known size do not depend on the tier (#749).
@@ -2254,6 +2354,13 @@ browser (Safari keeps Cmd+L, T and W for itself).
   `vmEntryToJavaScript`, `CLoop::execute` and the slow path). Calling getters and setters from
   the interpreter and the JIT like JS calls would lift it for those; the other paths re-enter
   through C++ in JavaScriptCore itself.
+- Deep trees still end the engine (2026-12-23, Chromium): the layout of about 350 nested blocks,
+  420 flex or 180 inline-block boxes, a regular expression of 1600 nested groups, a selector of 1000
+  nested `:is()`. These recursions check no stack. Firefox and Playwright's WebKit lay out 25000
+  nested blocks and 370 inline-block boxes.
+- With damage tracking a box that rotates while it moves can leave 1 to 8 pixels of an earlier frame
+  at its edge (2026-12-23, `damage-test` "animation like the whole view", about one of ten runs on a
+  busy machine, also before patches 0210 to 0218).
 - A text field that gets its focus ring back when its view is shown again is not repainted
   whole (local, 2026-11-18, found by `damage-test` "changed while hidden"): rows of the old
   unfocused border stay at the top edge of the ring, with and without damage tracking, in 32 to

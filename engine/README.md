@@ -28,8 +28,7 @@ decoded frame an AVIF animation kept for as long as it lived, or the GPU
 WebGL named to pages, always Apple's instead of the host's, so Google Maps drew with WebGL on a
 software renderer, or the buffers of an iframe's realm that compression streams refused, or the
 tile jobs of a closed view that its painting threads ran after its layer tree host was freed, or
-the frames of a canvas handed to an OffscreenCanvas, which never reached its layer, or the stencil
-a WebGL drawing buffer with depth went without, or the whole document that every rule a CSS-in-JS
+the stencil a WebGL drawing buffer with depth went without, or the whole document that every rule a CSS-in-JS
 library inserted restyled and laid out again, and the rule set of all sheets it built anew for
 each, or the abort signals of a closed page, whose
 listeners kept the whole page alive, or the cookies of a host that is itself a public suffix,
@@ -166,7 +165,9 @@ ran before the messages of ports and workers posted before its deadline) comes a
     `ViewSource.cpp` (`view-source:` pages: the source of the address with numbered lines),
     `PlatformStrategies.cpp`, `ErrorPage.cpp`
   - Storage: `Storage.cpp`, `MemoryVFS.cpp` (SQLite in memory, written by its storage thread),
-    `CookieJarWasm.cpp` (Cookie Store API), `CryptoKeys.cpp` (CryptoKeys in `structuredClone`,
+    `CookieJarWasm.cpp` (`document.cookie` and the Cookie Store API, which SameSite cookies a
+    document may use, #785), `BroadcastChannels.cpp` (BroadcastChannel between the views and
+    workers, #793), `CryptoKeys.cpp` (CryptoKeys in `structuredClone`,
     `postMessage` and IndexedDB of pages and workers),
     `CacheStorageWasm.cpp` (Cache API of pages and workers, only on the engine thread),
     `FileSystemStorageWasm.cpp` (OPFS of the pages), `FileAccessCache.cpp`, `LazyFiles.cpp`
@@ -178,9 +179,9 @@ ran before the messages of ports and workers posted before its deadline) comes a
     threads leave their waits at the end of the engine, #770),
     `FontPrefetch.cpp`
     (the fonts and dictionaries the rendered text outside Latin-1 needs, fetched side by side), `FontArrival.cpp`
-    (fallback fonts the text went on without arrived: only the text that may take them is laid
-    out again), `CanvasTextFonts.cpp` (the text of a 2D canvas waits for its lazy fallback fonts
-    like for local ones, patch 0171)
+    (fonts the text went on without arrived: the text that may take them is laid out again),
+    `CanvasTextFonts.cpp` (the text of a 2D canvas waits for its lazy fonts like for local ones,
+    patch 0171)
   - Platform: `ServiceWorkerWasm.cpp` (WebCore's service worker server, page and worker sides
     connected through the RunLoop in IPC order, also the replies; the unsandboxed pages the
     service and shared workers run in; a service worker that does not stop is given up, not

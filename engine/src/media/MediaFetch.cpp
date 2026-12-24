@@ -122,9 +122,9 @@ private:
 
 class NetworkMediaFetch final : public MediaFetch, public CurlRequestClient {
 public:
-    static Ref<NetworkMediaFetch> create(int id, int playerId, double start, double end, const String& referrer, const String& partition)
+    static Ref<NetworkMediaFetch> create(int id, int playerId, double start, double end, const MediaPlayerPrivateWasm& player)
     {
-        return adoptRef(*new NetworkMediaFetch(id, playerId, start, end, referrer, partition));
+        return adoptRef(*new NetworkMediaFetch(id, playerId, start, end, player));
     }
 
     void ref() const final { MediaFetch::ref(); }
@@ -134,6 +134,7 @@ public:
     {
         auto request = this->request(url);
         request.setFirstPartyForCookies(url);
+        request.setIsSameSite(m_isSameSite);
         if (!m_referrer.isEmpty())
             request.setHTTPReferrer(m_referrer);
         // No gzip: the byte positions have to match the file
@@ -151,10 +152,11 @@ public:
     }
 
 private:
-    NetworkMediaFetch(int id, int playerId, double start, double end, const String& referrer, const String& partition)
+    NetworkMediaFetch(int id, int playerId, double start, double end, const MediaPlayerPrivateWasm& player)
         : MediaFetch(id, playerId, start, end)
-        , m_referrer(referrer)
-        , m_partition(partition)
+        , m_referrer(player.referrer())
+        , m_partition(player.httpCachePartition())
+        , m_isSameSite(player.isSameSite())
     {
     }
 
@@ -232,6 +234,7 @@ private:
     // HTTP cache: partition of the page, the request as looked up, entry being
     // revalidated, and what is stored
     String m_partition;
+    bool m_isSameSite;
     ResourceRequest m_cacheRequest;
     std::unique_ptr<HttpCache::Entry> m_cachedEntry;
     HttpCache::Writer m_cacheWriter;
@@ -315,7 +318,7 @@ void startMediaFetch(int playerId, int fetchId, double start, double end)
         fetch->load(*blob, player->url());
         return;
     }
-    Ref fetch = NetworkMediaFetch::create(fetchId, playerId, start, end, player->referrer(), player->httpCachePartition());
+    Ref fetch = NetworkMediaFetch::create(fetchId, playerId, start, end, *player);
     fetches().set(fetchId, fetch.ptr());
     fetch->load(player->url());
 }

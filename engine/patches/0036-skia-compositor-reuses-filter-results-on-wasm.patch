@@ -1,5 +1,5 @@
 diff --git a/Source/WebCore/platform/graphics/skia/SkiaCompositingLayer.cpp b/Source/WebCore/platform/graphics/skia/SkiaCompositingLayer.cpp
-index ab23ed5932..57441a3275 100644
+index 244fcebe35..f32fe4c348 100644
 --- a/Source/WebCore/platform/graphics/skia/SkiaCompositingLayer.cpp
 +++ b/Source/WebCore/platform/graphics/skia/SkiaCompositingLayer.cpp
 @@ -78,6 +78,9 @@ void SkiaCompositingLayer::invalidate()
@@ -44,7 +44,7 @@ index ab23ed5932..57441a3275 100644
      if (m_backingStore)
          m_backingStore->processPendingTileUpdates();
  }
-@@ -632,6 +646,9 @@ bool SkiaCompositingLayer::paint(SkCanvas& canvas, std::optional<Damage>& frameD
+@@ -631,6 +645,9 @@ bool SkiaCompositingLayer::paint(SkCanvas& canvas, std::optional<Damage>& frameD
  
          recursivePaint(canvas, context);
          context.imageSetBatch.flushIfNeeded(canvas);
@@ -54,7 +54,7 @@ index ab23ed5932..57441a3275 100644
      }
  
      recursiveCleanUpAfterPaint();
-@@ -1351,7 +1368,58 @@ static std::optional<SkMatrix> computeDeviceAlignedSurfaceTransform(const Transf
+@@ -1350,7 +1367,58 @@ static std::optional<SkMatrix> computeDeviceAlignedSurfaceTransform(const Transf
      return matrix;
  }
  
@@ -106,14 +106,14 @@ index ab23ed5932..57441a3275 100644
 +    };
 +}
 +
-+void SkiaCompositingLayer::paintWithFilter(SkCanvas& canvas, PaintContext& context, const TransformationMatrix& layerTransform, const TransformationMatrix& inverseLayerTransform, const FloatRect& localBounds, const SkPaint& layerPaint, FilterSurfaceAlignment alignment, PaintFunction&& paintFunction, ReusesFilterResult reusesFilterResult)
++void SkiaCompositingLayer::paintWithFilter(SkCanvas& canvas, PaintContext& context, const TransformationMatrix& layerTransform, const TransformationMatrix& inverseLayerTransform, const FloatRect& localBounds, const SkPaint& layerPaint, FilterSurfaceAlignment alignment, PaintFunction&& paintFunction, ShouldReuseFilteredBackdrop shouldReuseFilteredBackdrop, ReusesFilterResult reusesFilterResult)
 +#else
- void SkiaCompositingLayer::paintWithFilter(SkCanvas& canvas, PaintContext& context, const TransformationMatrix& layerTransform, const TransformationMatrix& inverseLayerTransform, const FloatRect& localBounds, const SkPaint& layerPaint, FilterSurfaceAlignment alignment, PaintFunction&& paintFunction)
+ void SkiaCompositingLayer::paintWithFilter(SkCanvas& canvas, PaintContext& context, const TransformationMatrix& layerTransform, const TransformationMatrix& inverseLayerTransform, const FloatRect& localBounds, const SkPaint& layerPaint, FilterSurfaceAlignment alignment, PaintFunction&& paintFunction, ShouldReuseFilteredBackdrop shouldReuseFilteredBackdrop)
 +#endif
  {
      // Like Chromium, paint the subtree into a surface in the layer plane at a fixed scale, filter it there and
      // draw the result with the layer transform. SkCanvas::saveLayer() would pick the layer resolution at the
-@@ -1359,6 +1427,26 @@ void SkiaCompositingLayer::paintWithFilter(SkCanvas& canvas, PaintContext& conte
+@@ -1358,6 +1426,26 @@ void SkiaCompositingLayer::paintWithFilter(SkCanvas& canvas, PaintContext& conte
      auto* grContext = PlatformDisplay::sharedDisplay().skiaGrContext();
      const auto scale = filterSurfaceScale(context);
  
@@ -140,108 +140,71 @@ index ab23ed5932..57441a3275 100644
      // Align the surface with the device pixels if possible, so the result needs no resampling.
      const auto deviceAlignedTransform = alignment == FilterSurfaceAlignment::DevicePixels ? computeDeviceAlignedSurfaceTransform(TransformationMatrix(canvas.getLocalToDevice()).multiply(layerTransform), localBounds) : std::nullopt;
      const auto layerToScaled = deviceAlignedTransform.value_or(SkMatrix::Scale(scale.width(), scale.height()));
-@@ -1369,30 +1457,11 @@ void SkiaCompositingLayer::paintWithFilter(SkCanvas& canvas, PaintContext& conte
+@@ -1368,8 +1456,12 @@ void SkiaCompositingLayer::paintWithFilter(SkCanvas& canvas, PaintContext& conte
      auto surfaceRect = enclosingIntRect(scaledBounds);
      surfaceRect.setWidth(std::min(surfaceRect.width(), maxSurfaceSize));
      surfaceRect.setHeight(std::min(surfaceRect.height(), maxSurfaceSize));
 -    if (surfaceRect.isEmpty())
--        return;
--
--    auto imageInfo = SkImageInfo::Make(surfaceRect.width(), surfaceRect.height(), kRGBA_8888_SkColorType, kPremul_SkAlphaType, SkColorSpace::MakeSRGB());
--    auto surface = SkSurfaces::RenderTarget(grContext, skgpu::Budgeted::kNo, imageInfo, 0, kTopLeft_GrSurfaceOrigin, nullptr);
--    if (!surface)
--        return;
--
--    auto* surfaceCanvas = surface->getCanvas();
--    if (!surfaceCanvas)
 +    if (surfaceRect.isEmpty()) {
 +#if PLATFORM(WASM)
 +        m_filterResult = std::nullopt;
 +#endif
          return;
--
--    context.imageSetBatch.flushIfNeeded(canvas);
--
--    surfaceCanvas->clear(SK_ColorTRANSPARENT);
--    surfaceCanvas->translate(-surfaceRect.x(), -surfaceRect.y());
--    surfaceCanvas->concat(layerToScaled);
--    surfaceCanvas->concat(SkM44(inverseLayerTransform));
--
--    {
--        // The filter may sample outside the damage, so paint the whole subtree and limit only the composite.
--        SetForScope scopedNoDamageRestriction(context.compositingDamageRegion, std::nullopt);
--        paintFunction(*surfaceCanvas, context);
--        context.imageSetBatch.flushIfNeeded(*surfaceCanvas);
-     }
++    }
  
      // Filter parameters are in layer units, the surface is in scaled pixels relative to its origin.
-@@ -1409,14 +1478,60 @@ void SkiaCompositingLayer::paintWithFilter(SkCanvas& canvas, PaintContext& conte
+     auto layerToSurface = layerToScaled;
+@@ -1386,8 +1478,12 @@ void SkiaCompositingLayer::paintWithFilter(SkCanvas& canvas, PaintContext& conte
      auto outputRect = intersection(enclosingIntRect(FloatRect(filter->computeFastBounds(sourceBounds))), enclosingIntRect(clipRect));
      outputRect.setWidth(std::min(outputRect.width(), maxSurfaceSize));
      outputRect.setHeight(std::min(outputRect.height(), maxSurfaceSize));
 -    if (outputRect.isEmpty())
--        return;
- 
-+    context.imageSetBatch.flushIfNeeded(canvas);
-+
-+    sk_sp<SkImage> filtered;
-     SkIRect filteredSubset;
-     SkIPoint filteredOffset;
--    auto filtered = SkImages::MakeWithFilter(grContext, surface->makeImageSnapshot(), filter.get(), sourceBounds.roundOut(), SkIRect(outputRect), &filteredSubset, &filteredOffset);
--    if (!filtered)
--        return;
++    if (outputRect.isEmpty()) {
 +#if PLATFORM(WASM)
++        m_filterResult = std::nullopt;
++#endif
+         return;
++    }
+ 
+     auto drawFiltered = [&](const FilteredImage& filtered) {
+         SkAutoCanvasRestore autoRestore(&canvas, true);
+@@ -1426,6 +1522,24 @@ void SkiaCompositingLayer::paintWithFilter(SkCanvas& canvas, PaintContext& conte
+         }
+     }
+ 
++#if PLATFORM(WASM)
++    auto keepFilterResult = [&](const FilteredImage& filtered) {
++        if (!resultInput)
++            return;
++        unsigned stillFrames = m_filterResult && !moved ? m_filterResult->stillFrames + 1 : 0;
++        m_filterResult = FilterResult { WTF::move(*resultInput), layerTransform, !!deviceAlignedTransform, stillFrames, layerToSurface, surfaceRect.size(), outputRect, filtered };
++    };
++
 +    if (m_filterResult && m_filterResult->deviceAligned == !!deviceAlignedTransform && m_filterResult->surfaceSize == surfaceRect.size()
 +        && m_filterResult->outputRect == outputRect && nearlyEqual(m_filterResult->layerToSurface, layerToSurface)) {
-+        filtered = m_filterResult->image;
-+        filteredSubset = m_filterResult->subset;
-+        filteredOffset = m_filterResult->offset;
-+    } else
-+#endif
-+    {
-+        auto imageInfo = SkImageInfo::Make(surfaceRect.width(), surfaceRect.height(), kRGBA_8888_SkColorType, kPremul_SkAlphaType, SkColorSpace::MakeSRGB());
-+        auto surface = SkSurfaces::RenderTarget(grContext, skgpu::Budgeted::kNo, imageInfo, 0, kTopLeft_GrSurfaceOrigin, nullptr);
-+        if (!surface)
-+            return;
-+
-+        auto* surfaceCanvas = surface->getCanvas();
-+        if (!surfaceCanvas)
-+            return;
-+
-+        surfaceCanvas->clear(SK_ColorTRANSPARENT);
-+        surfaceCanvas->translate(-surfaceRect.x(), -surfaceRect.y());
-+        surfaceCanvas->concat(layerToScaled);
-+        surfaceCanvas->concat(SkM44(inverseLayerTransform));
-+
-+        {
-+            // The filter may sample outside the damage, so paint the whole subtree and limit only the composite.
-+            SetForScope scopedNoDamageRestriction(context.compositingDamageRegion, std::nullopt);
-+            paintFunction(*surfaceCanvas, context);
-+            context.imageSetBatch.flushIfNeeded(*surfaceCanvas);
-+        }
-+
-+        if (outputRect.isEmpty()) {
-+#if PLATFORM(WASM)
-+            m_filterResult = std::nullopt;
-+#endif
-+            return;
-+        }
-+
-+        filtered = SkImages::MakeWithFilter(grContext, surface->makeImageSnapshot(), filter.get(), sourceBounds.roundOut(), SkIRect(outputRect), &filteredSubset, &filteredOffset);
-+        if (!filtered)
-+            return;
-+    }
-+
-+#if PLATFORM(WASM)
-+    if (resultInput) {
-+        unsigned stillFrames = m_filterResult && !moved ? m_filterResult->stillFrames + 1 : 0;
-+        m_filterResult = FilterResult { WTF::move(*resultInput), layerTransform, !!deviceAlignedTransform, stillFrames, layerToSurface, surfaceRect.size(), outputRect, filtered, filteredSubset, filteredOffset };
++        auto filtered = m_filterResult->filtered;
++        keepFilterResult(filtered);
++        context.imageSetBatch.flushIfNeeded(canvas);
++        drawFiltered(filtered);
++        return;
 +    }
 +#endif
++
+     auto imageInfo = SkImageInfo::Make(surfaceRect.width(), surfaceRect.height(), kRGBA_8888_SkColorType, kPremul_SkAlphaType, SkColorSpace::MakeSRGB());
+     auto surface = SkSurfaces::RenderTarget(grContext, skgpu::Budgeted::kNo, imageInfo, 0, kTopLeft_GrSurfaceOrigin, nullptr);
+     if (!surface)
+@@ -1456,6 +1570,10 @@ void SkiaCompositingLayer::paintWithFilter(SkCanvas& canvas, PaintContext& conte
  
-     {
-         SkAutoCanvasRestore autoRestore(&canvas, true);
-@@ -1472,6 +1587,9 @@ void SkiaCompositingLayer::paintWithFilterAndMask(SkCanvas& canvas, PaintContext
+     drawFiltered(filtered);
+ 
++#if PLATFORM(WASM)
++    keepFilterResult(filtered);
++#endif
++
+     if (filteredBackdropKey)
+         context.filteredBackdrops.append({ WTF::move(*filteredBackdropKey), WTF::move(filtered) });
+ 
+@@ -1491,6 +1609,9 @@ void SkiaCompositingLayer::paintWithFilterAndMask(SkCanvas& canvas, PaintContext
  {
      auto filter = this->filter();
      if (!filter || !filter->filter) {
@@ -251,7 +214,7 @@ index ab23ed5932..57441a3275 100644
          paintSelfAndChildren(canvas, context);
          return;
      }
-@@ -1480,6 +1598,9 @@ void SkiaCompositingLayer::paintWithFilterAndMask(SkCanvas& canvas, PaintContext
+@@ -1499,6 +1620,9 @@ void SkiaCompositingLayer::paintWithFilterAndMask(SkCanvas& canvas, PaintContext
      // we don't need to create an intermediate surface.
      SkColorFilter* colorFilterPtr = nullptr;
      if (filter->filter->asAColorFilter(&colorFilterPtr)) {
@@ -261,7 +224,7 @@ index ab23ed5932..57441a3275 100644
          sk_sp<SkColorFilter> colorFilter(colorFilterPtr);
          SetForScope scopedColorFilter(context.colorFilter, colorFilter);
          paintSelfAndChildren(canvas, context);
-@@ -1492,7 +1613,14 @@ void SkiaCompositingLayer::paintWithFilterAndMask(SkCanvas& canvas, PaintContext
+@@ -1511,7 +1635,14 @@ void SkiaCompositingLayer::paintWithFilterAndMask(SkCanvas& canvas, PaintContext
          // the whole overlap region has changed, not only the part that has been changed. If nothing has
          // changed, the region still matches the last frame and no damage is needed. Changes to this
          // layer's own group properties are left to collectGroupDamage().
@@ -277,12 +240,12 @@ index ab23ed5932..57441a3275 100644
              auto mode = m_mask ? ComputeOverlapRegionMode::Mask : ComputeOverlapRegionMode::Union;
              addGroupDamage(canvas, context, computeConsolidatedOverlapRegionRects(canvas, context, mode));
          }
-@@ -1552,7 +1680,11 @@ void SkiaCompositingLayer::paintWithFilterAndMask(SkCanvas& canvas, PaintContext
+@@ -1571,7 +1702,11 @@ void SkiaCompositingLayer::paintWithFilterAndMask(SkCanvas& canvas, PaintContext
      auto paintFilteredSubtree = [&](SkCanvas& canvas, PaintContext& context) {
          paintWithFilter(canvas, context, layerTransform, *inverseTransform, localBounds, layerPaint, FilterSurfaceAlignment::DevicePixels, [&](SkCanvas& canvas, PaintContext& context) {
              paintSelfAndChildren(canvas, context);
 +#if PLATFORM(WASM)
-+        }, ReusesFilterResult::Yes);
++        }, ShouldReuseFilteredBackdrop::No, ReusesFilterResult::Yes);
 +#else
          });
 +#endif
@@ -290,13 +253,13 @@ index ab23ed5932..57441a3275 100644
  
      if (!m_mask) {
 diff --git a/Source/WebCore/platform/graphics/skia/SkiaCompositingLayer.h b/Source/WebCore/platform/graphics/skia/SkiaCompositingLayer.h
-index 18ab7030d1..4175023a6b 100644
+index b3de116cc7..ec5c97fa49 100644
 --- a/Source/WebCore/platform/graphics/skia/SkiaCompositingLayer.h
 +++ b/Source/WebCore/platform/graphics/skia/SkiaCompositingLayer.h
-@@ -206,6 +206,10 @@ private:
-         RefPtr<SkiaCompositingLayer> paintingBackdropForLayer;
-         bool skipAfterBackdrop { false };
-         SkiaCompositingLayerImageSetBatch imageSetBatch;
+@@ -234,6 +234,10 @@ private:
+             FilteredImage filtered;
+         };
+         Vector<FilteredBackdrop> filteredBackdrops;
 +#if PLATFORM(WASM)
 +        // browser-lite: a filtered image waits in the plane of its layer until it stops moving
 +        bool needsFrameForFilterResult { false };
@@ -304,20 +267,20 @@ index 18ab7030d1..4175023a6b 100644
      };
  
      struct Filter {
-@@ -253,7 +257,12 @@ private:
+@@ -281,7 +285,12 @@ private:
      bool stopPaintingIntoBackdropIfNeeded(PaintContext&);
      void paintSelfAndChildren(SkCanvas&, PaintContext&);
      void paintWithIntermediateSurface(SkCanvas&, PaintContext&, const IntRect&, SkPaint*, PaintFunction&&);
 +#if PLATFORM(WASM)
 +    enum class ReusesFilterResult : bool { No, Yes };
-+    void paintWithFilter(SkCanvas&, PaintContext&, const TransformationMatrix& layerTransform, const TransformationMatrix& inverseLayerTransform, const FloatRect& localBounds, const SkPaint&, FilterSurfaceAlignment, PaintFunction&&, ReusesFilterResult = ReusesFilterResult::No);
++    void paintWithFilter(SkCanvas&, PaintContext&, const TransformationMatrix& layerTransform, const TransformationMatrix& inverseLayerTransform, const FloatRect& localBounds, const SkPaint&, FilterSurfaceAlignment, PaintFunction&&, ShouldReuseFilteredBackdrop = ShouldReuseFilteredBackdrop::No, ReusesFilterResult = ReusesFilterResult::No);
 +#else
-     void paintWithFilter(SkCanvas&, PaintContext&, const TransformationMatrix& layerTransform, const TransformationMatrix& inverseLayerTransform, const FloatRect& localBounds, const SkPaint&, FilterSurfaceAlignment, PaintFunction&&);
+     void paintWithFilter(SkCanvas&, PaintContext&, const TransformationMatrix& layerTransform, const TransformationMatrix& inverseLayerTransform, const FloatRect& localBounds, const SkPaint&, FilterSurfaceAlignment, PaintFunction&&, ShouldReuseFilteredBackdrop = ShouldReuseFilteredBackdrop::No);
 +#endif
      FloatSize filterSurfaceScale(const PaintContext&) const;
      void paintWith3DRenderingContext(SkCanvas&, PaintContext&);
      void paintBackdrop(SkCanvas&, PaintContext&);
-@@ -353,6 +362,48 @@ private:
+@@ -381,6 +390,46 @@ private:
      } m_repaintCountOverlay;
  
      std::optional<Filter> m_filter;
@@ -355,9 +318,7 @@ index 18ab7030d1..4175023a6b 100644
 +        SkMatrix layerToSurface;
 +        IntSize surfaceSize;
 +        IntRect outputRect;
-+        sk_sp<SkImage> image;
-+        SkIRect subset;
-+        SkIPoint offset;
++        FilteredImage filtered;
 +    };
 +    std::optional<FilterResult::Input> filterResultInput(const PaintContext&) const;
 +    std::optional<FilterResult> m_filterResult;

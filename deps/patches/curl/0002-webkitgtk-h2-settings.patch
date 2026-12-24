@@ -1,7 +1,7 @@
 diff --git a/lib/http2.c b/lib/http2.c
 --- a/lib/http2.c
 +++ b/lib/http2.c
-@@ -68,7 +68,8 @@
+@@ -69,7 +69,8 @@
  /* this is how much we want "in flight" for a stream, initially, IFF
   * nghttp2 allows us to tweak the local window size. */
  #if NGHTTP2_HAS_SET_LOCAL_WINDOW_SIZE
@@ -11,7 +11,7 @@ diff --git a/lib/http2.c b/lib/http2.c
  #else
  #define H2_STREAM_WINDOW_SIZE_INITIAL H2_STREAM_WINDOW_SIZE_MAX
  #endif
-@@ -82,7 +83,10 @@
+@@ -83,7 +84,10 @@
   * the overall connection. Streams might become PAUSED which will block their
   * received QUOTA in the connection window. If we run out of space, the server
   * is blocked from sending us any data. See #10988 for an issue with this. */

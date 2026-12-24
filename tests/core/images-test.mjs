@@ -4,8 +4,10 @@
 // full decoding (BL_IMAGE_SUBSAMPLING=0) at the shown size. Drawn larger later (page zoom, pinch
 // zoom) it decodes again and its fine stripes come out sharp; canvas drawImage at full size gets
 // every pixel. A progressive JPEG and one with EXIF orientation arrive in slow pieces (partial
-// decoding) and show correctly. tests/fixtures/progressive.jpg: 1600 x 1200, the quadrants and
-// stripes below, saved with Pillow (quality 85, progressive).
+// decoding) and show correctly. HTMLImageElement.decode() decodes beside the page: a task the page
+// queues after the call runs before the image is decoded.
+// tests/fixtures/progressive.jpg: 1600 x 1200, the quadrants and stripes below, saved with Pillow
+// (quality 85, progressive).
 //
 //   node tests/core/images-test.mjs [engine-dir]
 import fs from 'node:fs';
@@ -162,6 +164,21 @@ window.decodeTime = () => {
   };
   img.src = '/photo.jpg?fresh';
 };
+window.decodeCall = async () => {
+  const img = new Image();
+  img.src = '/photo.jpg?decode';
+  await new Promise((resolve) => (img.onload = resolve));
+  const start = performance.now();
+  const decoded = img.decode();
+  await new Promise((resolve) => {
+    const { port1, port2 } = new MessageChannel();
+    port1.onmessage = resolve;
+    port2.postMessage(0);
+  });
+  const next = performance.now() - start;
+  await decoded;
+  console.log('RESULT decodeCall=' + Math.round(next) + '/' + Math.round(performance.now() - start));
+};
 </script>`;
 
 // The JPEGs of exif and progressive arrive in four pieces 250 ms apart
@@ -289,6 +306,14 @@ check(
   'the photos shown at 400 x 300 (JPEG) and 200 x 150 (WebP) take little memory',
   small.memory < 16 * MB,
   `${(small.memory / MB).toFixed(1)} MB more than the blank page`,
+);
+
+const decodeCall = await small.value('decodeCall', 'void decodeCall()');
+const [nextTask, decoded] = decodeCall.split('/').map(Number);
+check(
+  'decode() leaves the page free while the image decodes',
+  nextTask < decoded / 2,
+  `the next task ran after ${nextTask} ms, the image was decoded after ${decoded} ms`,
 );
 
 // 2) Touchpad pinch to 4 at the top left corner: the compositor scales the tiles of the photo

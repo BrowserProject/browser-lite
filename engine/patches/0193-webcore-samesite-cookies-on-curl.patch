@@ -1,0 +1,419 @@
+diff --git a/Source/WebCore/history/HistoryItem.cpp b/Source/WebCore/history/HistoryItem.cpp
+index c444a2e3a..b6557dc18 100644
+--- a/Source/WebCore/history/HistoryItem.cpp
++++ b/Source/WebCore/history/HistoryItem.cpp
+@@ -80,6 +80,7 @@ HistoryItem::HistoryItem(const HistoryItem& item)
+     , m_children(item.m_children.map([](auto& child) { return child->copy(); }))
+     , m_lastVisitWasFailure(item.m_lastVisitWasFailure)
+     , m_isTargetItem(item.m_isTargetItem)
++    , m_wasSameSiteNavigation(item.m_wasSameSiteNavigation)
+     , m_itemSequenceNumber(item.m_itemSequenceNumber)
+     , m_documentSequenceNumber(item.m_documentSequenceNumber)
+     , m_navigationAPIKey(item.m_navigationAPIKey)
+@@ -113,6 +114,7 @@ void HistoryItem::reset()
+ 
+     m_lastVisitWasFailure = false;
+     m_isTargetItem = false;
++    m_wasSameSiteNavigation = true;
+ 
+     m_itemSequenceNumber = generateSequenceNumber();
+     m_documentSequenceNumber = generateSequenceNumber();
+diff --git a/Source/WebCore/history/HistoryItem.h b/Source/WebCore/history/HistoryItem.h
+index d1ec81c01..a6bc4b63b 100644
+--- a/Source/WebCore/history/HistoryItem.h
++++ b/Source/WebCore/history/HistoryItem.h
+@@ -224,6 +224,10 @@ public:
+     void setWasRestoredFromSession(bool wasRestoredFromSession) { m_wasRestoredFromSession = wasRestoredFromSession; }
+     bool wasRestoredFromSession() const { return m_wasRestoredFromSession; }
+ 
++    // Whether the navigation that led to this entry was same-site (SameSite cookies)
++    void setWasSameSiteNavigation(bool wasSameSiteNavigation) { m_wasSameSiteNavigation = wasSameSiteNavigation; }
++    bool wasSameSiteNavigation() const { return m_wasSameSiteNavigation; }
++
+     WEBCORE_EXPORT void setWasCreatedByJSWithoutUserInteraction(bool);
+     bool wasCreatedByJSWithoutUserInteraction() const { return m_wasCreatedByJSWithoutUserInteraction; }
+ 
+@@ -266,6 +270,7 @@ private:
+     IsInitialAboutBlank m_isInitialAboutBlank { IsInitialAboutBlank::No };
+     bool m_shouldRestoreScrollPosition { true };
+     bool m_isTargetItem { false };
++    bool m_wasSameSiteNavigation { true };
+ 
+     // If two HistoryItems have the same item sequence number, then they are
+     // clones of one another.  Traversing history from one such HistoryItem to
+diff --git a/Source/WebCore/loader/FrameLoader.cpp b/Source/WebCore/loader/FrameLoader.cpp
+index 4a44f748e..ef9a99489 100644
+--- a/Source/WebCore/loader/FrameLoader.cpp
++++ b/Source/WebCore/loader/FrameLoader.cpp
+@@ -4676,6 +4676,11 @@ void FrameLoader::loadDifferentDocumentItem(HistoryItem& item, HistoryItem* from
+ 
+     ResourceRequest request(WTF::move(itemURL));
+ 
++    // Back and forward repeat the navigation that led to the entry. The page shown now, which would
++    // count as the initiator otherwise, has no part in it.
++    if (frame->isMainFrame())
++        request.setIsSameSite(item.wasSameSiteNavigation());
++
+     if (!item.referrer().isNull())
+         request.setHTTPReferrer(item.referrer());
+ 
+diff --git a/Source/WebCore/loader/HistoryController.cpp b/Source/WebCore/loader/HistoryController.cpp
+index a2a6f7bac..0ea2f9f93 100644
+--- a/Source/WebCore/loader/HistoryController.cpp
++++ b/Source/WebCore/loader/HistoryController.cpp
+@@ -888,6 +888,8 @@ void HistoryController::initializeItem(HistoryItem& item, RefPtr<DocumentLoader>
+ 
+     item.setIsInitialAboutBlank(documentLoader->isInitialAboutBlank());
+ 
++    item.setWasSameSiteNavigation(documentLoader->request().isSameSite());
++
+     // Save form state if this is a POST
+     item.setFormInfoFromRequest(documentLoader->request());
+ }
+diff --git a/Source/WebCore/platform/network/NetworkStorageSession.h b/Source/WebCore/platform/network/NetworkStorageSession.h
+index 8cd9741c8..8e05c6616 100644
+--- a/Source/WebCore/platform/network/NetworkStorageSession.h
++++ b/Source/WebCore/platform/network/NetworkStorageSession.h
+@@ -189,7 +189,7 @@ public:
+ 
+     CookieJarDB& cookieDatabase() const;
+     WEBCORE_EXPORT void setCookieDatabase(UniqueRef<CookieJarDB>&&);
+-    WEBCORE_EXPORT void setCookiesFromHTTPResponse(const URL& firstParty, const URL&, const String&) const;
++    WEBCORE_EXPORT void setCookiesFromHTTPResponse(const URL& firstParty, const SameSiteInfo&, const URL&, const String&) const;
+     WEBCORE_EXPORT void setCookieAcceptPolicy(CookieAcceptPolicy) const;
+     WEBCORE_EXPORT void setProxySettings(const CurlProxySettings&);
+ 
+diff --git a/Source/WebCore/platform/network/curl/CookieJarDB.cpp b/Source/WebCore/platform/network/curl/CookieJarDB.cpp
+index bb252bcfc..47235046e 100644
+--- a/Source/WebCore/platform/network/curl/CookieJarDB.cpp
++++ b/Source/WebCore/platform/network/curl/CookieJarDB.cpp
+@@ -31,6 +31,7 @@
+ #include "PublicSuffixStore.h"
+ #include "RegistrableDomain.h"
+ #include "SQLiteFileSystem.h"
++#include "SameSiteInfo.h"
+ #include <wtf/DateMath.h>
+ #include <wtf/FileHandle.h>
+ #include <wtf/FileSystem.h>
+@@ -59,6 +60,7 @@ WTF_MAKE_TZONE_ALLOCATED_IMPL(CookieJarDB);
+     "  session INTEGER NOT NULL,"\
+     "  httponly INTEGER NOT NULL DEFAULT 0,"\
+     "  secure INTEGER NOT NULL DEFAULT 0,"\
++    "  samesite INTEGER NOT NULL DEFAULT 0,"\
+     "  lastupdated INTEGER NOT NULL DEFAULT CURRENT_TIMESTAMP, "\
+     "  UNIQUE(name, domain, path));"_s
+ #define CREATE_DOMAIN_INDEX_SQL \
+@@ -72,8 +74,8 @@ WTF_MAKE_TZONE_ALLOCATED_IMPL(CookieJarDB);
+ #define CHECK_EXISTS_HTTPONLY_COOKIE_SQL \
+     "SELECT name FROM Cookie WHERE (name = ?) AND (domain = ?) AND (path = ?) AND (httponly = 1);"_s
+ #define SET_COOKIE_SQL \
+-    "INSERT OR REPLACE INTO Cookie (name, value, domain, path, expires, size, session, httponly, secure) "\
+-    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?);"_s
++    "INSERT OR REPLACE INTO Cookie (name, value, domain, path, expires, size, session, httponly, secure, samesite) "\
++    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?);"_s
+ #define DELETE_COOKIE_BY_NAME_DOMAIN_PATH_SQL \
+     "DELETE FROM Cookie WHERE name = ? AND domain = ? AND path = ?;"_s
+ #define DELETE_COOKIE_BY_NAME_DOMAIN_SQL \
+@@ -91,7 +93,7 @@ WTF_MAKE_TZONE_ALLOCATED_IMPL(CookieJarDB);
+ // If the database schema is updated:
+ // - Increment schemaVersion
+ // - Add upgrade logic in verifySchemaVersion to migrate databases from the previous schema version
+-static constexpr int schemaVersion = 1;
++static constexpr int schemaVersion = 2;
+ 
+ #if PLATFORM(WASM)
+ // browser-lite: with "restore tabs on startup" session cookies are kept (like Chrome)
+@@ -216,6 +218,7 @@ void CookieJarDB::verifySchemaVersion()
+         // Ensure cases fall through to the next version's upgrade logic
+ 
+     case 0:
++    case 1: // Without samesite: the cookies would count as SameSite=None
+         deleteAllTables();
+         break;
+     default:
+@@ -375,7 +378,57 @@ bool CookieJarDB::hasCookies(const URL& url)
+     return statement.step() == SQLITE_ROW;
+ }
+ 
+-std::optional<Vector<Cookie>> CookieJarDB::searchCookies(const URL& firstParty, const URL& requestUrl, const std::optional<bool>& httpOnly, const std::optional<bool>& secure, const std::optional<bool>& session)
++// Values of the column samesite
++static int sameSiteToColumn(Cookie::SameSitePolicy policy)
++{
++    switch (policy) {
++    case Cookie::SameSitePolicy::None:
++        return 0;
++    case Cookie::SameSitePolicy::Lax:
++        return 1;
++    case Cookie::SameSitePolicy::Strict:
++        return 2;
++    }
++    ASSERT_NOT_REACHED();
++    return 0;
++}
++
++static Cookie::SameSitePolicy sameSiteFromColumn(int value)
++{
++    switch (value) {
++    case 1:
++        return Cookie::SameSitePolicy::Lax;
++    case 2:
++        return Cookie::SameSitePolicy::Strict;
++    default:
++        return Cookie::SameSitePolicy::None;
++    }
++}
++
++// https://datatracker.ietf.org/doc/html/draft-ietf-httpbis-rfc6265bis "Retrieval Algorithm": Lax
++// cookies also go along with a cross-site navigation of the top level by a safe method.
++static bool canRetrieveCookie(Cookie::SameSitePolicy policy, const SameSiteInfo& sameSiteInfo)
++{
++    switch (policy) {
++    case Cookie::SameSitePolicy::None:
++        return true;
++    case Cookie::SameSitePolicy::Lax:
++        return sameSiteInfo.isSameSite || (sameSiteInfo.isTopSite && sameSiteInfo.isSafeHTTPMethod);
++    case Cookie::SameSitePolicy::Strict:
++        return sameSiteInfo.isSameSite;
++    }
++    ASSERT_NOT_REACHED();
++    return false;
++}
++
++// Same draft, "Storage Model": from another site only a navigation of the top level (by any
++// method) stores cookies with SameSite=Lax or Strict.
++static bool canStoreCookie(Cookie::SameSitePolicy policy, const SameSiteInfo& sameSiteInfo)
++{
++    return policy == Cookie::SameSitePolicy::None || sameSiteInfo.isSameSite || sameSiteInfo.isTopSite;
++}
++
++std::optional<Vector<Cookie>> CookieJarDB::searchCookies(const URL& firstParty, const SameSiteInfo& sameSiteInfo, const URL& requestUrl, const std::optional<bool>& httpOnly, const std::optional<bool>& secure, const std::optional<bool>& session)
+ {
+     if (!isEnabled() || !m_database.isOpen())
+         return std::nullopt;
+@@ -393,7 +446,7 @@ std::optional<Vector<Cookie>> CookieJarDB::searchCookies(const URL& firstParty,
+ 
+     RegistrableDomain registrableDomain { requestUrl };
+ 
+-    auto pstmt = m_database.prepareStatement("SELECT name, value, domain, path, expires, httponly, secure, session FROM Cookie WHERE "\
++    auto pstmt = m_database.prepareStatement("SELECT name, value, domain, path, expires, httponly, secure, session, samesite FROM Cookie WHERE "\
+         "(NOT ((session = 0) AND (expires < ?)))"
+         "AND (httponly = COALESCE(NULLIF(?, -1), httponly)) "\
+         "AND (secure = COALESCE(NULLIF(?, -1), secure)) "\
+@@ -429,6 +482,10 @@ std::optional<Vector<Cookie>> CookieJarDB::searchCookies(const URL& firstParty,
+         bool cookieHttpOnly = (pstmt->columnInt(5) == 1);
+         bool cookieSecure = (pstmt->columnInt(6) == 1);
+         bool cookieSession = (pstmt->columnInt(7) == 1);
++        auto cookieSameSite = sameSiteFromColumn(pstmt->columnInt(8));
++
++        if (!canRetrieveCookie(cookieSameSite, sameSiteInfo))
++            continue;
+ 
+         if (!CookieUtil::domainMatch(cookieDomain, requestHost))
+             continue;
+@@ -451,6 +508,7 @@ std::optional<Vector<Cookie>> CookieJarDB::searchCookies(const URL& firstParty,
+         cookie.httpOnly = cookieHttpOnly;
+         cookie.secure = cookieSecure;
+         cookie.session = cookieSession;
++        cookie.sameSite = cookieSameSite;
+         results.append(WTF::move(cookie));
+     }
+ 
+@@ -463,7 +521,7 @@ Vector<Cookie> CookieJarDB::getAllCookies()
+     if (!isEnabled() || !m_database.isOpen())
+         return result;
+ 
+-    auto pstmt = m_database.prepareStatement("SELECT name, value, domain, path, expires, httponly, secure, session FROM Cookie"_s);
++    auto pstmt = m_database.prepareStatement("SELECT name, value, domain, path, expires, httponly, secure, session, samesite FROM Cookie"_s);
+     if (!pstmt)
+         return result;
+ 
+@@ -479,6 +537,7 @@ Vector<Cookie> CookieJarDB::getAllCookies()
+         cookie.httpOnly = (pstmt->columnInt(5) == 1);
+         cookie.secure = (pstmt->columnInt(6) == 1);
+         cookie.session = (pstmt->columnInt(7) == 1);
++        cookie.sameSite = sameSiteFromColumn(pstmt->columnInt(8));
+         result.append(WTF::move(cookie));
+     }
+     return result;
+@@ -545,10 +604,11 @@ bool CookieJarDB::setCookie(const Cookie& cookie)
+     statement.bindInt(7, cookie.session ? 1 : 0);
+     statement.bindInt(8, cookie.httpOnly ? 1 : 0);
+     statement.bindInt(9, cookie.secure ? 1 : 0);
++    statement.bindInt(10, sameSiteToColumn(cookie.sameSite));
+     return checkSQLiteReturnCode(statement.step());
+ }
+ 
+-bool CookieJarDB::setCookie(const URL& firstParty, const URL& url, const String& body, CookieJarDB::Source source, std::optional<Seconds> cappedLifetime)
++bool CookieJarDB::setCookie(const URL& firstParty, const SameSiteInfo& sameSiteInfo, const URL& url, const String& body, CookieJarDB::Source source, std::optional<Seconds> cappedLifetime)
+ {
+     if (!isEnabled() || !m_database.isOpen())
+         return false;
+@@ -560,7 +620,7 @@ bool CookieJarDB::setCookie(const URL& firstParty, const URL& url, const String&
+     if (!cookie || (cookie->name.isEmpty() && cookie->value.isEmpty()))
+         return false;
+ 
+-    if (!checkSecureCookie(*cookie))
++    if (!checkSecureCookie(*cookie) || !canStoreCookie(cookie->sameSite, sameSiteInfo))
+         return false;
+ 
+     // Without a Domain attribute, or with one that names the request host when that host is a
+diff --git a/Source/WebCore/platform/network/curl/CookieJarDB.h b/Source/WebCore/platform/network/curl/CookieJarDB.h
+index 96e0a63b3..24a43e549 100644
+--- a/Source/WebCore/platform/network/curl/CookieJarDB.h
++++ b/Source/WebCore/platform/network/curl/CookieJarDB.h
+@@ -35,6 +35,8 @@
+ 
+ namespace WebCore {
+ 
++struct SameSiteInfo;
++
+ enum class CookieAcceptPolicy {
+     Always,
+     Never,
+@@ -59,9 +61,9 @@ public:
+     CookieAcceptPolicy acceptPolicy() const { return m_acceptPolicy; }
+ 
+     HashSet<String> allDomains();
+-    std::optional<Vector<Cookie>> searchCookies(const URL& firstParty, const URL& requestUrl, const std::optional<bool>& httpOnly, const std::optional<bool>& secure, const std::optional<bool>& session);
++    std::optional<Vector<Cookie>> searchCookies(const URL& firstParty, const SameSiteInfo&, const URL& requestUrl, const std::optional<bool>& httpOnly, const std::optional<bool>& secure, const std::optional<bool>& session);
+     Vector<Cookie> getAllCookies();
+-    WEBCORE_EXPORT bool setCookie(const URL& firstParty, const URL&, const String& cookie, Source, std::optional<Seconds> cappedLifetime = std::nullopt);
++    WEBCORE_EXPORT bool setCookie(const URL& firstParty, const SameSiteInfo&, const URL&, const String& cookie, Source, std::optional<Seconds> cappedLifetime = std::nullopt);
+     bool setCookie(const Cookie&);
+ 
+     bool deleteCookie(const String& url, const String& name);
+diff --git a/Source/WebCore/platform/network/curl/CookieUtil.cpp b/Source/WebCore/platform/network/curl/CookieUtil.cpp
+index 7d0ffb01d..0619b0d02 100644
+--- a/Source/WebCore/platform/network/curl/CookieUtil.cpp
++++ b/Source/WebCore/platform/network/curl/CookieUtil.cpp
+@@ -143,6 +143,14 @@ static void parseCookieAttributes(const String& attribute, bool& hasMaxAge, Cook
+             result.path = attributeValue;
+         else
+             result.path = emptyString();
++    } else if (equalLettersIgnoringASCIICase(attributeName, "samesite"_s)) {
++        // An unknown value counts like a cookie without the attribute
++        if (equalLettersIgnoringASCIICase(attributeValue, "strict"_s))
++            result.sameSite = Cookie::SameSitePolicy::Strict;
++        else if (equalLettersIgnoringASCIICase(attributeValue, "lax"_s))
++            result.sameSite = Cookie::SameSitePolicy::Lax;
++        else
++            result.sameSite = Cookie::SameSitePolicy::None;
+     }
+ }
+ 
+diff --git a/Source/WebCore/platform/network/curl/NetworkStorageSessionCurl.cpp b/Source/WebCore/platform/network/curl/NetworkStorageSessionCurl.cpp
+index 5a78d6c77..850305e44 100644
+--- a/Source/WebCore/platform/network/curl/NetworkStorageSessionCurl.cpp
++++ b/Source/WebCore/platform/network/curl/NetworkStorageSessionCurl.cpp
+@@ -34,6 +34,7 @@
+ #include "CookieStoreGetOptions.h"
+ #include "CurlContext.h"
+ #include "HTTPCookieAcceptPolicy.h"
++#include "SameSiteInfo.h"
+ #include <optional>
+ #include <wtf/FileSystem.h>
+ #include <wtf/URL.h>
+@@ -65,14 +66,14 @@ static String alternativeServicesStorageFile(const String& alternativeServicesDi
+     return FileSystem::pathByAppendingComponent(alternativeServicesDirectory, defaultFileName);
+ }
+ 
+-static std::pair<String, bool> cookiesForSession(const NetworkStorageSession& session, const URL& firstParty, const URL& url, bool forHTTPHeader, IncludeSecureCookies includeSecureCookies)
++static std::pair<String, bool> cookiesForSession(const NetworkStorageSession& session, const URL& firstParty, const SameSiteInfo& sameSiteInfo, const URL& url, bool forHTTPHeader, IncludeSecureCookies includeSecureCookies)
+ {
+     StringBuilder cookies;
+     bool didAccessSecureCookies = false;
+     auto searchHTTPOnly = forHTTPHeader ? std::nullopt : std::optional<bool> { false };
+     auto secure = includeSecureCookies == IncludeSecureCookies::Yes ? std::nullopt : std::optional<bool> { false };
+ 
+-    if (auto result = session.cookieDatabase().searchCookies(firstParty, url, searchHTTPOnly, secure, std::nullopt)) {
++    if (auto result = session.cookieDatabase().searchCookies(firstParty, sameSiteInfo, url, searchHTTPOnly, secure, std::nullopt)) {
+         for (const auto& cookie : *result) {
+             if (!cookies.isEmpty())
+                 cookies.append("; "_s);
+@@ -114,10 +115,10 @@ CookieJarDB& NetworkStorageSession::cookieDatabase() const
+     return m_cookieDatabase;
+ }
+ 
+-void NetworkStorageSession::setCookiesFromDOM(const URL& firstParty, const SameSiteInfo&, const URL& url, std::optional<FrameIdentifier>, std::optional<PageIdentifier> pageID, ApplyTrackingPrevention, RequiresScriptTrackingPrivacy requiresScriptTrackingPrivacy, const String& value, ShouldRelaxThirdPartyCookieBlocking, IsKnownCrossSiteTracker) const
++void NetworkStorageSession::setCookiesFromDOM(const URL& firstParty, const SameSiteInfo& sameSiteInfo, const URL& url, std::optional<FrameIdentifier>, std::optional<PageIdentifier> pageID, ApplyTrackingPrevention, RequiresScriptTrackingPrivacy requiresScriptTrackingPrivacy, const String& value, ShouldRelaxThirdPartyCookieBlocking, IsKnownCrossSiteTracker) const
+ {
+     auto cappedLifetime = clientSideCookieCap(RegistrableDomain { firstParty }, requiresScriptTrackingPrivacy, pageID);
+-    cookieDatabase().setCookie(firstParty, url, value, CookieJarDB::Source::Script, cappedLifetime);
++    cookieDatabase().setCookie(firstParty, sameSiteInfo, url, value, CookieJarDB::Source::Script, cappedLifetime);
+ }
+ 
+ bool NetworkStorageSession::setCookieFromDOM(const URL&, const SameSiteInfo&, const URL&, std::optional<FrameIdentifier>, std::optional<PageIdentifier>, ApplyTrackingPrevention, RequiresScriptTrackingPrivacy, const Cookie&, ShouldRelaxThirdPartyCookieBlocking, IsKnownCrossSiteTracker) const
+@@ -126,9 +127,9 @@ bool NetworkStorageSession::setCookieFromDOM(const URL&, const SameSiteInfo&, co
+     return false;
+ }
+ 
+-void NetworkStorageSession::setCookiesFromHTTPResponse(const URL& firstParty, const URL& url, const String& value) const
++void NetworkStorageSession::setCookiesFromHTTPResponse(const URL& firstParty, const SameSiteInfo& sameSiteInfo, const URL& url, const String& value) const
+ {
+-    cookieDatabase().setCookie(firstParty, url, value, CookieJarDB::Source::Network);
++    cookieDatabase().setCookie(firstParty, sameSiteInfo, url, value, CookieJarDB::Source::Network);
+ }
+ 
+ void NetworkStorageSession::setCookieAcceptPolicy(CookieAcceptPolicy policy) const
+@@ -153,9 +154,9 @@ HTTPCookieAcceptPolicy NetworkStorageSession::cookieAcceptPolicy() const
+     return HTTPCookieAcceptPolicy::OnlyFromMainDocumentDomain;
+ }
+ 
+-std::pair<String, bool> NetworkStorageSession::cookiesForDOM(const URL& firstParty, const SameSiteInfo&, const URL& url, std::optional<FrameIdentifier>, std::optional<PageIdentifier>, IncludeSecureCookies includeSecureCookies, ApplyTrackingPrevention, ShouldRelaxThirdPartyCookieBlocking, IsKnownCrossSiteTracker) const
++std::pair<String, bool> NetworkStorageSession::cookiesForDOM(const URL& firstParty, const SameSiteInfo& sameSiteInfo, const URL& url, std::optional<FrameIdentifier>, std::optional<PageIdentifier>, IncludeSecureCookies includeSecureCookies, ApplyTrackingPrevention, ShouldRelaxThirdPartyCookieBlocking, IsKnownCrossSiteTracker) const
+ {
+-    return cookiesForSession(*this, firstParty, url, false, includeSecureCookies);
++    return cookiesForSession(*this, firstParty, sameSiteInfo, url, false, includeSecureCookies);
+ }
+ 
+ std::optional<Vector<Cookie>> NetworkStorageSession::cookiesForDOMAsVector(const URL&, const SameSiteInfo&, const URL&, std::optional<FrameIdentifier>, std::optional<PageIdentifier>, IncludeSecureCookies, ApplyTrackingPrevention, ShouldRelaxThirdPartyCookieBlocking, IsKnownCrossSiteTracker, CookieStoreGetOptions&&) const
+@@ -234,9 +235,9 @@ void NetworkStorageSession::hasCookies(const RegistrableDomain&, CompletionHandl
+     completionHandler(false);
+ }
+ 
+-bool NetworkStorageSession::getRawCookies(const URL& firstParty, const SameSiteInfo&, const URL& url, std::optional<FrameIdentifier>, std::optional<PageIdentifier>, ApplyTrackingPrevention, ShouldRelaxThirdPartyCookieBlocking, Vector<Cookie>& rawCookies) const
++bool NetworkStorageSession::getRawCookies(const URL& firstParty, const SameSiteInfo& sameSiteInfo, const URL& url, std::optional<FrameIdentifier>, std::optional<PageIdentifier>, ApplyTrackingPrevention, ShouldRelaxThirdPartyCookieBlocking, Vector<Cookie>& rawCookies) const
+ {
+-    auto cookies = cookieDatabase().searchCookies(firstParty, url, std::nullopt, std::nullopt, std::nullopt);
++    auto cookies = cookieDatabase().searchCookies(firstParty, sameSiteInfo, url, std::nullopt, std::nullopt, std::nullopt);
+     if (!cookies)
+         return false;
+ 
+@@ -244,9 +245,9 @@ bool NetworkStorageSession::getRawCookies(const URL& firstParty, const SameSiteI
+     return true;
+ }
+ 
+-std::pair<String, bool> NetworkStorageSession::cookieRequestHeaderFieldValue(const URL& firstParty, const SameSiteInfo&, const URL& url, std::optional<FrameIdentifier>, std::optional<PageIdentifier>, IncludeSecureCookies includeSecureCookies, ApplyTrackingPrevention, ShouldRelaxThirdPartyCookieBlocking, IsKnownCrossSiteTracker) const
++std::pair<String, bool> NetworkStorageSession::cookieRequestHeaderFieldValue(const URL& firstParty, const SameSiteInfo& sameSiteInfo, const URL& url, std::optional<FrameIdentifier>, std::optional<PageIdentifier>, IncludeSecureCookies includeSecureCookies, ApplyTrackingPrevention, ShouldRelaxThirdPartyCookieBlocking, IsKnownCrossSiteTracker) const
+ {
+-    return cookiesForSession(*this, firstParty, url, true, includeSecureCookies);
++    return cookiesForSession(*this, firstParty, sameSiteInfo, url, true, includeSecureCookies);
+ }
+ 
+ std::pair<String, bool> NetworkStorageSession::cookieRequestHeaderFieldValue(const CookieRequestHeaderFieldProxy& headerFieldProxy) const
+diff --git a/Source/WebKit/NetworkProcess/curl/NetworkDataTaskCurl.cpp b/Source/WebKit/NetworkProcess/curl/NetworkDataTaskCurl.cpp
+index 0a2c25f81..1d289e0fe 100644
+--- a/Source/WebKit/NetworkProcess/curl/NetworkDataTaskCurl.cpp
++++ b/Source/WebKit/NetworkProcess/curl/NetworkDataTaskCurl.cpp
+@@ -557,7 +557,7 @@ void NetworkDataTaskCurl::handleCookieHeaders(const WebCore::ResourceRequest& re
+         for (auto header : response.headers) {
+             if (header.startsWithIgnoringASCIICase(setCookieHeader)) {
+                 String setCookieString = header.right(header.length() - setCookieHeader.length());
+-                storageSession->setCookiesFromHTTPResponse(request.firstPartyForCookies(), response.url, setCookieString);
++                storageSession->setCookiesFromHTTPResponse(request.firstPartyForCookies(), WebCore::SameSiteInfo::create(request), response.url, setCookieString);
+             }
+         }
+     }
+diff --git a/Source/WebKit/NetworkProcess/curl/WebSocketTaskCurl.cpp b/Source/WebKit/NetworkProcess/curl/WebSocketTaskCurl.cpp
+index d94cbabdd..0fdc3fcdf 100644
+--- a/Source/WebKit/NetworkProcess/curl/WebSocketTaskCurl.cpp
++++ b/Source/WebKit/NetworkProcess/curl/WebSocketTaskCurl.cpp
+@@ -328,7 +328,7 @@ Expected<bool, String> WebSocketTask::validateOpeningHandshake()
+     auto serverSetCookie = m_handshake->serverSetCookie();
+     if (!serverSetCookie.isEmpty()) {
+         if (CheckedPtr storageSession = networkSession() ? networkSession()->networkStorageSession() : nullptr)
+-            storageSession->setCookiesFromHTTPResponse(m_request.firstPartyForCookies(), m_request.url(), serverSetCookie);
++            storageSession->setCookiesFromHTTPResponse(m_request.firstPartyForCookies(), WebCore::SameSiteInfo::create(m_request), m_request.url(), serverSetCookie);
+     }
+ 
+     m_state = State::Opened;

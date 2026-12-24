@@ -2,6 +2,8 @@
 # OpenSSL: TLS in WASM. The WebCore curl backend uses the OpenSSL API directly.
 # zlib: certificate compression (TLS extension compress_certificate, like Safari).
 # enable-weak-ssl-ciphers: the three 3DES suites Safari offers last (the engine's cipher list).
+# enable-ec_nistp_64_gcc_128: the C code for P-256 with 64 bit limbs (its 128 bit products are
+# calls into compiler-rt here). Every handshake makes a P-256 key: 0.3 ms instead of 1.5 ms.
 build() {
     local out="$BL_DEPS_BUILD/$DEP_NAME/build"
     mkdir -p "$out"
@@ -21,6 +23,7 @@ build() {
             no-quic \
             zlib --with-zlib-include="$BL_SYSROOT/include" --with-zlib-lib="$BL_SYSROOT/lib" \
             enable-weak-ssl-ciphers \
+            enable-ec_nistp_64_gcc_128 \
             -DOPENSSL_NO_SECURE_MEMORY \
             $BL_CFLAGS
         emmake make -j "$BL_JOBS" build_libs

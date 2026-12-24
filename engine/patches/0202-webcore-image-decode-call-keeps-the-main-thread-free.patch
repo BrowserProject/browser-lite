@@ -1,0 +1,26 @@
+diff --git a/Source/WebCore/platform/graphics/BitmapImageDescriptor.cpp b/Source/WebCore/platform/graphics/BitmapImageDescriptor.cpp
+index 3bab64a..9a8cd86 100644
+--- a/Source/WebCore/platform/graphics/BitmapImageDescriptor.cpp
++++ b/Source/WebCore/platform/graphics/BitmapImageDescriptor.cpp
+@@ -191,6 +191,13 @@ bool BitmapImageDescriptor::hasHDRColorSpace() const
+     if (m_cachedFlags.contains(CachedFlag::ColorSpace))
+         return m_colorSpace.usesITUR_2100TF();
+ 
++#if !HAVE(SUPPORT_HDR_DISPLAY)
++    // browser-lite: nothing shows it. Below, the whole image is decoded on the main thread for its
++    // color space (also when it is there at a smaller size) and thrown away, so
++    // HTMLImageElement.decode() blocked the page for the decoding it is meant to take off it, and
++    // every image was decoded twice.
++    return false;
++#else
+     if (m_source->primaryNativeImageIfExists())
+         return colorSpace().usesITUR_2100TF();
+ 
+@@ -200,6 +207,7 @@ bool BitmapImageDescriptor::hasHDRColorSpace() const
+     // Async image decoding should destroy this frame and treat it as if it did not exist.
+     m_source->destroyNativeImageAtIndex(m_source->primaryFrameIndex());
+     return hasHDRColorSpace;
++#endif
+ }
+ 
+ String BitmapImageDescriptor::uti() const

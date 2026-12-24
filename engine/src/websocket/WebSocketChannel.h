@@ -1,4 +1,4 @@
-// browser-lite: copy from Source/WebKitLegacy/WebCoreSupport (WebKit wpewebkit-2.54.1),
+// browser-lite: copy from Source/WebKitLegacy/WebCoreSupport (WebKit wpewebkit-2.54.5),
 // adapted to our curl SocketStream (SocketStreamHandleCurl).
 /*
  * Copyright (C) 2011, 2012 Google Inc. All rights reserved.

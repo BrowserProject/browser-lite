@@ -1,10 +1,10 @@
 # Files of lazy/ that many sites need soon: the engine fetches them in the background once it
-# runs (engine/src/main.cpp), so a page does not wait a round trip for each (#240). From 14 common sites: Noto Serif regular 9, bold 7, Mono 3, the italics
-# 1 to 2.
-lazy/fonts/noto/NotoSerif-Regular.000.ttf
-lazy/fonts/noto/NotoSerif-Bold.000.ttf
-lazy/fonts/noto/NotoSerif-Italic.000.ttf
-lazy/fonts/noto/NotoSerif-BoldItalic.000.ttf
-lazy/fonts/noto/NotoSans-Italic.000.ttf
-lazy/fonts/noto/NotoSans-BoldItalic.000.ttf
-lazy/fonts/noto/NotoSansMono-Regular.000.ttf
+# runs (engine/src/main.cpp), so a page does not wait a round trip for each (#240). From 30 common
+# sites: Arimo regular 20 and bold 12 (Arial, Helvetica), Noto Serif regular 15 and bold 13, Noto
+# Sans Mono 8, Tinos 6 (Times). An italic was read by 3 of them, the others by 2 at most (#781).
+lazy/fonts/text/Arimo-Regular.000.ttf
+lazy/fonts/text/Arimo-Bold.000.ttf
+lazy/fonts/text/NotoSerif-Regular.000.ttf
+lazy/fonts/text/NotoSerif-Bold.000.ttf
+lazy/fonts/text/NotoSansMono-Regular.000.ttf
+lazy/fonts/text/Tinos-Regular.000.ttf

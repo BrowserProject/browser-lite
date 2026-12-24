@@ -1,5 +1,6 @@
 // Split engine (#238, tools/split-engine.mjs, engine/js/deferred.js): the chunks
-// engine.deferred-<n>.wasm load after the start. The start and a simple page need none of them
+// engine.deferred-<n>.wasm load after the start. The start and a simple page need none of them,
+// nor does its connection (HTTP/2 over TLS)
 // (otherwise engine/hot-functions.txt is out of date: tools/hot-functions.mjs). A page that needs
 // deferred code (XSLT) while they are held back still works: the engine thread reads its chunk
 // itself and waits for it.
@@ -8,8 +9,11 @@
 //
 //   node tests/core/deferred-test.mjs [engine-dir]
 import fs from 'node:fs';
+import http2 from 'node:http2';
 import path from 'node:path';
+import { makeCerts } from '../fixtures/certs.mjs';
 import {
+  buildDir,
   check,
   chromiumOnly,
   collect,
@@ -17,12 +21,14 @@ import {
   finish,
   launch,
   load,
+  NO_WEBGL,
   openHost,
   serve,
   startStack,
   timeLimit,
   waitFor,
   watchErrors,
+  withCaptureDevices,
 } from '../lib/index.mjs';
 
 timeLimit();
@@ -61,19 +67,20 @@ const { url: siteURL } = await serve((req, res) => {
   res.writeHead(page ? 200 : 404, { 'Content-Type': 'text/html; charset=utf-8' }).end(page ?? '');
 });
 
+const certs = makeCerts(path.join(buildDir, 'e2e-certs'));
+const secure = http2.createSecureServer(certs.good, (_req, res) =>
+  res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }).end(PAGES.simple),
+);
+await new Promise((resolve) => secure.listen(0, '127.0.0.1', resolve));
+
 const stack = await startStack();
 const browser = await launch();
 const context = await browser.newContext();
 const page = await context.newPage();
-// Exercise the startup paths for the first and subsequent devices even on a
-// machine without a camera or microphone.
-await page.addInitScript(() => {
-  navigator.mediaDevices.enumerateDevices = async () => [
-    { kind: 'audioinput', deviceId: 'mic' },
-    { kind: 'videoinput', deviceId: 'front' },
-    { kind: 'videoinput', deviceId: 'back' },
-  ];
-});
+await withCaptureDevices(page);
+await page.addInitScript((pem) => {
+  window.blTestOptions = { engine: { extraCA: pem } };
+}, certs.ca);
 watchErrors(page);
 const results = collect(page);
 
@@ -105,7 +112,7 @@ await context.route('**/engine.deferred-*.wasm', async (route) => {
 
 check(
   'starts while the chunks are held back',
-  await openHost(page, stack.app({ url: new URL('simple', siteURL).href })),
+  await openHost(page, stack.app({ url: `https://127.0.0.1:${secure.address().port}/` })),
 );
 check('a simple page loads', (await results.wait('simple')) === '1');
 await page.waitForTimeout(1000);
@@ -146,4 +153,24 @@ await page.waitForTimeout(1000);
 check('no further request for it', requests === before, `${before} -> ${requests}`);
 
 await browser.close();
+// A host without WebGL shows the frames of the CPU painter, other code from the first frame on
+if (chromiumOnly('a start without WebGL')) {
+  const plain = await launch({ args: NO_WEBGL });
+  const host = await plain.newPage();
+  const shown = collect(host);
+  let asked = 0;
+  await host.route('**/engine.deferred-*.wasm', () => {
+    asked++;
+  });
+  await openHost(host, stack.app({ url: new URL('simple', siteURL).href }));
+  const loaded = await shown.wait('simple', 60000);
+  await host.waitForTimeout(1000);
+  check(
+    'without WebGL the start and a simple page need no deferred code either',
+    loaded === '1' && asked === 1,
+    `${asked} chunk requests`,
+  );
+  await plain.close();
+}
+secure.close();
 finish();

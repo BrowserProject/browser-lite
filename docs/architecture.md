@@ -60,7 +60,10 @@ in `ALL_PORTS`, `Source/cmake/OptionsWasm.cmake` and a `PlatformWasm.cmake` per 
 `engine/patches/` ([build.md](build.md)). WebKit's UI strings with placeholders (validation
 messages, the file input's "2 files", time labels of media controls) are formatted with WTF's
 `StringPrintStream` (`vsnprintf`, also positional `%1$d`) and take the same UTF-8 texts as the
-GLib ports (patch 0076, #363). Layout lays a box with a percentage height out again only when
+GLib ports (patch 0076, #363). WTF compares strings, hashes 16 bit text, finds set bits and
+reduces vectors with WASM SIMD (`CPU(WASM_SIMD128)`, patch 0212, #795), and the UTF-8 decoder
+copies ASCII in blocks of 16 bytes (patch 0215, #797). A line looks for fallback fonts only for
+characters outside Latin-1 or missing in the primary font (patch 0214, #796). Layout lays a box with a percentage height out again only when
 what its percentages resolve against changed, not on every layout of its parent or of the block
 they resolve against, and a flex item with such descendants only after it was measured in the
 same layout (patch 0098, #461). A transform that comes or goes on a positioned box, which has a
@@ -149,6 +152,15 @@ An attribute of an element that a `<use>` clones reaches the clones in place, li
 would have it (not for a `use`, `symbol` or `svg` element, ids and references); WebKit built the
 use's whole shadow tree again for every attribute, which Lottie changes every frame (patch 0175,
 #642).
+Selectors are matched by an interpreter (the CSS JIT of other ports makes machine code).
+`SelectorChecker` runs almost all of them in one loop with two places to go back to, the nearest
+descendant and the nearest `~` combinator, where WebKit recursed with a copied context per step;
+`:host`, `:scope`, `:visited` and rare pseudo-elements still take that path. DOM queries share one
+checker, look at the first simple selector first and count no references on the elements they
+pass (patch 0210, #794). A rule is tested against the ancestor filter before anything else
+(patch 0211). A change of an element whose subtree is restyled anyway still reaches the later
+siblings that depend on it, and `:nth-last-child(n of S)` works on the root and at the top of a
+shadow tree (patches 0217 and 0218, #798).
 `CompressionStream` and
 `DecompressionStream` take every `BufferSource`, also one of another realm such as an iframe's
 `Uint8Array`: WebKit's builtin refused chunks that failed `instanceof ArrayBuffer` of its own
@@ -250,7 +262,8 @@ Every thread instantiates `engine.wasm` itself. A split engine (#238) has the co
 start and common pages do not run in chunks `engine.deferred-<n>.wasm`: the core compiles them
 one after the other after the start, the main thread instantiates each at once, the workers at
 their first call into it (`engine/js/deferred.js`); a thread that needs a chunk before the core's
-copy arrived reads and compiles it synchronously. Formatting camera and microphone ids stays
+copy arrived reads and compiles it synchronously. The curl and image decoder threads never return
+to their JS event loop and so never get that copy: their libraries stay in the initial module (#787). Formatting camera and microphone ids stays
 in the initial module so device enumeration does not wait for a chunk (#722).
 | WasmFS OPFS proxy | Synchronous access handles for `/data` (#142) |
 
@@ -412,8 +425,9 @@ apart, `WebView.cpp`) logs where it and its compositor stand (`stallState`), wit
 compositor's phase and how long it lasts, since the scene started if it never ran (#402). Paint holding like Chrome and Safari (`WebView::holdPaintForNewPage`, #568): from the commit of a
 new page (not after the initial empty document, not for a page from the back/forward cache) the
 view keeps showing the page left. Rendering updates run as usual (layout, `requestAnimationFrame`),
-but with layers nothing goes to the compositor (`LayerTreeHostWasm::flush`), which keeps
-compositing the old committed layers, and without layers nothing is painted into the buffer. The
+but with layers nothing goes to the compositor (`LayerTreeHostWasm::flush`), which keeps the last
+frame from the moment the page left is taken apart (`holdLayerStates`, #825), and without layers
+nothing is painted into the buffer. The
 hold ends at the new page's first visually non-empty layout, at the end of its load (finished,
 failed or stopped) or after 4 s, Chrome's limit for a new page that has not painted. Pinch zoom scales the shown tiles on the compositor and commits once at the end
 (#150). After GPU loss the engine paints on the CPU and returns to the GPU on restore (#157).
@@ -452,6 +466,8 @@ like any animation: all while they stay under WebKit's 30 MB cutoff, else the on
 0141, #561).
 A JPEG drawn at half its size or smaller decodes at 1/2, 1/4 or 1/8 (WebKit's subsampling level,
 libjpeg-turbo scales in the DCT, patch 0054), drawn larger later it decodes again (#270).
+Up to three threads (half the cores) decode the images of all pages, the frames of one image on the
+same one, also for `HTMLImageElement.decode()` (patches 0202 and 0203, #788).
 The decoded frame of an image that is the contents of a compositing layer stays while the layer
 holds it: the memory cache's pruning skips it, as dropping it frees nothing and the layer's next
 update would decode it again on the engine thread (patch 0086, #432).
@@ -491,9 +507,7 @@ host, so a dedicated, nested or shared worker gets its host contexts on its own 
 shim is per thread. A worker's thread releases its host contexts with its last WebGL context
 (`WEBGL_lose_context`, patch 0120): the Web Worker runs other threads afterwards. Service workers
 have OffscreenCanvas but no WebGL (WebCore gives them no worker client). A canvas handed to an
-OffscreenCanvas (`transferControlToOffscreen`) shows each committed frame as its layer's contents
-(patch 0121: the first commit without a frame kept the layer's display pending and swallowed the
-flush of every later frame).
+OffscreenCanvas (`transferControlToOffscreen`) shows each committed frame as its layer's contents.
 
 ## Input
 
@@ -547,7 +561,8 @@ load and error events of images (WebKit's shared `EventSender`, which dispatched
 one in one task) go out in passes of at most 16 ms like WebCore's timers, ending early when input
 waits, and a document's load event waits for those of its images like in Blink instead of
 dispatching the rest at once before it (patch 0159, #614): carousels such as Swiper lay the page
-out in each image's load listener. Hidden
+out in each image's load listener. The events of a page in the back/forward cache wait until it
+comes back or goes for good (patch 0230, #821). Hidden
 views wait while the user works in a visible one (#364, see Threads). Waiting mouse moves coalesce (#350)
 into one move whose `PointerEvent.getCoalescedEvents()` lists them all, each with its own position,
 movement and time; every other trusted pointermove lists itself (#492).
@@ -808,15 +823,25 @@ fetch metadata. Not like WebKitGTK: OpenSSL's extension order and point formats 
 no TLS 1.0 and 1.1 and no `http/1.0` in ALPN, no RFC 7540 priority in HEADERS frames (nghttp2
 dropped it), on HTTP/1.1 `Host` first and `Connection` last (curl); the TCP/IP fingerprint is
 the relay's. All loaders share one request path (`LoaderStrategy.cpp`: cookies, at most 20
-redirects, CORS and CSP for pings); its responses carry curl's load timing up to the headers like
+redirects, CORS and CSP for pings). Whether a request is same-site for SameSite cookies comes from
+WebCore, for loads the engine starts itself from the engine, and a redirect over another site ends
+it (patch 0193, #785). A shared or service worker counts for the top site of the frame that started
+it (patch 0197, #782). The responses carry curl's load timing up to the headers like
 `NetworkDataTaskCurl`, which `performance.timing` reads, converted from the time origin like the
 timeline's entries (patch 0178), and an https load on an open connection has `fetchStart` as its
 `secureConnectionStart` (patch 0177, #644). curl keeps 64 connections, 6 per host (#176). A new HTTP/2
 connection carries only the request that opened it until the server's SETTINGS announce how many
 streams it allows; the waiting requests then take what the limit leaves, the rest open the next
-connection (curl patch `deps/patches/curl/0003`, #479). curl decodes gzip, deflate, br and zstd;
+connection (curl patch `deps/patches/curl/0003`, #479). Requests without a connection wait in a queue
+per host; whenever one may have become free curl tries the first of each queue, and the next one of
+it when that goes on (curl patch 0006, #790). curl decodes gzip, deflate, br and zstd;
 like in Chromium a response whose Content-Encoding also names another coding (`UTF-8`, `foo`)
-keeps its body as it is instead of failing (curl patch `deps/patches/curl/0004`, #586). The HTTP cache
+keeps its body as it is instead of failing (curl patch `deps/patches/curl/0004`, #586),
+and a coded body that ends early shows what it has (0005, #762). The
+network thread takes a response as it arrives: up to 512 KB of the body, the end of the transfer and
+the bytes sent of an upload wait in the `CurlRequest` until the engine thread has answered the
+response and follow it in the same task, and all requests share one queue of client calls that runs
+8 ms per task (patch 0201, #786). The HTTP cache
 stores responses in the host's Cache API (`<namespace>-http-v<format>`, #70, #182), partitioned
 like Chrome's HTTP cache (#213): every entry belongs to the top site, the frame site and whether
 it is the document of a subframe (`HttpCache::partition`). The top site comes from the origin of
@@ -915,7 +940,8 @@ memory and gets the `storage-locked` warning. With `storage.persistent: false`, 
 Cookies live in curl's `CookieJarDB` (SQLite). A public suffix is no cookie domain, except for the
 host that is itself one (`github.io`, `httpbin.org`): like Chrome and Firefox (RFC 6265 5.3) its
 cookies without a Domain attribute, or with one naming exactly that host, are kept host-only
-(patch 0129, #533); before, every cookie of such a host was dropped.
+(patch 0129, #533); before, every cookie of such a host was dropped. The search for the cookies of a
+request stays a prepared statement (patch 0204, #789).
 
 localStorage and sessionStorage hold 5 MiB of UTF-16 code units of keys and values per origin,
 whatever the width of the characters, like Chrome and Firefox (patch 0140, #556); WebKit counted
@@ -924,18 +950,27 @@ bytes, so text outside Latin-1 had half the room.
 Read-only files outside `/data`: `engine.data` (Noto Sans regular and bold, fontconfig with its
 cache, CA list) in memory, and `/lazy`, files of `lazy/` next to the engine that load on first
 use: `/lazy/icu`, the ICU data beyond the core linked into `engine.wasm` (`engine/icu-core.txt`,
-#228), `/lazy/fonts`, Noto Serif, Mono, the italics, more scripts, symbols, Chinese,
-Japanese, Korean and emoji (#229), and `/lazy/dictionaries`, the spell checker's (#624).
+#228), `/lazy/fonts`, Arimo, Tinos and Cousine for Arial, Times and Courier (#781), Noto Serif,
+Mono, the italics, more scripts, symbols, mathematics, Chinese, Japanese, Korean and emoji (#229),
+and `/lazy/dictionaries`, the spell checker's (#624).
 `LazyFiles.cpp` lists them from an index (sizes, so `stat` needs no request) and fetches a file
 whole on its first read, so only pages that need a locale, collation, dictionary, charset converter
 or font download it. The page main thread fetches every file into engine memory; the read waits for
 it (at most 8 s), and files fetched ahead of need are taken from there, so each is requested once
-and no read depends on the host's HTTP cache (#772). At most 12 MB wait there for a first read.
+and no read depends on the host's HTTP cache (#772). A file whose request failed is fetched again
+in the background after 5 s, then after twice as long each time; until then its reads fail at once
+(#811). At most 12 MB wait there for a first read.
 fontconfig's cache in `engine.data` already describes every font of `/lazy/fonts`, so finding a
 font for a character reads no font file; a family is matched with the bindings fontconfig stores
 for its names instead of a match per name (patch 0176, #645); Chinese, Japanese and Korean are cut into the slices of
 Google Fonts (most frequent characters first, about 30 KB each with Brotli), emoji into the
-Unicode emoji groups and the symbol fonts into Unicode blocks. Files usually needed together are
+Unicode emoji groups and the symbol fonts into Unicode blocks. The text families (`fonts/text`)
+are cut by script, the Latin letters with their punctuation first (about 18 KB with Brotli). A
+family is its first file, the others join it like `@font-face` rules with a `unicode-range`
+(`FontCache::fontRangesWithSlices`, patch 0198), so Greek or Polish text keeps its family instead
+of falling back to Noto Sans, also with the family as a `local()` source. A letter and its accents
+as characters of their own take one font, first the file of the composed letter, so the files also
+have the letters theirs are composed from and the accents (#812). Files usually needed together are
 a group (a CJK font's most frequent slices, the data of an ICU locale): the first read fetches the
 others in parallel. Once the engine runs it fetches the files of `engine/lazy-prefetch.txt` and
 the ICU groups of the user's languages in the background (#240). Once the first page loaded, ICU's
@@ -950,13 +985,15 @@ canvas text and `Intl.DisplayNames` in a long task of the engine thread wait for
 the debug log every read that waited names the page's API or the library that read (`[lazy] <path>
 ... from OffscreenCanvasRenderingContext2D.measureText`). The first read the layout waits
 for scans the rendered text outside Latin-1 and fetches the fonts and dictionaries it needs side
-by side (#252, #485);
-fonts only reached as a fallback for characters (scripts, CJK, emoji) hold up the engine thread at
-most 300 ms, the text is laid out again once they are there (#255), only the elements with text
-outside the fonts of `engine.data` (#401). Text drawn or measured into a 2D canvas has no second
+by side (#252, #485). Fonts hold up the engine thread at most 300 ms, the text is laid out again
+once they are there (#255): when only fallback fonts for characters were missing (scripts, CJK,
+emoji) the elements with text outside the fonts of `engine.data` (#401), when a family was, which
+shows with Noto Sans until then, every element with the new fonts of its style, like after a web
+font loaded (#811). Text drawn or measured into a 2D canvas has no second
 layout, the page reads its widths and pixels back at once: it waits for these fonts like for
-local ones (patch 0171, `engine/src/CanvasTextFonts.cpp`, #637) and looks up again the
-fallbacks a layout remembered as missing. The fonts of a cascade keep every fallback font their
+local ones (patch 0171, `engine/src/CanvasTextFonts.cpp`, #637) and looks up again the fonts a
+layout went on without. After 8 s without any file it goes on too, and no other read waits until one
+arrives. The fonts of a cascade keep every fallback font their
 cached shaped text points to, also the one for an emoji cluster, so a purge of WebKit's font
 cache never deletes a font that text still paints with (patch 0087, #434).
 
@@ -1109,7 +1146,8 @@ access), `engine/src/wasm/WasmBridge.cpp` passes values, and `engine/js/wasm-hos
 modules in the engine worker. `engine/js/wasm-rewrite.js` rewrites every module so each memory is
 a bounds-checked region of engine memory and `memory.buffer` is a normal ArrayBuffer (#57, #58,
 #152); this costs about 10 to 15 % speed. Limits: 2 GB per memory, 64 nested JS/Wasm calls, no
-shared memory or JSPI (#153). A command reaches the host side through an import of its own
+shared memory or JSPI (#153). A `Memory` with `shared: true` is only a shared ArrayBuffer for the
+page's scripts, no module can import it (#776). A command reaches the host side through an import of its own
 (`bl_wasm_dispatch`), which reads and writes the slots with the memory's views taken once:
 with threads and a growing memory every `HEAP` access of Emscripten's glue looks at the
 memory's buffer, 4 % of the engine thread while hCaptcha's `hsw.js` ran (#637). When only numbers cross function
@@ -1242,7 +1280,8 @@ the frame at once and has a second one for the JIT's 214 KB (#802): its workers 
 a script runs (iPhone 15), and a level of compiled code that goes through the interpreter takes 3 to
 4 KB there, so compiled code hands over to the interpreter earlier ([JIT](jit.md), #800). A one-character `replace` on a
 deep rope string (a string built by appending) probes too and then replaces in the resolved string
-(#368). The parser and the bytecode generator take the else branches of a conditional chain
+(#368). `JSON.parse` recurses 128 levels and parses deeper values without recursion (patch 0213,
+#795). The parser and the bytecode generator take the else branches of a conditional chain
 (`a ? b : c ? d : ...`, webpack's map of chunk names) in a loop, and the parser gives up at once
 when out of stack instead of retrying other readings of a deep literal at every level (patch
 0109, #499). Recursion through C++ (a getter calling a getter, proxies, `toString`, a `sort`

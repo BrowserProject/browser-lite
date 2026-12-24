@@ -68,7 +68,10 @@ constexpr uint32_t maxMemoryPages = 32768;
 // in Chrome after about 125 levels, in the middle of the engine (JSC then stays
 // half torn down, the engine hangs).
 constexpr unsigned maxCallDepth = 64;
+// Slots of the shared buffers of a thread. A module with more imports or exports (Pyodide exports
+// thousands of functions) gets buffers of its own for the call, up to the limit of Chrome.
 constexpr int slotCapacity = 1024;
+constexpr int maxSlots = 1000 * 1000 + 2;
 
 struct Slot {
     uint32_t tag;
@@ -207,7 +210,7 @@ void dropReleased(JSGlobalObject* globalObject, Realm& realm)
 
 // Pairs [tag, value, ...] from JSC into slots. Texts are copied with malloc,
 // "texts" collects them for freeing after the call.
-int writePairs(JSGlobalObject* globalObject, uint32_t realmId, JSValue pairsValue, Slot* slots, Vector<char*>& texts)
+int writePairs(JSGlobalObject* globalObject, uint32_t realmId, JSValue pairsValue, Slot* slots, int capacity, Vector<char*>& texts)
 {
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
@@ -219,7 +222,7 @@ int writePairs(JSGlobalObject* globalObject, uint32_t realmId, JSValue pairsValu
     }
     unsigned length = pairs->length();
     int count = length / 2;
-    if (count > slotCapacity) {
+    if (count > capacity) {
         throwRangeError(globalObject, scope, "browser-lite: too many values"_s);
         return -1;
     }
@@ -476,17 +479,26 @@ EncodedJSValue bridgeHost(JSGlobalObject* globalObject, CallFrame* callFrame, ui
         dropReleased(globalObject, *realm);
     int op = callFrame->argument(0).toInt32(globalObject);
     RETURN_IF_EXCEPTION(scope, { });
+    // Buffers of its own, not bigger shared ones: a call further up the stack may still use those
+    auto* pairs = dynamicDowncast<JSArray>(callFrame->argument(1));
+    int argCount = pairs ? static_cast<int>(std::min<unsigned>(pairs->length() / 2, maxSlots)) : 0;
+    int resultCount = std::clamp(callFrame->argument(2).toInt32(globalObject), 0, maxSlots);
+    RETURN_IF_EXCEPTION(scope, { });
+    Vector<Slot> ownArgs(argCount > slotCapacity ? argCount : 0);
+    Vector<Slot> ownOut(resultCount > slotCapacity ? resultCount : 0);
+    Slot* args = ownArgs.isEmpty() ? s.args : ownArgs.mutableSpan().data();
+    Slot* out = ownOut.isEmpty() ? s.out : ownOut.mutableSpan().data();
     Vector<char*> texts;
-    int count = writePairs(globalObject, realmId, callFrame->argument(1), s.args, texts);
+    int count = writePairs(globalObject, realmId, callFrame->argument(1), args, std::max(argCount, slotCapacity), texts);
     if (count < 0 || scope.exception()) {
         for (auto* text : texts)
             free(text);
         return { };
     }
-    int results = bl_wasm_dispatch(realmId, op, s.args, count, s.out, slotCapacity);
+    int results = bl_wasm_dispatch(realmId, op, args, count, out, std::max(resultCount, slotCapacity));
     for (auto* text : texts)
         free(text);
-    RELEASE_AND_RETURN(scope, JSValue::encode(readPairs(globalObject, s.out, results)));
+    RELEASE_AND_RETURN(scope, JSValue::encode(readPairs(globalObject, out, results)));
 }
 
 EncodedJSValue bridgeMemoryCreate(JSGlobalObject* globalObject, CallFrame* callFrame, uint32_t realmId)
@@ -563,6 +575,25 @@ EncodedJSValue bridgeMemoryRelease(JSGlobalObject* globalObject, CallFrame* call
     return JSValue::encode(jsUndefined());
 }
 
+// A shared ArrayBuffer of its own for a shared Memory of the page, no memory of the host side: the
+// bytes of the previous one, the rest zero. null when it is too big.
+EncodedJSValue bridgeSharedBuffer(JSGlobalObject* globalObject, CallFrame* callFrame, uint32_t)
+{
+    VM& vm = globalObject->vm();
+    auto scope = DECLARE_THROW_SCOPE(vm);
+    uint32_t pages = callFrame->argument(0).toUInt32(globalObject);
+    RETURN_IF_EXCEPTION(scope, { });
+    RefPtr buffer = pages > maxMemoryPages ? nullptr : ArrayBuffer::tryCreate(pages, pageSize);
+    if (!buffer)
+        return JSValue::encode(jsNull());
+    if (auto* previous = dynamicDowncast<JSArrayBuffer>(callFrame->argument(1))) {
+        auto bytes = previous->impl()->span();
+        memcpy(buffer->data(), bytes.data(), std::min(bytes.size(), buffer->byteLength()));
+    }
+    buffer->makeShared();
+    return JSValue::encode(JSArrayBuffer::create(vm, globalObject->arrayBufferStructure(ArrayBufferSharingMode::Shared), WTF::move(buffer)));
+}
+
 // ------------------------------------------------------------ Creating "WebAssembly"
 
 // Source of the API: read the bytes once, create the string per thread
@@ -615,11 +646,12 @@ JSObject* createBridge(JSGlobalObject* globalObject)
             return function(globalObject, callFrame, realm);
         }));
     };
-    withRealm("host"_s, 2, bridgeHost);
+    withRealm("host"_s, 3, bridgeHost);
     withRealm("memoryCreate"_s, 2, bridgeMemoryCreate);
     withRealm("memoryBuffer"_s, 1, bridgeMemoryBuffer);
     withRealm("memoryGrow"_s, 2, bridgeMemoryGrow);
     withRealm("memoryRelease"_s, 1, bridgeMemoryRelease);
+    withRealm("sharedBuffer"_s, 2, bridgeSharedBuffer);
     return bridge;
 }
 
@@ -718,7 +750,7 @@ extern "C" EMSCRIPTEN_KEEPALIVE int bl__wasm_call_guest(uint32_t realmId, uint32
     Vector<char*> texts;
     int written = -1;
     if (!scope.exception())
-        written = writePairs(globalObject, realmId, result, out, texts);
+        written = writePairs(globalObject, realmId, result, out, capacity, texts);
     if (JSC::Exception* exception = scope.exception()) {
         scope.clearException();
         // Pass the exception on: status 1 and the value. The realm may have

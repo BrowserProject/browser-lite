@@ -1,4 +1,4 @@
-// browser-lite: copy from Source/WebKitLegacy/WebCoreSupport (WebKit wpewebkit-2.54.1),
+// browser-lite: copy from Source/WebKitLegacy/WebCoreSupport (WebKit wpewebkit-2.54.5),
 // adapted to our curl SocketStream (SocketStreamHandleCurl) and permessage-deflate.
 /*
  * Copyright (C) 2011, 2012 Google Inc. All rights reserved.
@@ -34,6 +34,7 @@
 #include "config.h"
 #include "WebSocketChannel.h"
 
+#include "CookieJarWasm.h"
 #include "SocketStreamHandle.h"
 #include "SocketStreamHandleCurl.h"
 #include <JavaScriptCore/ArrayBuffer.h>
@@ -289,8 +290,12 @@ void WebSocketChannel::didOpenSocketStream(SocketStreamHandle& handle)
     }
     auto handshakeMessage = m_handshake->clientHandshakeMessage();
     std::optional<CookieRequestHeaderFieldProxy> cookieRequestHeaderFieldProxy;
-    if (m_allowCookies)
-        cookieRequestHeaderFieldProxy = CookieJar::cookieRequestHeaderFieldProxy(*m_document, m_handshake->httpURLForAuthenticationAndCookies());
+    if (m_allowCookies) {
+        auto url = m_handshake->httpURLForAuthenticationAndCookies();
+        cookieRequestHeaderFieldProxy = CookieJar::cookieRequestHeaderFieldProxy(*m_document, url);
+        // browser-lite: the site of the socket counts, not how the document was loaded
+        cookieRequestHeaderFieldProxy->sameSiteInfo = BrowserLite::sameSiteInfo(*m_document, url);
+    }
     handle.sendHandshake(WTF::move(handshakeMessage), WTF::move(cookieRequestHeaderFieldProxy), [this, protectedThis = Ref { *this }] (bool success, bool didAccessSecureCookies) {
         if (!success)
             fail("Failed to send WebSocket handshake."_s);

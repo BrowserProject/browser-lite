@@ -678,7 +678,8 @@ check(
   again,
 );
 
-// Preconnect (#247, #251): one TLS connection ahead, which the following load takes
+// Preconnect (#247, #251): one TLS connection ahead, which the following load takes, also after the
+// server's session tickets arrived on it (deps/patches/curl/0001)
 {
   const server = https.createServer(certs.good, (req, res) =>
     res.writeHead(200, { 'Content-Type': 'text/html' }).end('<title>preconnected</title>'),
@@ -689,6 +690,7 @@ check(
   const url = `https://127.0.0.1:${server.address().port}/`;
   await page.evaluate((target) => window.blTest.preconnect(target), url);
   const opened = await waitFor(() => connections === 1, 10000);
+  await page.waitForTimeout(1500);
   await load(page, url);
   const loaded = !!(await waitEvent(page, 'title:preconnected', 15000));
   check(

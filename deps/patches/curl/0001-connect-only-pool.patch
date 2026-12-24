@@ -1,9 +1,31 @@
+diff --git a/lib/conncache.c b/lib/conncache.c
+--- a/lib/conncache.c
++++ b/lib/conncache.c
+@@ -1060,9 +1060,18 @@
+   }
+   else {
+     bool input_pending = FALSE;
++    const bool idle = !CONN_INUSE(conn);
+ 
+     Curl_attach_connection(admin, conn, FALSE);
+     healthy = Curl_conn_is_alive(admin, conn, &input_pending);
++    if(healthy && input_pending && idle && !Curl_conn_is_multiplex(conn)) {
++      /* browser-lite: servers send TLS session tickets after the handshake,
++       * where a preconnected connection has nothing to read. Reading takes
++       * them in and tells them from data or the end of the connection. */
++      char c;
++      size_t nread;
++      input_pending = Curl_conn_recv(admin, &c, 1, &nread) != CURLE_AGAIN;
++    }
+     Curl_detach_connection(admin);
+     if(healthy && input_pending && !CONN_INUSE(conn) &&
+        !Curl_conn_is_multiplex(conn)) {
 diff --git a/lib/multi.c b/lib/multi.c
 --- a/lib/multi.c
 +++ b/lib/multi.c
-@@ -820,7 +820,7 @@
-   /* Tell event handling that this transfer is definitely going away */
-   Curl_multi_ev_xfer_done(multi, data);
+@@ -830,7 +830,7 @@
+   /* Remove it from any outstanding notifications */
+   Curl_mntfy_remove(data);
  
 -  if(data->set.connect_only) {
 +  if(data->set.connect_only && !data->set.connect_only_pool) {
@@ -13,7 +35,7 @@ diff --git a/lib/multi.c b/lib/multi.c
 diff --git a/lib/setopt.c b/lib/setopt.c
 --- a/lib/setopt.c
 +++ b/lib/setopt.c
-@@ -840,11 +840,14 @@
+@@ -836,11 +836,14 @@
        s->ipver = (unsigned char)arg;
      break;
    case CURLOPT_CONNECT_ONLY:
@@ -32,7 +54,7 @@ diff --git a/lib/setopt.c b/lib/setopt.c
 diff --git a/lib/url.c b/lib/url.c
 --- a/lib/url.c
 +++ b/lib/url.c
-@@ -1147,7 +1147,7 @@
+@@ -1125,7 +1125,7 @@
    conn->bits.ftp_use_eprt = data->set.ftp_use_eprt;
  #endif
    conn->ip_version = data->set.ipver;
@@ -44,7 +66,7 @@ diff --git a/lib/url.c b/lib/url.c
 diff --git a/lib/urldata.h b/lib/urldata.h
 --- a/lib/urldata.h
 +++ b/lib/urldata.h
-@@ -1034,6 +1034,7 @@
+@@ -1008,6 +1008,7 @@
    BIT(connect_only); /* make connection/request, then let application use the
                          socket */
    BIT(connect_only_ws); /* special websocket connect-only level */

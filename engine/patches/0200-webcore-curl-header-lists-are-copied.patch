@@ -1,0 +1,30 @@
+diff --git a/Source/WebCore/platform/network/curl/CurlContext.cpp b/Source/WebCore/platform/network/curl/CurlContext.cpp
+index 41766f9e65ff042c2ec29134f690f6c9f884ce2c..602543a710b55b6869b2fcdc1f2e8b3373051abd 100644
+--- a/Source/WebCore/platform/network/curl/CurlContext.cpp
++++ b/Source/WebCore/platform/network/curl/CurlContext.cpp
+@@ -471,22 +471,15 @@ void CurlHandle::removeRequestHeader(const String& name)
+ 
+ void CurlHandle::appendRequestHeader(const String& header)
+ {
++    // curl copies a list when it is set (since 8.24), so it takes the list again with every header
+     if (startsWithLettersIgnoringASCIICase(header, "proxy-"_s)) {
+-        bool needToEnable = m_proxyRequestHeaders.isEmpty();
+-
+         m_proxyRequestHeaders.append(header);
+-
+-        if (needToEnable)
+-            enableProxyRequestHeaders();
++        enableProxyRequestHeaders();
+         return;
+     }
+ 
+-    bool needToEnable = m_requestHeaders.isEmpty();
+-
+     m_requestHeaders.append(header);
+-
+-    if (needToEnable)
+-        enableRequestHeaders();
++    enableRequestHeaders();
+ }
+ 
+ void CurlHandle::enableRequestHeaders()

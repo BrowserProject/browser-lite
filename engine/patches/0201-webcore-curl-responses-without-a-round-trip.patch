@@ -1,0 +1,390 @@
+diff --git a/Source/WebCore/platform/network/curl/CurlRequest.cpp b/Source/WebCore/platform/network/curl/CurlRequest.cpp
+index 8b435a1..184c8b0 100644
+--- a/Source/WebCore/platform/network/curl/CurlRequest.cpp
++++ b/Source/WebCore/platform/network/curl/CurlRequest.cpp
+@@ -37,8 +37,10 @@
+ #include "ResourceError.h"
+ #include "SharedBuffer.h"
+ #include <wtf/CrossThreadCopier.h>
++#include <wtf/Deque.h>
+ #include <wtf/Language.h>
+ #include <wtf/MainThread.h>
++#include <wtf/NeverDestroyed.h>
+ #include <wtf/TZoneMallocInlines.h>
+ #include <wtf/text/MakeString.h>
+ 
+@@ -195,8 +197,58 @@ bool CurlRequest::isCompletedOrCancelled()
+     return m_completed || m_cancelled;
+ }
+ 
++// What the requests tell their clients goes to the main thread in one queue, a few milliseconds at
++// a time: many answers may be there at once, and each can run scripts of the page for long (a load
++// event listener), so timers, rendering and the host get their turn in between.
++static constexpr Seconds maximumDurationOfClientCalls { 8_ms };
++static Lock clientCallsLock;
++static bool areClientCallsScheduled WTF_GUARDED_BY_LOCK(clientCallsLock) { false };
++
++static Deque<Function<void()>>& clientCalls() WTF_REQUIRES_LOCK(clientCallsLock)
++{
++    static NeverDestroyed<Deque<Function<void()>>> calls;
++    return calls;
++}
++
++static void scheduleClientCalls() WTF_REQUIRES_LOCK(clientCallsLock);
++
++static void runClientCalls()
++{
++    auto end = MonotonicTime::now() + maximumDurationOfClientCalls;
++    {
++        Locker locker { clientCallsLock };
++        areClientCallsScheduled = false;
++    }
++    do {
++        Function<void()> call;
++        {
++            Locker locker { clientCallsLock };
++            if (clientCalls().isEmpty())
++                return;
++            call = clientCalls().takeFirst();
++            // Before the call: it may run a nested event loop (a dialog, a synchronous request)
++            if (!clientCalls().isEmpty())
++                scheduleClientCalls();
++        }
++        call();
++    } while (MonotonicTime::now() < end);
++}
++
++static void scheduleClientCalls()
++{
++    if (!std::exchange(areClientCallsScheduled, true))
++        callOnMainThread(runClientCalls);
++}
++
++static void postClientCall(Function<void()>&& call)
++{
++    Locker locker { clientCallsLock };
++    clientCalls().append(WTF::move(call));
++    scheduleClientCalls();
++}
++
+ /* `this` is protected inside this method. */
+-void CurlRequest::callClient(Function<void(CurlRequest&, CurlRequestClient&)>&& task)
++void CurlRequest::callClient(ClientCall&& task)
+ {
+     runOnMainThread([this, protectedThis = Ref { *this }, task = WTF::move(task)]() mutable {
+         if (m_client)
+@@ -204,9 +256,92 @@ void CurlRequest::callClient(Function<void(CurlRequest&, CurlRequestClient&)>&&
+     });
+ }
+ 
++// Until the client answered the response, at most this much of the body waits for it; then the
++// transfer pauses
++static constexpr size_t maximumDataBeforeAnswer = 512 * 1024;
++
++bool CurlRequest::holdReceivedData(std::span<const uint8_t> data)
++{
++    Locker locker { m_statusMutex };
++    if (!m_didAnswerResponse && m_heldData.size() + data.size() > maximumDataBeforeAnswer) {
++        m_isTransferPaused = true;
++        return false;
++    }
++    m_heldData.append(data);
++    if (m_didAnswerResponse)
++        deliverSoon();
++    return true;
++}
++
++void CurlRequest::holdSentBytes(SentBytes sentBytes)
++{
++    Locker locker { m_statusMutex };
++    m_heldSentBytes = sentBytes;
++    deliverSoon();
++}
++
++void CurlRequest::endTransfer(ClientCall&& completion, bool waitsForAnswer)
++{
++    if (!waitsForAnswer)
++        return callClient(WTF::move(completion));
++
++    Locker locker { m_statusMutex };
++    m_heldCompletion = WTF::move(completion);
++    if (m_didAnswerResponse)
++        deliverSoon();
++}
++
++void CurlRequest::deliverSoon()
++{
++    if (std::exchange(m_isDeliveryScheduled, true))
++        return;
++    postClientCall([protectedThis = Ref { *this }] {
++        protectedThis->deliverHeld();
++    });
++}
++
++// Everything that arrived since the last delivery, in one piece. The progress of an upload comes
++// first: a server may answer before it has everything, and the end of the transfer is the last call.
++void CurlRequest::deliverHeld()
++{
++    ASSERT(isMainThread());
++
++    Vector<uint8_t> data;
++    ClientCall completion;
++    while (true) {
++        std::optional<SentBytes> sentBytes;
++        {
++            Locker locker { m_statusMutex };
++            m_isDeliveryScheduled = false;
++            sentBytes = std::exchange(m_heldSentBytes, std::nullopt);
++            if (!sentBytes) {
++                if (!m_didAnswerResponse)
++                    return;
++                data = std::exchange(m_heldData, { });
++                completion = std::exchange(m_heldCompletion, { });
++                break;
++            }
++        }
++        if (RefPtr client = m_client)
++            client->curlDidSendData(*this, sentBytes->sent, sentBytes->total);
++    }
++
++    if (!data.isEmpty()) {
++        if (RefPtr client = m_client)
++            client->curlDidReceiveData(*this, SharedBuffer::create(WTF::move(data)));
++    }
++    if (completion) {
++        // The last call: the client may be gone after it, a delivery may still be scheduled
++        if (RefPtr client = std::exchange(m_client, nullptr))
++            completion(*this, *client);
++    }
++}
++
+ void CurlRequest::runOnMainThread(Function<void()>&& task)
+ {
+-    ensureOnMainThread(WTF::move(task));
++    if (isMainThread())
++        return task();
++    postClientCall(WTF::move(task));
+ }
+ 
+ void CurlRequest::runOnWorkerThreadIfRequired(Function<void()>&& task)
+@@ -304,10 +439,7 @@ size_t CurlRequest::willSendData(char* buffer, size_t blockSize, size_t numberOf
+         return CURL_READFUNC_ABORT;
+     }
+ 
+-    callClient([totalReadSize = m_formDataStream.totalReadSize(), totalSize = m_formDataStream.totalSize()](CurlRequest& request, CurlRequestClient& client) {
+-        client.curlDidSendData(request, totalReadSize, totalSize);
+-    });
+-
++    holdSentBytes({ m_formDataStream.totalReadSize(), m_formDataStream.totalSize() });
+     return *sendBytes;
+ }
+ 
+@@ -402,41 +534,45 @@ size_t CurlRequest::didReceiveData(std::span<const uint8_t> receivedData)
+ #endif
+ 
+     if (needToInvokeDidReceiveResponse()) {
+-        // Pause until completeDidReceiveResponse() is called.
+-        invokeDidReceiveResponse(m_response, [this] {
+-            runOnWorkerThreadIfRequired([this, protectedThis = Ref { *this }]() {
+-                if (isCompletedOrCancelled() || !m_curlHandle)
+-                    return;
+-
+-                // Unpause a connection
+-                m_curlHandle->pause(CURLPAUSE_CONT);
++        if (!m_multipartHandle)
++            invokeDidReceiveResponse(m_response);
++        else {
++            // Pause until completeDidReceiveResponse() is called.
++            invokeDidReceiveResponse(m_response, [this] {
++                runOnWorkerThreadIfRequired([this, protectedThis = Ref { *this }]() {
++                    resumeTransfer();
++                });
+             });
+-        });
++            return CURL_WRITEFUNC_PAUSE;
++        }
++    }
+ 
++    if (!m_multipartHandle && !holdReceivedData(receivedData))
+         return CURL_WRITEFUNC_PAUSE;
+-    }
+ 
+     m_totalReceivedSize += receivedData.size();
+ 
+-    if (receivedData.size()) {
+-        if (m_multipartHandle) {
+-            m_multipartHandle->didReceiveMessage(receivedData);
+-            if (m_multipartHandle->hasError())
++    if (receivedData.size() && m_multipartHandle) {
++        m_multipartHandle->didReceiveMessage(receivedData);
++        if (m_multipartHandle->hasError())
+ #if LIBCURL_VERSION_NUM >= 0x075700
+-                return CURL_WRITEFUNC_ERROR;
++            return CURL_WRITEFUNC_ERROR;
+ #else
+-                return 0;
++            return 0;
+ #endif
+-        } else {
+-            callClient([buffer = SharedBuffer::create(receivedData)](CurlRequest& request, CurlRequestClient& client) mutable {
+-                client.curlDidReceiveData(request, WTF::move(buffer));
+-            });
+-        }
+     }
+ 
+     return receivedData.size();
+ }
+ 
++void CurlRequest::resumeTransfer()
++{
++    if (isCompletedOrCancelled() || !m_curlHandle)
++        return;
++
++    m_curlHandle->pause(CURLPAUSE_CONT);
++}
++
+ void CurlRequest::didReceiveHeaderFromMultipart(Vector<String>&& headers)
+ {
+     if (isCompletedOrCancelled())
+@@ -499,16 +635,21 @@ void CurlRequest::didCompleteTransfer(CURLcode result)
+     bool isProxyAuthenticationRequired = result == CURLE_RECV_ERROR && m_response.httpConnectCode == 407;
+     if (needToInvokeDidReceiveResponse() && (result == CURLE_OK || isProxyAuthenticationRequired || isConnectionCloseEndOfBody)) {
+         // Processing of didReceiveResponse() has not been completed. (For example, HEAD Method, Proxy authentication, etc.)
+-        m_mustInvokeCancelTransfer = true;
+-        invokeDidReceiveResponse(m_response, [this, result]() mutable {
+-            m_mustInvokeCancelTransfer = false;
+-            runOnWorkerThreadIfRequired([this, protectedThis = Ref { *this }, result]() {
+-                didCompleteTransfer(result);
++        if (!m_multipartHandle)
++            invokeDidReceiveResponse(m_response);
++        else {
++            m_mustInvokeCancelTransfer = true;
++            invokeDidReceiveResponse(m_response, [this, result]() mutable {
++                m_mustInvokeCancelTransfer = false;
++                runOnWorkerThreadIfRequired([this, protectedThis = Ref { *this }, result]() {
++                    didCompleteTransfer(result);
++                });
+             });
+-        });
+-        return;
++            return;
++        }
+     }
+ 
++    bool waitsForAnswer = m_didNotifyResponse && !m_multipartHandle;
+     if (result == CURLE_OK || isConnectionCloseEndOfBody) {
+         if (m_multipartHandle && !m_multipartHandle->completed()) {
+             m_multipartHandle->didCompleteMessage();
+@@ -516,14 +657,13 @@ void CurlRequest::didCompleteTransfer(CURLcode result)
+         }
+ 
+         auto metrics = networkLoadMetrics();
++        metrics.responseEnd = MonotonicTime::now();
++        metrics.markComplete();
+ 
+         finalizeTransfer();
+-        callClient([networkLoadMetrics = WTF::move(metrics)](CurlRequest& request, CurlRequestClient& client) mutable {
+-            networkLoadMetrics.responseEnd = MonotonicTime::now();
+-            networkLoadMetrics.markComplete();
+-
++        endTransfer([networkLoadMetrics = WTF::move(metrics)](CurlRequest& request, CurlRequestClient& client) mutable {
+             client.curlDidComplete(request, WTF::move(networkLoadMetrics));
+-        });
++        }, waitsForAnswer);
+     } else {
+ #if PLATFORM(WASM)
+         long socketError = 0;
+@@ -540,9 +680,9 @@ void CurlRequest::didCompleteTransfer(CURLcode result)
+             certificateInfo = WTF::move(*info);
+ 
+         finalizeTransfer();
+-        callClient([error = WTF::move(resourceError), certificateInfo = WTF::move(certificateInfo)](CurlRequest& request, CurlRequestClient& client) mutable {
++        endTransfer([error = WTF::move(resourceError), certificateInfo = WTF::move(certificateInfo)](CurlRequest& request, CurlRequestClient& client) mutable {
+             client.curlDidFailWithError(request, WTF::move(error), WTF::move(certificateInfo));
+-        });
++        }, waitsForAnswer);
+     }
+ 
+     {
+@@ -699,7 +839,10 @@ void CurlRequest::invokeDidReceiveResponse(const CurlResponse& response, Functio
+ 
+     // FIXME: Replace this isolatedCopy with WTF::move.
+     callClient([response = response.isolatedCopy()](CurlRequest& request, CurlRequestClient& client) mutable {
++        request.m_isCallingClientWithResponse = true;
+         client.curlDidReceiveResponse(request, WTF::move(response));
++        request.m_isCallingClientWithResponse = false;
++        request.deliverHeld();
+     });
+ }
+ 
+@@ -709,13 +852,29 @@ void CurlRequest::completeDidReceiveResponse()
+     ASSERT(m_didNotifyResponse);
+     ASSERT(!m_didReturnFromNotify || m_multipartHandle);
+ 
+-    if (isCompletedOrCancelled())
++    // The transfer may be through already
++    if (isCancelled())
+         return;
+ 
+     m_didReturnFromNotify = true;
+ 
+     if (auto responseCompletionHandler = WTF::move(m_responseCompletionHandler))
+         responseCompletionHandler();
++
++    bool isTransferPaused;
++    {
++        Locker locker { m_statusMutex };
++        m_didAnswerResponse = true;
++        isTransferPaused = std::exchange(m_isTransferPaused, false);
++        // Within the call for the response what is held follows right after it
++        if (!m_isCallingClientWithResponse && (!m_heldData.isEmpty() || m_heldCompletion))
++            deliverSoon();
++    }
++    if (isTransferPaused) {
++        runOnWorkerThreadIfRequired([this, protectedThis = Ref { *this }]() {
++            resumeTransfer();
++        });
++    }
+ }
+ 
+ NetworkLoadMetrics CurlRequest::networkLoadMetrics()
+diff --git a/Source/WebCore/platform/network/curl/CurlRequest.h b/Source/WebCore/platform/network/curl/CurlRequest.h
+index db2c452..8dde364 100644
+--- a/Source/WebCore/platform/network/curl/CurlRequest.h
++++ b/Source/WebCore/platform/network/curl/CurlRequest.h
+@@ -97,7 +97,20 @@ private:
+ 
+     void startWithJobManager();
+ 
+-    void callClient(Function<void(CurlRequest&, CurlRequestClient&)>&&);
++    using ClientCall = Function<void(CurlRequest&, CurlRequestClient&)>;
++    void callClient(ClientCall&&);
++    // The progress of the upload, the body and the end of the transfer wait here for the main thread,
++    // the latter two also until the client answered the response
++    struct SentBytes {
++        unsigned long long sent;
++        unsigned long long total;
++    };
++    void holdSentBytes(SentBytes);
++    bool holdReceivedData(std::span<const uint8_t>);
++    void endTransfer(ClientCall&&, bool waitsForAnswer);
++    void resumeTransfer();
++    void deliverSoon() WTF_REQUIRES_LOCK(m_statusMutex);
++    void deliverHeld();
+     void runOnMainThread(Function<void()>&&);
+     void runOnWorkerThreadIfRequired(Function<void()>&&);
+ 
+@@ -144,6 +157,13 @@ private:
+     Lock m_statusMutex;
+     bool m_cancelled { false };
+     bool m_completed { false };
++    std::optional<SentBytes> m_heldSentBytes WTF_GUARDED_BY_LOCK(m_statusMutex);
++    Vector<uint8_t> m_heldData WTF_GUARDED_BY_LOCK(m_statusMutex);
++    ClientCall m_heldCompletion WTF_GUARDED_BY_LOCK(m_statusMutex);
++    bool m_didAnswerResponse WTF_GUARDED_BY_LOCK(m_statusMutex) { false };
++    bool m_isDeliveryScheduled WTF_GUARDED_BY_LOCK(m_statusMutex) { false };
++    bool m_isTransferPaused WTF_GUARDED_BY_LOCK(m_statusMutex) { false };
++    bool m_isCallingClientWithResponse { false };
+ 
+     ResourceRequest m_request;
+     String m_user;

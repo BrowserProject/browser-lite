@@ -23,6 +23,7 @@ set(BL_LEGACY_STORAGE_SOURCES
 
 add_executable(BrowserLiteEngine
     ${BL_ENGINE_SRC}/BackForwardList.cpp
+    ${BL_ENGINE_SRC}/BroadcastChannels.cpp
     ${BL_ENGINE_SRC}/Choosers.cpp
     ${BL_ENGINE_SRC}/Clients.cpp
     ${BL_ENGINE_SRC}/Compositor.cpp

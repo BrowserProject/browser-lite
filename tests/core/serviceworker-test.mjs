@@ -569,11 +569,11 @@ check(
   (await result('bigdeleted', 30000)) === 'true',
   results.get('bigdeleted'),
 );
-await page.waitForTimeout(1500);
+const deleted = Date.now();
 check(
   'Cache API: files of the deleted cache gone',
-  (await bodyFiles()) === 1,
-  String(await bodyFiles()),
+  await waitFor(async () => (await bodyFiles()) === 1),
+  `${await bodyFiles()} left after ${Date.now() - deleted} ms`,
 );
 await softUpdateDone(checkFetches);
 

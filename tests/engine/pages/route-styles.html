@@ -156,21 +156,27 @@ function measure() {
   $('many').innerHTML = rows(1000);
   $('plain').innerHTML = rows(1000);
   document.body.offsetHeight;
-  const median = (run) => {
+  // The fastest of 9 samples, the least disturbed by other work of the engine. A sample takes
+  // several runs, because the clock of a page counts whole milliseconds
+  const RUNS = 5;
+  const fastest = (run) => {
     const times = [];
-    for (let i = 0; i < 9; i++) {
+    for (let sample = 0; sample < 9; sample++) {
       const start = performance.now();
-      run(i);
-      document.body.offsetHeight;
-      times.push(performance.now() - start);
+      for (let i = 0; i < RUNS; i++) {
+        run(sample * RUNS + i);
+        document.body.offsetHeight;
+      }
+      times.push((performance.now() - start) / RUNS);
     }
-    times.sort((a, b) => a - b);
-    return times[4];
+    return Math.min(...times);
   };
-  const all = median(() => $('many').classList.toggle('flip'));
-  const plain = median(() => $('plain').classList.toggle('flip'));
+  const flip = (id) => () => $(id).classList.toggle('flip');
+  fastest(flip('many'));
+  const all = fastest(flip('many'));
+  const plain = fastest(flip('plain'));
   $('many').firstChild.classList.add('one');
-  const removed = median((i) => {
+  const removed = fastest((i) => {
     const sheet = addStyle(`one-${i}`, `.one { padding-left: ${i}px; }`);
     document.body.offsetHeight;
     sheet.remove();
@@ -196,7 +202,8 @@ function measure() {
   }, () => document.documentElement.classList.toggle('root-class'));
   const svg = after((i) => { $('label').textContent = `Label ${i}`; }, () => document.body.classList.toggle('k'));
   console.log(`ROUTESTYLES all=${all.toFixed(2)}ms plain=${plain.toFixed(2)}ms removed=${removed.toFixed(2)}ms root=${root.toFixed(2)}ms svg=${svg.toFixed(2)}ms`);
-  if (all / plain > 1.5) results.push(`custom properties on ::before and ::after cost ${Math.round((all / plain) * 100)}% of a restyle without`);
+  // About 115 %, without patch 0173 370 %
+  if (all / plain > 2) results.push(`custom properties on ::before and ::after cost ${Math.round((all / plain) * 100)}% of a restyle without`);
   if (removed / all > 0.5) results.push(`a removed sheet costs ${Math.round((removed / all) * 100)}% of a full restyle`);
   if (root / all > 0.5) results.push(`a class on the root after a new style resolver costs ${Math.round((root / all) * 100)}% of a full restyle`);
   if (svg / all > 0.5) results.push(`a class on the body after SVG text was measured costs ${Math.round((svg / all) * 100)}% of a full restyle`);

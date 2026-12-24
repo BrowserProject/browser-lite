@@ -14,6 +14,9 @@ if (!BROWSERS[BROWSER]) throw new Error(`BL_BROWSER=${BROWSER}: chromium, firefo
 /** Headless Chromium has no WebGL without these flags (ignored in Firefox). */
 export const SWIFTSHADER = ['--use-angle=swiftshader', '--enable-unsafe-swiftshader'];
 
+/** Chromium switches for a host without WebGL, also in workers: the engine paints on the CPU. */
+export const NO_WEBGL = ['--disable-gpu', '--disable-software-rasterizer'];
+
 // Firefox preferences that stand in for the Chromium switches of the tests; other switches are
 // dropped. Firefox has no clipboard permission, the testing pref lets pages read without a prompt.
 // Sound starts without a gesture, like in headless Chromium.
@@ -88,3 +91,16 @@ export async function emulateTouchPoints(context) {
       Object.defineProperty(Navigator.prototype, 'maxTouchPoints', { get: () => 5 }),
     );
 }
+
+/**
+ * A microphone and two cameras in every page of a page or context, also on a machine without any:
+ * the engine sets up the devices of the host at its start.
+ */
+export const withCaptureDevices = (target) =>
+  target.addInitScript(() => {
+    navigator.mediaDevices.enumerateDevices = async () => [
+      { kind: 'audioinput', deviceId: 'mic' },
+      { kind: 'videoinput', deviceId: 'front' },
+      { kind: 'videoinput', deviceId: 'back' },
+    ];
+  });

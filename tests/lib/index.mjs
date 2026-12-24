@@ -3,12 +3,14 @@
 export { TIMEOUT, VERBOSE, buildDir, engineDir, root } from './env.mjs';
 export {
   BROWSER,
+  NO_WEBGL,
   SWIFTSHADER,
   chromiumOnly,
   emulateTouchPoints,
   launch,
   launchProfile,
   permissions,
+  withCaptureDevices,
 } from './browser.mjs';
 export { trackWorkerCanvases, viewCanvases } from './canvases.mjs';
 export { clipboardImage, trackClipboardImages } from './clipboard.mjs';

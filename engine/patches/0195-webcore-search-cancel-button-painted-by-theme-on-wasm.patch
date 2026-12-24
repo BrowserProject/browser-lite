@@ -1,0 +1,114 @@
+diff --git a/Source/WebCore/css/themeAdwaita.css b/Source/WebCore/css/themeAdwaita.css
+index 51c02db5ff59e71c276281a061febaeaf3c906eb..ad13dbe117405eb38507e6e79380129e627e5b61 100644
+--- a/Source/WebCore/css/themeAdwaita.css
++++ b/Source/WebCore/css/themeAdwaita.css
+@@ -36,6 +36,16 @@ input[type="search"]::-webkit-search-results-decoration {
+     mask-size: 1em 1em;
+ }
+ 
++#if defined(WTF_PLATFORM_WASM) && WTF_PLATFORM_WASM
++/* browser-lite: RenderThemeAdwaita paints the button, so that appearance: none hides it */
++input[type="search"]::-webkit-search-cancel-button {
++    color: color-mix(in srgb, currentcolor 75%, transparent);
++}
++
++input[type="search"]::-webkit-search-cancel-button:hover {
++    color: inherit;
++}
++#else
+ input[type="search"]::-webkit-search-cancel-button {
+     appearance: none;
+     box-shadow: none !important;
+@@ -58,18 +68,26 @@ body[dir="rtl"] input[type="search"]::-webkit-search-cancel-button {
+     mask-size: 1em 1em;
+ }
+ 
+-input[type="search"]::-webkit-search-results-button,
+-input[type="search"]::-webkit-search-results-decoration,
+ input[type="search"]::-webkit-search-cancel-button {
+     background-color: currentColor;
+     opacity: .75;
+ }
+ 
+-input[type="search"]::-webkit-search-results-button:hover,
+-input[type="search"]::-webkit-search-results-decoration:hover,
+ input[type="search"]::-webkit-search-cancel-button:hover {
+     opacity: 1;
+ }
++#endif
++
++input[type="search"]::-webkit-search-results-button,
++input[type="search"]::-webkit-search-results-decoration {
++    background-color: currentColor;
++    opacity: .75;
++}
++
++input[type="search"]::-webkit-search-results-button:hover,
++input[type="search"]::-webkit-search-results-decoration:hover {
++    opacity: 1;
++}
+ 
+ #if defined(WTF_PLATFORM_WASM) && WTF_PLATFORM_WASM
+ /* browser-lite: buttons, checkboxes and radios take the room they take in Chrome and Firefox */
+diff --git a/Source/WebCore/rendering/adwaita/RenderThemeAdwaita.cpp b/Source/WebCore/rendering/adwaita/RenderThemeAdwaita.cpp
+index 0fad14cf8ed795196bcea102bbb45107a79f9aa9..5704dc30789ca9d742dd30fc6dedf252e184633e 100644
+--- a/Source/WebCore/rendering/adwaita/RenderThemeAdwaita.cpp
++++ b/Source/WebCore/rendering/adwaita/RenderThemeAdwaita.cpp
+@@ -65,7 +65,9 @@
+ #endif
+ 
+ #if PLATFORM(WASM)
++#include "GraphicsContextStateSaver.h"
+ #include "MediaControlsImagesWasm.h"
++#include "SVGPathUtilities.h"
+ #endif
+ 
+ namespace WebCore {
+@@ -354,6 +356,32 @@ void RenderThemeAdwaita::adjustSearchFieldStyle(Style::ComputedStyle& style, con
+     adjustTextFieldStyle(style, element);
+ }
+ 
++#if PLATFORM(WASM)
++void RenderThemeAdwaita::adjustSearchFieldCancelButtonStyle(Style::ComputedStyle& style, const Element*) const
++{
++    float size = style.fontDescription().specifiedSize();
++    style.setWidth(Style::PreferredSize::Fixed { size });
++    style.setHeight(Style::PreferredSize::Fixed { size });
++}
++
++bool RenderThemeAdwaita::paintSearchFieldCancelButton(const RenderBox& box, const PaintInfo& paintInfo, const FloatRect& rect)
++{
++    // The icon of themeAdwaita.css (16 x 16)
++    static NeverDestroyed<Path> icon = buildPathFromString("M6 2L0 8l6 6h9.035A1.03 1.03 0 0 0 16 13V3c0-.53-.346-1-1.009-1zm1 3h1.031c.255.011.51.129.688.313L10 6.593l1.313-1.28c.265-.231.446-.306.687-.313h1v1c0 .286-.034.55-.25.75l-1.281 1.281 1.25 1.25c.188.188.281.454.281.719v1h-1c-.265 0-.53-.093-.719-.281L10 9.438l-1.281 1.28A1.015 1.015 0 0 1 8 11H7v-1c0-.265.093-.53.281-.719l1.282-1.25L7.28 6.75A.909.909 0 0 1 7 6z"_s);
++    auto& context = paintInfo.context();
++    GraphicsContextStateSaver stateSaver(context);
++    context.translate(rect.location());
++    context.scale(FloatSize { rect.width() / 16, rect.height() / 16 });
++    if (box.writingMode().isBidiRTL()) {
++        context.translate(16, 0);
++        context.scale(FloatSize { -1, 1 });
++    }
++    context.setFillColor(box.style().visitedDependentColorApplyingColorFilter());
++    context.fillPath(icon.get());
++    return false;
++}
++#endif
++
+ void RenderThemeAdwaita::adjustMenuListStyle(Style::ComputedStyle& style, const Element* element) const
+ {
+     RenderTheme::adjustMenuListStyle(style, element);
+diff --git a/Source/WebCore/rendering/adwaita/RenderThemeAdwaita.h b/Source/WebCore/rendering/adwaita/RenderThemeAdwaita.h
+index 3253ee6a75e74721da6940925060993939b44de6..781066ce0146ba62386c93faf7edafa49114cd86 100644
+--- a/Source/WebCore/rendering/adwaita/RenderThemeAdwaita.h
++++ b/Source/WebCore/rendering/adwaita/RenderThemeAdwaita.h
+@@ -78,6 +78,10 @@ public:
+     void adjustTextFieldStyle(Style::ComputedStyle&, const Element*) const final;
+     void adjustTextAreaStyle(Style::ComputedStyle&, const Element*) const final;
+     void adjustSearchFieldStyle(Style::ComputedStyle&, const Element*) const final;
++#if PLATFORM(WASM)
++    void adjustSearchFieldCancelButtonStyle(Style::ComputedStyle&, const Element*) const final;
++    bool paintSearchFieldCancelButton(const RenderBox&, const PaintInfo&, const FloatRect&) final;
++#endif
+ 
+     bool popsMenuBySpaceOrReturn() const final { return true; }
+     void adjustMenuListStyle(Style::ComputedStyle&, const Element*) const final;

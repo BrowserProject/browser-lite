@@ -102,7 +102,7 @@ async function newPage() {
   context.on('request', (request) => requested.add(new URL(request.url()).pathname));
   check('browser in de-CH starts', await openHost(page, stack.app({ url: pageURL })));
   const ahead = [
-    '/engine/lazy/fonts/noto/NotoSerif-Regular.000.ttf',
+    '/engine/lazy/fonts/text/NotoSerif-Regular.000.ttf',
     '/engine/lazy/icu/icudt78l/de.res',
     '/engine/lazy/icu/icudt78l/curr/de.res',
   ];

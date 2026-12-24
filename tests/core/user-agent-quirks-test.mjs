@@ -58,7 +58,10 @@ await run(desktop, 'desktop', 'Linux x86_64', [
   ['https://duckduckgo.com/', MAC],
   ['https://finance.yahoo.com/', MAC],
   ['https://docs.google.com/', CHROME],
+  ['https://play.xbox.com/', CHROME],
+  ['https://www.rts.ch/', CHROME],
   ['https://bugzilla.redhat.com/', FIREFOX],
+  ['https://play.geforcenow.com/', FIREFOX],
   ['https://accounts.google.com/', DESKTOP],
   ['https://www.google.com/maps', DESKTOP],
 ]);

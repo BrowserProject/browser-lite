@@ -417,6 +417,11 @@ void VideoFrame::copyTo(std::span<uint8_t> destination, VideoPixelFormat format,
     callback(WTF::move(result));
 }
 
+bool VideoFrame::is10bits() const
+{
+    return false;
+}
+
 RefPtr<NativeImage> VideoFrame::copyNativeImage() const
 {
     auto image = static_cast<const VideoFrameWasm&>(*this).image();

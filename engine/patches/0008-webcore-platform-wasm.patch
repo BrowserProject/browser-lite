@@ -21,7 +21,7 @@ index 74d2b4514b..450a496b6e 100644
  #elif USE(ATSPI)
      RefPtr<AccessibilityObjectAtspi> m_wrapper;
 diff --git a/Source/WebCore/dom/DataTransfer.cpp b/Source/WebCore/dom/DataTransfer.cpp
-index 2cc4626d71..150bfabf59 100644
+index 2cc4626d71..1db63aca01 100644
 --- a/Source/WebCore/dom/DataTransfer.cpp
 +++ b/Source/WebCore/dom/DataTransfer.cpp
 @@ -264,7 +264,8 @@ bool DataTransfer::shouldSuppressGetAndSetDataToAvoidExposingFilePaths() const
@@ -35,7 +35,7 @@ index 2cc4626d71..150bfabf59 100644
  #elif PLATFORM(GTK) || PLATFORM(WPE)
      // File drag access is disabled until https://webkit.org/b/271957 is resolved for GTK/WPE ports.
 diff --git a/Source/WebCore/editing/libwpe/EditorLibWPE.cpp b/Source/WebCore/editing/libwpe/EditorLibWPE.cpp
-index d0a3d5c048..ba474625a1 100644
+index d0a3d5c048..95fb909f69 100644
 --- a/Source/WebCore/editing/libwpe/EditorLibWPE.cpp
 +++ b/Source/WebCore/editing/libwpe/EditorLibWPE.cpp
 @@ -26,7 +26,7 @@
@@ -92,10 +92,10 @@ index d0a3d5c048..ba474625a1 100644
 -#endif // USE(LIBWPE)
 +#endif // USE(LIBWPE) || PLATFORM(WASM)
 diff --git a/Source/WebCore/page/ChromeClient.h b/Source/WebCore/page/ChromeClient.h
-index 3faf7a53b6..78968b2178 100644
+index c884441710..60e0cd155c 100644
 --- a/Source/WebCore/page/ChromeClient.h
 +++ b/Source/WebCore/page/ChromeClient.h
-@@ -587,7 +587,7 @@ public:
+@@ -590,7 +590,7 @@ public:
      virtual void AXFinishFrameLoad() = 0;
  #endif
  
@@ -187,7 +187,7 @@ index 071f9fa0e6..48318dad3b 100644
          std::optional<uint64_t> m_preeditSelectionRangeStart;
          std::optional<uint64_t> m_preeditSelectionRangeLength;
 diff --git a/Source/WebCore/platform/PlatformPasteboard.h b/Source/WebCore/platform/PlatformPasteboard.h
-index be45b4c096..a039e97cdc 100644
+index be45b4c096..51a9bff158 100644
 --- a/Source/WebCore/platform/PlatformPasteboard.h
 +++ b/Source/WebCore/platform/PlatformPasteboard.h
 @@ -64,7 +64,7 @@ enum class PasteboardDataLifetime : bool { Persistent, Ephemeral };
@@ -252,7 +252,7 @@ index c33e4efbe5..5de0bc09ed 100644
  namespace WebCore {
  
 diff --git a/Source/WebCore/platform/libwpe/PasteboardLibWPE.cpp b/Source/WebCore/platform/libwpe/PasteboardLibWPE.cpp
-index 19c4683b7f..9682f212f2 100644
+index 19c4683b7f..65706a9eeb 100644
 --- a/Source/WebCore/platform/libwpe/PasteboardLibWPE.cpp
 +++ b/Source/WebCore/platform/libwpe/PasteboardLibWPE.cpp
 @@ -26,14 +26,26 @@
@@ -477,7 +477,7 @@ index 19c4683b7f..9682f212f2 100644
 +#endif // USE(LIBWPE) || PLATFORM(WASM)
 diff --git a/Source/WebCore/platform/wasm/CurlSSLHandleWasm.cpp b/Source/WebCore/platform/wasm/CurlSSLHandleWasm.cpp
 new file mode 100644
-index 0000000000..b26fac25b3
+index 0000000000..ba40d6346f
 --- /dev/null
 +++ b/Source/WebCore/platform/wasm/CurlSSLHandleWasm.cpp
 @@ -0,0 +1,103 @@
@@ -586,7 +586,7 @@ index 0000000000..b26fac25b3
 +} // namespace WebCore
 diff --git a/Source/WebCore/platform/wasm/DragWasm.cpp b/Source/WebCore/platform/wasm/DragWasm.cpp
 new file mode 100644
-index 0000000000..2382b6551d
+index 0000000000..dd1647c529
 --- /dev/null
 +++ b/Source/WebCore/platform/wasm/DragWasm.cpp
 @@ -0,0 +1,214 @@
@@ -806,7 +806,7 @@ index 0000000000..2382b6551d
 +#endif // ENABLE(DRAG_SUPPORT)
 diff --git a/Source/WebCore/platform/wasm/GraphicsLayerWasm.cpp b/Source/WebCore/platform/wasm/GraphicsLayerWasm.cpp
 new file mode 100644
-index 0000000000..21f20a994d
+index 0000000000..ade32b49fc
 --- /dev/null
 +++ b/Source/WebCore/platform/wasm/GraphicsLayerWasm.cpp
 @@ -0,0 +1,59 @@
@@ -871,7 +871,7 @@ index 0000000000..21f20a994d
 +#endif // !USE(COORDINATED_GRAPHICS)
 diff --git a/Source/WebCore/platform/wasm/MIMETypeRegistryWasm.cpp b/Source/WebCore/platform/wasm/MIMETypeRegistryWasm.cpp
 new file mode 100644
-index 0000000000..52a8f422c9
+index 0000000000..7fb211237c
 --- /dev/null
 +++ b/Source/WebCore/platform/wasm/MIMETypeRegistryWasm.cpp
 @@ -0,0 +1,168 @@
@@ -1117,7 +1117,7 @@ index 0000000000..662c4c9334
 +} // namespace WebCore
 diff --git a/Source/WebCore/platform/wasm/PlatformKeyboardEventWasm.cpp b/Source/WebCore/platform/wasm/PlatformKeyboardEventWasm.cpp
 new file mode 100644
-index 0000000000..01b44c5401
+index 0000000000..c1f057d1d1
 --- /dev/null
 +++ b/Source/WebCore/platform/wasm/PlatformKeyboardEventWasm.cpp
 @@ -0,0 +1,48 @@
@@ -1171,7 +1171,7 @@ index 0000000000..01b44c5401
 +} // namespace WebCore
 diff --git a/Source/WebCore/platform/wasm/PlatformPasteboardWasm.cpp b/Source/WebCore/platform/wasm/PlatformPasteboardWasm.cpp
 new file mode 100644
-index 0000000000..ef98545c58
+index 0000000000..90b3c91a47
 --- /dev/null
 +++ b/Source/WebCore/platform/wasm/PlatformPasteboardWasm.cpp
 @@ -0,0 +1,124 @@
@@ -1301,7 +1301,7 @@ index 0000000000..ef98545c58
 +#endif // PLATFORM(WASM)
 diff --git a/Source/WebCore/platform/wasm/PlatformScreenWasm.cpp b/Source/WebCore/platform/wasm/PlatformScreenWasm.cpp
 new file mode 100644
-index 0000000000..a201215d91
+index 0000000000..704021603a
 --- /dev/null
 +++ b/Source/WebCore/platform/wasm/PlatformScreenWasm.cpp
 @@ -0,0 +1,83 @@
@@ -1390,7 +1390,7 @@ index 0000000000..a201215d91
 +} // namespace WebCore
 diff --git a/Source/WebCore/platform/wasm/PlatformSpeechSynthesizerWasm.cpp b/Source/WebCore/platform/wasm/PlatformSpeechSynthesizerWasm.cpp
 new file mode 100644
-index 0000000000..f7a9d3a3c6
+index 0000000000..76f3b39cfb
 --- /dev/null
 +++ b/Source/WebCore/platform/wasm/PlatformSpeechSynthesizerWasm.cpp
 @@ -0,0 +1,232 @@
@@ -1628,10 +1628,10 @@ index 0000000000..f7a9d3a3c6
 +#endif // ENABLE(SPEECH_SYNTHESIS)
 diff --git a/Source/WebCore/platform/wasm/SystemFontDatabaseWasm.cpp b/Source/WebCore/platform/wasm/SystemFontDatabaseWasm.cpp
 new file mode 100644
-index 0000000000..ba4b11cc12
+index 0000000000..ca6ab2ced2
 --- /dev/null
 +++ b/Source/WebCore/platform/wasm/SystemFontDatabaseWasm.cpp
-@@ -0,0 +1,50 @@
+@@ -0,0 +1,43 @@
 +/*
 + * Copyright (C) 2026 browser-lite contributors
 + *
@@ -1661,15 +1661,8 @@ index 0000000000..ba4b11cc12
 +#include "SystemFontDatabase.h"
 +
 +#include "WebKitFontFamilyNames.h"
-+#include <wtf/NeverDestroyed.h>
 +
 +namespace WebCore {
-+
-+SystemFontDatabase& SystemFontDatabase::singleton()
-+{
-+    static NeverDestroyed<SystemFontDatabase> database = SystemFontDatabase();
-+    return database.get();
-+}
 +
 +auto SystemFontDatabase::platformSystemFontShorthandInfo(FontShorthand) -> SystemFontShorthandInfo
 +{
@@ -1684,7 +1677,7 @@ index 0000000000..ba4b11cc12
 +} // namespace WebCore
 diff --git a/Source/WebCore/platform/wasm/UserAgentWasm.cpp b/Source/WebCore/platform/wasm/UserAgentWasm.cpp
 new file mode 100644
-index 0000000000..d32c0e60ad
+index 0000000000..a1352bf3dc
 --- /dev/null
 +++ b/Source/WebCore/platform/wasm/UserAgentWasm.cpp
 @@ -0,0 +1,49 @@
@@ -1739,7 +1732,7 @@ index 0000000000..d32c0e60ad
 +} // namespace WebCore
 diff --git a/Source/WebCore/platform/wasm/WasmPlatform.cpp b/Source/WebCore/platform/wasm/WasmPlatform.cpp
 new file mode 100644
-index 0000000000..7660c42e7f
+index 0000000000..767103e66e
 --- /dev/null
 +++ b/Source/WebCore/platform/wasm/WasmPlatform.cpp
 @@ -0,0 +1,113 @@

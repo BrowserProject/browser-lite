@@ -1,0 +1,35 @@
+diff --git a/Source/WebCore/css/SelectorChecker.cpp b/Source/WebCore/css/SelectorChecker.cpp
+index 9572c2f78..b7ef456a1 100644
+--- a/Source/WebCore/css/SelectorChecker.cpp
++++ b/Source/WebCore/css/SelectorChecker.cpp
+@@ -1309,20 +1309,20 @@ bool SelectorChecker::checkOne(CheckingContext& checkingContext, LocalContext& c
+             break;
+         }
+         case CSSSelector::PseudoClass::NthLastChild: {
+-            if (CheckedPtr parentElement = dynamicDowncast<Element>(element->parentNode())) {
+-                if (const CSSSelectorList* selectorList = selector.selectorList()) {
+-                    if (!matchSelectorList(checkingContext, context, element, *selectorList))
+-                        return false;
++            CheckedPtr parentElement = dynamicDowncast<Element>(element->parentNode());
++            if (parentElement) {
++                auto relation = context.isSubjectOrAdjacentElement ? Style::Relation::ChildrenAffectedByBackwardPositionalRules : Style::Relation::DescendantsAffectedByBackwardPositionalRules;
++                addStyleRelation(checkingContext, *parentElement, relation);
++            }
+ 
+-                    addStyleRelation(checkingContext, *parentElement, Style::Relation::ChildrenAffectedByBackwardPositionalRules);
+-                } else {
+-                    auto relation = context.isSubjectOrAdjacentElement ? Style::Relation::ChildrenAffectedByBackwardPositionalRules : Style::Relation::DescendantsAffectedByBackwardPositionalRules;
+-                    addStyleRelation(checkingContext, *parentElement, relation);
+-                }
+-                if (doesNotMatchDuringParsing(checkingContext, *parentElement))
++            if (const CSSSelectorList* selectorList = selector.selectorList()) {
++                if (!matchSelectorList(checkingContext, context, element, *selectorList))
+                     return false;
+             }
+ 
++            if (parentElement && doesNotMatchDuringParsing(checkingContext, *parentElement))
++                return false;
++
+             int count = 1;
+             if (const CSSSelectorList* selectorList = selector.selectorList()) {
+                 for (CheckedPtr sibling = ElementTraversal::nextSibling(element); sibling; sibling = ElementTraversal::nextSibling(*sibling)) {

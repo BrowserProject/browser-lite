@@ -1,6 +1,7 @@
 #include "config.h"
 #include "ServiceWorkerWasm.h"
 
+#include "BroadcastChannels.h"
 #include "CacheStorageWasm.h"
 #include "CookieJarWasm.h"
 #include "CryptoKeys.h"
@@ -54,6 +55,7 @@
 #include <WebCore/PushPermissionState.h>
 #include <WebCore/PushSubscriptionData.h>
 #include <WebCore/ResourceLoader.h>
+#include <WebCore/RegistrableDomain.h>
 #include <WebCore/SWClientConnection.h>
 #include <WebCore/SWContextManager.h>
 #include <WebCore/SWOriginStore.h>
@@ -421,7 +423,9 @@ static void openClientWindow(ServiceWorkerIdentifier worker, const URL& url, SWC
         return callback(navigateFailed());
     pendingNavigations().set(frame->frameID(), PendingNavigation { serverWorker->origin(), WTF::move(callback) });
     Ref requester = serverWorker->origin().clientOrigin.securityOrigin();
-    frame->loader().load(FrameLoadRequest { document.releaseNonNull(), requester, ResourceRequest { URL { url } }, { }, InitiatedByMainFrame::Unknown });
+    ResourceRequest request { URL { url } };
+    request.setIsSameSite(RegistrableDomain(requester->data()).matches(url));
+    frame->loader().load(FrameLoadRequest { document.releaseNonNull(), requester, WTF::move(request), { }, InitiatedByMainFrame::Unknown });
 }
 
 // WindowClient.focus() (WebCore only allows it shortly after
@@ -699,6 +703,7 @@ public:
 
     static void start(ServiceWorkerJobData&& job, bool shouldRefreshCache, ResourceRequest&& request, Handler&& handler)
     {
+        request.setIsSameSite(RegistrableDomain(job.topOrigin).matches(request.url()));
         Ref load = adoptRef(*new SoftUpdateLoad(WTF::move(job), WTF::move(handler)));
         load->m_self = load.ptr();
         if (request.httpUserAgent().isEmpty())
@@ -1283,6 +1288,7 @@ static Ref<Page> createWorkerPage(const URL& scriptURL, const SecurityOriginData
     configuration.storageProvider = createStorageProvider();
     configuration.cacheStorageProvider = cacheStorageProvider().copyRef();
     configuration.cryptoClient = createCryptoClient();
+    configuration.broadcastChannelRegistry = broadcastChannelRegistry();
     configuration.chromeClient = makeUniqueRef<WorkerPageChromeClient>();
     Ref page = Page::create(WTF::move(configuration));
     auto& settings = page->settings();

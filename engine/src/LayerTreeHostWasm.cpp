@@ -155,6 +155,7 @@ static void compositeScene(CompositorScene& scene)
     RefPtr<CoordinatedPlatformLayer> scrollLayer;
     SkColor background = SK_ColorWHITE;
     bool pinching = false;
+    Locker takeoverLocker { scene.takeoverLock };
     {
         Locker locker { scene.lock };
         scene.frameScheduled = false;
@@ -164,8 +165,9 @@ static void compositeScene(CompositorScene& scene)
             return;
         }
         // Without its tiles the frame would show the layers empty: the view keeps its last frame
-        // and the state stays pending until the rendering update that paints them again
-        if (scene.tilesReleased) {
+        // and the state stays pending until the rendering update that paints them again. The same
+        // while the page is taken apart, until the next one has a frame.
+        if (scene.tilesReleased || scene.held) {
             keepTicking = false;
             if (std::exchange(scene.notifyEngine, false)) {
                 ++scene.answersOnTheWay;
@@ -298,6 +300,7 @@ static void compositeScene(CompositorScene& scene)
             layersWithTileUpdates.append(layer);
         setFramePhase(scene, 13);
     }
+    takeoverLocker.unlockEarly();
     setFramePhase(scene, 14);
     for (auto& layer : layersWithTileUpdates)
         layer->processPendingBackingStoreTileUpdates();
@@ -771,6 +774,15 @@ void LayerTreeHostWasm::flushLayerStates()
         layer->flushPendingState();
 }
 
+void LayerTreeHostWasm::holdLayerStates()
+{
+    // The next flush() has something to say even if no layer changes
+    m_layersChanged = true;
+    Locker takeoverLocker { m_scene->takeoverLock };
+    Locker locker { m_scene->lock };
+    m_scene->held = true;
+}
+
 void LayerTreeHostWasm::flush(bool firstPaint)
 {
     flushLayerStates();
@@ -811,6 +823,7 @@ void LayerTreeHostWasm::flush(bool firstPaint)
     m_scene->pendingScrollLayer = WTF::move(scrollLayer);
     m_scene->pendingBackground = background;
     m_scene->pendingPinchCommit = m_pinchCommit;
+    m_scene->held = false;
     m_scene->reasons.add(CompositionReason::RenderingUpdate);
     m_scene->notifyEngine = true;
     m_scene->firstPaint |= firstPaint;

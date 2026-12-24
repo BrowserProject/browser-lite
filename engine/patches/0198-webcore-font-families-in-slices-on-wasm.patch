@@ -1,0 +1,516 @@
+diff --git a/Source/WebCore/css/CSSFontFace.cpp b/Source/WebCore/css/CSSFontFace.cpp
+index 7f3b73b2003f2236e27d513b3cc10bdfb70443db..22a9129c064290c90f909916707b15e33e14c4e2 100644
+--- a/Source/WebCore/css/CSSFontFace.cpp
++++ b/Source/WebCore/css/CSSFontFace.cpp
+@@ -807,6 +807,15 @@ void CSSFontFace::updateStyleIfNeeded()
+     });
+ }
+ 
++#if PLATFORM(WASM)
++bool CSSFontFace::hasLocalSource() const
++{
++    return m_sources.containsIf([](auto& source) {
++        return !source->requiresExternalResource();
++    });
++}
++#endif
++
+ bool CSSFontFace::hasSVGFontFaceSource() const
+ {
+     return m_sources.containsIf([](auto& source) {
+diff --git a/Source/WebCore/css/CSSFontFace.h b/Source/WebCore/css/CSSFontFace.h
+index c2cde9dc84a253ca63f2c30c7a7f83b80ae921c6..f4fb1f47f822fcc5724f3fe52dcab1c4585a0b70 100644
+--- a/Source/WebCore/css/CSSFontFace.h
++++ b/Source/WebCore/css/CSSFontFace.h
+@@ -130,6 +130,9 @@ public:
+     void adoptSource(std::unique_ptr<CSSFontFaceSource>);
+     void sourcesPopulated() { m_sourcesPopulated = true; }
+     size_t sourceCount() const { return m_sources.size(); }
++#if PLATFORM(WASM)
++    bool hasLocalSource() const;
++#endif
+ 
+     void fontLoaded(CSSFontFaceSource&);
+ 
+diff --git a/Source/WebCore/css/CSSFontSelector.cpp b/Source/WebCore/css/CSSFontSelector.cpp
+index 5328dfc71914426c60197fcdd5d10427b341e994..df1a250422b61149c1f2b09426c5b8541a18b124 100644
+--- a/Source/WebCore/css/CSSFontSelector.cpp
++++ b/Source/WebCore/css/CSSFontSelector.cpp
+@@ -359,6 +359,10 @@ void CSSFontSelector::updateStyleIfNeeded(CSSFontFace&)
+ 
+ void CSSFontSelector::fontCacheInvalidated()
+ {
++#if PLATFORM(WASM)
++    // browser-lite: the fonts of local() sources come from the FontCache
++    m_cssFontFaceSet->emptyCaches();
++#endif
+     dispatchInvalidationCallbacks();
+ }
+ 
+@@ -518,7 +522,11 @@ FontRanges CSSFontSelector::fontRangesForFamily(const FontDescription& fontDescr
+     auto font = protect(FontCache::forCurrentThread())->fontForFamily(*fontDescriptionForLookup, familyForLookup, { { }, { }, fontPaletteValues, fontFeatureValues, 1.0 });
+     if (document && document->settings().webAPIStatisticsEnabled())
+         ResourceLoadObserver::singleton().logFontLoad(*document, familyForLookup.string(), !!font);
++#if PLATFORM(WASM)
++    return { protect(FontCache::forCurrentThread())->fontRangesWithSlices(WTF::move(font)), isGenericFontFamily };
++#else
+     return { FontRanges { WTF::move(font) }, isGenericFontFamily };
++#endif
+ }
+ 
+ void CSSFontSelector::clearFonts()
+diff --git a/Source/WebCore/css/CSSSegmentedFontFace.cpp b/Source/WebCore/css/CSSSegmentedFontFace.cpp
+index d2d716611e6bf54245da2250ef82556f047c21bd..8aea733db094e2db84c2c31b69c5b38d1a12db42 100644
+--- a/Source/WebCore/css/CSSSegmentedFontFace.cpp
++++ b/Source/WebCore/css/CSSSegmentedFontFace.cpp
+@@ -139,7 +139,23 @@ FontRanges CSSSegmentedFontFace::fontRanges(const FontDescription& fontDescripti
+         if (ranges.isNull() && !fontAccessor->font(ExternalResourceDownloadPolicy::Forbid))
+             continue;
+         
++#if PLATFORM(WASM)
++        // browser-lite: a local() font brings the other files of its family along. font() loads a
++        // local() source at once with either policy (CSSFontFace::pump).
++        RefPtr<const Font> localFont;
++        if (face->hasLocalSource())
++            localFont = fontAccessor->font(ExternalResourceDownloadPolicy::Forbid);
+         appendFont(ranges, WTF::move(fontAccessor), face->ranges());
++        if (localFont && localFont->origin() == Font::Origin::Local && !localFont->isInterstitial()) {
++            CheckedRef fontCache = FontCache::forCurrentThread();
++            if (face->ranges().empty())
++                fontCache->appendSlices(ranges, *localFont, 0, 0x7FFFFFFF);
++            for (auto& range : face->ranges())
++                fontCache->appendSlices(ranges, *localFont, range.from, range.to);
++        }
++#else
++        appendFont(ranges, WTF::move(fontAccessor), face->ranges());
++#endif
+     }
+     
+     ranges.shrinkToFit();
+diff --git a/Source/WebCore/platform/graphics/Font.cpp b/Source/WebCore/platform/graphics/Font.cpp
+index e9de8d5ae021727bc4532c733c95c9537fdb1b2f..0166d6bb3bd8583ef3e78e65ece47971284eb455 100644
+--- a/Source/WebCore/platform/graphics/Font.cpp
++++ b/Source/WebCore/platform/graphics/Font.cpp
+@@ -638,6 +638,12 @@ bool Font::supportsCodePoint(char32_t character) const
+ 
+ bool Font::canRenderCombiningCharacterSequence(StringView stringView) const
+ {
++#if PLATFORM(WASM)
++    // browser-lite: HarfBuzz composes a letter and its accents, so a font without the lone accents
++    // renders the sequence too when it has the composed letter
++    if (auto composed = normalizedNFC(stringView); composed.view.length() < stringView.length() && canRenderCombiningCharacterSequence(composed.view))
++        return true;
++#endif
+     auto codePoints = stringView.codePoints();
+     auto it = codePoints.begin();
+     auto end = codePoints.end();
+diff --git a/Source/WebCore/platform/graphics/FontCache.h b/Source/WebCore/platform/graphics/FontCache.h
+index bcf7cf041a84248e0c0dee7ce69333ef4e3a2ce9..98fcd9d27e4afe5e47989312ff2655b405551a8e 100644
+--- a/Source/WebCore/platform/graphics/FontCache.h
++++ b/Source/WebCore/platform/graphics/FontCache.h
+@@ -93,6 +93,9 @@ namespace WebCore {
+ 
+ class Font;
+ class FontCascade;
++#if PLATFORM(WASM)
++class FontRanges;
++#endif
+ class OpenTypeVerticalData;
+ 
+ enum class IsForPlatformFont : bool;
+@@ -156,6 +159,18 @@ public:
+     Vector<FontSelectionCapabilities> getFontSelectionCapabilitiesInFamily(const AtomString&, AllowUserInstalledFonts);
+ 
+     WEBCORE_EXPORT RefPtr<Font> fontForFamily(const FontDescription&, const String&, const FontCreationContext& = { }, OptionSet<FontLookupOptions> = { });
++#if PLATFORM(WASM)
++    // browser-lite: the font of a family (fontForFamily) with the family's other files, which cover
++    // more characters
++    FontRanges fontRangesWithSlices(RefPtr<Font>&&);
++    // Appends only the other files, for the characters between from and to
++    void appendSlices(FontRanges&, const Font&, char32_t from, char32_t to);
++    // A family whose file has not arrived yet shows with another font: forgets every font of this
++    // thread, so the styles and canvases look theirs up again. Does nothing and returns false when
++    // no family was missing.
++    WEBCORE_EXPORT bool forgetMissingFamilies();
++    void setHasMissingFamilies() { m_hasMissingFamilies = true; }
++#endif
+     WEBCORE_EXPORT Ref<Font> lastResortFallbackFont(const FontDescription&);
+     WEBCORE_EXPORT Ref<Font> fontForPlatformData(const FontPlatformData&);
+     RefPtr<Font> similarFont(const FontDescription&, const String& family);
+@@ -256,6 +271,9 @@ private:
+     MemoryCompactLookupOnlyRobinHoodHashSet<AtomString> m_familiesUsingBackslashAsYenSign;
+ 
+     unsigned short m_generation { 0 };
++#if PLATFORM(WASM)
++    bool m_hasMissingFamilies { false };
++#endif
+ 
+ #if PLATFORM(IOS_FAMILY)
+     RecursiveLock m_fontLock;
+diff --git a/Source/WebCore/platform/graphics/FontCascadeFonts.cpp b/Source/WebCore/platform/graphics/FontCascadeFonts.cpp
+index 485e9f73b0dc1ba1e410be6466987ceaac0516d4..6932f94da44bde29ff32cc6f8067d1e18c3e0711 100644
+--- a/Source/WebCore/platform/graphics/FontCascadeFonts.cpp
++++ b/Source/WebCore/platform/graphics/FontCascadeFonts.cpp
+@@ -131,7 +131,12 @@ void FontCascadeFonts::determinePitch(const FontCascadeDescription& description,
+ {
+     auto& primaryRanges = realizeFallbackRangesAt(description, fontSelector, 0);
+     unsigned numRanges = primaryRanges.size();
++#if PLATFORM(WASM)
++    // browser-lite: a family in slices has the same pitch in all of them (fontRangesWithSlices)
++    if (numRanges == 1 || primaryRanges.rangeAt(0).to() == 0x7FFFFFFF)
++#else
+     if (numRanges == 1)
++#endif
+         m_pitch = primaryRanges.fontForFirstRange().pitch();
+     else
+         m_pitch = PitchType::Variable;
+@@ -177,7 +182,11 @@ static FontRanges realizeNextFallback(const FontCascadeDescription& description,
+                     return ranges;
+             }
+             if (auto font = fontCache->fontForFamily(description, fontFamily.name))
++#if PLATFORM(WASM)
++                return fontCache->fontRangesWithSlices(WTF::move(font));
++#else
+                 return FontRanges(WTF::move(font));
++#endif
+             return FontRanges();
+         }, [&](const FontFamilyPlatformSpecification& fontFamilySpecification) -> FontRanges {
+             return { fontFamilySpecification.fontRanges(description), IsGenericFontFamily::Yes };
+diff --git a/Source/WebCore/platform/graphics/skia/FontCacheSkia.cpp b/Source/WebCore/platform/graphics/skia/FontCacheSkia.cpp
+index b4e061d207d6ff595e70a1fb1f51eb2219e510c2..ea2d5f89e58d6974f09596e3311c2dbbe433d24f 100644
+--- a/Source/WebCore/platform/graphics/skia/FontCacheSkia.cpp
++++ b/Source/WebCore/platform/graphics/skia/FontCacheSkia.cpp
+@@ -29,12 +29,24 @@
+ #include "Font.h"
+ #include "FontCustomPlatformData.h"
+ #include "FontDescription.h"
++#if PLATFORM(WASM)
++#include "FontRanges.h"
++#include "FontSelector.h"
++#include "WasmPlatform.h"
++#endif
+ #include "StyleFontSizeFunctions.h"
+ #include <wtf/Assertions.h>
+ #include <wtf/HashMap.h>
+ #include <wtf/NeverDestroyed.h>
+ #include <wtf/text/CString.h>
+ #include <wtf/text/CharacterProperties.h>
++#if PLATFORM(WASM)
++#include <algorithm>
++#include <array>
++#include <bit>
++#include <fontconfig/fontconfig.h>
++#include <wtf/text/MakeString.h>
++#endif
+ #include <wtf/unicode/CharacterNames.h>
+ 
+ #if PLATFORM(GTK) || (PLATFORM(WPE) && ENABLE(WPE_PLATFORM))
+@@ -456,12 +468,23 @@ std::unique_ptr<FontPlatformData> FontCache::createFontPlatformData(const FontDe
+     // size and language (lang); the fontconfig lookup only depends on family and
+     // style but is noticeably slow without JIT (Wikipedia with many lang
+     // attributes: 1.4 s). The system fonts never change, so remember the
+-    // results (including "not found") here, per thread like the FontCache.
++    // results (including "not found") here, per thread like the FontCache. A family whose
++    // file has not arrived yet takes Noto Sans, which is always there, until
++    // forgetMissingFamilies(): text in Arial neither waits nor changes to the next family.
+     static thread_local NeverDestroyed<HashMap<TypefaceKey, sk_sp<SkTypeface>, TypefaceKeyHash, TypefaceKeyTraits>> typefaces;
+     TypefaceKey typefaceKey { familyName, skFontStyle.weight(), skFontStyle.width(), static_cast<int>(skFontStyle.slant()) };
+-    auto typeface = typefaces->ensure(typefaceKey, [&] {
+-        return fontManager().matchFamilyStyle(familyName.utf8().data(), skFontStyle);
+-    }).iterator->value;
++    sk_sp<SkTypeface> typeface;
++    if (auto known = typefaces->find(typefaceKey); known != typefaces->end())
++        typeface = known->value;
++    else {
++        auto failedReads = WasmPlatform::failedFontReads();
++        typeface = fontManager().matchFamilyStyle(familyName.utf8().data(), skFontStyle);
++        if (!typeface && failedReads != WasmPlatform::failedFontReads()) {
++            setHasMissingFamilies();
++            typeface = fontManager().matchFamilyStyle("Noto Sans", SkFontStyle(skFontStyle.weight(), skFontStyle.width(), SkFontStyle::kUpright_Slant));
++        } else
++            typefaces->add(typefaceKey, typeface);
++    }
+ #else
+     auto typeface = fontManager().matchFamilyStyle(familyName.utf8().data(), skFontStyle);
+ #endif
+@@ -479,6 +502,172 @@ std::unique_ptr<FontPlatformData> FontCache::createFontPlatformData(const FontDe
+     return platformDataUniquePtr;
+ }
+ 
++#if PLATFORM(WASM)
++// browser-lite: the families of /lazy/fonts/text are cut into files by script
++// (deps/tools/slice-fonts.py). The font of a family is its first file, which has the Latin text.
++// The others join it like @font-face rules with a unicode-range, so text in another script keeps
++// its family, and each loads when a character needs it.
++struct FontSlice {
++    String path;
++    char32_t from;
++    char32_t to;
++};
++
++static std::pair<char32_t, char32_t> characterRange(const FcCharSet* characters)
++{
++    std::array<FcChar32, FC_CHARSET_MAP_SIZE> map;
++    FcChar32 next;
++    std::optional<char32_t> first;
++    char32_t last = 0;
++    for (FcChar32 page = FcCharSetFirstPage(characters, map.data(), &next); page != FC_CHARSET_DONE; page = FcCharSetNextPage(characters, map.data(), &next)) {
++        for (size_t i = 0; i < map.size(); ++i) {
++            if (!map[i])
++                continue;
++            if (!first)
++                first = page + 32 * i + std::countr_zero(map[i]);
++            last = page + 32 * i + 31 - std::countl_zero(map[i]);
++        }
++    }
++    return { first.value_or(1), last };
++}
++
++static String keyOfSlices(const char* family, bool bold, bool italic)
++{
++    return makeString(String::fromUTF8(family), bold ? " bold"_s : ""_s, italic ? " italic"_s : ""_s);
++}
++
++static HashMap<String, Vector<FontSlice>> readFontSlices()
++{
++    struct File {
++        String path;
++        FcCharSet* characters;
++    };
++    HashMap<String, Vector<File>> files;
++    auto* fonts = FcConfigGetFonts(nullptr, FcSetSystem);
++    for (int i = 0; fonts && i < fonts->nfont; ++i) {
++        WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
++        FcPattern* pattern = fonts->fonts[i];
++        WTF_ALLOW_UNSAFE_BUFFER_USAGE_END
++        FcChar8* path;
++        FcChar8* family;
++        FcCharSet* characters;
++        int weight;
++        int slant;
++        if (FcPatternGetString(pattern, FC_FILE, 0, &path) != FcResultMatch || !StringView::fromLatin1(reinterpret_cast<const char*>(path)).startsWith("/lazy/fonts/text/"_s)
++            || FcPatternGetString(pattern, FC_FAMILY, 0, &family) != FcResultMatch || FcPatternGetCharSet(pattern, FC_CHARSET, 0, &characters) != FcResultMatch
++            || FcPatternGetInteger(pattern, FC_WEIGHT, 0, &weight) != FcResultMatch || FcPatternGetInteger(pattern, FC_SLANT, 0, &slant) != FcResultMatch)
++            continue;
++        files.ensure(keyOfSlices(reinterpret_cast<const char*>(family), weight >= FC_WEIGHT_DEMIBOLD, slant != FC_SLANT_ROMAN), [] {
++            return Vector<File> { };
++        }).iterator->value.append({ String::fromLatin1(reinterpret_cast<const char*>(path)), characters });
++    }
++    HashMap<String, Vector<FontSlice>> families;
++    for (auto& [key, slices] : files) {
++        std::ranges::sort(slices, [](auto& a, auto& b) {
++            return codePointCompareLessThan(a.path, b.path);
++        });
++        // A slice also has letters of earlier ones, to shape them with its accents: no reason to
++        // load it for them
++        Vector<FontSlice> others;
++        FcCharSet* earlier = FcCharSetCreate();
++        for (auto& slice : slices) {
++            if (&slice != &slices.first()) {
++                FcCharSet* own = FcCharSetSubtract(slice.characters, earlier);
++                auto [from, to] = characterRange(own);
++                others.append({ slice.path, from, to });
++                FcCharSetDestroy(own);
++            }
++            FcCharSetMerge(earlier, slice.characters, nullptr);
++        }
++        FcCharSetDestroy(earlier);
++        families.add(key, WTF::move(others));
++    }
++    return families;
++}
++
++class FontSliceAccessor final : public FontAccessor {
++public:
++    static Ref<FontSliceAccessor> create(const String& path, Ref<const Font>&& firstSlice, bool oblique) { return adoptRef(*new FontSliceAccessor(path, WTF::move(firstSlice), oblique)); }
++
++private:
++    FontSliceAccessor(const String& path, Ref<const Font>&& firstSlice, bool oblique)
++        : m_path(path)
++        , m_firstSlice(WTF::move(firstSlice))
++        , m_oblique(oblique)
++    {
++    }
++
++    const Font* font(ExternalResourceDownloadPolicy policy) const final
++    {
++        if (policy == ExternalResourceDownloadPolicy::Allow && !std::exchange(m_tried, true)) {
++            CheckedRef fontCache = FontCache::forCurrentThread();
++            // One typeface per file: the fonts of all sizes and styles share it
++            static thread_local NeverDestroyed<HashMap<String, sk_sp<SkTypeface>>> typefaces;
++            auto typeface = typefaces->get(m_path);
++            if (!typeface) {
++                typeface = fontCache->fontManager().makeFromFile(m_path.utf8().data(), 0);
++                if (typeface)
++                    typefaces->set(m_path, typeface);
++                else
++                    fontCache->setHasMissingFamilies();
++            }
++            if (typeface) {
++                auto& platformData = m_firstSlice->platformData();
++                auto metadata = platformData.metadata();
++                metadata.isSyntheticOblique |= m_oblique;
++                m_font = fontCache->fontForPlatformData(FontPlatformData(WTF::move(typeface), metadata, Vector<hb_feature_t> { platformData.features() }));
++            }
++        }
++        return m_font.get();
++    }
++
++    bool isLoading() const final { return false; }
++
++    String m_path;
++    const Ref<const Font> m_firstSlice;
++    const bool m_oblique;
++    mutable RefPtr<Font> m_font;
++    mutable bool m_tried { false };
++};
++
++FontRanges FontCache::fontRangesWithSlices(RefPtr<Font>&& font)
++{
++    FontRanges ranges(font.copyRef());
++    if (font)
++        appendSlices(ranges, *font, 0, 0x7FFFFFFF);
++    return ranges;
++}
++
++void FontCache::appendSlices(FontRanges& ranges, const Font& font, char32_t from, char32_t to)
++{
++    auto* typeface = font.platformData().skFont().getTypeface();
++    if (!typeface)
++        return;
++    static thread_local NeverDestroyed<HashMap<String, Vector<FontSlice>>> families = readFontSlices();
++    SkString family;
++    typeface->getFamilyName(&family);
++    auto found = families->find(keyOfSlices(family.c_str(), typeface->isBold(), typeface->isItalic()));
++    // Fontconfig calls the upright typeface it slants for a family without italics (Noto Sans Mono) oblique
++    bool oblique = found == families->end() && typeface->isItalic();
++    if (oblique)
++        found = families->find(keyOfSlices(family.c_str(), typeface->isBold(), false));
++    if (found == families->end())
++        return;
++    for (auto& slice : found->value) {
++        if (slice.from <= to && from <= slice.to)
++            ranges.appendRange({ std::max(from, slice.from), std::min(to, slice.to), FontSliceAccessor::create(slice.path, font, oblique) });
++    }
++}
++
++bool FontCache::forgetMissingFamilies()
++{
++    if (!std::exchange(m_hasMissingFamilies, false))
++        return false;
++    invalidate();
++    return true;
++}
++#endif
++
+ ASCIILiteral FontCache::platformAlternateFamilyName(const String&)
+ {
+     return { };
+diff --git a/Source/WebCore/platform/graphics/skia/FontCascadeSkia.cpp b/Source/WebCore/platform/graphics/skia/FontCascadeSkia.cpp
+index 08f3c7355e0cf88e38a278263ee46dd770e2ec82..861809ff6a49f0c2dec5f512bf65fa467f97d90e 100644
+--- a/Source/WebCore/platform/graphics/skia/FontCascadeSkia.cpp
++++ b/Source/WebCore/platform/graphics/skia/FontCascadeSkia.cpp
+@@ -150,6 +150,11 @@ RefPtr<const Font> FontCascade::fontForCombiningCharacterSequence(StringView str
+     if (isOnlySingleCodePoint && !shouldForceEmojiFont && fontMatchesEmojiPolicy(baseCharacterGlyphData.font.get(), emojiPolicy))
+         return baseCharacterGlyphData.font.get();
+ 
++#if PLATFORM(WASM)
++    auto composed = normalizedNFC(stringView);
++    char32_t composedBaseCharacter = *composed.view.codePoints().begin();
++#endif
++
+     bool triedBaseCharacterFont = false;
+     for (unsigned fallbackIndex = 0; ; ++fallbackIndex) {
+         auto& fontRanges = fallbackRangesAt(fonts, fallbackIndex);
+@@ -168,8 +173,23 @@ RefPtr<const Font> FontCascade::fontForCombiningCharacterSequence(StringView str
+         if (font == baseCharacterGlyphData.font)
+             triedBaseCharacterFont = true;
+ 
++#if PLATFORM(WASM)
++        // browser-lite: the font of the composed letter first, whose accent the type designer
++        // placed (and which is often another subset of a web font, or another slice of a family)
++        if (composedBaseCharacter != baseCharacter) {
++            if (auto* composedFont = fontRanges.fontForCharacter(composedBaseCharacter); composedFont && composedFont->canRenderCombiningCharacterSequence(stringView))
++                return composedFont;
++        }
++#endif
+         if (font->canRenderCombiningCharacterSequence(stringView))
+             return font;
++#if PLATFORM(WASM)
++        // The slice of the accents, for letters no code point has with that accent
++        if (!isOnlySingleCodePoint && font->origin() == Font::Origin::Local && isCombiningMark(*codePointsIterator)) {
++            if (auto* accentFont = fontRanges.fontForCharacter(*codePointsIterator); accentFont && accentFont->canRenderCombiningCharacterSequence(stringView))
++                return accentFont;
++        }
++#endif
+     }
+ 
+     if (!triedBaseCharacterFont && baseCharacterGlyphData.font && baseCharacterGlyphData.font->canRenderCombiningCharacterSequence(stringView))
+diff --git a/Source/WebCore/platform/graphics/skia/SkiaSystemFallbackFontCache.cpp b/Source/WebCore/platform/graphics/skia/SkiaSystemFallbackFontCache.cpp
+index c0efb1d03d0ce900417d2e346d9314bffa9d9361..035beb07e64c7916a732d3ae30c39f94e1e1413f 100644
+--- a/Source/WebCore/platform/graphics/skia/SkiaSystemFallbackFontCache.cpp
++++ b/Source/WebCore/platform/graphics/skia/SkiaSystemFallbackFontCache.cpp
+@@ -28,6 +28,9 @@
+ 
+ #if USE(SKIA) && !OS(ANDROID) && !PLATFORM(WIN)
+ #include "FontCache.h"
++#if PLATFORM(WASM)
++#include <algorithm>
++#endif
+ #include <fontconfig/fontconfig.h>
+ #include <wtf/FileSystem.h>
+ #include <wtf/HashTraits.h>
+@@ -156,6 +159,13 @@ private:
+                 m_fallbackList.append(Font(WTF::move(filepath), ttcIndex, charSet));
+ #endif
+             }
++#if PLATFORM(WASM)
++            // browser-lite: the slices of the text families (FontCache::fontRangesWithSlices) only
++            // for what the fonts of the scripts and symbols lack
++            std::ranges::stable_partition(m_fallbackList, [](auto& font) {
++                return !font.path.startsWith("/lazy/fonts/text/"_s);
++            });
++#endif
+         }
+ 
+         ~FontSet()
+diff --git a/Source/WebCore/platform/wasm/WasmPlatform.cpp b/Source/WebCore/platform/wasm/WasmPlatform.cpp
+index 88ef50b640a36a2bb6959057bea264987c0bc1fd..303d1b28504c6253be087cb9060702773c98d54e 100644
+--- a/Source/WebCore/platform/wasm/WasmPlatform.cpp
++++ b/Source/WebCore/platform/wasm/WasmPlatform.cpp
+@@ -109,6 +109,18 @@ CanvasTextScope::~CanvasTextScope()
+         canvasTextCallbacks.end();
+ }
+ 
++static unsigned (*failedFontReadsCallback)();
++
++void setFailedFontReadsCallback(unsigned (*callback)())
++{
++    failedFontReadsCallback = callback;
++}
++
++unsigned failedFontReads()
++{
++    return failedFontReadsCallback ? failedFontReadsCallback() : 0;
++}
++
+ static ClipboardItems& clipboardStorage()
+ {
+     static NeverDestroyed<ClipboardItems> items;
+diff --git a/Source/WebCore/platform/wasm/WasmPlatform.h b/Source/WebCore/platform/wasm/WasmPlatform.h
+index 87635039b1fc71704e8f6b1ce5b903c3740fbfce..3516103e3598b20ea4e60b6885e210ff284850ab 100644
+--- a/Source/WebCore/platform/wasm/WasmPlatform.h
++++ b/Source/WebCore/platform/wasm/WasmPlatform.h
+@@ -108,6 +108,12 @@ public:
+     WEBCORE_EXPORT ~CanvasTextScope();
+ };
+ 
++// How many reads of font files failed so far on this thread because the file had not arrived, for
++// fonts that load on demand: tells a family that is still missing from an unknown one
++// (FontCache::forgetMissingFamilies). Set before the first page.
++WEBCORE_EXPORT void setFailedFontReadsCallback(unsigned (*)());
++unsigned failedFontReads();
++
+ // Online state of the pages (navigator.onLine, online/offline): network of the
+ // host browser and connection to the relay. Online at the start.
+ WEBCORE_EXPORT void setOnLine(bool);

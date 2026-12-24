@@ -4,7 +4,9 @@
 // engine memory by the page main thread (every engine thread is a worker), in node (engine tests)
 // read from the file system: ahead of need, or by its first read, which waits for it. A read of a
 // file that is on the way waits for that request instead of sending its own, so each file is
-// requested once also where the host's HTTP cache does not answer. Every read that waited is a log
+// requested once also where the host's HTTP cache does not answer. A file a read had to go on
+// without is fetched again in the background if its request failed, and no read waits for it again
+// before. Every read that waited is a log
 // line "[lazy] <path> <bytes> bytes in <ms> ms", with the debug log also the thread and, in a build
 // with function names, the API of the page or the library that read (tests count these lines). A
 // WasmFS backend: its classes come from Emscripten's system/lib/wasmfs.
@@ -32,6 +34,7 @@
 #include <sys/stat.h>
 #include <vector>
 #include <wasmfs.h>
+#include <wtf/RunLoop.h>
 
 // From emscripten/wasmfs.h, which declares backend_t as another type than the classes here
 extern "C" int wasmfs_create_directory(const char* path, mode_t, wasmfs::backend_t);
@@ -110,6 +113,13 @@ namespace {
 // How long a read waits for its file (ms), before the core reports the engine as unresponsive after
 // 10 s: the read fails, ICU falls back to the root locale and text to other fonts
 constexpr double maximumWait = 8000;
+// A request that failed and that a read had needed is sent again after this time, then after twice
+// as long each time up to the maximum, so it comes soon after the network is back
+constexpr Seconds firstRetry = 5_s;
+constexpr Seconds maximumRetryDelay = 30_s;
+// Once the first of the files the text went on without is there, the others may take this long
+// before the text is laid out again without them
+constexpr Seconds arrivalWindow = 1_s;
 // At most this much in memory that no read took yet: files beyond it are not fetched ahead. The 20
 // frequent slices of a CJK font are up to 1.1 MB, the files of lazy-idle.txt 4.5 MB.
 constexpr size_t maximumUnread = 12 << 20;
@@ -141,19 +151,48 @@ GroupRegistry& groupRegistry()
     return *registry;
 }
 
-// How the reads of a mount wait (setLazyMissHandler, setLazyWaitLimit). The wait limit state is
-// only used on the engine thread.
+// How the reads of a mount wait (setLazyMissHandler, setLazyWaitLimit)
 struct ReadPolicy {
     void (*miss)(const char* path) { nullptr };
-    std::vector<std::string> limitedFolders; // URL prefixes
     double budget { -1 }; // ms, negative: no limit
     void (*arrived)() { nullptr };
     bool (*waitsFully)() { nullptr }; // reads that wait like the others meanwhile
-    double deadline { 0 };
-    unsigned pending { 0 }; // files on the way that a limited read waited for
-    bool gaveUp { false }; // a read failed since the last arrived()
-    unsigned givenUp { 0 }; // reads that failed, ever
+
+    // A read waited as long as any may, for nothing: the others fail at once until a file arrives
+    std::atomic<bool> stalled { false };
+    std::atomic<unsigned> lateArrivals { 0 }; // files that arrived after a read had failed
+
+    // Only on the engine thread
+    double deadline { 0 }; // of the current burst of limited reads
+    double lastArrival { 0 };
+    unsigned pending { 0 }; // files on the way that a read waited for
+    bool reportQueued { false };
+    unsigned givenUp { 0 }; // limited reads that failed, ever
+
+    bool isLimited() const { return budget >= 0; }
+
+    void reportArrival()
+    {
+        reportQueued = false;
+        if (arrived)
+            arrived();
+    }
+
+    void reportArrivalSoon()
+    {
+        if (!pending)
+            return reportArrival();
+        if (std::exchange(reportQueued, true))
+            return;
+        RunLoop::mainSingleton().dispatchAfter(arrivalWindow, [this] {
+            if (reportQueued)
+                reportArrival();
+        });
+    }
 };
+
+// Reads that failed on this thread, ever (failedLazyReads)
+thread_local unsigned t_failedReads;
 
 class LazyFile final : public DataFile {
 public:
@@ -181,14 +220,23 @@ public:
     void fetched(bool ok)
     {
         auto done = std::exchange(m_done, nullptr);
-        if (ok)
+        if (ok) {
             debugLog("[lazy] %s %lld bytes in memory", m_url.c_str(), static_cast<long long>(m_size));
-        else
+            m_policy->stalled = false;
+        } else
             dropBuffer();
+        m_stalled = false;
         m_fetch.store(ok ? Fetch::Arrived : Fetch::None);
         emscripten_futex_wake(&m_fetch, INT_MAX);
-        if (m_awaited.exchange(false))
-            runOnEngineThread([this] { arrived(); });
+        // After the state, which miss() reads after setting this: one of the two sees the other
+        bool missed = m_missed.load();
+        if (ok && missed)
+            ++m_policy->lateArrivals;
+        bool awaited = m_awaited.exchange(false);
+        if (awaited || (ok && missed))
+            runOnEngineThread([this, ok, awaited] { fetchEnded(ok, awaited); });
+        if (!ok && missed)
+            retryLater();
         if (done)
             done();
     }
@@ -196,15 +244,31 @@ public:
     off_t size() const { return m_size; }
 
 private:
-    // The fetch a limited read waited for ended (engine thread)
-    void arrived()
+    // The fetch of a file that a read waited for or had to go on without ended (engine thread)
+    void fetchEnded(bool ok, bool awaited)
     {
-        m_arrived = true;
-        auto& policy = *m_policy;
-        if (--policy.pending || !std::exchange(policy.gaveUp, false))
+        if (awaited)
+            --m_policy->pending;
+        if (!ok)
             return;
-        if (policy.arrived)
-            policy.arrived();
+        m_policy->lastArrival = emscripten_get_now();
+        if (m_missed.exchange(false))
+            m_policy->reportArrivalSoon();
+    }
+
+    // Fetches the file again after a while, on any thread
+    void retryLater()
+    {
+        if (m_retryQueued.exchange(true))
+            return;
+        runOnEngineThread([this] {
+            RunLoop::mainSingleton().dispatchAfter(m_retryDelay, [this] {
+                m_retryQueued = false;
+                if (startFetch(LazyPriority::Normal))
+                    awaitArrival();
+            });
+            m_retryDelay = std::min(m_retryDelay * 2, maximumRetryDelay);
+        });
     }
 
     int open(oflags_t) final { return 0; }
@@ -240,6 +304,8 @@ private:
     // Fetches the file, or waits for the fetch on the way, and what is needed next alongside
     bool waitForFile()
     {
+        if (m_retryQueued)
+            return miss();
         double start = emscripten_get_now();
         bool tried = startFetch(LazyPriority::Normal);
         if (m_group)
@@ -247,7 +313,10 @@ private:
         if (m_policy->miss)
             m_policy->miss(m_url.c_str());
         bool limited = false;
-        double end = start + waitLimit(limited);
+        double wait = waitLimit(limited);
+        if (!wait)
+            return miss();
+        double end = start + wait;
         for (double left = end - start; left > 0 && !takeFetched(); left = end - emscripten_get_now()) {
             if (m_fetch.load() == Fetch::Running)
                 emscripten_futex_wait(&m_fetch, Fetch::Running, left);
@@ -256,50 +325,70 @@ private:
                 if (std::exchange(tried, true))
                     break;
                 startFetch(LazyPriority::Normal);
-                if (limited)
+                if (m_policy->isLimited() && isEngineThread())
                     awaitArrival();
             }
         }
-        if (!m_data.empty()) {
+        if (!m_data.empty() || takeFetched()) {
             logWait(emscripten_get_now() - start);
             return true;
         }
-        if (limited) {
-            m_policy->gaveUp = true;
+        if (m_fetch.load() == Fetch::None)
+            log("[lazy] %s could not be loaded", m_url.c_str());
+        else if (limited) {
             ++m_policy->givenUp;
             debugLog("[lazy] %s still on the way, the text goes on without it", m_url.c_str());
-        } else
-            log("[lazy] %s could not be loaded", m_url.c_str());
+        } else {
+            m_stalled = true;
+            m_policy->stalled = m_policy->isLimited();
+            log("[lazy] %s did not arrive within %.0f s", m_url.c_str(), maximumWait / 1000);
+        }
+        return miss();
+    }
+
+    // The read goes on without the file
+    bool miss()
+    {
+        ++t_failedReads;
+        m_missed = true;
+        int state = m_fetch.load();
+        if (state == Fetch::None)
+            retryLater();
+        else if (state == Fetch::Arrived)
+            ++m_policy->lateArrivals;
         return false;
     }
 
-    // How long this read may wait (ms): 8 s, or for a limited folder on the engine thread until
-    // the deadline of the burst of such reads; then the file goes on loading in the background
+    // How long this read may wait (ms): 8 s, or on the engine thread of a mount with a limit until
+    // the deadline of the burst of such reads; then the file goes on loading in the background. 0
+    // when a read waited in full before and nothing came.
     double waitLimit(bool& limited)
     {
         auto& policy = *m_policy;
-        if (m_arrived || policy.budget < 0 || !isEngineThread() || !inLimitedFolder() || (policy.waitsFully && policy.waitsFully()))
-            return maximumWait;
-        limited = true;
-        double now = emscripten_get_now();
-        if (!policy.pending && now > policy.deadline)
-            policy.deadline = now + policy.budget;
+        double wait = m_stalled || policy.stalled ? 0 : maximumWait;
+        if (!policy.isLimited() || !isEngineThread())
+            return wait;
+        if (wait && !(policy.waitsFully && policy.waitsFully())) {
+            limited = true;
+            double now = emscripten_get_now();
+            // A new burst once the files of the last one came, or while others come
+            if (now > policy.deadline && (!policy.pending || policy.lastArrival > policy.deadline))
+                policy.deadline = now + policy.budget;
+            // 1: a file that is there is taken, and the read counts as given up
+            wait = std::clamp(policy.deadline - now, 1., maximumWait);
+        }
         awaitArrival();
-        return std::min(maximumWait, policy.deadline - now);
+        return wait;
     }
 
-    // The fetch on the way reports its end with arrived(), unless it ended before it could see this
+    // The fetch on the way reports its end with fetchEnded(), unless it ended before it could see
+    // this (engine thread)
     void awaitArrival()
     {
         if (!m_awaited.exchange(true))
             ++m_policy->pending;
         if (m_fetch.load() != Fetch::Running && m_awaited.exchange(false))
             --m_policy->pending;
-    }
-
-    bool inLimitedFolder() const
-    {
-        return std::ranges::any_of(m_policy->limitedFolders, [&](auto& prefix) { return !m_url.rfind(prefix, 0); });
     }
 
     // Starts the fetch unless the file is there or on the way; done moves along only then
@@ -341,8 +430,11 @@ private:
     std::atomic<int> m_fetch { Fetch::None };
     std::vector<uint8_t> m_buffer;
     Function<void()> m_done;
-    std::atomic<bool> m_awaited { false }; // a limited read waits for the arrival
-    bool m_arrived { false };
+    std::atomic<bool> m_awaited { false }; // a read of the engine thread waits for the arrival
+    std::atomic<bool> m_missed { false }; // a read failed for want of the file
+    std::atomic<bool> m_stalled { false }; // a read waited in full for the fetch that runs
+    std::atomic<bool> m_retryQueued { false };
+    Seconds m_retryDelay { firstRetry }; // engine thread
     std::vector<uint8_t> m_data; // the file once a read took it
 };
 
@@ -536,14 +628,12 @@ void setLazyMissHandler(const char* mountPoint, void (*handler)(const char* path
         found->second->m_policy.miss = handler;
 }
 
-void setLazyWaitLimit(const char* mountPoint, const std::vector<std::string>& folders, double budget, void (*arrived)(), bool (*waitsFully)())
+void setLazyWaitLimit(const char* mountPoint, double budget, void (*arrived)(), bool (*waitsFully)())
 {
     auto found = backends().find(mountPoint);
     if (found == backends().end())
         return;
     auto& policy = found->second->m_policy;
-    for (auto& folder : folders)
-        policy.limitedFolders.push_back(found->second->m_urlFolder + '/' + folder + '/');
     policy.budget = budget;
     policy.arrived = arrived;
     policy.waitsFully = waitsFully;
@@ -553,6 +643,17 @@ unsigned lazyReadsGivenUp(const char* mountPoint)
 {
     auto found = backends().find(mountPoint);
     return found == backends().end() ? 0 : found->second->m_policy.givenUp;
+}
+
+unsigned lateLazyArrivals(const char* mountPoint)
+{
+    auto found = backends().find(mountPoint);
+    return found == backends().end() ? 0 : found->second->m_policy.lateArrivals.load();
+}
+
+unsigned failedLazyReads()
+{
+    return t_failedReads;
 }
 
 extern "C" EMSCRIPTEN_KEEPALIVE void bl__lazy_fetched(void* file, bool ok)

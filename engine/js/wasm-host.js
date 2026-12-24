@@ -21,6 +21,7 @@ var blWasmHost = (function () {
   'use strict';
   const SLOT = 16;
   const PAGE = 65536;
+  // Slots of a call into JSC and of the shared buffers in C++
   const CAP = 1024;
 
   // Per realm: objects here (functions, tables, globals, modules, ...) with
@@ -136,8 +137,8 @@ var blWasmHost = (function () {
     return values;
   }
 
-  function write(ptr, values, state) {
-    if (values.length > CAP)
+  function write(ptr, values, state, cap = CAP) {
+    if (values.length > cap)
       throw new RangeError('too many values');
     let u32 = HEAPU32;
     let f64 = HEAPF64;
@@ -292,7 +293,7 @@ var blWasmHost = (function () {
     const owner = { instance, ids, remaining: 0 };
     // A re-export of an imported WASM function could already belong to another instance.
     if (!info.imports.every(direct) || !info.exports.every(direct)
-        || imports.some((value) => typeof value === 'function') || exports.length + 2 > CAP)
+        || imports.some((value) => typeof value === 'function'))
       return waitForHost(state, owner);
     const users = new Set([instance, ...exports]);
     owner.remaining = users.size;
@@ -434,7 +435,7 @@ var blWasmHost = (function () {
     }
     if (result.length > cap)
       result = [2, new Text('RangeError'), new Text('too many results')];
-    return write(outPtr, result, state);
+    return write(outPtr, result, state, cap);
   }
 
   return { dispatch, memoryCreate, memoryUpdate, releaseRealm };

@@ -14,6 +14,7 @@
 #include <WebCore/LocalFrame.h>
 #include <WebCore/LocalFrameInlines.h>
 #include <WebCore/NetworkStorageSession.h>
+#include <WebCore/SameSiteInfo.h>
 #include <WebCore/ScriptController.h>
 #include <wtf/MainThread.h>
 #include <wtf/MonotonicTime.h>
@@ -28,7 +29,7 @@ void prewarmNetwork()
     auto start = MonotonicTime::now();
     CurlContext::singleton();
     URL url { "https://prewarm.invalid/"_s };
-    networkStorageSession().cookieDatabase().searchCookies(url, url, std::nullopt, std::nullopt, std::nullopt);
+    networkStorageSession().cookieDatabase().searchCookies(url, SameSiteInfo { true, true, true }, url, std::nullopt, std::nullopt, std::nullopt);
     debugLog("Prewarm: curl and cookies %.0f ms", (MonotonicTime::now() - start).milliseconds());
 }
 

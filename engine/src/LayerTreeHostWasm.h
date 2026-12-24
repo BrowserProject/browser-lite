@@ -65,6 +65,9 @@ public:
     // Taking the layer state (flushPendingState) and reading it
     // (flushPositionChanges) never at the same time: engine, scrolling and compositor thread
     Lock stateLock;
+    // Held by the compositor thread while a frame takes over the layers: holdLayerStates() waits for
+    // its end. Before the other locks
+    Lock takeoverLock;
 
     Lock lock;
     HashSet<Ref<WebCore::CoordinatedPlatformLayer>> pendingLayers WTF_GUARDED_BY_LOCK(lock);
@@ -88,6 +91,9 @@ public:
     // The tiles were released (LayerTreeHostWasm::releaseTiles): no frame is shown until the
     // rendering update that paints them again
     bool tilesReleased WTF_GUARDED_BY_LOCK(lock) { false };
+    // The page shown is being taken apart (LayerTreeHostWasm::holdLayerStates): no frame is shown
+    // until the next flush()
+    bool held WTF_GUARDED_BY_LOCK(lock) { false };
     // Composite and show the whole view on the next frame (new canvas)
     bool repaintAll WTF_GUARDED_BY_LOCK(lock) { false };
     // Next frame even without new content (tick for the scrolling thread)
@@ -173,6 +179,9 @@ public:
     // firstPaint: it reports WebView::firstPaintShown with the frame that shows
     // this state
     void flush(bool firstPaint = false);
+    // Before the layers of the page shown are taken apart: the view keeps its last frame until the
+    // next flush(). A frame due would show layers without their children and contents
+    void holdLayerStates();
     // The last rendering update is not shown yet
     bool isWaitingForCompositor() const { return m_waitingForCompositor; }
     // From the compositor (engine thread)

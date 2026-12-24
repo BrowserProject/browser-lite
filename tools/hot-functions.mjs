@@ -6,22 +6,35 @@
 // ran as hot, the other functions of the build as cold. Run it after changes that add or rename
 // much engine code (a WebKit update), or when tests/core/deferred-test.mjs finds the start
 // needing a chunk: functions newer than the list stay in engine.wasm. The start includes a page
-// with text in other scripts whose fonts are held back (#255: the text goes on without them).
+// with text in Arial and other scripts whose fonts come late (#255: the text goes on without them)
+// and a host with cameras and a microphone. Also a host without WebGL, which shows the frames of the
+// CPU, and there the end of a page with a form.
 // Each part also runs on an emulated iPhone (touch, mobile pages, the demo's iPhone identity),
 // whose code a desktop never runs: without it an iPhone's first start waited 1.3 s for a chunk (#342).
-// --add runs only that page and the given urls and marks what ran as hot in the existing list.
+// The start also includes a page that runs the libraries of the network thread and the image
+// decoders (#787), whatever the sites run: those threads never return to their event loop, so they
+// cannot take the chunks the host loads and read and compile each one they need themselves. That page
+// also runs painted on the CPU, like in a host without WebGL 2.
+// --add runs only these two pages and the given urls and marks what ran as hot in the existing list.
 //
 //   node tools/hot-functions.mjs <engine-dir> [--seconds 25] [--out engine/hot-functions.txt] [--add] [url...]
 import { existsSync, mkdirSync, readFileSync, symlinkSync } from 'node:fs';
+import http2 from 'node:http2';
+import https from 'node:https';
 import path from 'node:path';
+import { setTimeout } from 'node:timers/promises';
 import { parseArgs } from 'node:util';
+import { brotliCompressSync, gzipSync } from 'node:zlib';
+import { makeCerts } from '../tests/fixtures/certs.mjs';
 import {
   launchProfile,
+  NO_WEBGL,
   SWIFTSHADER,
   serve,
   startStack,
   TIMEOUT,
   tempDir,
+  withCaptureDevices,
 } from '../tests/lib/index.mjs';
 import { nameHash, readHotList, writeHotList } from './hot-functions-file.mjs';
 import { functionNames, wasmImports } from './wasm-binary.mjs';
@@ -45,6 +58,11 @@ const SITES = [
   'https://weather.com/',
   'https://www.openstreetmap.org/',
 ];
+
+// Hot also when no recording ran them, because the start does only when something comes late: the
+// wait for the compositor thread (Compositor::start), and a storage file that is replaced while it
+// is still in memory only
+const LATE_START = new Set(['usleep', 'wasmfs::MemoryDataFile::~MemoryDataFile()']);
 
 const { values: options, positionals } = parseArgs({
   allowPositionals: true,
@@ -84,9 +102,9 @@ const LOCAL = `<!doctype html><title>Local</title><style>body{font:16px sans-ser
 <img src="image.svg" width="200" height="100"><form><input name="q" value="text"><select><option>a</option></select><button>Go</button></form>
 <table><tr><th>a</th><td>1</td></tr></table>
 <script>console.log('Local page %s', 'ready', 1, { a: 1 });</script>`;
-// Text in scripts whose fonts are lazy fallback fonts, in a grid (measured more than once)
+// Text in a family and in scripts whose fonts are lazy, in a grid (measured more than once)
 const FONTS = `<!doctype html><title>Scripts</title><style>body{font:16px sans-serif;margin:40px}
-ul{display:grid;grid-template-columns:repeat(4,auto)}</style><ul>
+h1{font-family:Arial}ul{display:grid;grid-template-columns:repeat(4,auto)}</style><h1>Scripts</h1><ul>
 <li lang="th">ภาษาไทย</li><li lang="hi">हिन्दी</li><li lang="ar">العربية</li><li lang="bn">বাংলা</li>
 <li lang="ko">한국어</li><li lang="ja">日本語</li><li lang="zh">中文</li><li lang="am">አማርኛ</li>
 <li lang="my">မြန်မာ</li><li lang="ta">தமிழ்</li><li>😀 🚀</li><li lang="si">සිංහල</li></ul>`;
@@ -103,6 +121,84 @@ const local = await serve((req, res) => {
 });
 const fontsPage = new URL('fonts', local.url).href;
 
+// TLS with an RSA certificate over HTTP/2 and a P-256 one over HTTP/1.1, compressed bodies, an
+// upload, cookies (SQLite) and JPEG, progressive JPEG, PNG and WebP
+const certs = makeCerts(tempDir('hot-certs'));
+const progressive = readFileSync(
+  path.join(import.meta.dirname, '..', 'tests', 'fixtures', 'progressive.jpg'),
+);
+
+/** Pictures the host Chromium encodes: path -> { type, body }. */
+async function encodedImages() {
+  const context = await launchProfile({ dir: tempDir('hot-profile') });
+  const urls = await (await context.newPage()).evaluate(() => {
+    const canvas = document.createElement('canvas');
+    canvas.width = canvas.height = 300;
+    const paint = canvas.getContext('2d');
+    const gradient = paint.createLinearGradient(0, 0, 300, 300);
+    gradient.addColorStop(0, 'teal');
+    gradient.addColorStop(1, 'rgba(255, 160, 0, 0.3)');
+    paint.fillStyle = gradient;
+    paint.fillRect(0, 0, 300, 300);
+    paint.strokeText('Picture', 20, 150);
+    return {
+      '/baseline.jpg': canvas.toDataURL('image/jpeg', 0.8),
+      '/image.png': canvas.toDataURL('image/png'),
+      '/lossy.webp': canvas.toDataURL('image/webp', 0.8),
+      '/lossless.webp': canvas.toDataURL('image/webp', 1),
+    };
+  });
+  await context.close();
+  return Object.fromEntries(
+    Object.entries(urls).map(([name, url]) => [
+      name,
+      { type: url.slice(5, url.indexOf(';')), body: Buffer.from(url.split(',')[1], 'base64') },
+    ]),
+  );
+}
+
+/** Starts the servers of the page of the libraries, resolves its address. */
+async function serveLibraries() {
+  const files = {
+    ...(await encodedImages()),
+    '/progressive.jpg': { type: 'image/jpeg', body: progressive },
+    '/style.css': { type: 'text/css', body: gzipSync('img { width: 200px }'), encoding: 'gzip' },
+    '/script.js': {
+      type: 'text/javascript',
+      body: brotliCompressSync("document.cookie = 'script=1; max-age=3600';"),
+      encoding: 'br',
+    },
+  };
+  const answer = (req, res) => {
+    const { type, body, encoding } = files[req.url] ?? { type: 'text/plain', body: 'ok' };
+    req.resume();
+    res.writeHead(200, {
+      'Content-Type': type,
+      'Set-Cookie': `server${req.url.length}=1; Max-Age=3600`,
+      ...(encoding ? { 'Content-Encoding': encoding } : {}),
+    });
+    res.end(body);
+  };
+  const listen = (server) =>
+    new Promise((resolve) => {
+      server.listen(0, '127.0.0.1', () => resolve(`https://127.0.0.1:${server.address().port}`));
+    });
+  const origins = [
+    await listen(http2.createSecureServer(certs.good, answer)),
+    await listen(https.createServer(certs.p256, answer)),
+  ];
+  const images = Object.keys(files).filter((name) => files[name].type.startsWith('image/'));
+  files['/'] = {
+    type: 'text/html',
+    body: `<!doctype html><title>Libraries</title><link rel="stylesheet" href="style.css">
+<script src="script.js"></script>
+${origins.flatMap((origin) => images.map((name) => `<img src="${origin}${name}">`)).join('')}
+<script>fetch('upload', { method: 'POST', body: 'x'.repeat(200000) }).then((r) => r.text());</script>`,
+  };
+  return `${origins[0]}/`;
+}
+const librariesPage = await serveLibraries();
+
 const seconds = Number(options.seconds) * 1000;
 
 // An iPhone 15 with Safari: the demo takes the iPhone as its device (settings.ts)
@@ -117,15 +213,19 @@ const PHONE = {
 
 /**
  * One start of Chromium with the app, then the pages one after the other; resolves what ran
- * (function index -> ran on the page main thread). holdFonts: the lazy fallback fonts never
- * arrive. phone: an emulated iPhone that scrolls with touch gestures.
+ * (function index -> ran on the page main thread). lateFonts: the lazy fonts arrive after the
+ * text went on without them. phone: an emulated iPhone that scrolls with touch gestures.
+ * webGL: false for a host without it, which shows the frames of the CPU painter.
  */
 async function scenario(stack, profile, pages, options = {}) {
   const context = await launchProfile({
     dir: profile,
-    args: SWIFTSHADER,
+    args: options.webGL === false ? NO_WEBGL : SWIFTSHADER,
     ...(options.phone ? PHONE : { viewport: { width: 1280, height: 860 } }),
   });
+  await context.addInitScript((pem) => {
+    window.blTestOptions = { engine: { extraCA: pem } };
+  }, certs.ca);
   try {
     return await record(context, stack, pages, options);
   } finally {
@@ -133,8 +233,13 @@ async function scenario(stack, profile, pages, options = {}) {
   }
 }
 
-async function record(context, stack, pages, { holdFonts = false, phone = false }) {
-  if (holdFonts) await context.route(/\/lazy\/fonts\/(scripts|cjk|emoji)\//, () => {});
+async function record(context, stack, pages, { lateFonts = false, phone = false }) {
+  await withCaptureDevices(context);
+  if (lateFonts)
+    await context.route('**/lazy/fonts/**', async (route) => {
+      await setTimeout(seconds / 4);
+      await route.continue();
+    });
   const page = context.pages()[0] || (await context.newPage());
   const cdp = await context.newCDPSession(page);
   const threads = new Map();
@@ -193,15 +298,23 @@ const merge = (into, ran) => {
 };
 
 // What the start needs: the demo on a first visit and again after a restart (stored data), the
-// core's test host page (storage in memory), each with the local page; text in other scripts
-// before their fonts are there
+// core's test host page (storage in memory), each with the local page; text whose fonts come late;
+// the libraries, again with the cookies stored
 const start = new Map();
 const demo = await startStack({ app: 'demo', engine });
 const core = options.add ? null : await startStack({ engine });
 for (const phone of [false, true]) {
   merge(
     start,
-    await scenario(demo, tempDir('hot-profile'), [fontsPage], { holdFonts: true, phone }),
+    await scenario(demo, tempDir('hot-profile'), [fontsPage], { lateFonts: true, phone }),
+  );
+  const libraries = tempDir('hot-profile');
+  merge(start, await scenario(demo, libraries, [librariesPage], { phone }));
+  merge(start, await scenario(demo, libraries, [librariesPage], { phone }));
+  merge(start, await scenario(demo, libraries, [librariesPage], { phone, webGL: false }));
+  merge(
+    start,
+    await scenario(demo, tempDir('hot-profile'), [local.url, fontsPage], { webGL: false, phone }),
   );
   if (options.add) continue;
   const profile = tempDir('hot-profile');
@@ -236,7 +349,11 @@ const list = options.add ? readHotList(options.out) : new Map();
 for (const [index, name] of names) {
   if (index < importedFunctions) continue;
   const hash = nameHash(name);
-  const hot = start.has(index) || main.get(index) || (counts.get(index) ?? 0) >= MIN_SITES;
+  const hot =
+    LATE_START.has(name) ||
+    start.has(index) ||
+    main.get(index) ||
+    (counts.get(index) ?? 0) >= MIN_SITES;
   if (hot) list.set(hash, { main: !!main.get(index) || !!list.get(hash)?.main, cold: false });
   else if (!list.has(hash) && !options.add) list.set(hash, { main: false, cold: true });
 }

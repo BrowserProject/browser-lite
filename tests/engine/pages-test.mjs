@@ -11,7 +11,19 @@
 //   svg-use.html   load events of <use> elements of an external sprite (patch 0051)
 //   font-stacks.html  unknown families skipped in a stack, also 200 in a row, Apple and system
 //                  names mapped, also before another generic family (patch 0176)
+//   font-metrics.html  Arial, Times and Courier have the widths and line heights of every desktop
+//                  browser, text in other scripts, also from local(), and letters with accents of their own
+//                  stay in their family (patch 0198)
+//   symbols.html   arrows, mathematical operators and letters have a glyph
+//   control-painting.html  focus rings follow border-radius (patch 0194), appearance: none hides
+//                  the clear button of a search field (patch 0195): check-control-painting.mjs
 //   computed-style.html  getComputedStyle() without a renderer: selectors match exactly (patch 0069)
+//   selector-matching.html  random selectors on random trees against a plain matcher in the page
+//                  (patches 0210, 0217, 0218): querySelectorAll(), matches(), closest(), rules of a
+//                  style sheet, also for ::before, restyles after classes, attributes and children
+//                  changed one at a time and together, also with :has(), shadow trees
+//   utf8-decoder.html  ASCII runs of every length and alignment between other characters and broken
+//                  bytes, whole and in pieces (patch 0215)
 //   localized-strings.html  UI strings with placeholders filled: validation messages (patch 0076)
 //   absent-properties.html  missing properties of module namespaces and named properties are not
 //                  cached as absent (patch 0085), with the JIT and in the interpreter alone
@@ -147,11 +159,14 @@ const CASES = [
   { name: 'stack', wait: 'STACK done' },
   { name: 'limits', wait: 'LIMITS done' },
   { name: 'hang', wait: 'HANG done', env: { BL_SCRIPT_TIMEOUT: '2' } },
-  // The fonts have all the time they need, on a busy machine too
-  { name: 'lazy', wait: 'LAZY done', env: { BL_FALLBACK_FONT_WAIT: '-1' } },
+  { name: 'lazy', wait: 'LAZY done' },
   { name: 'svg-use', size: [400, 40], wait: 'SVGUSE done' },
   { name: 'font-stacks', wait: 'FONTS done' },
+  { name: 'font-metrics', size: [800, 600], wait: 'FONT-METRICS done' },
+  { name: 'symbols', wait: 'SYMBOLS done' },
   { name: 'computed-style', wait: 'COMPUTED done' },
+  { name: 'selector-matching', wait: 'SELECTORS done' },
+  { name: 'utf8-decoder', wait: 'UTF8 done' },
   { name: 'localized-strings', wait: 'L10N done' },
   { name: 'absent-properties', wait: 'ABSENT done' },
   { name: 'percent-heights', size: [1000, 700], wait: 'PERCENT done' },
@@ -166,7 +181,7 @@ const CASES = [
   { name: 'transform-presence', size: [800, 600], wait: 'TRANSFORM done' },
   { name: 'replaced-percent-heights', size: [1280, 800], wait: 'REPLACED done' },
   { name: 'image-load-events', wait: 'IMGLOAD done' },
-  { name: 'canvas-text-fonts', wait: 'CANVASFONTS done' },
+  { name: 'canvas-text-fonts', wait: 'CANVASFONTS done', env: { BL_FALLBACK_FONT_WAIT: '300' } },
   { name: 'route-styles', size: [800, 600], wait: 'ROUTESTYLES done' },
   { name: 'hover-states', size: [400, 600], wait: 'HOVERSTATES done' },
   { name: 'touch-targets', size: [400, 600], wait: 'TOUCHTARGETS done' },
@@ -180,6 +195,12 @@ const CASES = [
   { name: 'task-order', wait: 'TASKORDER done' },
   { name: 'online-events', wait: 'ONLINE done' },
   { name: 'select-styles', size: [400, 220], check: 'check-select-styles.mjs' },
+  {
+    name: 'control-painting',
+    size: [200, 320],
+    wait: 'PAINTING done',
+    check: 'check-control-painting.mjs',
+  },
   {
     name: 'form-controls',
     size: [300, 200],
@@ -262,7 +283,13 @@ for (const { name, label = name, size = [200, 200], wait, env = {}, check, expec
       ...size.map(String),
     ],
     {
-      env: { ...process.env, ...(wait ? { RENDER_WAIT_FOR: wait } : {}), ...env },
+      // The fonts have all the time they need, on a busy machine too
+      env: {
+        ...process.env,
+        BL_FALLBACK_FONT_WAIT: '-1',
+        ...(wait ? { RENDER_WAIT_FOR: wait } : {}),
+        ...env,
+      },
       encoding: 'utf8',
       maxBuffer: 64 << 20,
     },

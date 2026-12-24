@@ -5,9 +5,11 @@ import v8 from 'node:v8';
 import vm from 'node:vm';
 import { createBridgeSim, MAX_CALL_DEPTH, MAX_MEMORY_PAGES } from './bridge-sim.mjs';
 import {
+  MANY_RESULT,
   MEMORY64_RESULT,
   MULTI_MEMORY_RESULT,
   code,
+  manyRun,
   memory64Module,
   memory64Run,
   multiMemoryModule,
@@ -139,6 +141,35 @@ const memory64 = wasm(sec(5, [0x04, 1]));
 const twoMemories = wasm(sec(5, [0x00, 1], [0x00, 1]));
 check('validate: shared memory', WebAssembly.validate(sharedMemory) && !W.validate(sharedMemory));
 check('validate: memory64, several memories', W.validate(memory64) && W.validate(twoMemories));
+
+// More imports and exports than the shared buffers of the bridge hold (Pyodide's main module)
+const manyResult = manyRun(W);
+check('a module with 3000 imports and exports', manyResult === MANY_RESULT, manyResult);
+
+// A shared Memory of a page only serves its scripts, no module takes it
+const shared = new W.Memory({ shared: true, initial: 1, maximum: 2 });
+const sharedBefore = shared.buffer;
+new Int32Array(sharedBefore)[3] = 5;
+check(
+  'shared Memory: a buffer of its own that grows up to the maximum',
+  sharedBefore instanceof SharedArrayBuffer &&
+    sharedBefore === shared.buffer &&
+    Object.isFrozen(sharedBefore) &&
+    shared.grow(1) === 1 &&
+    sharedBefore.byteLength === 65536 &&
+    shared.buffer.byteLength === 2 * 65536 &&
+    new Int32Array(shared.buffer)[3] === 5 &&
+    thrown(() => shared.grow(1)) instanceof RangeError,
+);
+check(
+  'shared Memory without a maximum',
+  thrown(() => new W.Memory({ shared: true, initial: 1 })) instanceof TypeError,
+);
+const importsMemory = new W.Module(wasm(sec(2, [...str('env'), ...str('m'), 2, 0, 1])));
+check(
+  'a module refuses a shared Memory as its import',
+  thrown(() => new W.Instance(importsMemory, { env: { m: shared } })) instanceof W.LinkError,
+);
 
 // Several memories: each its own Memory object with its own region
 const multi = (await W.instantiate(multiMemoryModule())).instance.exports;

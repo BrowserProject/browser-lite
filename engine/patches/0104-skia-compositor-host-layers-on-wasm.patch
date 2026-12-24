@@ -1,5 +1,5 @@
 diff --git a/Source/WebCore/platform/graphics/skia/SkiaCompositingLayer.cpp b/Source/WebCore/platform/graphics/skia/SkiaCompositingLayer.cpp
-index 07749aae66..08558f5e94 100644
+index e15166e3f5..8fa8ab4612 100644
 --- a/Source/WebCore/platform/graphics/skia/SkiaCompositingLayer.cpp
 +++ b/Source/WebCore/platform/graphics/skia/SkiaCompositingLayer.cpp
 @@ -373,7 +373,51 @@ void SkiaCompositingLayer::trackLayerRect(PaintContext& context, const FloatRect
@@ -66,7 +66,7 @@ index 07749aae66..08558f5e94 100644
  
          damageWholeLayer();
          groupPropertyChanged();
-@@ -510,6 +559,9 @@ std::optional<SkiaCompositingLayer::AnimationsState> SkiaCompositingLayer::syncA
+@@ -509,6 +558,9 @@ std::optional<SkiaCompositingLayer::AnimationsState> SkiaCompositingLayer::syncA
  bool SkiaCompositingLayer::computeTransformsAndAnimations(const TransformationMatrix& parentTransform, const TransformationMatrix& futureParentTransform, MonotonicTime time)
  {
      m_animationsState = syncAnimations(time);
@@ -76,7 +76,7 @@ index 07749aae66..08558f5e94 100644
      bool hasRunningAnimations = m_animationsState ? m_animationsState->isRunning : false;
  
      TransformationMatrix combinedForChildren;
-@@ -687,7 +739,7 @@ bool SkiaCompositingLayer::paint(SkCanvas& canvas, std::optional<Damage>& frameD
+@@ -686,7 +738,7 @@ bool SkiaCompositingLayer::paint(SkCanvas& canvas, std::optional<Damage>& frameD
  #if ENABLE(DAMAGE_TRACKING)
  // Collect the damage in a walk of its own first, so it is complete before the walk that draws. Each
  // layer's damage stays until recursiveCleanUpAfterPaint() clears it at the end of the frame.
@@ -85,7 +85,7 @@ index 07749aae66..08558f5e94 100644
  {
      // Only the layer paint() is called on needs the table, so only the root ever allocates one.
      if (!m_layerRectTracker)
-@@ -696,6 +748,7 @@ void SkiaCompositingLayer::collectDamage(const SkISize& targetSize, Damage& fram
+@@ -695,6 +747,7 @@ void SkiaCompositingLayer::collectDamage(const SkISize& targetSize, Damage& fram
  
      PaintContext collectContext;
      collectContext.collectState.emplace(frameDamage, *m_layerRectTracker);
@@ -93,7 +93,7 @@ index 07749aae66..08558f5e94 100644
  
      // Sized like the canvas that will be drawn into, so both walks clip against the same device bounds.
      SkNoDrawCanvas noDrawCanvas(targetSize.width(), targetSize.height());
-@@ -716,7 +769,7 @@ SkiaCompositingLayer::PreparedFrame SkiaCompositingLayer::prepareFrame(const Int
+@@ -715,7 +768,7 @@ SkiaCompositingLayer::PreparedFrame SkiaCompositingLayer::prepareFrame(const Int
      frame.hasRunningAnimations = computeTransformsAndAnimations({ }, { }, MonotonicTime::now());
  #if ENABLE(DAMAGE_TRACKING)
      if (frameDamage)
@@ -102,7 +102,7 @@ index 07749aae66..08558f5e94 100644
  #else
      UNUSED_PARAM(frameDamage);
  #endif
-@@ -737,6 +790,66 @@ void SkiaCompositingLayer::finishFrame()
+@@ -736,6 +789,66 @@ void SkiaCompositingLayer::finishFrame()
  {
      recursiveCleanUpAfterPaint();
  }
@@ -169,7 +169,7 @@ index 07749aae66..08558f5e94 100644
  #endif
  
  void SkiaCompositingLayer::clipRect(SkCanvas& canvas, const FloatRoundedRect& rect, const TransformationMatrix& transform)
-@@ -760,6 +873,10 @@ void SkiaCompositingLayer::clipRect(SkCanvas& canvas, const FloatRoundedRect& re
+@@ -759,6 +872,10 @@ void SkiaCompositingLayer::clipRect(SkCanvas& canvas, const FloatRoundedRect& re
  
  void SkiaCompositingLayer::paintSelf(SkCanvas& canvas, PaintContext& context)
  {
@@ -180,7 +180,7 @@ index 07749aae66..08558f5e94 100644
  #if ENABLE(DAMAGE_TRACKING)
      // Collected before the content check, because a backdrop filter paints without content of its own.
      if (!context.shouldDraw()) {
-@@ -1015,6 +1132,9 @@ void SkiaCompositingLayer::collectBackdropDamage(SkCanvas& canvas, PaintContext&
+@@ -1014,6 +1131,9 @@ void SkiaCompositingLayer::collectBackdropDamage(SkCanvas& canvas, PaintContext&
      // The backdrop root's subtree is walked by the walk itself, so it is not walked again.
      const auto transform = combinedTransform(context);
      context.collectState->backdropRectsInFrame.append(FloatRect(projectedBoundingBox(transform, m_backdrop.clipRect.rect(), canvas.getDeviceClipBounds())));
@@ -190,7 +190,7 @@ index 07749aae66..08558f5e94 100644
  }
  
  bool SkiaCompositingLayer::hasGroupPropertyDamage() const
-@@ -1836,8 +1956,25 @@ void SkiaCompositingLayer::recursivePaint(SkCanvas& canvas, PaintContext& contex
+@@ -1858,8 +1978,25 @@ void SkiaCompositingLayer::recursivePaint(SkCanvas& canvas, PaintContext& contex
  {
      if (context.skipAfterBackdrop)
          return;
@@ -217,18 +217,10 @@ index 07749aae66..08558f5e94 100644
      SetForScope scopedOpacity(context.opacity, context.opacity * opacity());
  
 diff --git a/Source/WebCore/platform/graphics/skia/SkiaCompositingLayer.h b/Source/WebCore/platform/graphics/skia/SkiaCompositingLayer.h
-index 205acb1320..ef0a1ac1d0 100644
+index 3f24e289a2..dd115bd1ce 100644
 --- a/Source/WebCore/platform/graphics/skia/SkiaCompositingLayer.h
 +++ b/Source/WebCore/platform/graphics/skia/SkiaCompositingLayer.h
-@@ -34,6 +34,7 @@
- #include "FloatPoint3D.h"
- #include "FloatRect.h"
- #include "FloatRoundedRect.h"
-+#include "IntRect.h"
- #include "IntSize.h"
- #include "SkiaCompositingLayer3DRenderingContext.h"
- #include "SkiaCompositingLayerImageSetBatch.h"
-@@ -135,13 +136,46 @@ public:
+@@ -139,13 +139,46 @@ public:
      // backdrop filter there reads pixels from outside the part. drawFrame() then draws the whole frame into
      // a canvas, as often as needed, each time translated and clipped to one part (whole device pixels), and
      // finishFrame() ends the frame. prepareFrame() and drawFrame() return whether to composite again.
@@ -275,7 +267,7 @@ index 205acb1320..ef0a1ac1d0 100644
  #else
      bool paint(SkCanvas&, std::optional<Damage>& frameDamage, const std::optional<Damage>& priorTargetDamage = std::nullopt, std::optional<SkColor> clearColor = std::nullopt);
  #endif
-@@ -216,6 +250,10 @@ private:
+@@ -226,6 +259,10 @@ private:
  #if PLATFORM(WASM)
              // browser-lite: where filters read pixels from outside a part of the target (prepareFrame)
              Vector<FloatRect> filterRectsInFrame;
@@ -286,7 +278,7 @@ index 205acb1320..ef0a1ac1d0 100644
  #endif
          };
  
-@@ -235,6 +273,8 @@ private:
+@@ -263,6 +300,8 @@ private:
  #if PLATFORM(WASM)
          // browser-lite: a filtered image waits in the plane of its layer until it stops moving
          bool needsFrameForFilterResult { false };
@@ -295,7 +287,7 @@ index 205acb1320..ef0a1ac1d0 100644
  #endif
      };
  
-@@ -273,9 +313,16 @@ private:
+@@ -301,9 +340,16 @@ private:
      void paintContents(SkCanvas&, PaintContext&);
      void paintDebugBorder(SkCanvas&, PaintContext&);
      void paintRepaintCounter(SkCanvas&, PaintContext&);
@@ -313,7 +305,7 @@ index 205acb1320..ef0a1ac1d0 100644
  #endif
      void collectFrameDamage(SkCanvas&, PaintContext&);
      void collectBackdropDamage(SkCanvas&, PaintContext&);
-@@ -432,6 +479,9 @@ private:
+@@ -458,6 +504,9 @@ private:
      std::optional<FilterResult::Input> filterResultInput(const PaintContext&) const;
      std::optional<FilterResult> m_filterResult;
      unsigned m_backingStoreVersion { 0 };

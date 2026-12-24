@@ -1,10 +1,10 @@
-// Lazy fonts of other scripts, CJK and emoji that the text went on without (setLazyWaitLimit in
-// LazyFiles.cpp) arrived. Only the fallback fonts per character can change with them: a font
-// family is only realized from a font file that could be read, and a family that could not be
-// read stays unknown (the typeface cache of FontCacheSkia.cpp). So WebKit forgets the fallbacks
-// it looked up, and only the elements with text outside the fonts of engine.data get new fonts
-// and are laid out again. FontCache::invalidate() would rebuild the style of every element of
-// every page instead and lay out all of them: on the HTML standard seconds per arrival (#401).
+// Lazy fonts that the text went on without (setLazyWaitLimit in LazyFiles.cpp) arrived. A family
+// whose file was missing shows with Noto Sans until then (FontCache::createFontPlatformData, patch
+// 0198), so WebKit forgets its fonts and every style gets its fonts again, like after a web font
+// loaded (patch 0148). When only fallback fonts per character were missing (other scripts, CJK,
+// emoji), it forgets just these, and only the elements with text outside the fonts of engine.data
+// get new fonts and are laid out again: on the HTML standard laying out everything took seconds per
+// arrival (#401).
 #include "config.h"
 #include "FontArrival.h"
 
@@ -80,19 +80,25 @@ unsigned layOutTextAgain(Document& document)
 
 } // namespace
 
-void forgetFallbackFonts()
+bool forgetMissingFonts()
 {
+    if (FontCache::forCurrentThread().forgetMissingFamilies())
+        return true;
     // The fallbacks per character (also the ones that found no font), their glyphs and the
     // widths and shapes measured with them
     if (auto* fallbacks = SystemFallbackFontCache::forCurrentThreadIfExists())
         fallbacks->clear();
     FontCache::forCurrentThread().purgeInactiveFontData();
     FontCascadeCache::forCurrentThread().clearMeasurementCaches();
+    return false;
 }
 
 void lazyFontsArrived()
 {
-    forgetFallbackFonts();
+    if (forgetMissingFonts()) {
+        debugLog("Lazy fonts arrived: all text gets its fonts again");
+        return;
+    }
 
     unsigned elements = 0;
     for (auto& entry : Document::allDocuments()) {

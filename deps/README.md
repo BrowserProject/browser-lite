@@ -1,8 +1,8 @@
 # deps/
 
 The engine's libraries (zlib, ICU, freetype, harfbuzz, fontconfig, libxml2, sqlite, OpenSSL,
-nghttp2, libcurl, libavif with dav1d, Hunspell, ...) built for WASM, plus runtime files (Noto
-fonts, fontconfig config and cache, CA certificates) and the spell checker's dictionaries. Skia
+nghttp2, libcurl, libavif with dav1d, Hunspell, ...) built for WASM, plus runtime files (fonts,
+fontconfig config and cache, CA certificates) and the spell checker's dictionaries. Skia
 comes with WebKit.
 
 - `sources.txt`: source of each lib with version and SHA256 (or git commit). The only place
@@ -13,10 +13,12 @@ comes with WebKit.
 - `relocate-pc.sh`: rewrites the pkg-config files to the current sysroot path.
 - `test.sh`: smoke test against the finished sysroot (`tests/smoke.cpp`).
 - `tools/fc-precache.c`: generates the fontconfig cache at build time.
-- `patches/<name>/`: our patches of a lib. curl: preconnected connections stay in the pool
-  (0001), WebKitGTK's HTTP/2 settings (0002), a new HTTP/2 connection takes more requests only once
-  the server announced its stream limit (0003), a Content-Encoding with a coding curl cannot
-  decode leaves the body as it is, like in browsers (0004).
+- `patches/<name>/`: our patches of a lib. curl: preconnected connections stay in the pool, also
+  after the server's TLS session tickets arrived on them (0001), WebKitGTK's HTTP/2 settings (0002),
+  a new HTTP/2 connection takes more requests only once the server announced its stream limit
+  (0003), a Content-Encoding with a coding curl cannot decode leaves the body as it is, like in
+  browsers (0004), as does a coded body that ends before its stream does (0005: curl 8.24 fails it).
+  Each event tries the first waiting request of every host, not one of all (0006).
 
 Output: `sysroot/` (headers, static libs, pkg-config), `sysroot/runtime/` (fonts,
 fontconfig, CA certificates), which becomes `engine.data` when the engine is linked, and
@@ -53,4 +55,5 @@ stamp of the previous lib. Everything from the first changed lib onwards is rebu
    check in `tests/smoke.cpp` / `test.sh` if it is a library.
 
 Update OpenSSL, curl and the CA certificates (`cacert`) regularly: they process data from
-arbitrary servers, and the certificate bundle is baked into the engine.
+arbitrary servers, and the certificate bundle is baked into the engine. When security releases
+have to be in: [docs/security.md](../docs/security.md#security-updates).

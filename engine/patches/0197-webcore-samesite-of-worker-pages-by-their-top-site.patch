@@ -1,0 +1,15 @@
+diff --git a/Source/WebCore/dom/Document.cpp b/Source/WebCore/dom/Document.cpp
+index 759de0130275733028637f4cc2f299a47385901e..602fe6921615504c700873b4a4f21ba704c03dc0 100644
+--- a/Source/WebCore/dom/Document.cpp
++++ b/Source/WebCore/dom/Document.cpp
+@@ -12203,6 +12203,10 @@ bool Document::hasElementWithPendingUserAgentShadowTreeUpdate(Element& element)
+ 
+ bool Document::isSameSiteForCookies(const URL& url) const
+ {
++    // The document of a service or shared worker is the top document of a page of its own. The top
++    // site of the frame that started the worker is in siteForCookies() (Page::setupForRemoteWorker)
++    if (m_isNonRenderedPlaceholder && !RegistrableDomain(siteForCookies()).matches(url))
++        return false;
+     auto domain = isTopDocument() ? RegistrableDomain(securityOrigin().data()) : RegistrableDomain(siteForCookies());
+     return domain.matches(url);
+ }

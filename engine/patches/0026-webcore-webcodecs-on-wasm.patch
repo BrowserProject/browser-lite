@@ -1,5 +1,5 @@
 diff --git a/Source/WebCore/html/HTMLCanvasElement.cpp b/Source/WebCore/html/HTMLCanvasElement.cpp
-index 61a2ae4d1f..b414fd0941 100644
+index db51f1ce31..7a070e57fa 100644
 --- a/Source/WebCore/html/HTMLCanvasElement.cpp
 +++ b/Source/WebCore/html/HTMLCanvasElement.cpp
 @@ -105,6 +105,10 @@
@@ -13,7 +13,7 @@ index 61a2ae4d1f..b414fd0941 100644
  namespace WebCore {
  
  WTF_MAKE_TZONE_ALLOCATED_IMPL(HTMLCanvasElement);
-@@ -771,9 +775,10 @@ RefPtr<ImageData> HTMLCanvasElement::getImageData()
+@@ -776,9 +780,10 @@ RefPtr<ImageData> HTMLCanvasElement::getImageData()
  
  RefPtr<VideoFrame> HTMLCanvasElement::toVideoFrame()
  {
@@ -27,7 +27,7 @@ index 61a2ae4d1f..b414fd0941 100644
          if (document->settings().webAPIStatisticsEnabled())
              ResourceLoadObserver::singleton().logCanvasRead(document.get());
 diff --git a/Source/WebCore/platform/AudioDecoder.cpp b/Source/WebCore/platform/AudioDecoder.cpp
-index 681e921599..154f27b1ae 100644
+index 681e921599..724b883a32 100644
 --- a/Source/WebCore/platform/AudioDecoder.cpp
 +++ b/Source/WebCore/platform/AudioDecoder.cpp
 @@ -43,6 +43,8 @@
@@ -48,7 +48,7 @@ index 681e921599..154f27b1ae 100644
  AudioDecoder::AudioDecoder() = default;
  AudioDecoder::~AudioDecoder() = default;
 diff --git a/Source/WebCore/platform/AudioEncoder.cpp b/Source/WebCore/platform/AudioEncoder.cpp
-index d53a42e0d8..bfbae13ca4 100644
+index d53a42e0d8..8d9a970ab7 100644
 --- a/Source/WebCore/platform/AudioEncoder.cpp
 +++ b/Source/WebCore/platform/AudioEncoder.cpp
 @@ -39,6 +39,8 @@
@@ -69,12 +69,12 @@ index d53a42e0d8..bfbae13ca4 100644
  } // namespace WebCore
  
 diff --git a/Source/WebCore/platform/VideoFrame.cpp b/Source/WebCore/platform/VideoFrame.cpp
-index 423db07dd4..6999b8451c 100644
+index 983d494d57..566900a30d 100644
 --- a/Source/WebCore/platform/VideoFrame.cpp
 +++ b/Source/WebCore/platform/VideoFrame.cpp
-@@ -78,7 +78,8 @@ bool VideoFrame::is10bits() const
- #endif
+@@ -76,7 +76,8 @@ bool VideoFrame::is10bits() const
  }
+ #endif
  
 -#if !PLATFORM(COCOA) && !USE(GSTREAMER)
 +// browser-lite: own implementation in engine/src/media/VideoFrameWasm.cpp
@@ -83,7 +83,7 @@ index 423db07dd4..6999b8451c 100644
  {
      // FIXME: Add support.
 diff --git a/Source/WebCore/platform/VideoPixelFormat.cpp b/Source/WebCore/platform/VideoPixelFormat.cpp
-index db5cd94470..3c9ce86346 100644
+index db5cd94470..5e6d91f6d2 100644
 --- a/Source/WebCore/platform/VideoPixelFormat.cpp
 +++ b/Source/WebCore/platform/VideoPixelFormat.cpp
 @@ -74,6 +74,16 @@ std::optional<VideoPixelFormat> convertVideoFramePixelFormat(uint32_t format, bo
@@ -104,7 +104,7 @@ index db5cd94470..3c9ce86346 100644
      UNUSED_PARAM(format);
      UNUSED_PARAM(shouldDiscardAlpha);
 diff --git a/Source/WebCore/platform/audio/PlatformRawAudioData.cpp b/Source/WebCore/platform/audio/PlatformRawAudioData.cpp
-index 9e1a471626..ea8fdd4f74 100644
+index 9e1a471626..58440eb5e6 100644
 --- a/Source/WebCore/platform/audio/PlatformRawAudioData.cpp
 +++ b/Source/WebCore/platform/audio/PlatformRawAudioData.cpp
 @@ -29,7 +29,8 @@

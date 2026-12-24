@@ -1,0 +1,63 @@
+diff --git a/Source/WebCore/platform/network/curl/CookieJarDB.cpp b/Source/WebCore/platform/network/curl/CookieJarDB.cpp
+index 4723504..a3842fc 100644
+--- a/Source/WebCore/platform/network/curl/CookieJarDB.cpp
++++ b/Source/WebCore/platform/network/curl/CookieJarDB.cpp
+@@ -36,6 +36,7 @@
+ #include <wtf/FileHandle.h>
+ #include <wtf/FileSystem.h>
+ #include <wtf/MonotonicTime.h>
++#include <wtf/Scope.h>
+ #include <wtf/TZoneMallocInlines.h>
+ #include <wtf/URL.h>
+ #include <wtf/Vector.h>
+@@ -67,6 +68,17 @@ WTF_MAKE_TZONE_ALLOCATED_IMPL(CookieJarDB);
+     "CREATE INDEX IF NOT EXISTS domain_index ON Cookie(domain);"_s
+ #define CREATE_PATH_INDEX_SQL \
+     "CREATE INDEX IF NOT EXISTS path_index ON Cookie(path);"_s
++// browser-lite: kept prepared, every request and every document.cookie runs it (preparing it took
++// ten times as long as the search). "+?" keeps SQLite from preparing it again for each new value
++// of the pattern, which it does for the plain "GLOB ?" of an index column.
++#define SEARCH_COOKIES_SQL \
++    "SELECT name, value, domain, path, expires, httponly, secure, session, samesite FROM Cookie WHERE "\
++    "(NOT ((session = 0) AND (expires < ?)))"\
++    "AND (httponly = COALESCE(NULLIF(?, -1), httponly)) "\
++    "AND (secure = COALESCE(NULLIF(?, -1), secure)) "\
++    "AND (session = COALESCE(NULLIF(?, -1), session)) "\
++    "AND ((domain = ?) OR (domain GLOB +?)) "\
++    "ORDER BY length(path) DESC, lastupdated"_s
+ #define SELECT_ALL_DOMAINS_SQL \
+     "SELECT DISTINCT domain FROM Cookie;"_s
+ #define CHECK_EXISTS_COOKIE_SQL \
+@@ -184,6 +196,7 @@ bool CookieJarDB::openDatabase()
+     m_database.setSynchronous(SQLiteDatabase::SyncNormal);
+ 
+     // create prepared statements
++    createPrepareStatement(SEARCH_COOKIES_SQL);
+     createPrepareStatement(SET_COOKIE_SQL);
+     createPrepareStatement(CHECK_EXISTS_COOKIE_SQL);
+     createPrepareStatement(CHECK_EXISTS_HTTPONLY_COOKIE_SQL);
+@@ -446,16 +459,17 @@ std::optional<Vector<Cookie>> CookieJarDB::searchCookies(const URL& firstParty,
+ 
+     RegistrableDomain registrableDomain { requestUrl };
+ 
+-    auto pstmt = m_database.prepareStatement("SELECT name, value, domain, path, expires, httponly, secure, session, samesite FROM Cookie WHERE "\
+-        "(NOT ((session = 0) AND (expires < ?)))"
+-        "AND (httponly = COALESCE(NULLIF(?, -1), httponly)) "\
+-        "AND (secure = COALESCE(NULLIF(?, -1), secure)) "\
+-        "AND (session = COALESCE(NULLIF(?, -1), session)) "\
+-        "AND ((domain = ?) OR (domain GLOB ?)) "\
+-        "ORDER BY length(path) DESC, lastupdated"_s);
++    // Null when preparing it failed
++    auto* pstmt = m_statements.get(SEARCH_COOKIES_SQL);
+     if (!pstmt)
+         return std::nullopt;
+ 
++    pstmt->reset();
++    // An open SELECT would keep its read transaction
++    auto resetStatement = makeScopeExit([&] {
++        pstmt->reset();
++    });
++
+     pstmt->bindInt64(1, WallTime::now().secondsSinceEpoch().milliseconds());
+     pstmt->bindInt(2, httpOnly ? *httpOnly : -1);
+     pstmt->bindInt(3, secure ? *secure : -1);

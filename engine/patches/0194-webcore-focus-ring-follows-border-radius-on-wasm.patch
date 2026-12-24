@@ -1,0 +1,13 @@
+diff --git a/Source/WebCore/rendering/OutlinePainter.cpp b/Source/WebCore/rendering/OutlinePainter.cpp
+index 444f8b4f37df7d1829432f8e1f94076ec22f606f..fc5c4a50fd6bf1134e55bea12f52232c7a6148d1 100644
+--- a/Source/WebCore/rendering/OutlinePainter.cpp
++++ b/Source/WebCore/rendering/OutlinePainter.cpp
+@@ -253,7 +253,7 @@ static bool NODELETE usePlatformFocusRingColorForOutlineStyleAuto()
+ 
+ static bool NODELETE useShrinkWrappedFocusRingForOutlineStyleAuto()
+ {
+-#if PLATFORM(COCOA) || PLATFORM(GTK) || PLATFORM(WPE)
++#if PLATFORM(COCOA) || PLATFORM(GTK) || PLATFORM(WPE) || PLATFORM(WASM)
+     return true;
+ #else
+     return false;
