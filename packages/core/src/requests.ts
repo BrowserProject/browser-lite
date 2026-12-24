@@ -390,7 +390,8 @@ export class Requests {
 
   async selectPopup(view: ViewImpl, data: Record<string, unknown>): Promise<void> {
     const controller = this.openPicker(view, 'select');
-    const items = ((data.items as Partial<SelectItem>[] | undefined) ?? []).map((item) => ({
+    const entries = (data.items as (Partial<SelectItem> & { id?: number })[] | undefined) ?? [];
+    const items = entries.map((item) => ({
       text: item.text ?? '',
       tooltip: item.tooltip ?? '',
       enabled: item.enabled ?? false,
@@ -412,8 +413,9 @@ export class Requests {
         if (Number.isInteger(chosen) && chosen >= -1 && chosen < items.length) index = chosen;
       } catch {}
     }
+    // By its id: the page may have changed the options in the meantime
     if (this.finishPicker(view, 'select', controller))
-      this.host.module._bl_popup_choose(view.id, Number(data.list) || 0, index);
+      this.host.module._bl_popup_choose(view.id, Number(data.list) || 0, entries[index]?.id ?? 0);
   }
 
   async colorPicker(view: ViewImpl, data: Record<string, unknown>): Promise<void> {

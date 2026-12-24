@@ -15,14 +15,18 @@
 #include <WebCore/Document.h>
 #include <WebCore/FocusController.h>
 #include <WebCore/HTMLInputElement.h>
+#include <WebCore/HTMLOptGroupElement.h>
+#include <WebCore/HTMLOptionElement.h>
 #include <WebCore/HTMLSelectElement.h>
 #include <WebCore/InputType.h>
 #include <WebCore/LocalFrameInlines.h>
 #include <WebCore/LocalFrameView.h>
 #include <WebCore/Page.h>
 #include <WebCore/PopupMenuClient.h>
+#include <algorithm>
 #include <cmath>
 #include <wtf/HashMap.h>
+#include <wtf/HashSet.h>
 #include <wtf/NeverDestroyed.h>
 #include <wtf/text/MakeString.h>
 #include <wtf/TZoneMallocInlines.h>
@@ -58,21 +62,28 @@ template<typename T> static void forgetChooser(int viewId, T& chooser)
         map.remove(it);
 }
 
-// List of a <select> (also <input type=search>). The view keeps the last one after it closed: the
-// user may have chosen in it before the host learned that the page closed it.
+// List of a <select>. The view keeps the last one after it closed: the user may have chosen in it
+// before the host learned that the page closed it.
 class PopupMenuWasm final : public PopupMenu {
 public:
-    static Ref<PopupMenuWasm> create(WebView& view, PopupMenuClient& client) { return adoptRef(*new PopupMenuWasm(view, client)); }
+    // Without an element it never shows
+    static Ref<PopupMenuWasm> create(WebView& view, HTMLSelectElement* select) { return adoptRef(*new PopupMenuWasm(view, select)); }
 
-    // The answer to the list the host showed
-    void choose(int list, int index)
+    // The answer to the list the host showed. The page may have changed its options since: the
+    // choice counts for the option the user saw, wherever it is now, or for none.
+    void choose(int list, int entryId)
     {
         if (list != m_list)
             return;
         Ref protectedThis { *this };
         close();
-        if (RefPtr client = m_client.get(); client && index >= 0 && index < client->listSize())
-            client->valueChanged(index);
+        RefPtr select = m_select.get();
+        if (!select)
+            return;
+        identifyEntries(*select);
+        size_t index = m_entries.findIf([&](auto& entry) { return entry.id == entryId; });
+        if (index != notFound && select->itemIsEnabled(index))
+            select->valueChanged(index);
     }
 
     // Also tells the host, which may just be opening the list again for changed options
@@ -82,28 +93,36 @@ public:
             return;
         m_shown = false;
         notifyHost(m_viewId, "popup-hide");
-        if (RefPtr client = m_client.get())
-            client->popupDidHide();
+        if (RefPtr select = m_select.get())
+            select->popupDidHide();
     }
 
 private:
-    PopupMenuWasm(WebView& view, PopupMenuClient& client)
+    struct Entry {
+        WeakPtr<HTMLElement, WeakPtrImplWithEventTargetData> element;
+        String text;
+        // From 1, new for each entry the user has not seen before
+        int id;
+    };
+
+    PopupMenuWasm(WebView& view, HTMLSelectElement* select)
         : m_viewId(view.id())
-        , m_client(client)
+        , m_select(select)
     {
     }
 
     void show(const IntRect& rect, LocalFrameView& view, int) final
     {
         static int lastList = 0;
-        RefPtr client = m_client.get();
-        if (!client)
+        RefPtr select = m_select.get();
+        if (!select)
             return;
+        openChoosers<PopupMenuWasm>().set(m_viewId, this);
         m_shown = true;
         m_list = ++lastList;
         m_rect = view.contentsToRootView(rect);
-        m_items = itemsJSON(*client);
-        openChoosers<PopupMenuWasm>().set(m_viewId, this);
+        identifyEntries(*select);
+        m_items = itemsJSON(*select);
         send();
     }
 
@@ -127,55 +146,100 @@ private:
 
     void disconnectClient() final
     {
-        m_client = nullptr;
+        m_select = nullptr;
         hide();
     }
 
     void update()
     {
         m_updates = false;
-        RefPtr client = m_client.get();
-        if (!m_shown || !client)
+        RefPtr select = m_select.get();
+        if (!m_shown || !select)
             return;
-        auto items = itemsJSON(*client);
+        identifyEntries(*select);
+        auto items = itemsJSON(*select);
         if (items == m_items)
             return;
         m_items = WTF::move(items);
         send();
     }
 
-    static String itemsJSON(const PopupMenuClient&);
+    void identifyEntries(const HTMLSelectElement&);
+    String itemsJSON(const HTMLSelectElement&) const;
     void send();
 
     int m_viewId;
-    WeakPtr<PopupMenuClient> m_client;
+    WeakPtr<HTMLSelectElement, WeakPtrImplWithEventTargetData> m_select;
     IntRect m_rect;
     // Number of the opened list, 0 before the first
     int m_list { 0 };
+    // The list items of the element when identifyEntries() last ran
+    Vector<Entry> m_entries;
+    int m_lastEntryId { 0 };
     // What the host shows
     String m_items;
     bool m_shown { false };
     bool m_updates { false };
 };
 
-String PopupMenuWasm::itemsJSON(const PopupMenuClient& client)
+// As the page wrote it: without the text-transform, which comes and goes with the style
+static String entryText(const HTMLElement& element)
+{
+    if (auto* option = dynamicDowncast<HTMLOptionElement>(element))
+        return option->textIndentedToRespectGroupLabel();
+    if (auto* group = dynamicDowncast<HTMLOptGroupElement>(element))
+        return group->groupLabelText();
+    return { };
+}
+
+// An entry keeps its id as long as it is the same element with the same text. Pages also write the
+// same list again with new elements: while all texts are the same, these take over the ids.
+void PopupMenuWasm::identifyEntries(const HTMLSelectElement& select)
+{
+    HashMap<const HTMLElement*, const Entry*> known;
+    for (auto& entry : m_entries) {
+        if (auto* element = entry.element.get())
+            known.set(element, &entry);
+    }
+
+    auto entries = WTF::map(select.listItems(), [](auto& element) {
+        return Entry { element, entryText(*element), 0 };
+    });
+    bool sameTexts = std::ranges::equal(entries, m_entries, { }, &Entry::text, &Entry::text);
+
+    HashSet<int> kept;
+    for (auto& entry : entries) {
+        auto* before = known.get(entry.element.get());
+        if (before && before->text == entry.text) {
+            entry.id = before->id;
+            kept.add(entry.id);
+        }
+    }
+    for (size_t i = 0; i < entries.size(); ++i) {
+        if (!entries[i].id)
+            entries[i].id = sameTexts && !kept.contains(m_entries[i].id) ? m_entries[i].id : ++m_lastEntryId;
+    }
+    m_entries = WTF::move(entries);
+}
+
+String PopupMenuWasm::itemsJSON(const HTMLSelectElement& select) const
 {
     int selectedIndex = -1;
     StringBuilder items;
-    int size = client.listSize();
-    for (int i = 0; i < size; i++) {
+    for (size_t i = 0; i < m_entries.size(); ++i) {
         if (i)
             items.append(',');
-        if (client.itemIsSeparator(i)) {
+        if (select.itemIsSeparator(i)) {
             items.append("{\"separator\":true}"_s);
             continue;
         }
-        bool selected = client.itemIsSelected(i);
+        bool selected = select.itemIsSelected(i);
         if (selected && selectedIndex < 0)
             selectedIndex = i;
-        items.append("{\"text\":\""_s, jsonEscape(client.itemText(i)), "\",\"tooltip\":\""_s, jsonEscape(client.itemToolTip(i)),
-            "\",\"enabled\":"_s, client.itemIsEnabled(i) ? "true"_s : "false"_s,
-            ",\"label\":"_s, client.itemIsLabel(i) ? "true"_s : "false"_s,
+        items.append("{\"id\":"_s, m_entries[i].id, ",\"text\":\""_s, jsonEscape(select.itemText(i)),
+            "\",\"tooltip\":\""_s, jsonEscape(select.itemToolTip(i)),
+            "\",\"enabled\":"_s, select.itemIsEnabled(i) ? "true"_s : "false"_s,
+            ",\"label\":"_s, select.itemIsLabel(i) ? "true"_s : "false"_s,
             ",\"selected\":"_s, selected ? "true"_s : "false"_s, '}');
     }
     return makeString("\"selectedIndex\":"_s, selectedIndex, ",\"items\":["_s, items.toString(), ']');
@@ -186,10 +250,11 @@ void PopupMenuWasm::send()
     notifyHost(m_viewId, "popup", makeString("{\"list\":"_s, m_list, ',', rectJSON(m_rect), ',', m_items, '}'));
 }
 
+// The recent searches of <input type=search>: not kept, so their list never shows
 class SearchPopupMenuWasm final : public SearchPopupMenu {
 public:
-    explicit SearchPopupMenuWasm(Ref<PopupMenuWasm>&& popup)
-        : m_popup(WTF::move(popup))
+    explicit SearchPopupMenuWasm(WebView& view)
+        : m_popup(PopupMenuWasm::create(view, nullptr))
     {
     }
 
@@ -204,18 +269,19 @@ private:
 
 RefPtr<PopupMenu> createPopupMenu(WebView& view, PopupMenuClient& client)
 {
-    return PopupMenuWasm::create(view, client);
+    // Its only caller is HTMLSelectElement::showPopup
+    return PopupMenuWasm::create(view, &static_cast<HTMLSelectElement&>(client));
 }
 
-RefPtr<SearchPopupMenu> createSearchPopupMenu(WebView& view, PopupMenuClient& client)
+RefPtr<SearchPopupMenu> createSearchPopupMenu(WebView& view)
 {
-    return adoptRef(*new SearchPopupMenuWasm(PopupMenuWasm::create(view, client)));
+    return adoptRef(*new SearchPopupMenuWasm(view));
 }
 
-void choosePopupItem(int viewId, int list, int index)
+void choosePopupItem(int viewId, int list, int entryId)
 {
     if (RefPtr popup = openChoosers<PopupMenuWasm>().get(viewId))
-        popup->choose(list, index);
+        popup->choose(list, entryId);
 }
 
 // Color: <input type=color>

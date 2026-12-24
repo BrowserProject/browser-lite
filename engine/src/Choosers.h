@@ -26,7 +26,7 @@ namespace BrowserLite {
 class WebView;
 
 RefPtr<WebCore::PopupMenu> createPopupMenu(WebView&, WebCore::PopupMenuClient&);
-RefPtr<WebCore::SearchPopupMenu> createSearchPopupMenu(WebView&, WebCore::PopupMenuClient&);
+RefPtr<WebCore::SearchPopupMenu> createSearchPopupMenu(WebView&);
 RefPtr<WebCore::ColorChooser> createColorChooser(WebView&, WebCore::ColorChooserClient&, const WebCore::Color&);
 RefPtr<WebCore::DateTimeChooser> createDateTimeChooser(WebView&, WebCore::DateTimeChooserClient&);
 RefPtr<WebCore::DataListSuggestionPicker> createDataListSuggestionPicker(WebView&, WebCore::DataListSuggestionsClient&);
@@ -40,9 +40,9 @@ bool hasDateTimeChooser(int viewId);
 enum class FocusedPicker : bool { DateTime, Any };
 void showPickerOfFocusedField(int viewId, WebCore::Page&, FocusedPicker);
 
-// Answers of the host (engine thread). index -1 / empty value = cancelled, list = number of the
-// list the host showed
-void choosePopupItem(int viewId, int list, int index);
+// Answers of the host (engine thread). entryId 0 / empty value = cancelled, list and entryId as in
+// the list the host showed
+void choosePopupItem(int viewId, int list, int entryId);
 void chooseColor(int viewId, const String& color, bool done);
 void chooseDateTime(int viewId, const String& value, bool done);
 // null value = the list closed without a choice

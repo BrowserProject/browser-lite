@@ -1,8 +1,9 @@
 // The open list of a <select> (selectPopup handler): it stays the same one while the page only
 // restyles the element (hover, a transition) or writes the same options again, so a press on it is
 // not lost. Changed options come as a new request. A choice counts also when the page closed or
-// changed the list before it heard of the choice, and no list stays behind; a list the page closed
-// opens again.
+// changed the list before it heard of the choice, but only for the option the user saw: wherever it
+// is now, never for another one in its place. No list stays behind; a list the page closed opens
+// again.
 //
 //   node tests/core/select-test.mjs [engine-dir]
 import {
@@ -20,7 +21,7 @@ import {
   waitFor,
 } from '../lib/index.mjs';
 
-timeLimit(TIMEOUT + 180000);
+timeLimit(TIMEOUT + 360000);
 
 const PAGE = `<!doctype html>
 <html><head><title>Select test</title>
@@ -92,14 +93,17 @@ const settled = async () => {
   );
   await results.wait('settled', 10000);
 };
-// The page runs source right before it hears of the choice
-const chooseAfter = (source, index) =>
+// The page runs source right before it hears of the choice. With busy the host is busy in between,
+// so the engine has sent the changed list, which the host has not seen when the user chooses.
+const chooseAfter = (source, index, busy = 0) =>
   page.evaluate(
-    ([source, index]) => {
+    ([source, index, busy]) => {
       window.blTest.eval(source);
+      const end = performance.now() + busy;
+      while (performance.now() < end);
       window.blHost.answerSelect(index);
     },
-    [source, index],
+    [source, index, busy],
   );
 
 // The same list stays while the page changes nothing in it
@@ -148,6 +152,55 @@ check('the list opens once more', await open(), await describe());
 await chooseAfter("sel.style.display = 'none'; sel.offsetWidth; sel.style.display = ''", 3);
 check('a choice counts when the page hid the element', (await result('change')) === 'Four');
 check('a hidden element closes its list', await closed(), await describe());
+
+// The page changes the options of One, Two, Three while a choice is on its way: [what it does,
+// its script, chosen index, the option that counts or none]
+const CHANGES = [
+  ['closes and refills the list', "other.focus(); fill('X', 'Y', 'Z')", 1, undefined],
+  [
+    'hides the element and refills it',
+    "sel.style.display = 'none'; sel.offsetWidth; fill('X', 'Y', 'Z'); sel.style.display = ''",
+    1,
+    undefined,
+  ],
+  [
+    'reuses the element with other options',
+    "sel.remove(); fill('X', 'Y', 'Z'); document.body.append(sel)",
+    1,
+    undefined,
+  ],
+  [
+    'closes the list and adds an option',
+    "other.focus(); sel.prepend(new Option('Zero'))",
+    1,
+    'Two',
+  ],
+  ['closes the list and writes it again', "other.focus(); fill('One', 'Two', 'Three')", 1, 'Two'],
+  ['refills the open list', "fill('X', 'Y', 'Z')", 1, undefined],
+  ['writes the open list again', "fill('One', 'Two', 'Three')", 1, 'Two'],
+  ['gives the options other texts', "sel.options[1].text = 'Y'", 1, undefined],
+  ['adds an option above', "sel.prepend(new Option('Zero'))", 1, 'Two'],
+  ['removes an option above', 'sel.options[0].remove()', 2, 'Three'],
+  ['moves the option', 'sel.append(sel.options[1])', 1, 'Two'],
+  ['removes the option', 'sel.options[1].remove()', 1, undefined],
+  ['disables the option', 'sel.options[1].disabled = true', 1, undefined],
+];
+for (const busy of [0, 500]) {
+  for (const [what, source, index, expected] of CHANGES) {
+    const when = busy ? ', the new list already sent' : '';
+    await evalPage(page, "fill('One', 'Two', 'Three')");
+    await settled();
+    const opened = await open();
+    await chooseAfter(source, index, busy);
+    await settled();
+    check(
+      `the page ${what}${when}: ${expected ?? 'nothing'} is chosen`,
+      opened && results.get('change') === expected,
+      results.get('change'),
+    );
+    check(`the page ${what}${when}: no list stays open`, await closed(), await describe());
+  }
+}
 
 await browser.close();
 finish();

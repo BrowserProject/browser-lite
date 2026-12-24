@@ -294,11 +294,31 @@ test('dialogs and selects: handlers of extensions run before the own handler', a
   requests.dialog(2, view, 2, 'https://a.example', 'Name?', '');
   // No own select handler: the extension answers anyway
   module._bl_popup_choose = (...args) => module.calls.push(['popup', ...args]);
-  await requests.selectPopup(view, { list: 7, items: [{ text: 'a' }, { text: 'b' }] });
+  await requests.selectPopup(view, {
+    list: 7,
+    items: [
+      { id: 3, text: 'a' },
+      { id: 5, text: 'b' },
+    ],
+  });
   assert.deepEqual(module.calls, [
     ['dialog', 1, 1, 0],
     ['dialog', 2, 1, 'own'],
-    ['popup', 1, 7, 1],
+    ['popup', 1, 7, 5],
+  ]);
+});
+
+test('selects: the engine gets the id of the chosen entry, 0 without one', async () => {
+  let answer;
+  const { requests, module } = requestsWith({}, undefined, { selectPopup: [async () => answer] });
+  module._bl_popup_choose = (...args) => module.calls.push(args);
+  const items = [{ id: 4, text: 'a' }, { separator: true }, { id: 9, text: 'b' }];
+  for (answer of [2, 1, -1, 3]) await requests.selectPopup(fakeView(), { list: 2, items });
+  assert.deepEqual(module.calls, [
+    [1, 2, 9],
+    [1, 2, 0],
+    [1, 2, 0],
+    [1, 2, 0],
   ]);
 });
 

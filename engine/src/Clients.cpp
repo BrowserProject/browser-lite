@@ -542,9 +542,9 @@ RefPtr<PopupMenu> ChromeClient::createPopupMenu(PopupMenuClient& client) const
     return BrowserLite::createPopupMenu(m_view.get(), client);
 }
 
-RefPtr<SearchPopupMenu> ChromeClient::createSearchPopupMenu(PopupMenuClient& client) const
+RefPtr<SearchPopupMenu> ChromeClient::createSearchPopupMenu(PopupMenuClient&) const
 {
-    return BrowserLite::createSearchPopupMenu(m_view.get(), client);
+    return BrowserLite::createSearchPopupMenu(m_view.get());
 }
 
 RefPtr<ColorChooser> ChromeClient::createColorChooser(ColorChooserClient& client, const Color& color)
