@@ -446,6 +446,27 @@ check(
   results.get('select'),
 );
 await page.keyboard.press('Escape');
+// The page changes other entries and the look of all between the arrow key and Enter
+results.delete('select');
+results.delete('restyled');
+popupShown = await selectPopup();
+await page.keyboard.press('ArrowDown');
+await page.evaluate(() =>
+  window.blTest.eval(
+    "sel.append(new Option('Four', 'd')); sel.style.textTransform = 'uppercase'; requestAnimationFrame(() => setTimeout(() => console.log('RESULT restyled=1'), 50))",
+  ),
+);
+await result('restyled');
+const changedRow = await page
+  .waitForSelector('.bl-select-popup .bl-option:text-is("FOUR")', { timeout: 10000 })
+  .catch(() => null);
+await page.keyboard.press('Enter');
+check(
+  'select: a changed list keeps the highlight',
+  popupShown && !!changedRow && (await result('select', 10000)) === 'b',
+  results.get('select'),
+);
+await page.keyboard.press('Escape');
 
 // 9b) <input list>: typing shows the suggestions below the field, Down and Enter in the field
 // take one, a click on an entry too, the field keeps the focus
