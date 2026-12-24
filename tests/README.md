@@ -99,6 +99,13 @@ host that has it. `PARITY_UPDATE=1` writes `core/parity-baseline.txt` again, `SI
 `compat/site-test.mjs` are in its head, `SOAK_ROUNDS`/`SOAK_TABS` shorten the two soak tests
 (`core/` and `demo/`, shared pages and procedure in `fixtures/soak.mjs`).
 
+`core/stress.mjs` is not part of a suite: it uses several views at random (navigation, gestures,
+forms, find, dialogs, fullscreen, printing, opening and closing) on the changing pages of
+`fixtures/stress-pages.mjs` until the engine ends, and prints the last actions and the stack. Run it
+after changes to navigation, scrolling or a WebKit update, for example
+`STRESS_MINUTES=30 STRESS_SEED=7 node tests/core/stress.mjs`; its other switches are in its head.
+Each end becomes a small case in `core/stress-cases-test.mjs` (#848).
+
 ## Harness
 
 Every browser test starts its own servers with `startStack()` of `lib/`: the page under test
