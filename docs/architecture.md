@@ -262,7 +262,8 @@ Every thread instantiates `engine.wasm` itself. A split engine (#238) has the co
 start and common pages do not run in chunks `engine.deferred-<n>.wasm`: the core compiles them
 one after the other after the start, the main thread instantiates each at once, the workers at
 their first call into it (`engine/js/deferred.js`); a thread that needs a chunk before the core's
-copy arrived reads and compiles it synchronously. The curl and image decoder threads never return
+copy arrived reads and compiles it synchronously, in Safari through the page main thread, which
+shares the bytes with it (#885). The curl and image decoder threads never return
 to their JS event loop and so never get that copy: their libraries stay in the initial module (#787). Formatting camera and microphone ids stays
 in the initial module so device enumeration does not wait for a chunk (#722).
 | WasmFS OPFS proxy | Synchronous access handles for `/data` (#142) |

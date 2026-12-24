@@ -3,7 +3,7 @@
 // nor does its connection (HTTP/2 over TLS)
 // (otherwise engine/hot-functions.txt is out of date: tools/hot-functions.mjs). A page that needs
 // deferred code (XSLT) while they are held back still works: the engine thread reads its chunk
-// itself and waits for it.
+// itself, in WebKit through the page main thread, and waits for it.
 // Once the host has all chunks they reach all threads, and another page with deferred code
 // (MathML, SVG filters) needs no further request. An unsplit engine skips the test.
 //
@@ -13,6 +13,7 @@ import http2 from 'node:http2';
 import path from 'node:path';
 import { makeCerts } from '../fixtures/certs.mjs';
 import {
+  BROWSER,
   buildDir,
   check,
   chromiumOnly,
@@ -87,6 +88,11 @@ const results = collect(page);
 // The chunks: every request waits until released (the host's fetches and a thread's own)
 const HOLD_MS = 4000;
 const fetched = new Set();
+// All requests for chunks by type: a thread sends 'xhr', the page main thread 'fetch'
+const sent = [];
+context.on('request', (request) => {
+  if (/engine\.deferred-\d+\.wasm$/.test(request.url())) sent.push(request.resourceType());
+});
 context.on('requestfinished', (request) => {
   if (request.resourceType() !== 'fetch') return;
   const name = new URL(request.url()).pathname.split('/').pop();
@@ -95,6 +101,7 @@ context.on('requestfinished', (request) => {
 let requests = 0;
 let released = false;
 let heldBack = 0;
+let sentWhileHeld = [];
 let startRelease = () => {};
 const release = new Promise((resolve) => {
   startRelease = () => setTimeout(resolve, HOLD_MS);
@@ -103,6 +110,7 @@ const release = new Promise((resolve) => {
 }).then(() => {
   released = true;
   heldBack = requests;
+  sentWhileHeld = [...sent];
 });
 await context.route('**/engine.deferred-*.wasm', async (route) => {
   requests++;
@@ -126,6 +134,15 @@ check(
 startRelease();
 await load(page, new URL('xslt', siteURL).href);
 check('a page with deferred code works', (await results.wait('xslt')) === '3', results.get('xslt'));
+// Playwright holds back only the first request there, the one of the host
+if (BROWSER === 'webkit') {
+  await release;
+  check(
+    'the page main thread requested the chunks of the engine thread',
+    sentWhileHeld.length >= 2 && sentWhileHeld.every((type) => type === 'fetch'),
+    sentWhileHeld.join(', '),
+  );
+}
 // Playwright holds back the synchronous request of the engine thread only in Chromium
 if (chromiumOnly('the engine thread waits for its chunk (route of a synchronous request)')) {
   check('it waited for its chunk', released);
@@ -145,12 +162,16 @@ check(
   await waitFor(() => fetched.size === chunks.length, 30000),
   `${fetched.size} of ${chunks.length}`,
 );
-await page.waitForTimeout(1000);
-const before = requests;
+// The host may still ask for a chunk that a thread read
+let before;
+do {
+  before = sent.length;
+  await page.waitForTimeout(1000);
+} while (sent.length !== before);
 await load(page, new URL('math', siteURL).href);
 check('another page with deferred code works', (await results.wait('math')) === '1');
 await page.waitForTimeout(1000);
-check('no further request for it', requests === before, `${before} -> ${requests}`);
+check('no further request for it', sent.length === before, `${before} -> ${sent.length}`);
 
 await browser.close();
 // A host without WebGL shows the frames of the CPU painter, other code from the first frame on

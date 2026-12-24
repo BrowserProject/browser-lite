@@ -2090,6 +2090,12 @@ browser (Safari keeps Cmd+L, T and W for itself).
    come with it (#660), but its time did not move. Not reached: within 8 s in 3 of 3 runs, under
    4 s on a Moto G71 (not measured, the fix is not deployed); it needs the general costs above
    to come down (item 1).
+18. Safari loses a second after a long task of an engine thread (2026-12-24, iPhone 15 and macOS
+   Safari 26.4): its worker then runs overdue timers of the browser for a whole second before the
+   next message (`WorkerDedicatedRunLoop::runInMode` of WebKit, the cause of #885). In a worker of
+   its own the first message after 1.5 s without the event loop came after 1002 to 1004 ms, after
+   0.5 s at once. In the engine on the iPhone a script of 1.6 s and the next two frames took 2.6 s.
+   Not solved.
 
 ## Open: features
 

@@ -8,6 +8,14 @@
 // its first call into it. A thread that needs a chunk before it arrived reads it synchronously
 // (from the HTTP cache once the host's download is through) and compiles it, as node always does;
 // chunks stay below the 8 MB up to which Chrome compiles synchronously on the page main thread.
+// A thread in a long task and one that lends its stack (lent-stacks.js) get no messages, so they
+// read chunks the host handed out long before.
+//
+// In Safari the page main thread reads for such a thread, which waits for the shared bytes: a
+// synchronous request of a worker takes a second longer there once a timer of the browser in that
+// worker, like the one of its garbage collection, is due for more than a second
+// (WorkerDedicatedRunLoop::runInMode of WebKit then runs the timers for a whole second). Its own
+// request is left for when the main thread could not read the chunk.
 
 var blDeferred = { modules: [], instances: [] };
 
@@ -16,6 +24,12 @@ var blDeferred = { modules: [], instances: [] };
 // a chunk themselves.
 const BL_CHUNK_READ_TIMEOUT_MS = 30000;
 const BL_SLOW_CHUNK_READ_MS = 1000;
+// The bytes a thread shares with the page main thread for a chunk: the state, then the chunk
+const BL_CHUNK_STATE = { WAITING: 0, READ: 1, FAILED: 2 };
+const BL_CHUNK_START = 4;
+const BL_CHUNK_MAX_BYTES = 8 << 20;
+// Safari ends a worker only between its waits
+const BL_CHUNK_WAIT_MS = 200;
 
 // Chrome can abort a synchronous request, for example while another request for the same file
 // runs: a few tries
@@ -33,8 +47,32 @@ function blRetry(read) {
 }
 
 function blReadChunk(chunk) {
+  if (ENVIRONMENT_IS_PTHREAD && !ENVIRONMENT_IS_NODE && blWebKitHost) {
+    const bytes = blReadChunkOnMainThread(chunk);
+    if (bytes) return bytes;
+  }
   return blRetry(() => blReadChunkOnce(chunk));
 }
+
+// Null when the main thread could not read it
+function blReadChunkOnMainThread(chunk) {
+  const shared = new SharedArrayBuffer(BL_CHUNK_START, {
+    maxByteLength: BL_CHUNK_START + BL_CHUNK_MAX_BYTES,
+  });
+  const state = new Int32Array(shared, 0, 1);
+  self.postMessage({ blReadChunk: chunk, shared });
+  const end = performance.now() + BL_CHUNK_READ_TIMEOUT_MS;
+  while (Atomics.load(state, 0) === BL_CHUNK_STATE.WAITING && performance.now() < end)
+    Atomics.wait(state, 0, BL_CHUNK_STATE.WAITING, BL_CHUNK_WAIT_MS);
+  if (Atomics.load(state, 0) !== BL_CHUNK_STATE.READ) return null;
+  // WebAssembly compiles no shared memory: a copy
+  const bytes = new Uint8Array(shared, BL_CHUNK_START).slice();
+  return blIsModule(bytes) ? bytes : null;
+}
+
+// A server can answer with an error page and status 200
+const blIsModule = (bytes) =>
+  bytes.length >= 8 && [0, 0x61, 0x73, 0x6d].every((byte, index) => bytes[index] === byte);
 
 // Throws (a try of blRetry) for anything but a WebAssembly module: Emscripten's readBinary in a
 // worker passes an error page or an empty answer on (Firefox: "CompileError ... magic number")
@@ -63,7 +101,7 @@ function blReadChunkOnce(chunk) {
     bytes = new Uint8Array(text.length);
     for (let i = 0; i < text.length; i++) bytes[i] = text.charCodeAt(i);
   }
-  if (bytes.length < 8 || bytes[0] !== 0 || bytes[1] !== 0x61 || bytes[2] !== 0x73 || bytes[3] !== 0x6d)
+  if (!blIsModule(bytes))
     throw new Error(`${url}: no WebAssembly module (${bytes.length} bytes)`);
   return bytes;
 }
@@ -104,6 +142,53 @@ if (ENVIRONMENT_IS_PTHREAD) {
       if (chunk !== undefined) blDeferred.modules[chunk] ??= event.data.module;
     });
 } else {
+  // The chunks threads wait for, each with the memory they share: one request for all of them
+  const waiting = new Map();
+  const answer = (chunk, bytes) => {
+    const threads = waiting.get(chunk);
+    waiting.delete(chunk);
+    for (const shared of threads) {
+      let result = BL_CHUNK_STATE.FAILED;
+      try {
+        if (bytes) {
+          shared.grow(BL_CHUNK_START + bytes.byteLength);
+          new Uint8Array(shared, BL_CHUNK_START).set(new Uint8Array(bytes));
+          result = BL_CHUNK_STATE.READ;
+        }
+      } catch {
+        // No growable shared memory (Safari before 16.4): the thread reads the chunk itself
+      }
+      const state = new Int32Array(shared, 0, 1);
+      Atomics.store(state, 0, result);
+      Atomics.notify(state, 0);
+    }
+  };
+  const readFor = ({ data }) => {
+    const chunk = data?.blReadChunk;
+    if (chunk === undefined || ABORT) return;
+    const threads = waiting.get(chunk);
+    if (threads) {
+      threads.push(data.shared);
+      return;
+    }
+    waiting.set(chunk, [data.shared]);
+    fetch(locateFile(`engine.deferred-${chunk}.wasm`), { priority: 'high' })
+      .then((response) => (response.ok ? response.arrayBuffer() : null))
+      .catch(() => null)
+      .then((bytes) => answer(chunk, bytes));
+  };
+  // After Emscripten created the pool
+  if (blWebKitHost)
+    Module.preInit = [Module.preInit ?? []].flat().concat(() => {
+      for (const worker of PThread.unusedWorkers) worker.addEventListener('message', readFor);
+      const allocate = PThread.allocateUnusedWorker;
+      PThread.allocateUnusedWorker = () => {
+        const worker = allocate();
+        worker.addEventListener('message', readFor);
+        return worker;
+      };
+    });
+
   const send = (worker, chunk) =>
     worker.postMessage({ blDeferredChunk: chunk, module: blDeferred.modules[chunk] });
   let workersPatched = false;
