@@ -69,7 +69,7 @@ function charCodes(n) {
 }
 // Compiled before timing
 for (let i = 0; i < 300; i++) { plain(200); typed(200); dataView(200); charCodes(200); }
-const [base, ...others] = fastest([plain, typed, dataView, charCodes], 1000000);
+const [base, ...others] = fastest([plain, typed, dataView, charCodes], 5000000);
 const ratios = others.map((t) => t / base);
 const limits = [1.6, 2.5, 2.5];
 const textOut = ratios.map((r) => r.toFixed(2)).join(" ");
