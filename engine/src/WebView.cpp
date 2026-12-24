@@ -2632,7 +2632,10 @@ void WebView::didReachLayoutMilestone(OptionSet<LayoutMilestone> milestones)
         return;
     debugLog("View %d: first visible layout%s", m_id, m_inRenderingUpdate ? " (in a rendering update)" : "");
     notifyHost(m_id, "first-layout");
-    endPaintHolding("visually non-empty");
+    // A page left before it showed gets its first layout because its stylesheets were stopped for the
+    // next page: the view goes on holding the frame until that one paints or its load ends
+    if (!m_leavingPagePaused)
+        endPaintHolding("visually non-empty");
     if (m_firstPaint != FirstPaint::WaitingForLayout)
         return;
     m_firstPaint = FirstPaint::WaitingForUpdate;

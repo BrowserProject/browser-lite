@@ -5,7 +5,8 @@
 // without the compositor: a new page that waits for its stylesheet keeps the old one in view and
 // shows itself once the stylesheet arrives; a new page that never gets there shows after the
 // limit; an almost empty page shows at the end of its load; back from the back/forward cache
-// shows the cached page.
+// shows the cached page. A page left again before it painted never shows, unless the navigation
+// away from it ends without a page.
 //
 //   node tests/core/paint-holding-test.mjs [engine-dir]
 import {
@@ -32,10 +33,11 @@ const WHITE = [255, 255, 255];
 const pages = {
   '/a': '<!doctype html><body style="background:#fc0;font:40px sans-serif"><h1>Page A</h1>',
   '/b': '<!doctype html><link rel=stylesheet href="/slow.css"><body><h1>Page B</h1>',
+  '/left': '<!doctype html><link rel=stylesheet href="/left.css"><body><h1>Left</h1>',
   '/never': '<!doctype html><link rel=stylesheet href="/never.css"><body><h1>Never</h1>',
   '/empty': '<!doctype html><body style="background:#0f0">',
 };
-// Stylesheets that answer when the test lets them (the path is the key)
+// Answers that come when the test lets them (the path is the key)
 const held = new Map();
 const requested = new Set();
 const { url: siteURL } = await serve((req, res) => {
@@ -45,6 +47,15 @@ const { url: siteURL } = await serve((req, res) => {
     res
       .writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' })
       .end(html);
+    return;
+  }
+  if (path === '/next' || path === '/no-page') {
+    requested.add(path);
+    held.set(path, () =>
+      path === '/next'
+        ? res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }).end(pages['/empty'])
+        : res.writeHead(204).end(),
+    );
     return;
   }
   if (path.endsWith('.css')) {
@@ -136,6 +147,29 @@ async function run(label, params) {
   // Back from the back/forward cache: the cached page right away
   await tab.evaluate(() => window.blTest.eval('history.back()'));
   check(`${label}: back shows the cached page`, await shows(tab, BLUE, 3000));
+
+  // A page left before its stylesheet came: page B stays until the next one paints
+  const leaveBeforePaint = async (path) => {
+    await navigate(tab, '/left');
+    await waitFor(() => requested.has('/left.css'));
+    await tab.evaluate((url) => window.blTest.load(url), at(path));
+    return waitFor(() => requested.has(path));
+  };
+  check(`${label}: a page is left before it painted`, await leaveBeforePaint('/next'));
+  const whileLeft = await sample(tab, 1000);
+  check(
+    `${label}: page B stays in view while the next page is on its way`,
+    allNear(whileLeft, BLUE),
+    JSON.stringify(whileLeft),
+  );
+  release('/next');
+  check(`${label}: the next page shows`, await shows(tab, GREEN, 3000));
+
+  // Without a next page (204) the page left shows
+  await leaveBeforePaint('/no-page');
+  check(`${label}: the page before stays in view`, near(await pixel(tab), GREEN));
+  release('/no-page');
+  check(`${label}: the page left shows when no page comes`, await shows(tab, WHITE, 2500));
   await tab.close();
 }
 
