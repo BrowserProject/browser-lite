@@ -1,0 +1,16 @@
+diff --git a/Source/WebCore/page/NavigateEvent.cpp b/Source/WebCore/page/NavigateEvent.cpp
+index 32ce9b80a..8d9b2a9b5 100644
+--- a/Source/WebCore/page/NavigateEvent.cpp
++++ b/Source/WebCore/page/NavigateEvent.cpp
+@@ -214,9 +214,9 @@ void NavigateEvent::finish(Document& document, InterceptionHandlersDidFulfill di
+     ASSERT(m_interceptionState == InterceptionState::Committed || m_interceptionState == InterceptionState::Scrolled);
+     if (focusChanged == FocusDidChange::No && m_focusReset != NavigationFocusReset::Manual) {
+         RefPtr documentElement = document.documentElement();
+-        ASSERT(documentElement);
+ 
+-        RefPtr<Element> focusTarget = documentElement->findAutofocusDelegate();
++        // browser-lite: the page may have removed it by now
++        RefPtr<Element> focusTarget = documentElement ? documentElement->findAutofocusDelegate() : nullptr;
+         if (!focusTarget)
+             focusTarget = document.body();
+         if (!focusTarget)
