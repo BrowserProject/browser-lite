@@ -128,7 +128,7 @@ before(async () => {
       },
       { text: '', tooltip: '', enabled: true, label: false, selected: false, separator: true },
       { text: 'Date', tooltip: '', enabled: true, label: false, selected: false, separator: false },
-    ];
+    ].map((item, index) => ({ id: item.separator ? 0 : index + 1, ...item }));
   });
 });
 
@@ -379,6 +379,7 @@ test('select popup opens above the field when there is no room below', async () 
     const { selectPopup } = ui.selectPopup();
     const view = makeView();
     const many = Array.from({ length: 40 }, (_, i) => ({
+      id: i + 1,
       text: `Item ${i}`,
       tooltip: '',
       enabled: true,
@@ -438,7 +439,7 @@ test('field lists follow the visible area as the keyboard opens, pans and closes
         const pending = select
           ? ui.selectPopup().selectPopup({
               ...request,
-              items: choices.map((text) => ({ text, enabled: true })),
+              items: choices.map((text, i) => ({ id: i + 1, text, enabled: true })),
               selectedIndex: 29,
             })
           : ui.dataListPopup().dataListPopup({
@@ -527,6 +528,73 @@ test('select popup with real keyboard and mouse input', async () => {
     });
   });
   await page.mouse.click(700, 500);
+  assert.equal(await page.evaluate(() => pending), -1);
+});
+
+// The page changes entries of the open list: the request is aborted and the next one follows in the
+// same task
+test('select popup: a changed list keeps the highlight and the press on an entry that stays', async () => {
+  const names = () =>
+    [...document.querySelectorAll('.bl-select-popup > *')].map(
+      (row) => row.textContent + (row.matches('[data-bl-highlighted]') ? '*' : ''),
+    );
+  await page.evaluate(() => {
+    const { selectPopup } = ui.selectPopup();
+    const view = makeView();
+    let controller;
+    window.changeList = (list) => {
+      controller?.abort();
+      controller = new AbortController();
+      window.pending = selectPopup({
+        view,
+        rect: { x: 10, y: 10, width: 100, height: 20 },
+        items: list.map(([id, text, enabled = true]) => ({
+          id,
+          text,
+          tooltip: '',
+          enabled,
+          label: false,
+          selected: id === 1,
+          separator: !id,
+        })),
+        selectedIndex: list.findIndex(([id]) => id === 1),
+        signal: controller.signal,
+      });
+    };
+    window.start = [
+      [1, 'One'],
+      [2, 'Two'],
+      [3, 'Three'],
+      [4, 'Four'],
+    ];
+    changeList(start);
+  });
+  await page.keyboard.press('ArrowDown');
+  await page.keyboard.press('ArrowDown');
+  await page.evaluate(() => {
+    window.row = document.querySelector('[data-bl-highlighted]');
+    changeList([[9, 'Zero'], [1, 'ONE'], [0], [3, 'THREE'], [4, 'FOUR', false], [5, 'FIVE']]);
+  });
+  assert.deepEqual(await page.evaluate(names), ['Zero', 'ONE', '', 'THREE*', 'FOUR', 'FIVE']);
+  assert.ok(await page.evaluate(() => row === document.querySelector('[data-bl-highlighted]')));
+  await page.keyboard.press('ArrowDown');
+  assert.deepEqual(await page.evaluate(names), ['Zero', 'ONE', '', 'THREE', 'FOUR', 'FIVE*']);
+  await page.evaluate(() => changeList(start));
+  assert.deepEqual(await page.evaluate(names), ['One*', 'Two', 'Three', 'Four']);
+  // Between the press and the release
+  await page.locator('.bl-select-popup .bl-option', { hasText: 'Two' }).hover();
+  await page.mouse.down();
+  await page.evaluate(() => changeList([...start.map(([id, text]) => [id, `${text}!`]), [5, '5']]));
+  await page.mouse.up();
+  assert.equal(await page.evaluate(() => pending), 1);
+  // The pressed entry is gone, another one has its place
+  await page.evaluate(() => changeList(start));
+  await page.locator('.bl-select-popup .bl-option', { hasText: 'Two' }).hover();
+  await page.mouse.down();
+  await page.evaluate(() => changeList(start.filter(([id]) => id !== 2)));
+  await page.mouse.up();
+  assert.deepEqual(await page.evaluate(names), ['One', 'Three*', 'Four']);
+  await page.keyboard.press('Escape');
   assert.equal(await page.evaluate(() => pending), -1);
 });
 

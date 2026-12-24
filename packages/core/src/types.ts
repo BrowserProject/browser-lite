@@ -1045,6 +1045,11 @@ export interface FileChooserRequest {
 
 /** An entry of a `<select>` popup. */
 export interface SelectItem {
+  /**
+   * Tells the entries of the page's lists apart. An entry the page leaves alone while it changes
+   * others keeps it in the request that follows. 0 for a separator.
+   */
+  id: number;
   text: string;
   tooltip: string;
   enabled: boolean;
@@ -1061,8 +1066,8 @@ export interface SelectRequest {
   items: SelectItem[];
   selectedIndex: number;
   /**
-   * Aborted when the page hides the popup or changes its entries (a new request follows), the
-   * view closes or the engine stops.
+   * Aborted when the page hides the popup, when it changes the entries (the new request follows in
+   * the same task), when the view closes or the engine stops.
    */
   signal: AbortSignal;
 }

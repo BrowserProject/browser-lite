@@ -238,7 +238,8 @@ Real devices on BrowserStack, demo builds of the working tree:
   keyboard. Checked with a simulated visual viewport in Chromium and with a select and a
   datalist on a Moto G71 and an iPhone 15 (BrowserStack, 2026-12-12).
   A page that restyles an open select keeps its list, so no click on an entry is lost (#830, #831),
-  and a choice never lands on another option than the one shown (#833).
+  and a choice never lands on another option than the one shown (#833). The list keeps the
+  highlight and a press when the page changes other entries (#846).
 - **Wheel during a navigation**: it no longer ends the engine (#835).
 - **Navigation**: redirected loads check the target's HTTP cache entry (#712). Ctrl+F5,
   Ctrl+Shift+R and Shift+F5 reload from the origin (#713). Cache cleanup counts bytes from
