@@ -2264,6 +2264,9 @@ PinchViewport WebView::pinchViewport() const
 void WebView::setPageScale(float scale, FloatPoint scrollPosition, unsigned pinchCommit)
 {
     m_page->setPageScaleFactor(scale, roundedIntPoint(scrollPosition));
+    // The end of a load that restores the last scale and scroll position leaves the user's alone
+    if (RefPtr view = mainFrameView())
+        view->setLastUserScrollType(LocalFrameView::UserScrollType::Explicit);
     if (pinchCommit && m_layerTreeHost)
         m_layerTreeHost->didApplyPinch(pinchCommit);
     scheduleRenderingUpdate();
@@ -2523,10 +2526,7 @@ void WebView::didCommitLoad()
     m_firstPaint = FirstPaint::WaitingForLayout;
     m_faviconURL = { };
     m_faviconLoading = { };
-    // New page without pinch zoom (back/forward restores the remembered one)
-    m_pinch = std::nullopt;
-    if (m_page->pageScaleFactor() != 1)
-        m_page->setPageScaleFactor(1, { });
+    resetPinchZoom();
     // Error page: the address bar shows no lock, with an invalid certificate "Not secure"
     RefPtr frame = mainFrame();
     RefPtr loader = frame ? frame->loader().documentLoader() : nullptr;
@@ -2539,6 +2539,26 @@ void WebView::didCommitLoad()
     if (std::exchange(m_restoringFromCache, false))
         return;
     notifyDocumentState();
+}
+
+// Like in Safari and Chrome a page that comes back (back, forward, reload) has the scale it was left
+// with, any other page starts at 1. The document of a restored page is not there yet: the page left
+// is still in the frame and keeps its scroll position. WebCore restores the one of the new page.
+void WebView::resetPinchZoom()
+{
+    m_pinch = std::nullopt;
+    if (m_layerTreeHost)
+        m_layerTreeHost->dropPinch();
+    RefPtr frame = mainFrame();
+    RefPtr view = mainFrameView();
+    if (!frame || !view)
+        return;
+    float scale = 1;
+    auto loadType = frame->loader().loadType();
+    if (RefPtr item = frame->loader().history().currentItem(); item && item->pageScaleFactor() && (isBackForwardLoadType(loadType) || isReload(loadType)))
+        scale = item->pageScaleFactor();
+    if (m_page->pageScaleFactor() != scale)
+        m_page->setPageScaleFactor(scale, view->scrollPosition());
 }
 
 // Chrome's limit for a new page that has not painted yet (new_content_rendering_timeout): after it

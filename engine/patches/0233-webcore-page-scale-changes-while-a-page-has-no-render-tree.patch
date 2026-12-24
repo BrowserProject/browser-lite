@@ -1,0 +1,22 @@
+diff --git a/Source/WebCore/page/LocalFrameView.cpp b/Source/WebCore/page/LocalFrameView.cpp
+index 796475152..de874c773 100644
+--- a/Source/WebCore/page/LocalFrameView.cpp
++++ b/Source/WebCore/page/LocalFrameView.cpp
+@@ -4331,7 +4331,7 @@ void LocalFrameView::setNeedsCompositingConfigurationUpdate()
+ void LocalFrameView::setNeedsCompositingGeometryUpdate()
+ {
+     CheckedPtr renderView = this->renderView();
+-    if (renderView->usesCompositing()) {
++    if (renderView && renderView->usesCompositing()) {
+         if (auto* rootLayer = renderView->layer())
+             rootLayer->setNeedsCompositingGeometryUpdate();
+         renderView->compositor().scheduleCompositingLayerUpdate();
+@@ -4341,7 +4341,7 @@ void LocalFrameView::setNeedsCompositingGeometryUpdate()
+ void LocalFrameView::setDescendantsNeedUpdateBackingAndHierarchyTraversal()
+ {
+     CheckedPtr renderView = this->renderView();
+-    if (renderView->usesCompositing()) {
++    if (renderView && renderView->usesCompositing()) {
+         if (auto* rootLayer = renderView->layer())
+             rootLayer->setDescendantsNeedUpdateBackingAndHierarchyTraversal();
+         renderView->compositor().scheduleCompositingLayerUpdate();

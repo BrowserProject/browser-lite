@@ -260,6 +260,8 @@ public:
     void pinch(PinchPhase, float factor, WebCore::FloatPoint focus);
     void setPageScale(float scale, WebCore::FloatPoint scrollPosition, unsigned pinchCommit = 0);
     PinchViewport pinchViewport() const;
+    // The scale of the page that is there now
+    void resetPinchZoom();
     void find(const String&, bool backwards, bool again);
     void stopFind();
 

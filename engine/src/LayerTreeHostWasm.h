@@ -121,6 +121,8 @@ public:
     // Target of the gesture until a rendering update shows it
     std::optional<PinchZoom> pinchZoom WTF_GUARDED_BY_LOCK(lock);
     bool pinchActive WTF_GUARDED_BY_LOCK(lock) { false };
+    // It belongs to the page left, which shows until then (dropPinch)
+    bool pinchDropped WTF_GUARDED_BY_LOCK(lock) { false };
     unsigned pinchCommit WTF_GUARDED_BY_LOCK(lock) { 0 };
     // Target for the engine thread while it has not picked it up yet
     struct PinchRequest {
@@ -203,6 +205,8 @@ public:
     void detachScene();
     // The engine thread took over the target of a pinch gesture
     void didApplyPinch(unsigned commit);
+    // Another page is there: a gesture of the last one ends without a target for the new one
+    void dropPinch();
 
 private:
     void updateRootLayer();

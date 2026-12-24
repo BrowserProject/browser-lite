@@ -431,7 +431,8 @@ nothing is painted into the buffer. The
 hold ends at the new page's first visually non-empty layout (not if the page is being left again,
 #837), at the end of its load (finished,
 failed or stopped) or after 4 s, Chrome's limit for a new page that has not painted. Pinch zoom scales the shown tiles on the compositor and commits once at the end
-(#150). After GPU loss the engine paints on the CPU and returns to the GPU on restore (#157).
+(#150). A page that comes back (back, forward, reload) has the scale it was left with, any other
+page starts at 1, and a gesture ends with its page (`WebView::resetPinchZoom`, #845). After GPU loss the engine paints on the CPU and returns to the GPU on restore (#157).
 A layer gets tiles as far down as layout reaches (LayoutUnit, about 33.5 million px): its visible
 rect is no longer clamped to 2^24 px (patch 0081, #409).
 Tiles cover the visible rect of a layer and half a view around it (WPE). A rendering update waits

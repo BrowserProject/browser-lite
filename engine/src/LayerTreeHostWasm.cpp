@@ -208,8 +208,10 @@ static void compositeScene(CompositorScene& scene)
             scene.scrollLayer = scene.pendingScrollLayer;
             scene.background = scene.pendingBackground;
             // The engine thread shows the target of the gesture itself now
-            if (scene.pinchZoom && !scene.pinchActive && scene.pendingPinchCommit >= scene.pinchCommit)
+            if (scene.pinchZoom && !scene.pinchActive && scene.pendingPinchCommit >= scene.pinchCommit) {
                 scene.pinchZoom = std::nullopt;
+                scene.pinchDropped = false;
+            }
         }
         scrollLayer = scene.scrollLayer;
         background = scene.background;
@@ -405,7 +407,7 @@ void CompositorScene::pinch(PinchPhase phase, float factor, FloatPoint focus)
     Locker locker { lock };
     switch (phase) {
     case PinchPhase::Begin:
-        if (!scrollLayer)
+        if (!scrollLayer || pinchDropped)
             return;
         // If the engine thread does not show the last gesture yet, continue from its target
         pinchZoom.emplace(pinchZoom ? pinchZoom->target() : viewport, focus);
@@ -433,7 +435,7 @@ void CompositorScene::pinch(PinchPhase phase, float factor, FloatPoint focus)
 bool CompositorScene::scrollPinch(FloatSize delta)
 {
     Locker locker { lock };
-    if (!pinchZoom)
+    if (!pinchZoom || pinchDropped)
         return false;
     pinchZoom->scrollBy(delta);
     if (!pinchActive)
@@ -745,6 +747,21 @@ void LayerTreeHostWasm::didApplyPinch(unsigned commit)
 {
     m_pinchCommit = commit;
     m_compositionRequired = true;
+}
+
+void LayerTreeHostWasm::dropPinch()
+{
+    unsigned commit;
+    {
+        Locker locker { m_scene->lock };
+        if (!m_scene->pinchZoom)
+            return;
+        m_scene->pinchActive = false;
+        m_scene->pinchDropped = true;
+        m_scene->pinchRequest = std::nullopt;
+        commit = ++m_scene->pinchCommit;
+    }
+    didApplyPinch(commit);
 }
 
 String LayerTreeHostWasm::stallState() const

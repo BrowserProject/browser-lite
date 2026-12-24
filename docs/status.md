@@ -317,7 +317,7 @@ Real devices on BrowserStack, demo builds of the working tree:
   before the `filename` fallback, a name cut at the `;` or percent escapes, #601),
   uploads,
   find, zoom (per site in the demo, #385), pinch zoom on the compositor (#150), also while the
-  page is busy (#505),
+  page is busy (#505), kept per page over back, forward and reload (#845),
   a tab discarded under memory pressure, reopened (Ctrl+Shift+T) or from the last session back
   at the scroll position of its page like Chrome, also when the demo or the tab is closed right
   after a scroll (#440, #452, #453),
