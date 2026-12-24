@@ -4,7 +4,9 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 
-const code = readFileSync(new URL('../../engine/js/sync-requests.js', import.meta.url), 'utf8');
+const code = ['engine-pre.js', 'sync-requests.js']
+  .map((name) => readFileSync(new URL(`../../engine/js/${name}`, import.meta.url), 'utf8'))
+  .join('\n');
 const safari =
   'Mozilla/5.0 (iPhone) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/604.1';
 
@@ -17,6 +19,7 @@ function worker(userAgent, pthread = true) {
     return next++;
   };
   const self = {
+    addEventListener() {},
     setTimeout: add,
     setInterval: add,
     requestAnimationFrame: (callback) => add(callback, 0, 16),

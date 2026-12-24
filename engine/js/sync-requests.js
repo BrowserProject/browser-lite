@@ -52,7 +52,6 @@ function blHoldTimers() {
 if (
   ENVIRONMENT_IS_PTHREAD &&
   !ENVIRONMENT_IS_NODE &&
-  /AppleWebKit/.test(navigator.userAgent) &&
-  !/Chrom/.test(navigator.userAgent)
+  blWebKitHost
 )
   blHoldTimers();

@@ -2,8 +2,9 @@
 // compact toolbar sits at the bottom, fits and has touch targets of at least 44 px, a tap on the
 // address selects all of it only after the tap (else Android shows its text toolbar), the address
 // entry navigates with its suggestions above the toolbar (also above a keyboard that makes the
-// window smaller, while the page keeps its size like in Chrome; a field in the page area makes it
-// smaller), the tab overview shows the tabs, switches and closes one, a long press on a link shows
+// window smaller, while the page keeps its size like in Chrome, also after Enter until the keyboard
+// is gone; a field in the page area makes it smaller), the tab overview shows the tabs, switches and
+// closes one, a long press on a link shows
 // its address and only its commands, Open link in new tab opens it in the background with a
 // message to switch to it, the menu opens as a bottom sheet on the toolbar, an empty bookmarks
 // sheet names its Bookmark button, the find bar takes the toolbar's place without resizing the
@@ -277,6 +278,30 @@ check(
   await tab.evaluate(
     () => document.activeElement?.id !== 'address' && document.getElementById('suggestions').hidden,
   ),
+);
+// Enter ends the edit while the keyboard is still open: the page keeps its size until it is gone,
+// so the picture of the page left does not end at the keyboard
+await tab.click('#address');
+await tab.setViewportSize({ width: PORTRAIT.width, height: 520 });
+await tab.waitForTimeout(300);
+await tab.fill('#address', `${siteURL}one`);
+await tab.evaluate(() => {
+  const pages = document.getElementById('pages');
+  window.blTestHeights = [];
+  new ResizeObserver(() => window.blTestHeights.push(pages.clientHeight)).observe(pages);
+});
+await tab.press('#address', 'Enter');
+await tab.waitForTimeout(150);
+await tab.setViewportSize(PORTRAIT);
+await tab.waitForTimeout(300);
+const [closingHeights, stillHeld] = await tab.evaluate(() => [
+  window.blTestHeights,
+  document.getElementById('pages').style.minHeight,
+]);
+check(
+  'address entry: the page keeps its size until the keyboard is gone after Enter',
+  closingHeights.length > 0 && closingHeights.every((h) => h === fullHeight) && !stillHeld,
+  `${closingHeights.join(', ')} of ${fullHeight} ${stillHeld}`,
 );
 // A keyboard for a field in the page area (like the text field of a view that a page field
 // focuses) still makes the page smaller, so the engine keeps the field visible

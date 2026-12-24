@@ -483,7 +483,7 @@ Real devices on BrowserStack, demo builds of the working tree:
   Up, Down, Enter and Escape in the field (#403).
 - **Rendering**: GPU raster with Skia on WebGL 2, compositing and async scrolling on own threads
   (smooth scrolls a page starts, such as `scrollTo` with `behavior: 'smooth'`, run without input, #366),
-  no frame without a visible change (damage tracking, #220), a small change such as a spinner shown only in the damage tiles it touches (#454; on iPhone Safari 18 emptied tiles kept showing stale pieces of earlier frames and pages until #463), animations of only opacity and transform (pulsing placeholders and dots) run by the host browser itself without engine frames (#478, #518), the page left kept in view from the commit of the next page until that one paints (paint holding like Chrome and Safari, at most 4 s, #568; before, every navigation showed a white view until the new page's first paint, seconds on GitHub or behind a slow stylesheet), the first paint right after the first visible layout, before
+  no frame without a visible change (damage tracking, #220), a small change such as a spinner shown only in the damage tiles it touches (#454; on iPhone Safari 18 emptied tiles kept showing stale pieces of earlier frames and pages until #463, in Safari 26 tiles of one frame could show each other's pictures until #865), animations of only opacity and transform (pulsing placeholders and dots) run by the host browser itself without engine frames (#478, #518), the page left kept in view from the commit of the next page until that one paints (paint holding like Chrome and Safari, at most 4 s, #568; before, every navigation showed a white view until the new page's first paint, seconds on GitHub or behind a slow stylesheet), the first paint right after the first visible layout, before
   waiting scripts (#246), frames between the tasks of a busy page (#359: 40 tasks of 100 ms got
   33 to 36 frames instead of 7 or 8), GPU blur and shadow, CSS Paint
   Worklet, WebGL 1 and 2 with WebKit's fixed GPU names "Apple Inc." and "Apple GPU" (#667), recovery after GPU loss. WebGL also in dedicated, nested
@@ -787,7 +787,7 @@ Real devices on BrowserStack, demo builds of the working tree:
   field like Chrome (#607), the selection of a long press gets two handles to extend or shrink
   it, with its menu again on release, like Chrome and Safari on phones (#625; checked on an iPhone 16
   with Safari), the page keeps its size under the keyboard of the address bar and the demo's
-  other fields instead of being laid out again, like Chrome (#444),
+  other fields instead of being laid out again, like Chrome (#444), until the keyboard is gone (#866),
   checked on emulated phones, the tab overview cards also on an iPhone with Safari 18 (#378); phones and tablets get WebKitGTK's mobile identity with their own screen (#670);
   rotating the phone rotates the pages (#336, now in the core); the host's back (Safari's button and edge swipe,
   Android's back gesture) goes back in the tab and leaves the demo only at the tab's first entry

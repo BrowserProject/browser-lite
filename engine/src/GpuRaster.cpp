@@ -116,7 +116,7 @@ EM_JS(int, bl_gpu_transfer, (int viewId, int kind, unsigned key), {
         if (!target.bitmapContext)
             return 0;
     }
-    var image = Module.blGpuCanvas.transferToImageBitmap();
+    var image = Module.blTakeFrame(Module.blGpuCanvas);
     if (target.canvas.width != image.width || target.canvas.height != image.height) {
         target.canvas.width = image.width;
         target.canvas.height = image.height;

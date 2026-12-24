@@ -383,6 +383,9 @@ this frame or in the last whole one, is shown whole too, while videos elsewhere 
 the tiles alone (#550); other frames composite the whole view and empty the tiles (with a
 transparent bitmap of the tile's size: Safari 18 keeps showing the tile's last frame after
 `transferFromImageBitmap(null)`, and Samsung Internet what a smaller bitmap does not cover, #463, #764).
+WebKit hosts copy the bitmap of a WebGL canvas late, from one of three buffers used in turn, so the
+engine reads one pixel of every frame before it draws the next, else a tile shows the picture of a
+later one (`Module.blTakeFrame`, #865).
 A canvas the engine is done with (region, tile, host layer, view) shrinks to 1x1 pixels first, so it
 holds no buffer until the worker collects it (`Module.blReleaseCanvas`).
 A layer that only animates its opacity and transform (pulsing skeleton placeholders, Wikipedia's
@@ -479,7 +482,8 @@ The core shows a frame pixel for pixel at the view's pixel ratio from the top le
 after a rotation or an on-screen keyboard the last frame stays unscaled, cut off or with an empty
 rest, until the engine shows one of the new size, like Chrome (#404). A view takes the size of its
 container; the demo keeps its page area's size while one of its own fields has the on-screen
-keyboard, so only a page field makes the page smaller and gets laid out again (#444).
+keyboard and until that is gone, so only a page field makes the page smaller and gets laid out
+again (#444, #866).
 
 ## WebGL
 

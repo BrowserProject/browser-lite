@@ -7,6 +7,12 @@ if (typeof Module === 'undefined')
 // abiVersion of engine/abi.json: the host refuses an engine of another contract
 Module.blAbiVersion = 55;
 
+// The host is WebKit: Safari, on iPhone and iPad every browser
+var blWebKitHost =
+  typeof navigator !== 'undefined' &&
+  /AppleWebKit/.test(navigator.userAgent) &&
+  !/Chrom/.test(navigator.userAgent);
+
 // A thread that traps or aborts ends the engine. The error event the main
 // thread gets from a worker has only the message, so the worker writes the
 // error with its stack (WebAssembly frames with function names when the name
@@ -120,6 +126,20 @@ if (ENVIRONMENT_IS_PTHREAD) {
     }
     // A new transparent bitmap each time: the transfer takes it
     context.transferFromImageBitmap(blankCanvas.transferToImageBitmap());
+  };
+  // The finished frame of a WebGL canvas as a bitmap. WebKit copies it later than
+  // transferToImageBitmap() returns, from one of the three buffers the WebGL canvas draws into in
+  // turn, and by then the third next frame may be in it: a damage tile then showed the picture of
+  // another place and kept it. Reading a pixel of the bitmap makes the copy at once.
+  let reader = null;
+  Module.blTakeFrame = (canvas) => {
+    const image = canvas.transferToImageBitmap();
+    if (blWebKitHost) {
+      reader ??= new OffscreenCanvas(1, 1).getContext('2d');
+      reader.drawImage(image, 0, 0);
+      reader.getImageData(0, 0, 1, 1);
+    }
+    return image;
   };
   // Lets go of a canvas that shows nothing of the engine any more: its last frame has 1x1 pixels. The
   // frame before stays in this worker and in the GPU process until the canvas is garbage collected,

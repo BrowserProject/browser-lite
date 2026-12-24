@@ -230,6 +230,7 @@ check(
 const engineInternal = new Set([
   'blCanvases',
   'blEmptyBitmap',
+  'blTakeFrame',
   'blReleaseCanvas',
   'blTaskChannel',
   'blHostRegExps',
