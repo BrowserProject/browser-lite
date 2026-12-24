@@ -1,8 +1,8 @@
 // The open list of a <select> (selectPopup handler): it stays the same one while the page only
 // restyles the element (hover, a transition) or writes the same options again, so a press on it is
 // not lost. Changed options come as a new request. A choice counts also when the page closed or
-// changed the list before it heard of the choice, but only for the option the user saw: wherever it
-// is now, never for another one in its place. No list stays behind; a list the page closed opens
+// changed the list before it heard of the choice, but only for the option the user saw (its text,
+// group and value): wherever it is now, never for another one in its place. No list stays behind; a list the page closed opens
 // again, and a second select closes the list of the first.
 //
 //   node tests/core/select-test.mjs [engine-dir]
@@ -213,21 +213,21 @@ const CHANGES = [
     'uses the options below another group',
     `sel.children[0].label = 'Pants'; sel.children[1].label = 'Shirts'; ${SWAP_VALUES}`,
     2,
-    undefined,
+    'shirt-l',
     GROUPS,
   ],
   [
     'closes the list and uses the options below another group',
     `other.focus(); sel.children[0].label = 'Pants'; sel.children[1].label = 'Shirts'; ${SWAP_VALUES}`,
     2,
-    undefined,
+    'shirt-l',
     GROUPS,
   ],
   [
     'uses the options below another heading',
     `sel.options[0].text = 'Pants'; sel.options[3].text = 'Shirts'; ${SWAP_VALUES}`,
     2,
-    undefined,
+    'shirt-l',
     HEADINGS,
   ],
   [
@@ -245,6 +245,23 @@ const CHANGES = [
     undefined,
     DAYS,
   ],
+  [
+    'drops the first day and reuses the options of the day the user chose in',
+    `sel.children[0].label = 'Tue'; sel.children[1].remove();
+    sel.options[0].value = 'tue-9'; sel.options[1].value = 'tue-10'; sel.options[2].value = 'tue-11'`,
+    7,
+    'tue-11',
+    DAYS,
+  ],
+  ['writes the list again with one option more', "fill('Zero', 'One', 'Two', 'Three')", 1, 'Two'],
+  [
+    'reuses the options for a list with one more above',
+    `sel.append(new Option('Three'));
+    ['Zero', 'One', 'Two'].forEach((text, i) => { sel.options[i].text = text; })`,
+    1,
+    'Two',
+  ],
+  ['writes a list with that option twice', "fill('Two', 'One', 'Two')", 1, undefined],
   [
     'marks an option above as sold out',
     "sel.options[0].disabled = true; sel.options[0].text = 'One (sold out)'",

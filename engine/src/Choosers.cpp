@@ -13,6 +13,7 @@
 #include <WebCore/DateTimeChooserClient.h>
 #include <WebCore/DateTimeChooserParameters.h>
 #include <WebCore/Document.h>
+#include <WebCore/ElementAncestorIteratorInlines.h>
 #include <WebCore/FocusController.h>
 #include <WebCore/HTMLInputElement.h>
 #include <WebCore/HTMLOptGroupElement.h>
@@ -23,10 +24,9 @@
 #include <WebCore/LocalFrameView.h>
 #include <WebCore/Page.h>
 #include <WebCore/PopupMenuClient.h>
-#include <algorithm>
 #include <cmath>
+#include <wtf/HashCountedSet.h>
 #include <wtf/HashMap.h>
-#include <wtf/HashSet.h>
 #include <wtf/NeverDestroyed.h>
 #include <wtf/text/MakeString.h>
 #include <wtf/TZoneMallocInlines.h>
@@ -99,15 +99,10 @@ public:
 
 private:
     struct Entry {
-        WeakPtr<HTMLElement, WeakPtrImplWithEventTargetData> element;
-        // What it says and what it stands for: its text, its group and the value the page gets
-        String text;
-        String group;
-        String value;
-        // From 1, new for each entry the user has not seen before
-        int id;
-
-        bool meansTheSameAs(const Entry& other) const { return text == other.text && group == other.group && value == other.value; }
+        // What the user sees and what the page gets: the text, the group above it and the value
+        String meaning;
+        // From 1, in the whole engine new for each entry the user has not seen before
+        int id { 0 };
     };
 
     PopupMenuWasm(WebView& view, HTMLSelectElement* select)
@@ -184,58 +179,61 @@ private:
     int m_list { 0 };
     // The list items of the element when identifyEntries() last ran
     Vector<Entry> m_entries;
-    int m_lastEntryId { 0 };
     // What the host shows
     String m_items;
     bool m_shown { false };
     bool m_updates { false };
 };
 
-// As the page wrote it: without the text-transform, which comes and goes with the style
-static String entryText(const HTMLElement& element)
+// The text as the page wrote it: without the text-transform, which comes and goes with the style
+static String meaningOf(const HTMLElement& element)
 {
-    if (auto* option = dynamicDowncast<HTMLOptionElement>(element))
-        return option->textIndentedToRespectGroupLabel();
+    if (auto* option = dynamicDowncast<HTMLOptionElement>(element)) {
+        RefPtr group = ancestorsOfType<HTMLOptGroupElement>(*option).first();
+        return makeString(option->textIndentedToRespectGroupLabel(), '\0', group ? group->groupLabelText() : emptyString(), '\0', option->value());
+    }
     if (auto* group = dynamicDowncast<HTMLOptGroupElement>(element))
-        return group->groupLabelText();
-    return { };
+        return makeString(group->groupLabelText(), '\0');
+    return emptyString();
 }
 
-// An entry keeps its id as long as it is the same element and means the same: pages also reuse the
-// elements for other options, for example the times of the next day. Pages that write the same list
-// again with new elements hand the ids on.
+// An entry keeps its id wherever it is as long as it means the same. The elements say nothing: pages
+// reuse them for other options, for example the times of the next day, and write the same options
+// again with new ones. Entries with the same meaning differ only by their place, so each of them
+// counts as the same one only while all entries above it stay.
 void PopupMenuWasm::identifyEntries(const HTMLSelectElement& select)
 {
-    HashMap<const HTMLElement*, const Entry*> known;
-    for (auto& entry : m_entries) {
-        if (auto* element = entry.element.get())
-            known.set(element, &entry);
-    }
+    static int lastEntryId = 0;
+    auto before = std::exchange(m_entries, WTF::map(select.listItems(), [](auto& element) {
+        return Entry { meaningOf(*element) };
+    }));
 
-    auto entries = WTF::map(select.listItems(), [](auto& element) {
-        Entry entry { element, entryText(*element), { }, { }, 0 };
-        if (auto* option = dynamicDowncast<HTMLOptionElement>(*element)) {
-            entry.value = option->value();
-            if (RefPtr group = dynamicDowncast<HTMLOptGroupElement>(option->parentElement()))
-                entry.group = group->groupLabelText();
+    // 0 for a meaning of several entries
+    auto uniqueIds = [](const Vector<Entry>& entries) {
+        HashMap<String, int> ids;
+        for (auto& entry : entries) {
+            auto result = ids.add(entry.meaning, entry.id);
+            if (!result.isNewEntry)
+                result.iterator->value = 0;
         }
-        return entry;
-    });
-    bool sameList = std::ranges::equal(entries, m_entries, [](auto& a, auto& b) { return a.meansTheSameAs(b); });
+        return ids;
+    };
+    auto oldIds = uniqueIds(before);
+    HashCountedSet<String> meanings;
+    for (auto& entry : m_entries)
+        meanings.add(entry.meaning);
 
-    HashSet<int> kept;
-    for (auto& entry : entries) {
-        auto* before = known.get(entry.element.get());
-        if (before && before->meansTheSameAs(entry)) {
-            entry.id = before->id;
-            kept.add(entry.id);
-        }
+    bool sameAbove = true;
+    for (size_t i = 0; i < m_entries.size(); ++i) {
+        auto& entry = m_entries[i];
+        sameAbove = sameAbove && i < before.size() && before[i].meaning == entry.meaning;
+        if (sameAbove)
+            entry.id = before[i].id;
+        else if (meanings.count(entry.meaning) == 1)
+            entry.id = oldIds.get(entry.meaning);
+        if (!entry.id)
+            entry.id = ++lastEntryId;
     }
-    for (size_t i = 0; i < entries.size(); ++i) {
-        if (!entries[i].id)
-            entries[i].id = sameList && !kept.contains(m_entries[i].id) ? m_entries[i].id : ++m_lastEntryId;
-    }
-    m_entries = WTF::move(entries);
 }
 
 String PopupMenuWasm::itemsJSON(const HTMLSelectElement& select) const
