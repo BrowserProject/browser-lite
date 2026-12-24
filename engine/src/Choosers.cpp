@@ -117,7 +117,11 @@ private:
         RefPtr select = m_select.get();
         if (!select)
             return;
-        openChoosers<PopupMenuWasm>().set(m_viewId, this);
+        // showPicker() opens a second list without taking the focus from the first
+        auto& popups = openChoosers<PopupMenuWasm>();
+        if (RefPtr other = popups.get(m_viewId); other && other != this)
+            other->close();
+        popups.set(m_viewId, this);
         m_shown = true;
         m_list = ++lastList;
         m_rect = view.contentsToRootView(rect);

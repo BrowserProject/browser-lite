@@ -3,7 +3,7 @@
 // not lost. Changed options come as a new request. A choice counts also when the page closed or
 // changed the list before it heard of the choice, but only for the option the user saw: wherever it
 // is now, never for another one in its place. No list stays behind; a list the page closed opens
-// again.
+// again, and a second select closes the list of the first.
 //
 //   node tests/core/select-test.mjs [engine-dir]
 import {
@@ -30,13 +30,16 @@ const PAGE = `<!doctype html>
   #sel { position: absolute; left: 20px; top: 20px; width: 240px; height: 30px; transition: background-color .5s; }
   #sel:hover, #sel.on { background-color: #cde; }
   #other { position: absolute; left: 20px; top: 300px; width: 240px; height: 30px; }
+  #second { position: absolute; left: 300px; top: 20px; width: 240px; height: 30px; }
 </style></head>
 <body>
 <select id="sel"></select>
+<select id="second"><option>A</option><option>B</option></select>
 <input id="other">
 <script>
   const sel = document.getElementById('sel');
   const other = document.getElementById('other');
+  const second = document.getElementById('second');
   const fill = (...names) => {
     sel.replaceChildren(...names.map((name) => new Option(name)));
   };
@@ -201,6 +204,29 @@ for (const busy of [0, 500]) {
     check(`the page ${what}${when}: no list stays open`, await closed(), await describe());
   }
 }
+
+// showPicker() of a second select while the first one is open and keeps the focus
+await evalPage(
+  page,
+  `sel.addEventListener('mousedown', () => setTimeout(() => second.showPicker()), { once: true });
+  second.addEventListener('change', () => {
+    console.log('RESULT second=' + second.value);
+    fill('P', 'Q', 'R');
+  });`,
+);
+await open();
+const shown = await waitFor(async () => (await openLists()).at(-1)?.items[1] === 'B', 10000);
+check('a second select opens its list', shown, await describe());
+check('the first list is closed then', (await openLists()).length === 1, await describe());
+await evalPage(page, "console.log('RESULT first=' + sel.matches(':open'))");
+check('the first select knows that', (await result('first')) === 'false');
+await page.evaluate(() => window.blHost.answerSelect(1));
+check('a choice in the second list counts', (await result('second')) === 'B');
+await settled();
+check('changing the first select opens nothing', await closed(), await describe());
+check('one click opens the first list again', await open(), await describe());
+await page.evaluate(() => window.blHost.answerSelect(2));
+check('a choice in it counts', (await result('change')) === 'R');
 
 await browser.close();
 finish();
