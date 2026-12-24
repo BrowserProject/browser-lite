@@ -100,6 +100,7 @@ public:
 private:
     struct Entry {
         WeakPtr<HTMLElement, WeakPtrImplWithEventTargetData> element;
+        // With the heading above it: the same time means another one below another day
         String text;
         // From 1, new for each entry the user has not seen before
         int id;
@@ -196,7 +197,8 @@ static String entryText(const HTMLElement& element)
     return { };
 }
 
-// An entry keeps its id as long as it is the same element with the same text. Pages also write the
+// An entry keeps its id as long as it is the same element with the same text and heading (a group
+// or, as many pages do it, a disabled option). Pages also write the
 // same list again with new elements: while all texts are the same, these take over the ids.
 void PopupMenuWasm::identifyEntries(const HTMLSelectElement& select)
 {
@@ -206,8 +208,13 @@ void PopupMenuWasm::identifyEntries(const HTMLSelectElement& select)
             known.set(element, &entry);
     }
 
-    auto entries = WTF::map(select.listItems(), [](auto& element) {
-        return Entry { element, entryText(*element), 0 };
+    String heading = emptyString();
+    auto entries = WTF::map(select.listItems(), [&heading](auto& element) {
+        String text = entryText(*element);
+        auto* option = dynamicDowncast<HTMLOptionElement>(*element);
+        if (option ? option->ownElementDisabled() : is<HTMLOptGroupElement>(*element))
+            heading = text;
+        return Entry { element, makeString(heading, '\n', text), 0 };
     });
     bool sameTexts = std::ranges::equal(entries, m_entries, { }, &Entry::text, &Entry::text);
 

@@ -156,8 +156,20 @@ await chooseAfter("sel.style.display = 'none'; sel.offsetWidth; sel.style.displa
 check('a choice counts when the page hid the element', (await result('change')) === 'Four');
 check('a hidden element closes its list', await closed(), await describe());
 
-// The page changes the options of One, Two, Three while a choice is on its way: [what it does,
-// its script, chosen index, the option that counts or none]
+// Lists that name the same sizes below several headings
+const group = (label, kind) =>
+  `<optgroup label="${label}"><option value="${kind}-s">Small<option value="${kind}-l">Large</optgroup>`;
+const heading = (label, kind) =>
+  `<option disabled>${label}<option value="${kind}-s">Small<option value="${kind}-l">Large`;
+const html = (text) => `sel.innerHTML = ${JSON.stringify(text)}`;
+const GROUPS = html(group('Shirts', 'shirt') + group('Pants', 'pants'));
+const HEADINGS = html(heading('Shirts', 'shirt') + heading('Pants', 'pants'));
+const SWAP_VALUES = `[...sel.options].filter((option) => !option.disabled).forEach((option, i) => {
+  option.value = ['pants-s', 'pants-l', 'shirt-s', 'shirt-l'][i];
+})`;
+
+// The page changes the options of One, Two, Three (or of another list) while a choice is on its
+// way: [what it does, its script, chosen index, the option that counts or none, the other list]
 const CHANGES = [
   ['closes and refills the list', "other.focus(); fill('X', 'Y', 'Z')", 1, undefined],
   [
@@ -187,11 +199,39 @@ const CHANGES = [
   ['moves the option', 'sel.append(sel.options[1])', 1, 'Two'],
   ['removes the option', 'sel.options[1].remove()', 1, undefined],
   ['disables the option', 'sel.options[1].disabled = true', 1, undefined],
+  [
+    'uses the options below another group',
+    `sel.children[0].label = 'Pants'; sel.children[1].label = 'Shirts'; ${SWAP_VALUES}`,
+    2,
+    undefined,
+    GROUPS,
+  ],
+  [
+    'closes the list and uses the options below another group',
+    `other.focus(); sel.children[0].label = 'Pants'; sel.children[1].label = 'Shirts'; ${SWAP_VALUES}`,
+    2,
+    undefined,
+    GROUPS,
+  ],
+  [
+    'uses the options below another heading',
+    `sel.options[0].text = 'Pants'; sel.options[3].text = 'Shirts'; ${SWAP_VALUES}`,
+    2,
+    undefined,
+    HEADINGS,
+  ],
+  [
+    'adds a group above',
+    `sel.insertAdjacentHTML('afterbegin', ${JSON.stringify(group('Hats', 'hat'))})`,
+    2,
+    'shirt-l',
+    GROUPS,
+  ],
 ];
 for (const busy of [0, 500]) {
-  for (const [what, source, index, expected] of CHANGES) {
+  for (const [what, source, index, expected, list = "fill('One', 'Two', 'Three')"] of CHANGES) {
     const when = busy ? ', the new list already sent' : '';
-    await evalPage(page, "fill('One', 'Two', 'Three')");
+    await evalPage(page, list);
     await settled();
     const opened = await open();
     await chooseAfter(source, index, busy);
@@ -204,6 +244,9 @@ for (const busy of [0, 500]) {
     check(`the page ${what}${when}: no list stays open`, await closed(), await describe());
   }
 }
+
+await evalPage(page, "fill('One', 'Two', 'Three')");
+await settled();
 
 // showPicker() of a second select while the first one is open and keeps the focus
 await evalPage(
