@@ -187,7 +187,8 @@ for (const compositing of ['1', '0']) {
 
   await page.evaluate(() => window.blTest.eval('recolor()'));
   let changed = null;
-  await waitFor(async () => near((changed = await pixelAt(70, 40)), [200, 0, 0]), 10000);
+  // Firefox: one screenshot can wait 10 s for the canvas of a worker and then comes without it
+  await waitFor(async () => near((changed = await pixelAt(70, 40)), [200, 0, 0]), 40000);
   check(
     `${label}: repainted after a change of --color`,
     near(changed, [200, 0, 0]),

@@ -326,10 +326,14 @@ const loadsBefore = loads.get('one') || 0;
 loaded = [];
 await tab.goto(stack.app());
 check('session: the active tab loads again', await waitLoaded('Page three', TIMEOUT));
-const titles = await tab.locator('#tab-list .tab .title').allTextContents();
+// The title comes in a task of its own, also after pageshow
+let titles = [];
 check(
   'session: both tabs there',
-  titles.length === 2 && titles[0] === 'Page one' && titles[1] === 'Page three',
+  await waitFor(async () => {
+    titles = await tab.locator('#tab-list .tab .title').allTextContents();
+    return titles.length === 2 && titles[0] === 'Page one' && titles[1] === 'Page three';
+  }),
   JSON.stringify(titles),
 );
 await tab.waitForTimeout(1500);
