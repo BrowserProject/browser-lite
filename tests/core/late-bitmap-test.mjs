@@ -3,7 +3,8 @@
 // that showed in a tile what a later one drew: the consent dialog of google.com in Safari 26 lay in
 // pieces beside its place. The engine's workers here get such a WebGL canvas and the user agent of
 // Safari, in any browser: twelve cells on twelve tiles change their colors at once, and each has
-// to show its own.
+// to show its own. Whole frames are not read one by one, so four views as large as a tile change
+// with them: none may show another view or a tile.
 //
 //   node tests/core/late-bitmap-test.mjs [engine-dir]
 import {
@@ -13,6 +14,7 @@ import {
   launch,
   near,
   openHost,
+  screenPixel,
   serve,
   shownPixel,
   startStack,
@@ -25,7 +27,10 @@ timeLimit();
 const TILE = 128;
 const COLUMNS = 6;
 const CELLS = 12;
+const VIEWS = 4;
 const color = (cell, step) => [20 + cell * 18, 40 * step, 255 - cell * 18];
+
+const viewColor = (view, step) => [40 * step, 60 * view, 200 - 60 * view];
 
 const PAGE = `<!doctype html><title>Cells</title>
 <style>body { margin: 0; } i { position: absolute; width: ${TILE}px; height: ${TILE}px; }</style>
@@ -64,6 +69,8 @@ function copyLate() {
     return canvas;
   };
   const drawImage = OffscreenCanvasRenderingContext2D.prototype.drawImage;
+  // The bitmaps the canvases show that are not copied yet
+  const shown = new WeakMap();
   const copy = (from, to) => {
     const context = getContext.call(to, '2d');
     context.globalCompositeOperation = 'copy';
@@ -98,16 +105,18 @@ function copyLate() {
     return new LateBitmap(buffer);
   };
   OffscreenCanvasRenderingContext2D.prototype.drawImage = function (image, ...rest) {
-    drawImage.call(this, image instanceof LateBitmap ? image.take() : image, ...rest);
+    const late = image instanceof LateBitmap ? image : shown.get(image);
+    drawImage.call(this, late ? late.take() : image, ...rest);
   };
   const show = ImageBitmapRenderingContext.prototype.transferFromImageBitmap;
   ImageBitmapRenderingContext.prototype.transferFromImageBitmap = function (image) {
     if (!(image instanceof LateBitmap)) return show.call(this, image);
-    // After the task that draws the frame
-    this.late = image;
+    // Later than the frames of the other views
+    shown.set(this.canvas, image);
     setTimeout(() => {
-      if (this.late === image) show.call(this, transfer.call(image.take()));
-    });
+      if (shown.get(this.canvas) === image) shown.delete(this.canvas);
+      show.call(this, transfer.call(image.take()));
+    }, 100);
   };
 }
 
@@ -141,11 +150,18 @@ const wrongCells = async (step) => {
 const tiles = () => tab.evaluate(() => document.querySelectorAll('[data-bl-tiles] canvas').length);
 
 check('the page shows', await waitFor(async () => !(await wrongCells(1)).length));
-// The first change asks the host for the tiles, the next ones go into them
-await evalPage(tab, 'show(2)');
+// A change asks the host for the tiles, the next ones go into them
+let change = 0;
 check(
   'every cell has a tile',
-  await waitFor(async () => (await tiles()) >= CELLS),
+  await waitFor(
+    async () => {
+      await evalPage(tab, `show(${1 + (++change % 2)})`);
+      return (await tiles()) >= CELLS;
+    },
+    20000,
+    500,
+  ),
   `${await tiles()} tiles`,
 );
 for (const step of [3, 4, 5]) {
@@ -153,6 +169,52 @@ for (const step of [3, 4, 5]) {
   await tab.waitForTimeout(600);
   const wrong = await wrongCells(step);
   check(`change ${step - 2}: every tile shows its own cell`, !wrong.length, wrong.join(' | '));
+}
+
+// Views of the size the tiles are drawn in
+const viewPlace = (view) => [900, 50 + view * (TILE + 20)];
+await tab.evaluate(
+  ([places, size]) => {
+    window.blTestViews = places.map(([left, top]) => {
+      const container = document.body.appendChild(document.createElement('div'));
+      container.style.cssText = `position:fixed;left:${left}px;top:${top}px;width:${size}px;height:${size}px`;
+      return window.blTest.browser.createView({
+        container,
+        url: 'data:text/html,<body style="margin:0;background:rgb(1,2,3)">',
+      });
+    });
+  },
+  [Array.from({ length: VIEWS }, (_, view) => viewPlace(view)), TILE],
+);
+const wrongViews = async (colorOf) => {
+  const wrong = [];
+  for (let view = 0; view < VIEWS; view++) {
+    const [x, y] = viewPlace(view);
+    const { r, g, b } = await screenPixel(tab, x + TILE / 2, y + TILE / 2);
+    if (!near([r, g, b], colorOf(view), 6)) wrong.push(`view ${view}: ${[r, g, b]}`);
+  }
+  return wrong;
+};
+check(
+  'the small views show',
+  await waitFor(async () => !(await wrongViews(() => [1, 2, 3])).length, 30000),
+);
+for (const step of [2, 3, 4]) {
+  await tab.evaluate(
+    ([colors, step]) => {
+      const { debug } = window.blTest.browser;
+      window.blTest.eval(`show(${step})`);
+      for (const [index, view] of window.blTestViews.entries())
+        debug.eval(view, `document.body.style.background = 'rgb(${colors[index]})'`);
+    },
+    [Array.from({ length: VIEWS }, (_, view) => viewColor(view, step)), step],
+  );
+  await tab.waitForTimeout(800);
+  const wrong = [
+    ...(await wrongViews((view) => viewColor(view, step))),
+    ...(await wrongCells(step)),
+  ];
+  check(`change ${step - 1} with views: each shows its own`, !wrong.length, wrong.join(' | '));
 }
 
 await browser.close();

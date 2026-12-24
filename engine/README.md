@@ -146,7 +146,9 @@ ran before the messages of ports and workers posted before its deadline) comes a
     one framebuffer size, `Gpu::FrameSize::SharedByTiles`, each in its top left corner; emptied with a
     transparent bitmap of the canvas's size, `Module.blEmptyBitmap` in `engine-pre.js`, since Safari
     18 keeps showing a canvas after `transferFromImageBitmap(null)` and Samsung Internet the pixels
-    a smaller one does not cover; dropped canvases shrink first, `Module.blReleaseCanvas`), `HostLayers.cpp` (layers that only animate
+    a smaller one does not cover; dropped canvases shrink first, `Module.blReleaseCanvas`; every
+    frame goes to its canvas through `Module.blTakeFrame`, which makes Safari copy the frames of
+    tiles and host layers before the next one is drawn, #865), `HostLayers.cpp` (layers that only animate
     their opacity and transform get host canvases whose animation the host runs; plain layers
     drawn after one over it go into a cover canvas above it; patch 0132 starts the animations a
     layer gets in one commit on one clock reading, so they share a timeline), `ScrollingWasm.cpp`

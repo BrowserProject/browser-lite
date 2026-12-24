@@ -787,7 +787,7 @@ Real devices on BrowserStack, demo builds of the working tree:
   field like Chrome (#607), the selection of a long press gets two handles to extend or shrink
   it, with its menu again on release, like Chrome and Safari on phones (#625; checked on an iPhone 16
   with Safari), the page keeps its size under the keyboard of the address bar and the demo's
-  other fields instead of being laid out again, like Chrome (#444), until the keyboard is gone (#866),
+  other fields instead of being laid out again, like Chrome (#444), until the keyboard is gone and also when a page field had it open (#866),
   checked on emulated phones, the tab overview cards also on an iPhone with Safari 18 (#378); phones and tablets get WebKitGTK's mobile identity with their own screen (#670);
   rotating the phone rotates the pages (#336, now in the core); the host's back (Safari's button and edge swipe,
   Android's back gesture) goes back in the tab and leaves the demo only at the tab's first entry

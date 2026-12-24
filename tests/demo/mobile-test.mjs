@@ -3,8 +3,8 @@
 // address selects all of it only after the tap (else Android shows its text toolbar), the address
 // entry navigates with its suggestions above the toolbar (also above a keyboard that makes the
 // window smaller, while the page keeps its size like in Chrome, also after Enter until the keyboard
-// is gone; a field in the page area makes it smaller), the tab overview shows the tabs, switches and
-// closes one, a long press on a link shows
+// is gone, and when a field of the page left had the focus; a field in the page area makes it
+// smaller), the tab overview shows the tabs, switches and closes one, a long press on a link shows
 // its address and only its commands, Open link in new tab opens it in the background with a
 // message to switch to it, the menu opens as a bottom sheet on the toolbar, an empty bookmarks
 // sheet names its Bookmark button, the find bar takes the toolbar's place without resizing the
@@ -67,7 +67,8 @@ const { url: siteURL } = await serve(async (req, res) => {
   const long = ['long', 'long-loading', 'slow'].includes(name);
   const body =
     (long ? '<div style="height:5000px"></div>' : '') +
-    (name === 'long-loading' ? '<img src="/hang">' : '');
+    (name === 'long-loading' ? '<img src="/hang">' : '') +
+    (name === 'field' ? '<input style="position:fixed;inset:0;width:100%;height:100%">' : '');
   res
     .writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' })
     .end(page(`Page ${name}`) + body);
@@ -279,30 +280,78 @@ check(
     () => document.activeElement?.id !== 'address' && document.getElementById('suggestions').hidden,
   ),
 );
-// Enter ends the edit while the keyboard is still open: the page keeps its size until it is gone,
-// so the picture of the page left does not end at the keyboard
-await tab.click('#address');
-await tab.setViewportSize({ width: PORTRAIT.width, height: 520 });
-await tab.waitForTimeout(300);
-await tab.fill('#address', `${siteURL}one`);
-await tab.evaluate(() => {
-  const pages = document.getElementById('pages');
-  window.blTestHeights = [];
-  new ResizeObserver(() => window.blTestHeights.push(pages.clientHeight)).observe(pages);
-});
-await tab.press('#address', 'Enter');
-await tab.waitForTimeout(150);
-await tab.setViewportSize(PORTRAIT);
-await tab.waitForTimeout(300);
-const [closingHeights, stillHeld] = await tab.evaluate(() => [
-  window.blTestHeights,
-  document.getElementById('pages').style.minHeight,
-]);
+// Enter ends the edit while the keyboard is still open: the page keeps its size until it is gone
+// (`keyboardCloses`), so the picture of the page left does not end at the keyboard
+async function enterAboveKeyboard(name, keyboardCloses, height = 520) {
+  results.delete('loaded');
+  await tab.click('#address');
+  await tab.setViewportSize({ width: PORTRAIT.width, height });
+  await tab.waitForTimeout(300);
+  await tab.fill('#address', `${siteURL}${name}`);
+  await tab.evaluate(() => {
+    const pages = document.getElementById('pages');
+    window.blTestHeights = [];
+    window.blTestResizes?.disconnect();
+    window.blTestResizes = new ResizeObserver(() => window.blTestHeights.push(pages.clientHeight));
+    window.blTestResizes.observe(pages);
+  });
+  await tab.press('#address', 'Enter');
+  await keyboardCloses();
+  await tab.setViewportSize(PORTRAIT);
+  await tab.waitForTimeout(300);
+  const [heights, stillHeld] = await tab.evaluate(() => [
+    window.blTestHeights,
+    document.getElementById('pages').style.minHeight,
+  ]);
+  return [
+    heights.length > 0 && heights.every((h) => h === fullHeight) && !stillHeld,
+    `${heights.join(', ')} of ${fullHeight} ${stillHeld}`,
+  ];
+}
 check(
   'address entry: the page keeps its size until the keyboard is gone after Enter',
-  closingHeights.length > 0 && closingHeights.every((h) => h === fullHeight) && !stillHeld,
-  `${closingHeights.join(', ')} of ${fullHeight} ${stillHeld}`,
+  ...(await enterAboveKeyboard('one', () => tab.waitForTimeout(150))),
 );
+// A field of the page left had the focus with its keyboard: the address bar takes that over, and the
+// field gets it back with Enter until the next page commits, here after more than the time a
+// keyboard has to close
+const pageKeyboard = (open) =>
+  tab
+    .waitForFunction(
+      (open) => ((document.activeElement?.inputMode || 'none') !== 'none') === open,
+      open,
+      { timeout: 10000 },
+    )
+    .then(
+      () => true,
+      () => false,
+    );
+for (const openAtEnter of [true, false]) {
+  const when = openAtEnter ? 'open' : 'closed';
+  await tab.evaluate((url) => window.blTest.load(url), `${siteURL}field`);
+  check('page with a field', await loaded('Page field'));
+  await tab.touchscreen.tap(PORTRAIT.width / 2, fullHeight / 2);
+  check('page with a field: a tap opens the keyboard for it', await pageKeyboard(true));
+  await tab.setViewportSize({ width: PORTRAIT.width, height: 520 });
+  await tab.waitForTimeout(500);
+  const fieldHeight = await pageHeight();
+  let keptOpen = false;
+  const [keptSize, keptHeights] = await enterAboveKeyboard(
+    'slow',
+    async () => {
+      keptOpen = await pageKeyboard(true);
+      await tab.setViewportSize({ width: PORTRAIT.width, height: 520 });
+      await loaded('Page slow');
+      await pageKeyboard(false);
+    },
+    openAtEnter ? 520 : PORTRAIT.height,
+  );
+  check(
+    `address entry: the page left for a slow one stays whole when its field had the keyboard, ${when} at Enter`,
+    fieldHeight < 520 && keptOpen && keptSize,
+    `${fieldHeight}, then ${keptHeights}, keyboard for the field: ${keptOpen}`,
+  );
+}
 // A keyboard for a field in the page area (like the text field of a view that a page field
 // focuses) still makes the page smaller, so the engine keeps the field visible
 await tab.evaluate(() => {

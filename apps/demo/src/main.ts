@@ -463,7 +463,7 @@ onBookmarksChange(() => {
 installShortcuts();
 installFocusOrder();
 fitVisualViewport();
-keepPageSizeWhileEditing(byId('pages'));
+keepPageSizeWhileEditing(byId('pages'), () => !!activeTab()?.view.pendingURL);
 hideBarWhileScrolling();
 renderIcons();
 byId('new-tab').title = shortcutTitle('New tab', 'Ctrl+T');

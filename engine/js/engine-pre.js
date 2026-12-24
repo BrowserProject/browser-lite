@@ -127,17 +127,31 @@ if (ENVIRONMENT_IS_PTHREAD) {
     // A new transparent bitmap each time: the transfer takes it
     context.transferFromImageBitmap(blankCanvas.transferToImageBitmap());
   };
-  // The finished frame of a WebGL canvas as a bitmap. WebKit copies it later than
-  // transferToImageBitmap() returns, from one of the three buffers the WebGL canvas draws into in
+  // The finished frame of the WebGL canvas as a bitmap for the canvas `target`. WebKit copies it later
+  // than transferToImageBitmap() returns, from one of the three buffers the WebGL canvas draws into in
   // turn, and by then the third next frame may be in it: a damage tile then showed the picture of
-  // another place and kept it. Reading a pixel of the bitmap makes the copy at once.
+  // another place and kept it. Reading a pixel makes the copy at once, but waits for the GPU, so a
+  // `whole` frame of a view is only read once the frame of another canvas goes into the same buffers:
+  // until then a late copy shows a newer frame of the same view. Another size gives new buffers.
   let reader = null;
-  Module.blTakeFrame = (canvas) => {
+  const copyNow = (source) => {
+    reader ??= new OffscreenCanvas(1, 1).getContext('2d');
+    reader.drawImage(source, 0, 0);
+    reader.getImageData(0, 0, 1, 1);
+  };
+  let lastWhole = null;
+  Module.blTakeFrame = (canvas, target, whole) => {
     const image = canvas.transferToImageBitmap();
     if (blWebKitHost) {
-      reader ??= new OffscreenCanvas(1, 1).getContext('2d');
-      reader.drawImage(image, 0, 0);
-      reader.getImageData(0, 0, 1, 1);
+      if (
+        lastWhole &&
+        lastWhole !== target &&
+        lastWhole.width === image.width &&
+        lastWhole.height === image.height
+      )
+        copyNow(lastWhole);
+      lastWhole = whole ? target : null;
+      if (!whole) copyNow(image);
     }
     return image;
   };
