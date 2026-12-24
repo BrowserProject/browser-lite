@@ -241,6 +241,7 @@ Real devices on BrowserStack, demo builds of the working tree:
   and a choice never lands on another option than the one shown (#833). The list keeps the
   highlight and a press when the page changes other entries (#846).
 - **Wheel during a navigation**: it no longer ends the engine (#835).
+- **Stopped scripts**: leaving a page while its script is still read no longer ends the engine (#847).
 - **Navigation**: redirected loads check the target's HTTP cache entry (#712). Ctrl+F5,
   Ctrl+Shift+R and Shift+F5 reload from the origin (#713). Cache cleanup counts bytes from
   the key list without reading individual responses (#714, #718). In a host Cache API

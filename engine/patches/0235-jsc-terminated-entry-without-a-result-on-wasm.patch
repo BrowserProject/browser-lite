@@ -1,0 +1,34 @@
+diff --git a/Source/JavaScriptCore/runtime/CallData.cpp b/Source/JavaScriptCore/runtime/CallData.cpp
+index ecec37eb0..65d9de2b2 100644
+--- a/Source/JavaScriptCore/runtime/CallData.cpp
++++ b/Source/JavaScriptCore/runtime/CallData.cpp
+@@ -80,6 +80,12 @@ JSValue call(JSGlobalObject* globalObject, JSValue functionObject, const CallDat
+         scope.clearException();
+         return jsUndefined();
+     }
++#if OS(EMSCRIPTEN)
++    // browser-lite: a termination ended with the outermost entry (VM::executeEntryScopeServicesOnExit)
++    // and left neither a result nor its exception
++    if (!result) [[unlikely]]
++        return jsUndefined();
++#endif
+     RELEASE_ASSERT(result);
+     return result;
+ }
+diff --git a/Source/JavaScriptCore/runtime/Completion.cpp b/Source/JavaScriptCore/runtime/Completion.cpp
+index 91e6d2778..12f10dade 100644
+--- a/Source/JavaScriptCore/runtime/Completion.cpp
++++ b/Source/JavaScriptCore/runtime/Completion.cpp
+@@ -150,6 +150,12 @@ JSValue evaluate(JSGlobalObject* globalObject, const SourceCode& source, JSValue
+         return jsUndefined();
+     }
+ 
++#if OS(EMSCRIPTEN)
++    // browser-lite: a termination ended with the outermost entry (VM::executeEntryScopeServicesOnExit)
++    // and left neither a result nor its exception
++    if (!result) [[unlikely]]
++        return jsUndefined();
++#endif
+     RELEASE_ASSERT(result);
+     return result;
+ }

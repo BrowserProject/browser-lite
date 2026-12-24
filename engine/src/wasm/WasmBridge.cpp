@@ -745,6 +745,9 @@ extern "C" EMSCRIPTEN_KEEPALIVE int bl__wasm_call_guest(uint32_t realmId, uint32
         auto callData = JSC::getCallData(function);
         callDepth++;
         result = JSC::call(globalObject, function, callData, jsUndefined(), arguments);
+        // A script that was terminated leaves nothing here, not even its exception (patch 0165)
+        if (!result)
+            result = jsUndefined();
         callDepth--;
     }
     Vector<char*> texts;
