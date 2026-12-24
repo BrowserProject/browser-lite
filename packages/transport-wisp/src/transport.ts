@@ -1,16 +1,18 @@
 import type { Transport, TransportStream } from '@browser-lite/core';
 import { WispErrorEvent, type WispTransportOptions } from './api.js';
-import { WispSession } from './session.js';
+import { type SessionState, WispSession } from './session.js';
 
 const DEFAULT_CONNECTIONS = 3;
 const MAX_CONNECTIONS = 8;
 /** Refusals of several WebSockets at once are one `error`. */
 const ERROR_INTERVAL_MS = 1000;
+/** Where a new stream goes first: one that waits for a WebSocket fails when that does. */
+const PREFERENCE: readonly SessionState[] = ['open', 'connecting', 'down'];
 
 /**
  * Transport of the engine over a Wisp v1 relay: TCP streams over several WebSockets
  * ({@link WispTransportOptions.connections}), each with flow control, reconnect and a dead
- * connection probe; a new stream goes to the connected WebSocket with the fewest streams.
+ * connection probe; a new stream goes to the open WebSocket with the fewest streams.
  * Dispatches `connectedchange` when {@link connected} changes and a {@link WispErrorEvent}
  * `error` when the relay refuses the token or the server opens no WebSocket. The WebSockets open
  * with {@link preconnect} or the first streams; after that the transport keeps reconnecting until
@@ -39,7 +41,7 @@ export class WispTransport extends EventTarget implements Transport {
     const WebSocketClass = globalThis.WebSocket;
     this.sessions = Array.from({ length: count }, () => {
       const session = new WispSession(url, o.token, WebSocketClass);
-      session.addEventListener('connectedchange', () => this.updateConnected());
+      session.addEventListener('statechange', () => this.updateConnected(session.state));
       session.addEventListener('error', (event) => {
         const { reason } = event as WispErrorEvent;
         // With one WebSocket at the relay the pages load, refused further ones only retry
@@ -61,11 +63,8 @@ export class WispTransport extends EventTarget implements Transport {
   openTCP(host: string, port: number): TransportStream {
     let best = this.sessions[0] as WispSession;
     for (const session of this.sessions) {
-      const better =
-        session.connected !== best.connected
-          ? session.connected
-          : session.streamCount < best.streamCount;
-      if (better) best = session;
+      const ahead = PREFERENCE.indexOf(session.state) - PREFERENCE.indexOf(best.state);
+      if (ahead < 0 || (ahead === 0 && session.streamCount < best.streamCount)) best = session;
     }
     return best.openTCP(host, port);
   }
@@ -80,9 +79,13 @@ export class WispTransport extends EventTarget implements Transport {
     for (const session of this.sessions) session.close();
   }
 
-  // Connected while one WebSocket is
-  private updateConnected(): void {
-    const connected = this.sessions.some((session) => session.connected);
+  // Connected while one WebSocket is open, offline with the first attempt that fails without one:
+  // its streams have failed, and pages wait for `online` to load again. The other attempts may
+  // take long, Firefox delays them all after a failure
+  private updateConnected(changed: SessionState): void {
+    const connected =
+      this.sessions.some((session) => session.state === 'open') ||
+      (changed !== 'down' && this.isConnected);
     if (connected === this.isConnected) return;
     this.isConnected = connected;
     this.dispatchEvent(new Event('connectedchange'));
