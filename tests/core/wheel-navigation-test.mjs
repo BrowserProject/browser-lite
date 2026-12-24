@@ -7,6 +7,7 @@
 //   WHEEL_NAVIGATIONS: pages opened (default 400)
 //   WHEEL_LAYERS: composited layers per page (default 4: quick pages, so the threads meet often)
 import {
+  BROWSER,
   TIMEOUT,
   check,
   collect,
@@ -48,23 +49,27 @@ const page = await browser.newPage({ viewport: { width: 800, height: 600 } });
 const results = collect(page);
 check('host page starts', await openHost(page, stack.app({ url: `${siteURL}?0` })));
 
-// Far more events than a user makes, so that few pages are enough
-await page.evaluate(() => {
-  const canvas = document.querySelector('canvas[data-bl-view]');
-  const { left, top } = canvas.getBoundingClientRect();
-  let deltaY = 30;
-  setInterval(() => {
-    deltaY = -deltaY;
-    const event = {
-      clientX: left + 100,
-      clientY: top + 100,
-      deltaY,
-      bubbles: true,
-      cancelable: true,
-    };
-    for (let i = 0; i < 40; i++) canvas.dispatchEvent(new WheelEvent('wheel', event));
-  }, 4);
-});
+// Far more events than a user makes, so that few pages are enough. On a slow machine an engine in
+// Firefox does nothing else with 10000 per second; 1000 are what the fastest mice send.
+await page.evaluate(
+  (pause) => {
+    const canvas = document.querySelector('canvas[data-bl-view]');
+    const { left, top } = canvas.getBoundingClientRect();
+    let deltaY = 30;
+    setInterval(() => {
+      deltaY = -deltaY;
+      const event = {
+        clientX: left + 100,
+        clientY: top + 100,
+        deltaY,
+        bubbles: true,
+        cancelable: true,
+      };
+      for (let i = 0; i < 40; i++) canvas.dispatchEvent(new WheelEvent('wheel', event));
+    }, pause);
+  },
+  BROWSER === 'firefox' ? 40 : 4,
+);
 
 const started = Date.now();
 const seconds = () => Math.round((Date.now() - started) / 1000);
