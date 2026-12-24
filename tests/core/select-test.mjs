@@ -199,6 +199,13 @@ const CHANGES = [
   ['moves the option', 'sel.append(sel.options[1])', 1, 'Two'],
   ['removes the option', 'sel.options[1].remove()', 1, undefined],
   ['disables the option', 'sel.options[1].disabled = true', 1, undefined],
+  ['disables an option above', 'sel.options[0].disabled = true', 2, 'Three'],
+  [
+    'writes the list again with an option above disabled',
+    "fill('One', 'Two', 'Three'); sel.options[0].disabled = true",
+    2,
+    'Three',
+  ],
   [
     'uses the options below another group',
     `sel.children[0].label = 'Pants'; sel.children[1].label = 'Shirts'; ${SWAP_VALUES}`,

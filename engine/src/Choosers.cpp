@@ -100,8 +100,9 @@ public:
 private:
     struct Entry {
         WeakPtr<HTMLElement, WeakPtrImplWithEventTargetData> element;
-        // With the heading above it: the same time means another one below another day
         String text;
+        // The group or disabled option above it: the same time means another one below another day
+        String heading;
         // From 1, new for each entry the user has not seen before
         int id;
     };
@@ -198,8 +199,9 @@ static String entryText(const HTMLElement& element)
 }
 
 // An entry keeps its id as long as it is the same element with the same text and heading (a group
-// or, as many pages do it, a disabled option). Pages also write the
-// same list again with new elements: while all texts are the same, these take over the ids.
+// or, as many pages do it, a disabled option). While all texts of the list are the same, no heading
+// changed, only an option above got disabled. Pages also write such a list again with new elements,
+// which then take over the ids.
 void PopupMenuWasm::identifyEntries(const HTMLSelectElement& select)
 {
     HashMap<const HTMLElement*, const Entry*> known;
@@ -214,14 +216,14 @@ void PopupMenuWasm::identifyEntries(const HTMLSelectElement& select)
         auto* option = dynamicDowncast<HTMLOptionElement>(*element);
         if (option ? option->ownElementDisabled() : is<HTMLOptGroupElement>(*element))
             heading = text;
-        return Entry { element, makeString(heading, '\n', text), 0 };
+        return Entry { element, WTF::move(text), heading, 0 };
     });
     bool sameTexts = std::ranges::equal(entries, m_entries, { }, &Entry::text, &Entry::text);
 
     HashSet<int> kept;
     for (auto& entry : entries) {
         auto* before = known.get(entry.element.get());
-        if (before && before->text == entry.text) {
+        if (before && before->text == entry.text && (sameTexts || before->heading == entry.heading)) {
             entry.id = before->id;
             kept.add(entry.id);
         }
