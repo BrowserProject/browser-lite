@@ -3,12 +3,13 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { setImmediate as settle } from 'node:timers/promises';
 import { WispTransport } from '../dist/index.js';
+import { connectionLog } from './helpers.mjs';
 
 const handshake = Uint8Array.of(3, 0, 0, 0, 0, 128, 0, 0, 0).buffer;
 /** The relay asks for a fresh token. */
 const tokenRequest = Uint8Array.of(16, 0, 0, 0, 0).buffer;
 
-function setup(t, token) {
+function setup(t, token, connections = 1) {
   t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
   const sockets = [];
   class Socket {
@@ -32,7 +33,7 @@ function setup(t, token) {
   const native = globalThis.WebSocket;
   globalThis.WebSocket = Socket;
   try {
-    const transport = new WispTransport({ connections: 1, url: 'ws://relay.invalid/', token });
+    const transport = new WispTransport({ connections, url: 'ws://relay.invalid/', token });
     t.after(() => transport.close());
     return { transport, sockets };
   } finally {
@@ -242,4 +243,62 @@ test('without a token the answer is empty, a provider that fails gives none', as
   assert.equal(calls, 2);
   assert.deepEqual(tokensSent(failing.sockets[0]), []);
   assert.equal(failing.transport.connected, true);
+});
+
+/** A transport with several open WebSockets, long after their last drop. */
+async function severalOpen(t, connections) {
+  const { transport, sockets } = setup(t, undefined, connections);
+  transport.preconnect();
+  await settle();
+  for (const socket of sockets) socket.receive(handshake);
+  await settle();
+  t.mock.timers.tick(5000);
+  return { transport, sockets, states: connectionLog(transport) };
+}
+
+// Firefox tries one WebSocket to a host at a time and delays the others after a failure: the relay
+// may be back before they had their turn
+test('all WebSockets lost: offline with the first attempt that fails, online with the first that opens', async (t) => {
+  const { transport, sockets, states } = await severalOpen(t, 3);
+  for (const socket of sockets.slice()) socket.onclose();
+  await settle();
+  assert.equal(sockets.length, 6, 'each reconnects at once');
+  assert.deepEqual(states, [], 'no attempt has failed yet');
+  const closed = [];
+  transport.openTCP('example.org', 443).onclose = (reason) => closed.push(reason);
+  sockets[3].onclose();
+  await settle();
+  assert.deepEqual(closed, ['transport-down']);
+  assert.deepEqual(states, [false]);
+  sockets[4].receive(handshake);
+  assert.deepEqual(states, [false, true]);
+  sockets[5].receive(handshake);
+  assert.deepEqual(states, [false, true]);
+});
+
+test('one WebSocket out of reach: a short drop of the other is no loss of the network', async (t) => {
+  const { sockets, states } = await severalOpen(t, 2);
+  sockets[0].onclose();
+  await settle();
+  sockets[2].onclose();
+  sockets[1].onclose();
+  await settle();
+  sockets[3].receive(handshake);
+  assert.deepEqual(states, []);
+});
+
+test('a stream takes an open WebSocket before one that still connects', async (t) => {
+  const { transport, sockets } = await severalOpen(t, 2);
+  sockets[0].onclose();
+  await settle();
+  const events = [];
+  for (const port of [80, 443]) {
+    const stream = transport.openTCP('example.org', port);
+    stream.onopen = () => events.push('open');
+    stream.onclose = (reason) => events.push(reason);
+  }
+  await settle();
+  sockets[2].onclose();
+  await settle();
+  assert.deepEqual(events, ['open', 'open']);
 });

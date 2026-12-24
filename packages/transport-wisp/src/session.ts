@@ -27,8 +27,14 @@ const ACK_BYTES = 32 * 1024;
 const ACK_DELAY_MS = 5;
 
 /**
+ * `connecting`: before the first WebSocket or right after one broke, no attempt has failed since.
+ * `down`: an attempt failed or the WebSocket broke again soon, also while the next attempts run.
+ */
+export type SessionState = 'connecting' | 'open' | 'down';
+
+/**
  * One WebSocket to a Wisp v1 relay with its TCP streams: flow control, reconnect, dead connection
- * probe. Dispatches `connectedchange` when {@link connected} changes and a {@link WispErrorEvent}
+ * probe. Dispatches `statechange` when {@link state} changes and a {@link WispErrorEvent}
  * `error` when the relay refuses the token or the server opens no WebSocket. The WebSocket is
  * opened with {@link preconnect} or the first stream; after that the session keeps reconnecting
  * until {@link close}.
@@ -40,7 +46,7 @@ export class WispSession extends EventTarget {
   private bufferSize = 0;
   private ready: Promise<void> | null = null;
   private ws: WebSocket | null = null;
-  private isConnected = true;
+  private currentState: SessionState = 'connecting';
   private isClosed = false;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private lastDrop = 0;
@@ -93,9 +99,8 @@ export class WispSession extends EventTarget {
     return this.streams.size;
   }
 
-  /** False while the relay cannot be reached (pages see `navigator.onLine` false). */
-  get connected(): boolean {
-    return this.isConnected;
+  get state(): SessionState {
+    return this.currentState;
   }
 
   /** Opens a TCP stream to host:port through the relay. */
@@ -133,7 +138,7 @@ export class WispSession extends EventTarget {
     this.drop?.();
     this.ws = null;
     this.closeStreams();
-    this.setConnected(false);
+    this.setState('down');
   }
 
   // A pending token fetch would hold every stream on the session before the handshake
@@ -193,7 +198,7 @@ export class WispSession extends EventTarget {
       (protocols) => this.openSocket(protocols),
       (error: unknown) => {
         this.ready = null;
-        this.setConnected(false);
+        this.setState('down');
         throw error;
       },
     );
@@ -211,7 +216,7 @@ export class WispSession extends EventTarget {
       ws = new this.WebSocketClass(this.url.href, protocols);
     } catch (error) {
       this.ready = null;
-      this.setConnected(false);
+      this.setState('down');
       return Promise.reject(error);
     }
     return new Promise((resolve, reject) => {
@@ -240,9 +245,10 @@ export class WispSession extends EventTarget {
         // that fails
         if (handshake && Date.now() - this.lastDrop > RECONNECT_DELAY_MS) {
           this.lastDrop = Date.now();
+          this.setState('connecting');
           this.connect().catch(() => {});
         } else {
-          this.setConnected(false);
+          this.setState('down');
           if (!opened) void this.lookForRefusal();
         }
       };
@@ -278,7 +284,7 @@ export class WispSession extends EventTarget {
           this.receivedBytes = packet.byteLength;
           this.sendAck();
           resolve();
-          this.setConnected(true);
+          this.setState('open');
         }
       };
       ws.onopen = () => {
@@ -334,11 +340,11 @@ export class WispSession extends EventTarget {
     }, delay);
   }
 
-  private setConnected(connected: boolean): void {
-    if (!connected) this.scheduleReconnect();
-    if (connected === this.isConnected) return;
-    this.isConnected = connected;
-    this.dispatchEvent(new Event('connectedchange'));
+  private setState(state: SessionState): void {
+    if (state === 'down') this.scheduleReconnect();
+    if (state === this.currentState) return;
+    this.currentState = state;
+    this.dispatchEvent(new Event('statechange'));
   }
 
   private sendPacket(type: number, streamId: number, payload: Uint8Array): boolean {

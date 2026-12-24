@@ -31,7 +31,7 @@ const browser = await createBrowser({ engineUrl: '/engine/0.1.0/', transport });
 `new WispTransport({ url, token?, connections? })` implements `Transport` of `@browser-lite/core`.
 `url` may be relative (resolved against `location`) and `ws:`, `wss:`, `http:` or `https:`, else
 TypeError. `connections` (1 to 8, default 3) is the number of WebSockets; a new stream goes to the
-connected one with the fewest streams. With packet loss one TCP connection carries only a part of
+open one with the fewest streams. With packet loss one TCP connection carries only a part of
 the link, several together come close to what a browser gets with its own connections; each counts
 against `connectionsPerIp` of the relay (16 by default). There are never more, however short the
 tokens live.
@@ -53,7 +53,8 @@ Behaviour:
   Repeated refusals back off up to 60 s. The token provider and the Wisp handshake
   each have 15 s. A late token is ignored. Closing the transport stops waiting for a token,
   but the provider owns cancellation of its own fetch.
-  `connected` is true while one WebSocket is.
+  `connected` is true while one WebSocket is open. Without one it turns false with the first
+  attempt that fails, not only once all have (#840).
 - When the token of a WebSocket expired, the relay asks for a fresh one and the streams go on
   ([PROTOCOL.md](PROTOCOL.md)). Pass a function as `token`: with a fixed one the relay ends the
   WebSocket at the latest 10 minutes later, and the next one is refused (`unauthorized`).

@@ -10,7 +10,7 @@
 // headers (#667), a request again on a new connection when a pooled one dies under it, many
 // hanging connections (limit of curl) and a relay that restarts during the session
 // (also navigator.onLine and the error page "No connection" that reloads itself, also when the
-// relay was lost in a TLS handshake, a form only after "Resend"). Last, reasons only a stand-in relay delivers reliably (no answer, blocked, address
+// relay was gone only for a moment or lost in a TLS handshake, a form only after "Resend"). Last, reasons only a stand-in relay delivers reliably (no answer, blocked, address
 // unreachable). Also the favicon (icon event) and the GPU context loss of the engine.
 //
 //   node tests/core/network-test.mjs [engine-dir]
@@ -758,6 +758,23 @@ check(
     reloaded.startsWith('E2E|') && pageLoads() > loadsBefore,
     reloaded,
   );
+}
+
+// Relay gone for less than a second, long after the last loss. Firefox delays all attempts after
+// the first that failed, which left the error page there for good (#840)
+{
+  await page.waitForTimeout(2500);
+  const loadsBefore = pageLoads();
+  const from = consoleLines.length;
+  await stack.stopRelay();
+  await go(`${siteURL}/page`);
+  await waitFor(() => consoleLines.slice(from).some((l) => l.includes('Load failed')), 10000, 20);
+  await stack.restartRelay();
+  check(
+    'relay gone for a moment while navigating: the page loads by itself',
+    await waitFor(() => pageLoads() > loadsBefore, 20000),
+  );
+  await waitTitle('E2E|', 30000);
 }
 
 // Relay lost in the middle of a TLS handshake (the server took the connection and says nothing):

@@ -29,10 +29,13 @@ engine main had in the night before (WebKit 2.54.1), on two busy machines (load 
   engine's pages needs more than the 4 GB of the test container and passes outside.
 - Found this way: a page left while it scrolls turned white at once, on main too (#825).
 - Open, in Firefox with both engines: `background`, `frame-pause` (a frame stands still for 1.6 to
-  2.9 s next to typing, with main's engine 0.7 to 4.0 s, limit 1 s), `heap-above-2gib`, `network`
-  (the offline events), `resize-frame` and `zoom` fail in most runs, Firefox ends in about every
-  second run of `download-stream`, and a page that starts a second engine crashes in about every
-  fourth run (`crash-actions`, `profile`, `ui`, see [below](#test-coverage)).
+  2.9 s next to typing, with main's engine 0.7 to 4.0 s, limit 1 s), `heap-above-2gib`,
+  `resize-frame` and `zoom` fail in most runs, Firefox ends in about every second run of
+  `download-stream`, and a page that starts a second engine crashes in about every fourth run
+  (`crash-actions`, `profile`, `ui`, see [below](#test-coverage)).
+- Fixed since: `network` failed in Firefox because a relay gone for about half a second left the
+  error page "No connection" there for good (#840). After a longer loss Firefox itself delays the
+  next attempts: pages came back 7 s after a loss of 20 s, 19 s after one of a minute.
 - Pages after a start from the cache, Chromium, engines in turn, medians. The first page, 12 to 45
   runs each: Wikipedia (Switzerland) paints after 1.2 instead of 1.8 s, 20min.ch 4.7 instead of 5.5
   s, CNN 1.5 instead of 2.0 s, GitHub 1.6 instead of 1.8 s, galaxus.ch 2.0 instead of 2.1 s. A later
