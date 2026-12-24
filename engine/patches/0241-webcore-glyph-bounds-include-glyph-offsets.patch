@@ -1,0 +1,14 @@
+diff --git a/Source/WebCore/platform/graphics/ComplexTextController.cpp b/Source/WebCore/platform/graphics/ComplexTextController.cpp
+index 514e908fc0..648f7fa301 100644
+--- a/Source/WebCore/platform/graphics/ComplexTextController.cpp
++++ b/Source/WebCore/platform/graphics/ComplexTextController.cpp
+@@ -893,6 +893,9 @@ void ComplexTextController::adjustGlyphsAndAdvances()
+             auto glyphBounds = font->boundsForGlyph(glyph);
+ #endif
+             glyphBounds.move(glyphOrigin.x(), glyphOrigin.y());
++            // browser-lite: a mark or a cursive join is painted at its origin (which points up)
++            if (auto origins = complexTextRun->glyphOrigins(); !origins.empty())
++                glyphBounds.move(origins[glyphIndex].x(), -origins[glyphIndex].y());
+             m_minGlyphBoundingBoxX = std::min(m_minGlyphBoundingBoxX, glyphBounds.x());
+             m_maxGlyphBoundingBoxX = std::max(m_maxGlyphBoundingBoxX, glyphBounds.maxX());
+             m_minGlyphBoundingBoxY = std::min(m_minGlyphBoundingBoxY, glyphBounds.y());

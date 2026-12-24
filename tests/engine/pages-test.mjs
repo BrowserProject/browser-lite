@@ -15,6 +15,11 @@
 //                  browser, text in other scripts, also from local(), and letters with accents of their own
 //                  stay in their family (patch 0198)
 //   symbols.html   arrows, mathematical operators and letters have a glyph
+//   complex-text.html  Arabic, Hebrew, Indic and Southeast Asian scripts, Latin letters with accents:
+//                  marks and dots lie where Chromium puts them with the same font files, also
+//                  justified, decorated, selected, in a canvas and in vertical text (patches 0240
+//                  and 0243), one emphasis mark per letter in one line (patch 0242):
+//                  check-complex-text.mjs, reference: complex-text-reference.mjs
 //   control-painting.html  focus rings follow border-radius (patch 0194), appearance: none hides
 //                  the clear button of a search field (patch 0195): check-control-painting.mjs
 //   computed-style.html  getComputedStyle() without a renderer: selectors match exactly (patch 0069)
@@ -195,6 +200,12 @@ const CASES = [
   { name: 'task-order', wait: 'TASKORDER done' },
   { name: 'online-events', wait: 'ONLINE done' },
   { name: 'select-styles', size: [400, 220], check: 'check-select-styles.mjs' },
+  {
+    name: 'complex-text',
+    size: [800, 1124],
+    wait: 'COMPLEXTEXT done',
+    check: 'check-complex-text.mjs',
+  },
   {
     name: 'control-painting',
     size: [200, 320],

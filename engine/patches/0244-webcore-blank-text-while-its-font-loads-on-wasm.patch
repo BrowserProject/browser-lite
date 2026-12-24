@@ -1,0 +1,180 @@
+diff --git a/Source/WebCore/platform/graphics/FontCascadeFonts.cpp b/Source/WebCore/platform/graphics/FontCascadeFonts.cpp
+index 6932f94da4..41acc6fcd8 100644
+--- a/Source/WebCore/platform/graphics/FontCascadeFonts.cpp
++++ b/Source/WebCore/platform/graphics/FontCascadeFonts.cpp
+@@ -394,6 +394,12 @@ GlyphData FontCascadeFonts::glyphDataForSystemFallback(char32_t character, const
+     if (!systemFallbackFont)
+         return GlyphData();
+ 
++#if PLATFORM(WASM)
++    // browser-lite: the font with this character is on the way (FontCache::systemFallbackForCharacterCluster)
++    if (systemFallbackFont->isInterstitial())
++        return { 0, systemFallbackFont.get() };
++#endif
++
+     if (systemFallbackShouldBeInvisible)
+         systemFallbackFont = const_cast<Font*>(&systemFallbackFont->invisibleFont());
+ 
+diff --git a/Source/WebCore/platform/graphics/skia/FontCacheSkia.cpp b/Source/WebCore/platform/graphics/skia/FontCacheSkia.cpp
+index ea2d5f89e5..e7cb01cf8e 100644
+--- a/Source/WebCore/platform/graphics/skia/FontCacheSkia.cpp
++++ b/Source/WebCore/platform/graphics/skia/FontCacheSkia.cpp
+@@ -137,7 +137,7 @@ static std::pair<bool, bool> computeSynthesisProperties(const SkTypeface& typefa
+     return { syntheticBold, syntheticOblique };
+ }
+ 
+-RefPtr<Font> FontCache::systemFallbackForCharacterCluster(const FontDescription& description, const Font&, IsForPlatformFont, PreferColoredFont preferColoredFont, StringView stringView)
++RefPtr<Font> FontCache::systemFallbackForCharacterCluster(const FontDescription& description, [[maybe_unused]] const Font& originalFont, IsForPlatformFont, PreferColoredFont preferColoredFont, StringView stringView)
+ {
+     auto codePoints = stringView.codePoints();
+     auto codePointsIterator = codePoints.begin();
+@@ -166,7 +166,11 @@ RefPtr<Font> FontCache::systemFallbackForCharacterCluster(const FontDescription&
+     auto typeface = fontManager().matchFamilyStyleCharacter(nullptr, { }, bcp47.mutableSpan().data(), bcp47.size(), baseCharacter);
+ #else
+ #if PLATFORM(WASM)
+-    auto typeface = m_skiaSystemFallbackFontCache.fontForCharacterCluster(isEmoji ? "und-Zsye"_s : description.computedLocale(), stringView, isEmoji ? SkiaSystemFallbackFontCache::PreferColorFont::Yes : SkiaSystemFallbackFontCache::PreferColorFont::No);
++    bool isOnTheWay = false;
++    auto typeface = m_skiaSystemFallbackFontCache.fontForCharacterCluster(isEmoji ? "und-Zsye"_s : description.computedLocale(), stringView, isEmoji ? SkiaSystemFallbackFontCache::PreferColorFont::Yes : SkiaSystemFallbackFontCache::PreferColorFont::No, isOnTheWay);
++    // browser-lite: the space of a character stays blank while its font loads
++    if (isOnTheWay)
++        return const_cast<Font*>(&originalFont.invisibleFont());
+ #else
+     auto typeface = m_skiaSystemFallbackFontCache.fontForCharacterCluster(isEmoji ? "und-Zsye"_s : description.computedLocale(), stringView);
+ #endif
+diff --git a/Source/WebCore/platform/graphics/skia/FontCascadeSkia.cpp b/Source/WebCore/platform/graphics/skia/FontCascadeSkia.cpp
+index 722cfeca1d..b4d73aa436 100644
+--- a/Source/WebCore/platform/graphics/skia/FontCascadeSkia.cpp
++++ b/Source/WebCore/platform/graphics/skia/FontCascadeSkia.cpp
+@@ -116,7 +116,7 @@ RefPtr<const Font> FontCascade::fontForCombiningCharacterSequence(StringView str
+     // the cluster prefers color fonts here and finds the slice that has it.
+     if (shouldForceEmojiFont) {
+         if (RefPtr systemFallback = FontCache::forCurrentThread().systemFallbackForCharacterCluster(m_fontDescription, fallbackRangesAt(fonts, 0).fontForFirstRange(), IsForPlatformFont::No, FontCache::PreferColoredFont::Yes, stringView)) {
+-            if (systemFallback->canRenderCombiningCharacterSequence(stringView))
++            if (systemFallback->isInterstitial() || systemFallback->canRenderCombiningCharacterSequence(stringView))
+                 return keepSystemFallbackAlive(fonts, systemFallback.releaseNonNull());
+         }
+     }
+@@ -129,6 +129,11 @@ RefPtr<const Font> FontCascade::fontForCombiningCharacterSequence(StringView str
+         baseCharacterForBaseFont = emojiCat;
+     }
+     GlyphData baseCharacterGlyphData = glyphDataForCharacter(baseCharacterForBaseFont, false, FontVariant::Normal, emojiPolicy);
++#if PLATFORM(WASM)
++    // browser-lite: the font of the character is on the way
++    if (!baseCharacterGlyphData.glyph && baseCharacterGlyphData.font && baseCharacterGlyphData.font->isInterstitial())
++        return baseCharacterGlyphData.font.get();
++#endif
+     if (!baseCharacterGlyphData.glyph)
+         return nullptr;
+ 
+@@ -220,6 +225,10 @@ RefPtr<const Font> FontCascade::fontForCombiningCharacterSequence(StringView str
+     if (clusterContainsOtherNonDefaultIgnorableCodePoints) {
+         auto preferColoredFont = emojiPolicy == ResolvedEmojiPolicy::RequireEmoji ? FontCache::PreferColoredFont::Yes : FontCache::PreferColoredFont::No;
+         if (auto systemFallback = FontCache::forCurrentThread().systemFallbackForCharacterCluster(m_fontDescription, fallbackRangesAt(fonts, 0).fontForFirstRange(), IsForPlatformFont::No, preferColoredFont, stringView)) {
++#if PLATFORM(WASM)
++            if (systemFallback->isInterstitial())
++                return keepSystemFallbackAlive(fonts, systemFallback.releaseNonNull());
++#endif
+             if (systemFallback->canRenderCombiningCharacterSequence(stringView))
+ #if PLATFORM(WASM)
+                 return withOrientation(keepSystemFallbackAlive(fonts, systemFallback.releaseNonNull()).get());
+diff --git a/Source/WebCore/platform/graphics/skia/SkiaSystemFallbackFontCache.cpp b/Source/WebCore/platform/graphics/skia/SkiaSystemFallbackFontCache.cpp
+index 035beb07e6..38c4fc150c 100644
+--- a/Source/WebCore/platform/graphics/skia/SkiaSystemFallbackFontCache.cpp
++++ b/Source/WebCore/platform/graphics/skia/SkiaSystemFallbackFontCache.cpp
+@@ -29,6 +29,7 @@
+ #if USE(SKIA) && !OS(ANDROID) && !PLATFORM(WIN)
+ #include "FontCache.h"
+ #if PLATFORM(WASM)
++#include "WasmPlatform.h"
+ #include <algorithm>
+ #endif
+ #include <fontconfig/fontconfig.h>
+@@ -221,7 +222,7 @@ SkiaSystemFallbackFontCache::SkiaSystemFallbackFontCache() = default;
+ SkiaSystemFallbackFontCache::~SkiaSystemFallbackFontCache() = default;
+ 
+ #if PLATFORM(WASM)
+-sk_sp<SkTypeface> SkiaSystemFallbackFontCache::fontForCharacterCluster(const String& locale, StringView stringView, PreferColorFont preferColorFont)
++sk_sp<SkTypeface> SkiaSystemFallbackFontCache::fontForCharacterCluster(const String& locale, StringView stringView, PreferColorFont preferColorFont, bool& isOnTheWay)
+ #else
+ sk_sp<SkTypeface> SkiaSystemFallbackFontCache::fontForCharacterCluster(const String& locale, StringView stringView)
+ #endif
+@@ -249,6 +250,7 @@ sk_sp<SkTypeface> SkiaSystemFallbackFontCache::fontForCharacterCluster(const Str
+ 
+ #if PLATFORM(WASM)
+     const auto* font = fontSetCache->fontForCharacterCluster(charSet, preferColorFont);
++    bool hasEveryCharacter = font && !FcCharSetSubtractCount(charSet, font->charSet);
+ #else
+     const auto* font = fontSetCache->fontForCharacterCluster(charSet);
+ #endif
+@@ -256,9 +258,13 @@ sk_sp<SkTypeface> SkiaSystemFallbackFontCache::fontForCharacterCluster(const Str
+     if (!font)
+         return nullptr;
+ 
+-    return m_typefaceCache.ensure({ font->path, font->ttcIndex }, [font] -> sk_sp<SkTypeface> {
++    auto typeface = m_typefaceCache.ensure({ font->path, font->ttcIndex }, [font] -> sk_sp<SkTypeface> {
+         return FontCache::forCurrentThread().fontManager().makeFromFile(font->path.utf8().data(), font->ttcIndex);
+     }).iterator->value;
++#if PLATFORM(WASM)
++    isOnTheWay = !typeface && hasEveryCharacter && WasmPlatform::fontFileIsOnTheWay(font->path);
++#endif
++    return typeface;
+ }
+ 
+ void SkiaSystemFallbackFontCache::clear()
+diff --git a/Source/WebCore/platform/graphics/skia/SkiaSystemFallbackFontCache.h b/Source/WebCore/platform/graphics/skia/SkiaSystemFallbackFontCache.h
+index eb91fcde58..cf52f9e68e 100644
+--- a/Source/WebCore/platform/graphics/skia/SkiaSystemFallbackFontCache.h
++++ b/Source/WebCore/platform/graphics/skia/SkiaSystemFallbackFontCache.h
+@@ -44,9 +44,10 @@ public:
+ 
+ #if PLATFORM(WASM)
+     // browser-lite: the first font of the wanted kind (color or not) that has every character,
+-    // else the first that has the most
++    // else the first that has the most. isOnTheWay: there is none yet, but the file of a font with
++    // every character is still loading (WasmPlatform::fontFileIsOnTheWay)
+     enum class PreferColorFont : bool { No, Yes };
+-    sk_sp<SkTypeface> fontForCharacterCluster(const String& locale, StringView, PreferColorFont);
++    sk_sp<SkTypeface> fontForCharacterCluster(const String& locale, StringView, PreferColorFont, bool& isOnTheWay);
+ #else
+     sk_sp<SkTypeface> fontForCharacterCluster(const String& locale, StringView);
+ #endif
+diff --git a/Source/WebCore/platform/wasm/WasmPlatform.cpp b/Source/WebCore/platform/wasm/WasmPlatform.cpp
+index 303d1b2850..e9cc4a2327 100644
+--- a/Source/WebCore/platform/wasm/WasmPlatform.cpp
++++ b/Source/WebCore/platform/wasm/WasmPlatform.cpp
+@@ -121,6 +121,18 @@ unsigned failedFontReads()
+     return failedFontReadsCallback ? failedFontReadsCallback() : 0;
+ }
+ 
++static bool (*fontFileIsOnTheWayCallback)(const char*);
++
++void setFontFileIsOnTheWayCallback(bool (*callback)(const char*))
++{
++    fontFileIsOnTheWayCallback = callback;
++}
++
++bool fontFileIsOnTheWay(const String& path)
++{
++    return fontFileIsOnTheWayCallback && fontFileIsOnTheWayCallback(path.utf8().data());
++}
++
+ static ClipboardItems& clipboardStorage()
+ {
+     static NeverDestroyed<ClipboardItems> items;
+diff --git a/Source/WebCore/platform/wasm/WasmPlatform.h b/Source/WebCore/platform/wasm/WasmPlatform.h
+index 3516103e35..fac41dffe3 100644
+--- a/Source/WebCore/platform/wasm/WasmPlatform.h
++++ b/Source/WebCore/platform/wasm/WasmPlatform.h
+@@ -114,6 +114,12 @@ public:
+ WEBCORE_EXPORT void setFailedFontReadsCallback(unsigned (*)());
+ unsigned failedFontReads();
+ 
++// Whether a font file whose read failed is still loading: its text leaves its space blank until the
++// embedder lays it out again (once the file arrived or could not be loaded) instead of showing
++// missing glyphs. Set before the first page.
++WEBCORE_EXPORT void setFontFileIsOnTheWayCallback(bool (*)(const char* path));
++bool fontFileIsOnTheWay(const String& path);
++
+ // Online state of the pages (navigator.onLine, online/offline): network of the
+ // host browser and connection to the relay. Online at the start.
+ WEBCORE_EXPORT void setOnLine(bool);

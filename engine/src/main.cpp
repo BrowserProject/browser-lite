@@ -157,6 +157,7 @@ int main(int, char**)
     // font-display: swap), the text of a canvas waits for it
     setLazyWaitLimit("/lazy/fonts", config.fallbackFontWaitMs, lazyFontsArrived, canvasTextRuns);
     WebCore::WasmPlatform::setFailedFontReadsCallback(failedLazyReads);
+    WebCore::WasmPlatform::setFontFileIsOnTheWayCallback(lazyFileIsOnTheWay);
     installCanvasTextFonts();
 
     // All views share curl. WebKit allows 6 connections per host (like Chrome) but

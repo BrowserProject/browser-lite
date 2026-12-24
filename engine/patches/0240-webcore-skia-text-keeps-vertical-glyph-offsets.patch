@@ -1,0 +1,71 @@
+diff --git a/Source/WebCore/platform/graphics/ComplexTextController.cpp b/Source/WebCore/platform/graphics/ComplexTextController.cpp
+index 06141fef26..514e908fc0 100644
+--- a/Source/WebCore/platform/graphics/ComplexTextController.cpp
++++ b/Source/WebCore/platform/graphics/ComplexTextController.cpp
+@@ -604,8 +604,10 @@ void ComplexTextController::advance(unsigned offset, GlyphBuffer* glyphBuffer, G
+         // We must store the initial advance for the first glyph we are going to draw.
+         // When leftmostGlyph is 0, it represents the first glyph to draw, taking into
+         // account the text direction.
+-        if (!indexOfLeftmostGlyphInCurrentRun && glyphBuffer)
+-            glyphBuffer->setInitialAdvance(makeGlyphBufferAdvance(complexTextRun->initialAdvance()));
++        if (!indexOfLeftmostGlyphInCurrentRun && glyphBuffer) {
++            auto initialAdvance = complexTextRun->initialAdvance();
++            glyphBuffer->setInitialAdvance(makeGlyphBufferAdvance(initialAdvance.width(), -initialAdvance.height())); // Increasing y points down
++        }
+ 
+         while (m_glyphInCurrentRun < glyphCount) {
+             unsigned glyphStartOffset = complexTextRun->indexAt(glyphIndexIntoCurrentRun);
+diff --git a/Source/WebCore/platform/graphics/skia/FontSkia.cpp b/Source/WebCore/platform/graphics/skia/FontSkia.cpp
+index d24902bb1b..43fa2f7f7e 100644
+--- a/Source/WebCore/platform/graphics/skia/FontSkia.cpp
++++ b/Source/WebCore/platform/graphics/skia/FontSkia.cpp
+@@ -30,6 +30,7 @@
+ #include "NotImplemented.h"
+ #include "PathSkia.h"
+ #include "SkiaHarfBuzzFont.h"
++#include <algorithm>
+ #include <skia/core/SkFont.h>
+ #include <skia/core/SkFontMetrics.h>
+ #include <wtf/StdLibExtras.h>
+@@ -229,19 +230,23 @@ sk_sp<SkTextBlob> Font::buildTextBlob(std::span<const GlyphBufferGlyph> glyphs,
+     const auto& font = m_platformData.skFont();
+     auto edging = allowsAntialiasing() ? edgingForFontSmoothingMode(font, smoothingMode) : SkFont::Edging::kAlias;
+     bool isVertical = m_platformData.orientation() == FontOrientation::Vertical;
++    // browser-lite: marks, dots and cursive joins shift their glyphs off the baseline
++    bool isOnBaseline = !isVertical && std::ranges::all_of(advances.first(glyphs.size() - 1), [](auto& advance) {
++        return !height(advance);
++    });
+ 
+     SkTextBlobBuilder builder;
+     const auto& buffer = [&]() {
+         if (font.getEdging() == edging)
+-            return isVertical ? builder.allocRunPos(font, glyphs.size()) : builder.allocRunPosH(font, glyphs.size(), 0);
++            return isOnBaseline ? builder.allocRunPosH(font, glyphs.size(), 0) : builder.allocRunPos(font, glyphs.size());
+ 
+         SkFont copiedFont = font;
+         copiedFont.setEdging(edging);
+-        return isVertical ? builder.allocRunPos(copiedFont, glyphs.size()) : builder.allocRunPosH(copiedFont, glyphs.size(), 0);
++        return isOnBaseline ? builder.allocRunPosH(copiedFont, glyphs.size(), 0) : builder.allocRunPos(copiedFont, glyphs.size());
+     }();
+ 
+     auto bufferGlyphs = unsafeMakeSpan<SkGlyphID>(buffer.glyphs, glyphs.size());
+-    auto bufferPositions = unsafeMakeSpan<SkScalar>(buffer.pos, glyphs.size() * (isVertical ? 2 : 1));
++    auto bufferPositions = unsafeMakeSpan<SkScalar>(buffer.pos, glyphs.size() * (isOnBaseline ? 1 : 2));
+ 
+     FloatSize glyphPosition;
+     for (size_t i = 0; i < glyphs.size(); ++i) {
+@@ -251,9 +256,13 @@ sk_sp<SkTextBlob> Font::buildTextBlob(std::span<const GlyphBufferGlyph> glyphs,
+             glyphPosition += advances[i];
+             bufferPositions[2 * i] = glyphPosition.height();
+             bufferPositions[2 * i + 1] = glyphPosition.width();
+-        } else {
++        } else if (isOnBaseline) {
+             bufferPositions[i] = glyphPosition.width();
+             glyphPosition += advances[i];
++        } else {
++            bufferPositions[2 * i] = glyphPosition.width();
++            bufferPositions[2 * i + 1] = glyphPosition.height();
++            glyphPosition += advances[i];
+         }
+     }
+ 

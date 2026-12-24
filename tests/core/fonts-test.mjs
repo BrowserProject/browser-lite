@@ -4,9 +4,12 @@
 // (engine/src/FontArrival.cpp), also in a page that waits in the back/forward cache meanwhile. With
 // the fonts of Arial and Courier, which most pages use: requests without an answer and failed ones,
 // which are not sent again at once, and the text of a canvas, which waits for one, but only once.
+// The space of characters whose font is on the way stays blank; characters that no font has and
+// those whose font cannot be loaded show boxes.
 //
 //   node tests/core/fonts-test.mjs [engine-dir]
 import {
+  canvasOrigin,
   check,
   collect,
   finish,
@@ -17,6 +20,7 @@ import {
   timeLimit,
   watchErrors,
 } from '../lib/index.mjs';
+import { decodePNG } from '../lib/png.mjs';
 
 timeLimit();
 
@@ -94,6 +98,12 @@ worker.onmessage = ({ data }) => {
   console.log('RESULT workerthere=' + data);
 };
 </script>`,
+  // Khmer in the first line, an unassigned character that no font has in the second
+  '/khmer': `<!doctype html><title>Khmer</title><body style="margin:0;font:40px/60px sans-serif">
+<span id="text">ខ្មែរ</span><br>&#x378;&#x378;&#x378;
+<script>
+console.log('RESULT khmerfirst=' + document.getElementById('text').getBoundingClientRect().width);
+</script>`,
   '/other': '<!doctype html><title>Other</title><script>console.log("RESULT other=1")</script>',
 };
 const { url: siteURL } = await serve((req, res) => {
@@ -114,10 +124,16 @@ const arrivals = () =>
     .filter((blocks) => blocks !== undefined)
     .map(Number);
 
-// The requests of a font (its files in lazy/fonts) wait until released, or fail until then
+// The requests of a font (its files in lazy/fonts) wait until released, or fail until then: from the
+// start or once broken off
 const HOLD_MS = 5000;
 function holdFont(files, { fail = false } = {}) {
-  const font = { requests: 0, releasedAt: 0, release: () => {} };
+  const font = { requests: 0, releasedAt: 0, release: () => {}, breakOff: () => {} };
+  const brokenOff = new Promise((resolve) => {
+    font.breakOff = resolve;
+  }).then(() => {
+    fail = true;
+  });
   const released = new Promise((resolve) => {
     font.release = resolve;
   }).then(() => {
@@ -125,6 +141,7 @@ function holdFont(files, { fail = false } = {}) {
   });
   context.route(`**/lazy/fonts/${files}`, async (route) => {
     font.requests++;
+    if (!fail) await Promise.race([released, brokenOff]);
     if (fail && !font.releasedAt) return route.fulfill({ status: 503 });
     await released;
     await route.continue();
@@ -132,6 +149,7 @@ function holdFont(files, { fail = false } = {}) {
   return font;
 }
 
+const khmer = holdFont('scripts/NotoSansKhmer-*');
 const thai = holdFont('scripts/NotoSansThai-*');
 const arimo = holdFont('text/Arimo-*');
 const cousine = holdFont('text/Cousine-Bold.*');
@@ -181,6 +199,45 @@ setTimeout(thai.release, HOLD_MS);
     'back from the cache its text is laid out with the font',
     restored !== null && restored !== before,
     `${before} -> ${restored}`,
+  );
+}
+
+// Blank while its font is on the way, boxes once the request failed, the text when it came after all
+await tab.evaluate((url) => window.blTest.load(url), `${siteURL}khmer`);
+{
+  const { x, y } = await canvasOrigin(tab);
+  // Dark pixels per line of the page
+  const ink = async () => {
+    const image = decodePNG(await tab.screenshot({ clip: { x, y, width: 300, height: 120 } }));
+    const lines = [0, 0];
+    for (let row = 0; row < image.height; row++)
+      for (let column = 0; column < image.width; column++)
+        if (image.pixel(column, row)[0] < 128) lines[Math.floor((2 * row) / image.height)]++;
+    return lines;
+  };
+  const inkUntil = async (done) => {
+    let lines = await ink();
+    for (const end = Date.now() + 30000; !done(lines) && Date.now() < end; lines = await ink())
+      await tab.waitForTimeout(200);
+    return lines;
+  };
+  await results.wait('khmerfirst', 20000);
+  const held = await inkUntil(([, missing]) => missing > 0);
+  check(
+    'the space of text whose font is on the way stays blank, a character without a font is a box',
+    held[0] === 0 && held[1] > 0 && !khmer.releasedAt,
+    `dark pixels: ${held.join(', ')}`,
+  );
+  khmer.breakOff();
+  const failed = await inkUntil(([text]) => text > 0);
+  check('once the font cannot be loaded there are boxes', failed[0] > 0, `${failed[0]}`);
+  const { requests } = khmer;
+  khmer.release();
+  const shown = await inkUntil(([text]) => text > 0 && text !== failed[0]);
+  check(
+    'it shows once the font came after all',
+    khmer.requests > requests && shown[0] !== failed[0],
+    `${failed[0]} -> ${shown[0]}`,
   );
 }
 

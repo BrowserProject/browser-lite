@@ -1,0 +1,64 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Complex text</title>
+<!-- Checked by check-complex-text.mjs against complex-text.png, the same page in Chromium with the
+     same font files (complex-text-reference.mjs). One box of 400x64 px per line of text, the
+     vertical ones 80x320 px. Linear metrics in both browsers with geometricPrecision. -->
+<style>
+  body { margin: 0; width: 800px; font-size: 30px; text-rendering: geometricPrecision; }
+  div { float: left; box-sizing: border-box; width: 400px; height: 64px; padding: 0 8px; line-height: 64px; white-space: nowrap; overflow: hidden; }
+  .vertical { width: 80px; height: 320px; padding: 8px 0; line-height: 80px; writing-mode: vertical-rl; }
+  canvas { float: left; }
+  ::selection { background: #ff0; color: #000; }
+  .ar { font-family: 'Noto Sans Arabic'; }
+  .he { font-family: 'Noto Sans Hebrew'; }
+  .hi { font-family: 'Noto Sans Devanagari'; }
+  .bn { font-family: 'Noto Sans Bengali'; }
+  .th { font-family: 'Noto Sans Thai'; }
+  .lo { font-family: 'Noto Sans Lao'; }
+  .km { font-family: 'Noto Sans Khmer'; }
+  .my { font-family: 'Noto Sans Myanmar'; }
+  .latin { font-family: 'Noto Sans'; }
+</style>
+<div class="ar">السلام على من في بيتي الذي</div>
+<div class="ar">بِسْمِ ٱللَّهِ ٱلرَّحْمَٰنِ ٱلرَّحِيمِ</div>
+<div class="ar" lang="fa">پیش می‌آید چگونه ژاله</div>
+<div class="ar" lang="ur">یہ اردو میں لکھی گئی ہے</div>
+<div class="he">בְּרֵאשִׁית בָּרָא אֱלֹהִים</div>
+<div class="hi">हिन्दी र्कि ट्रें शुद्धि में</div>
+<div class="bn">বাংলা ক্ষুদ্র স্ত্রী কর্তৃক</div>
+<div class="th">ที่นี่ปั้มน้ำมันกู้ชื่อผู้ใหญ่</div>
+<div class="lo">ທີ່ນີ້ປຶ້ມຊື່ຜູ້ໃຫຍ່</div>
+<div class="km">ភាសាខ្មែរ ស្រ្តី ប៉ុន្តែ ញ៉ាំ</div>
+<div class="my">မြန်မာ ကြိုဆိုပါတယ် ကျွန်ုပ်</div>
+<div class="latin">x&#x301;&#x323; q&#x302;&#x301; m&#x310;&#x331; e&#x323;&#x302;&#x301; v&#x30c;&#x327;</div>
+<div class="ar" style="text-align: justify; text-align-last: justify">في بيتي الذي على</div>
+<div class="he" style="letter-spacing: 3px">בְּרֵאשִׁית בָּרָא</div>
+<div class="ar" style="text-decoration: underline 2px red">بِسْمِ في بيتي ٱلرَّحِيمِ</div>
+<div class="ar" style="text-shadow: 6px 6px blue">بِسْمِ ٱللَّهِ</div>
+<div class="ar" style="-webkit-text-stroke: 1px red">بِسْمِ ٱللَّهِ في بيتي</div>
+<div class="ar" id="selected">بِسْمِ ٱللَّهِ في بيتي</div>
+<div style="font-family: 'Noto Sans', 'Noto Sans Arabic'">Latin في بيتي and بِسْمِ</div>
+<div class="latin" style="font-size: 20px"><span style="display: inline-block; line-height: 24px; will-change: transform">x&#x302;&#x301;&#x301;&#x301; q&#x331;&#x331;&#x331;&#x331; accents</span></div>
+<canvas id="canvas" width="800" height="64"></canvas>
+<div class="vertical ar">بِسْمِ في بيتي</div>
+<div class="vertical he">בְּרֵאשִׁית</div>
+<div class="vertical th">ที่นี่ชื่อผู้</div>
+<div class="vertical hi">हिन्दी र्कि</div>
+<div class="vertical ar" style="writing-mode: vertical-lr">ٱلرَّحِيمِ على</div>
+<div class="vertical ar" style="writing-mode: sideways-lr">بِسْمِ في بيتي</div>
+<!-- Emphasis marks: their place differs between the browsers, checked on its own -->
+<div class="ar" style="height: 96px; clear: left; text-emphasis: filled dot red; font-size: 40px">في بيتي على</div>
+<div class="latin" style="height: 96px; text-emphasis: filled circle red">a&nbsp;&nbsp;b&nbsp;&nbsp;c</div>
+<script>
+  const text = document.getElementById('selected').firstChild;
+  getSelection().setBaseAndExtent(text, 0, text, 13);
+  const context = document.getElementById('canvas').getContext('2d');
+  document.fonts.load('30px "Noto Sans Arabic"', 'في').then(() => {
+    context.font = '30px "Noto Sans Arabic"';
+    context.textRendering = 'geometricPrecision';
+    context.fillText('بِسْمِ ٱللَّهِ في بيتي', 8, 40);
+    context.strokeText('بِسْمِ ٱللَّهِ في بيتي', 408, 40);
+    requestAnimationFrame(() => requestAnimationFrame(() => console.log('COMPLEXTEXT done=ok')));
+  });
+</script>

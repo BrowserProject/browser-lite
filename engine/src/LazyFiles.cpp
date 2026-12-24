@@ -232,16 +232,27 @@ public:
         bool missed = m_missed.load();
         if (ok && missed)
             ++m_policy->lateArrivals;
-        bool awaited = m_awaited.exchange(false);
-        if (awaited || (ok && missed))
-            runOnEngineThread([this, ok, awaited] { fetchEnded(ok, awaited); });
+        // Before fetchEnded(): the text it lays out again then does not wait for a new fetch
         if (!ok && missed)
             retryLater();
+        bool awaited = m_awaited.exchange(false);
+        if (awaited || (ok && missed) || m_textIsBlank)
+            runOnEngineThread([this, ok, awaited] { fetchEnded(ok, awaited); });
         if (done)
             done();
     }
 
     off_t size() const { return m_size; }
+
+    // Whether the file may still arrive soon. If its fetch then fails, the text is laid out again
+    // too (engine thread).
+    bool isOnTheWay()
+    {
+        if (m_fetch.load() == Fetch::None)
+            return false;
+        m_textIsBlank = true;
+        return true;
+    }
 
 private:
     // The fetch of a file that a read waited for or had to go on without ended (engine thread)
@@ -249,8 +260,12 @@ private:
     {
         if (awaited)
             --m_policy->pending;
-        if (!ok)
+        bool textIsBlank = m_textIsBlank.exchange(false);
+        if (!ok) {
+            if (textIsBlank)
+                m_policy->reportArrivalSoon();
             return;
+        }
         m_policy->lastArrival = emscripten_get_now();
         if (m_missed.exchange(false))
             m_policy->reportArrivalSoon();
@@ -432,6 +447,7 @@ private:
     Function<void()> m_done;
     std::atomic<bool> m_awaited { false }; // a read of the engine thread waits for the arrival
     std::atomic<bool> m_missed { false }; // a read failed for want of the file
+    std::atomic<bool> m_textIsBlank { false }; // text shows nothing for want of the file (isOnTheWay)
     std::atomic<bool> m_stalled { false }; // a read waited in full for the fetch that runs
     std::atomic<bool> m_retryQueued { false };
     Seconds m_retryDelay { firstRetry }; // engine thread
@@ -654,6 +670,12 @@ unsigned lateLazyArrivals(const char* mountPoint)
 unsigned failedLazyReads()
 {
     return t_failedReads;
+}
+
+bool lazyFileIsOnTheWay(const char* path)
+{
+    auto file = lazyFile(path + (*path == '/'));
+    return file && file->isOnTheWay();
 }
 
 extern "C" EMSCRIPTEN_KEEPALIVE void bl__lazy_fetched(void* file, bool ok)

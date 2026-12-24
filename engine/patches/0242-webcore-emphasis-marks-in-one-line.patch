@@ -1,0 +1,45 @@
+diff --git a/Source/WebCore/platform/graphics/ComplexTextController.cpp b/Source/WebCore/platform/graphics/ComplexTextController.cpp
+index 648f7fa301..eb678266ba 100644
+--- a/Source/WebCore/platform/graphics/ComplexTextController.cpp
++++ b/Source/WebCore/platform/graphics/ComplexTextController.cpp
+@@ -870,7 +870,8 @@ void ComplexTextController::adjustGlyphsAndAdvances()
+                 if (U16_IS_SURROGATE(character))
+                     U16_GET(charactersSpan, 0, characterIndex, complexTextRun->stringLength(), ch32);
+                 // FIXME: Combining marks should receive a text emphasis mark if they are combine with a space.
+-                if (!FontCascade::canReceiveTextEmphasis(ch32) || (U_GET_GC_MASK(character) & U_GC_M_MASK)) {
++                // browser-lite: one mark per letter, also when the font draws its dots as glyphs of their own
++                if (!FontCascade::canReceiveTextEmphasis(ch32) || (U_GET_GC_MASK(character) & U_GC_M_MASK) || !advance.width()) {
+                     glyph = deletedGlyph;
+ #if USE(CORE_TEXT) || USE(SKIA)
+                     boundsForGlyphs[glyphIndex] = font->boundsForGlyph(glyph);
+diff --git a/Source/WebCore/platform/graphics/FontCascade.cpp b/Source/WebCore/platform/graphics/FontCascade.cpp
+index 130e0f27ae..b6638e46d4 100644
+--- a/Source/WebCore/platform/graphics/FontCascade.cpp
++++ b/Source/WebCore/platform/graphics/FontCascade.cpp
+@@ -226,7 +226,8 @@ void FontCascade::drawEmphasisMarks(GraphicsContext& context, const TextRun& run
+     if (glyphBuffer.isEmpty())
+         return;
+ 
+-    FloatPoint startPoint = point + WebCore::size(glyphBuffer.initialAdvance());
++    // browser-lite: the marks stay in one line also when the first glyph is off the baseline
++    FloatPoint startPoint(point.x() + WebCore::width(glyphBuffer.initialAdvance()), point.y());
+     drawEmphasisMarks(context, glyphBuffer, mark, startPoint);
+ }
+ 
+@@ -1633,7 +1634,6 @@ void FontCascade::drawEmphasisMarks(GraphicsContext& context, const GlyphBuffer&
+         return;
+ 
+     Glyph markGlyph = markGlyphData.value().glyph;
+-    Glyph spaceGlyph = markFontData->spaceGlyph();
+ 
+     // FIXME: This needs to take the initial advance into account.
+     // The problem might actually be harder for complex text, though.
+@@ -1644,7 +1644,7 @@ void FontCascade::drawEmphasisMarks(GraphicsContext& context, const GlyphBuffer&
+     GlyphBuffer markBuffer;
+     auto glyphForMarker = [&](unsigned index) {
+         auto glyph = glyphBuffer.glyphAt(index);
+-        return (glyph && glyph != deletedGlyph) ? markGlyph : spaceGlyph;
++        return (glyph && glyph != deletedGlyph) ? markGlyph : deletedGlyph; // browser-lite: a font of symbols may have no space
+     };
+ 
+     for (unsigned i = 0; i + 1 < glyphBuffer.size(); ++i) {

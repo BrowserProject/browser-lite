@@ -57,6 +57,10 @@ unsigned lateLazyArrivals(const char* mountPoint);
 // How many reads of lazy files failed so far on this thread
 unsigned failedLazyReads();
 
+// Whether a file (its path at the mount point) is loading, for text that stays blank until then: if
+// it cannot be loaded, `arrived` of setLazyWaitLimit runs as well
+bool lazyFileIsOnTheWay(const char* path);
+
 // The size of a file of the mounted indexes (path in the engine folder), none for an unknown path
 std::optional<size_t> lazyFileSize(const std::string& path);
 

@@ -110,6 +110,10 @@ Real devices on BrowserStack, demo builds of the working tree:
   pages hide the clear button of a search field (#779), a slow web font counts as loading (#780),
   Arial, Times and Courier have the metrics of desktop browsers (#781), also from `local()` and with
   accents as characters of their own (#812), digits rolling out of a masked box stay hidden (#783).
+- Arabic, Persian and Urdu words sit on one line with their dots and vowel signs where the font puts
+  them, also accents, Hebrew, Indic and Southeast Asian marks and all of them in vertical text and on
+  a canvas (#850, #851), compared with Chromium with the same font files.
+- Text whose fallback font still loads is blank instead of a row of boxes (#852).
 - A page in Arial shows within 300 ms of its first layout when the requests of its fonts get no
   answer, and gets them once they arrive (#811).
 - Loading (#786 to #791, 2026-12-22, engine with and without the changes in turn, medians, Chromium
@@ -2073,6 +2077,9 @@ browser (Safari keeps Cmd+L, T and W for itself).
 
 ## Open: features
 
+- Letters with `text-orientation: upright` in vertical text advance by their width instead of their
+  height, so they overlap, and their marks lie beside them: WebKit's Skia port has no vertical font
+  metrics. Chinese, Japanese and Korean characters are square and fit.
 - An upload whose server answers 4xx or 5xx before it has everything stops after about 130 KB and
   ends only when the server gives the stream up (a minute with Node), without the upload's `load`
   event; Chromium sends the rest. curl stops sending there unless `CURLOPT_KEEP_SENDING_ON_ERROR`

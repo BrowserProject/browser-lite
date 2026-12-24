@@ -1,0 +1,56 @@
+diff --git a/Source/WebCore/platform/graphics/skia/FontCascadeSkia.cpp b/Source/WebCore/platform/graphics/skia/FontCascadeSkia.cpp
+index 861809ff6a..722cfeca1d 100644
+--- a/Source/WebCore/platform/graphics/skia/FontCascadeSkia.cpp
++++ b/Source/WebCore/platform/graphics/skia/FontCascadeSkia.cpp
+@@ -155,6 +155,13 @@ RefPtr<const Font> FontCascade::fontForCombiningCharacterSequence(StringView str
+     char32_t composedBaseCharacter = *composed.view.codePoints().begin();
+ #endif
+ 
++    // browser-lite: a cluster lies sideways in vertical text if its base character does
++    // (FontCascadeCoreText.cpp)
++    bool isSideways = m_fontDescription.orientation() == FontOrientation::Vertical && baseCharacterGlyphData.font->platformData().orientation() == FontOrientation::Horizontal;
++    auto withOrientation = [&](const Font* font) {
++        return isSideways && !font->isInterstitial() ? &font->verticalRightOrientationFont() : font;
++    };
++
+     bool triedBaseCharacterFont = false;
+     for (unsigned fallbackIndex = 0; ; ++fallbackIndex) {
+         auto& fontRanges = fallbackRangesAt(fonts, fallbackIndex);
+@@ -170,6 +177,7 @@ RefPtr<const Font> FontCascade::fontForCombiningCharacterSequence(StringView str
+         if (!fontMatchesEmojiPolicy(font, emojiPolicy))
+             continue;
+ 
++        font = withOrientation(font);
+         if (font == baseCharacterGlyphData.font)
+             triedBaseCharacterFont = true;
+ 
+@@ -178,7 +186,7 @@ RefPtr<const Font> FontCascade::fontForCombiningCharacterSequence(StringView str
+         // placed (and which is often another subset of a web font, or another slice of a family)
+         if (composedBaseCharacter != baseCharacter) {
+             if (auto* composedFont = fontRanges.fontForCharacter(composedBaseCharacter); composedFont && composedFont->canRenderCombiningCharacterSequence(stringView))
+-                return composedFont;
++                return withOrientation(composedFont);
+         }
+ #endif
+         if (font->canRenderCombiningCharacterSequence(stringView))
+@@ -187,7 +195,7 @@ RefPtr<const Font> FontCascade::fontForCombiningCharacterSequence(StringView str
+         // The slice of the accents, for letters no code point has with that accent
+         if (!isOnlySingleCodePoint && font->origin() == Font::Origin::Local && isCombiningMark(*codePointsIterator)) {
+             if (auto* accentFont = fontRanges.fontForCharacter(*codePointsIterator); accentFont && accentFont->canRenderCombiningCharacterSequence(stringView))
+-                return accentFont;
++                return withOrientation(accentFont);
+         }
+ #endif
+     }
+@@ -214,9 +222,9 @@ RefPtr<const Font> FontCascade::fontForCombiningCharacterSequence(StringView str
+         if (auto systemFallback = FontCache::forCurrentThread().systemFallbackForCharacterCluster(m_fontDescription, fallbackRangesAt(fonts, 0).fontForFirstRange(), IsForPlatformFont::No, preferColoredFont, stringView)) {
+             if (systemFallback->canRenderCombiningCharacterSequence(stringView))
+ #if PLATFORM(WASM)
+-                return keepSystemFallbackAlive(fonts, systemFallback.releaseNonNull());
++                return withOrientation(keepSystemFallbackAlive(fonts, systemFallback.releaseNonNull()).get());
+ #else
+-                return systemFallback.get();
++                return withOrientation(systemFallback.get());
+ #endif
+         }
+     }
