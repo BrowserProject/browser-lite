@@ -35,6 +35,7 @@ function worker(userAgent, pthread = true) {
     navigator: { userAgent },
     ENVIRONMENT_IS_PTHREAD: pthread,
     ENVIRONMENT_IS_NODE: false,
+    blTurnBegins() {},
     Atomics: { waitAsync: () => timers.waits++, notify: () => timers.answers++ },
   });
   vm.runInContext(code, context);

@@ -155,19 +155,6 @@ bool engineThreadInLongScript(Seconds minimum)
     return std::atomic_ref(vm->entryScope).load(std::memory_order_relaxed);
 }
 
-EM_JS(void, bl_timers_due_now, (), { blTimersDueNow(); });
-
-// At the end of a step: Safari's worker otherwise stands still for a second after a long one
-// (engine/js/overdue-timers.js)
-static void keepBrowserTimersFromBeingOverdue(WTF::MonotonicTime now)
-{
-    static WTF::MonotonicTime last;
-    if (now - last < 500_ms)
-        return;
-    last = now;
-    bl_timers_due_now();
-}
-
 // A step of the engine thread: one task it takes from its JS event loop (a RunLoop pass, a local
 // task, a call of the host such as a navigation) until it returns there, with its GC. A step over
 // 50 ms goes into the debug log as "RunLoop step took N ms", naming what ran when it was no
@@ -195,9 +182,7 @@ public:
         s_current = m_outer;
         if (m_outer)
             return;
-        auto now = WTF::MonotonicTime::now();
-        keepBrowserTimersFromBeingOverdue(now);
-        auto duration = (now - m_start - m_nested).milliseconds();
+        auto duration = (WTF::MonotonicTime::now() - m_start - m_nested).milliseconds();
         if (duration <= 50) {
             forcedUpdatesStepEnded(false);
             return;
@@ -355,7 +340,10 @@ static bool s_localDrainScheduled;
 EM_JS(void, bl_schedule_local_drain, (), {
     if (!Module.blTaskChannel) {
         Module.blTaskChannel = new MessageChannel();
-        Module.blTaskChannel.port2.onmessage = function () { Module._bl__run_local_tasks(); };
+        Module.blTaskChannel.port2.onmessage = function () {
+            blTurnBegins();
+            Module._bl__run_local_tasks();
+        };
     }
     Module.blTaskChannel.port1.postMessage(0);
 });

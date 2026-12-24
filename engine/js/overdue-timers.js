@@ -3,8 +3,10 @@
 // mostly the timer of its garbage collection, so in Safari a thread stood still for a second after
 // each long task and in each synchronous request (#886).
 //
-// blTimersDueNow sets that timer to now, as any new one does: here an answered Atomics.waitAsync. It
+// blTimersDueNow sets that timer to now, as any new one does: here an answered Atomics.waitAsync. That
+// needs no other answer on its way, else the timer is set already and stays (thread-mailbox.js). It
 // takes up to 0.2 ms on an iPhone 15.
+const BL_LONG_TURN_MS = 500;
 var blTimersDueNow = () => {};
 
 if (ENVIRONMENT_IS_PTHREAD && !ENVIRONMENT_IS_NODE && blWebKitHost && Atomics.waitAsync) {

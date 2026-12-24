@@ -314,6 +314,10 @@ set_property(TARGET BrowserLiteEngine APPEND PROPERTY LINK_DEPENDS ${BROWSER_LIT
 target_link_options(BrowserLiteEngine PRIVATE "SHELL:--js-library ${BROWSER_LITE_ENGINE_DIR}/js/wasmfs-opfs.js")
 set_property(TARGET BrowserLiteEngine APPEND PROPERTY LINK_DEPENDS ${BROWSER_LITE_ENGINE_DIR}/js/wasmfs-opfs.js)
 
+# Mailboxes of the threads without a timer of Safari (engine/js/thread-mailbox.js)
+target_link_options(BrowserLiteEngine PRIVATE "SHELL:--js-library ${BROWSER_LITE_ENGINE_DIR}/js/thread-mailbox.js")
+set_property(TARGET BrowserLiteEngine APPEND PROPERTY LINK_DEPENDS ${BROWSER_LITE_ENGINE_DIR}/js/thread-mailbox.js)
+
 # GC roots in WASM locals: the engine only runs the GC on an empty stack
 # (engine/src/EngineLoop.cpp, patch 0012), so the pass is not needed. It makes
 # everything about 10x slower, but stays for comparison (needs

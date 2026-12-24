@@ -28,6 +28,7 @@ function blHoldTimers() {
     if (!start) continue;
     self[set] = (callback, ...rest) => {
       const id = start((...args) => {
+        blTurnBegins();
         if (waiting) held.set(kind + id, () => callback(...args));
         else callback(...args);
       }, ...rest);
