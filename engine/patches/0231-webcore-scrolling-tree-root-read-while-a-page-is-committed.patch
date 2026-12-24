@@ -1,0 +1,209 @@
+diff --git a/Source/WebCore/page/scrolling/ScrollingTree.cpp b/Source/WebCore/page/scrolling/ScrollingTree.cpp
+index b2dc3ff2e..bf553eae1 100644
+--- a/Source/WebCore/page/scrolling/ScrollingTree.cpp
++++ b/Source/WebCore/page/scrolling/ScrollingTree.cpp
+@@ -80,13 +80,13 @@ ScrollingTree::~ScrollingTree() = default;
+ 
+ bool ScrollingTree::isUserScrollInProgressAtEventLocation(const PlatformWheelEvent& wheelEvent)
+ {
++    // This method is invoked by the event handling thread
++    Locker locker { m_treeStateLock };
++
+     RefPtr rootNode = m_rootNode;
+     if (!rootNode)
+         return false;
+ 
+-    // This method is invoked by the event handling thread
+-    Locker locker { m_treeStateLock };
+-
+     if (m_treeState.nodesWithActiveUserScrolls.isEmpty())
+         return false;
+ 
+@@ -475,7 +475,7 @@ bool ScrollingTree::updateTreeFromStateNodeRecursive(const ScrollingStateNode* s
+ {
+     if (!stateNode) {
+         removeAllNodes();
+-        m_rootNode = nullptr;
++        setRootNode(nullptr);
+         return true;
+     }
+ 
+@@ -497,7 +497,7 @@ bool ScrollingTree::updateTreeFromStateNodeRecursive(const ScrollingStateNode* s
+             auto* frameScrollingNode = dynamicDowncast<ScrollingTreeFrameScrollingNode>(node.get());
+             if (!frameScrollingNode)
+                 return false;
+-            m_rootNode = frameScrollingNode;
++            setRootNode(frameScrollingNode);
+             removeAllNodes();
+         }
+ 
+@@ -572,6 +572,13 @@ bool ScrollingTree::updateTreeFromStateNodeRecursive(const ScrollingStateNode* s
+     return true;
+ }
+ 
++void ScrollingTree::setRootNode(RefPtr<ScrollingTreeFrameScrollingNode> rootNode)
++{
++    // The node before goes away with the parameter, after the lock
++    Locker locker { m_treeStateLock };
++    m_rootNode.swap(rootNode);
++}
++
+ void ScrollingTree::removeAllNodes()
+ {
+     auto nodes = std::exchange(m_nodeMap, { });
+@@ -779,23 +786,22 @@ TrackingType ScrollingTree::eventTrackingTypeForPoint(EventTrackingRegions::Even
+ #if ENABLE(COORDINATED_TOUCH_EVENTS)
+ std::optional<FloatSize> ScrollingTree::mainFrameScrollOffset() const
+ {
++    Locker locker { m_treeStateLock };
+     RefPtr rootNode = m_rootNode;
+     if (!rootNode)
+         return { };
+-    Locker locker { m_treeStateLock };
+     return rootNode->viewToContentsOffset(m_treeState.mainFrameScrollPosition);
+ }
+ #endif
+ 
+ WebCore::RectEdges<bool> ScrollingTree::pinnedStateIncludingAncestorsAtPoint(FloatPoint viewPoint)
+ {
+-    RefPtr rootNode = m_rootNode;
+-    if (!rootNode)
+-        return false;
+-
+     FloatPoint position = viewPoint;
+     {
+         Locker locker { m_treeStateLock };
++        RefPtr rootNode = m_rootNode;
++        if (!rootNode)
++            return false;
+         position.move(rootNode->viewToContentsOffset(m_treeState.mainFrameScrollPosition));
+     }
+ 
+diff --git a/Source/WebCore/page/scrolling/ScrollingTree.h b/Source/WebCore/page/scrolling/ScrollingTree.h
+index 194a8601a..eb04a7cb2 100644
+--- a/Source/WebCore/page/scrolling/ScrollingTree.h
++++ b/Source/WebCore/page/scrolling/ScrollingTree.h
+@@ -320,6 +320,7 @@ protected:
+ 
+     WEBCORE_EXPORT virtual void applyLayerPositionsInternal() WTF_REQUIRES_LOCK(m_treeLock);
+     WEBCORE_EXPORT void removeAllNodes() WTF_REQUIRES_LOCK(m_treeLock);
++    void setRootNode(RefPtr<ScrollingTreeFrameScrollingNode>) WTF_REQUIRES_LOCK(m_treeLock);
+     
+     virtual void hasNodeWithAnimatedScrollChanged(bool /* hasNodeWithAnimatedScroll */) { }
+ 
+@@ -357,6 +358,8 @@ private:
+ 
+     OptionSet<WheelEventProcessingSteps> computeWheelProcessingSteps(const PlatformWheelEvent&) WTF_REQUIRES_LOCK(m_treeStateLock);
+ 
++    // Changes only with m_treeLock and m_treeStateLock held (setRootNode): the thread that handles
++    // events reads it with m_treeStateLock alone.
+     RefPtr<ScrollingTreeFrameScrollingNode> m_rootNode;
+ 
+     using ScrollingTreeNodeMap = HashMap<ScrollingNodeID, Ref<ScrollingTreeNode>>;
+diff --git a/Source/WebCore/page/scrolling/coordinated/ScrollingTreeCoordinated.cpp b/Source/WebCore/page/scrolling/coordinated/ScrollingTreeCoordinated.cpp
+index 7f4f4cd95..8400caf3d 100644
+--- a/Source/WebCore/page/scrolling/coordinated/ScrollingTreeCoordinated.cpp
++++ b/Source/WebCore/page/scrolling/coordinated/ScrollingTreeCoordinated.cpp
+@@ -91,7 +91,8 @@ void ScrollingTreeCoordinated::applyLayerPositionsInternal()
+ 
+     if (ScrollingThread::isCurrentThread()) {
+         auto rootContentsLayer = static_cast<ScrollingTreeFrameScrollingNodeCoordinated*>(rootScrollingNode)->rootContentsLayer();
+-        rootContentsLayer->requestComposition(CompositionReason::AsyncScrolling);
++        if (rootContentsLayer)
++            rootContentsLayer->requestComposition(CompositionReason::AsyncScrolling);
+     }
+ }
+ 
+@@ -101,7 +102,7 @@ void ScrollingTreeCoordinated::didCompleteRenderingUpdate()
+     // called once the composiiton finishes.
+     if (auto* rootScrollingNode = rootNode()) {
+         auto rootContentsLayer = static_cast<ScrollingTreeFrameScrollingNodeCoordinated*>(rootScrollingNode)->rootContentsLayer();
+-        if (rootContentsLayer->isCompositionRequiredOrOngoing())
++        if (rootContentsLayer && rootContentsLayer->isCompositionRequiredOrOngoing())
+             return;
+     }
+ 
+@@ -207,7 +208,9 @@ static Vector<LayerAndPoint, 16> layersAtPointToCheckForScrolling(const Ref<Coor
+ 
+ static bool isScrolledBy(const ScrollingTree& tree, ScrollingNodeID scrollingNodeID, const RefPtr<CoordinatedPlatformLayer>& hitLayer)
+ {
+-    for (auto layer = hitLayer; layer;) {
++    for (auto nextLayer = hitLayer; nextLayer;) {
++        // Outlives the locker: once the page removed the layer, this may be its last reference
++        RefPtr layer = nextLayer;
+         Locker layerLocker { layer->lock() };
+ 
+         auto nodeID = layer->scrollingNodeID();
+@@ -226,7 +229,7 @@ static bool isScrolledBy(const ScrollingTree& tree, ScrollingNodeID scrollingNod
+                 return false;
+         }
+ 
+-        layer = layer->parent();
++        nextLayer = layer->parent();
+     }
+ 
+     return false;
+@@ -241,6 +244,9 @@ RefPtr<ScrollingTreeNode> ScrollingTreeCoordinated::scrollingNodeForPoint(FloatP
+     Locker locker { m_layerHitTestMutex };
+ 
+     auto rootContentsLayer = static_cast<ScrollingTreeFrameScrollingNodeCoordinated*>(rootScrollingNode.get())->rootContentsLayer();
++    if (!rootContentsLayer)
++        return rootScrollingNode;
++
+     FloatPoint scrollOrigin = rootScrollingNode->scrollOrigin();
+     auto pointInContentsLayer = point;
+     pointInContentsLayer.moveBy(scrollOrigin);
+@@ -319,6 +325,8 @@ OptionSet<EventListenerRegionType> ScrollingTreeCoordinated::eventListenerRegion
+     Locker locker { m_layerHitTestMutex };
+ 
+     auto rootContentsLayer = static_cast<ScrollingTreeFrameScrollingNodeCoordinated*>(rootScrollingNode.get())->rootContentsLayer();
++    if (!rootContentsLayer)
++        return { };
+ 
+     Vector<LayerAndPoint, 16> layersAtPoint;
+     collectDescendantLayersAtPoint(layersAtPoint, *rootContentsLayer, point, [&] (auto layer, auto transformedPoint) {
+@@ -345,10 +353,12 @@ static std::optional<LayerAndPoint> findLayerOfEventRegionAtPoint(const Scrollin
+ 
+     ScrollingTree::HitTestLocker hitTestLocker(const_cast<ScrollingTreeCoordinated&>(scrollingTree));
+ 
+-    Ref rootContentsLayer = *static_cast<ScrollingTreeFrameScrollingNodeCoordinated*>(rootScrollingNode.get())->rootContentsLayer();
++    RefPtr rootContentsLayer = static_cast<ScrollingTreeFrameScrollingNodeCoordinated*>(rootScrollingNode.get())->rootContentsLayer();
++    if (!rootContentsLayer)
++        return { };
+ 
+     Vector<LayerAndPoint, 16> layersAtPoint;
+-    collectDescendantLayersAtPoint(layersAtPoint, rootContentsLayer, point, [&] (auto layer, auto transformedPoint) {
++    collectDescendantLayersAtPoint(layersAtPoint, *rootContentsLayer, point, [&] (auto layer, auto transformedPoint) {
+         assertIsHeld(layer->lock());
+         return layerEventRegionContainsPoint(layer, transformedPoint);
+     });
+diff --git a/Source/WebCore/page/scrolling/coordinated/ScrollingTreeFrameScrollingNodeCoordinated.cpp b/Source/WebCore/page/scrolling/coordinated/ScrollingTreeFrameScrollingNodeCoordinated.cpp
+index 4ac46f820..6130cbdc3 100644
+--- a/Source/WebCore/page/scrolling/coordinated/ScrollingTreeFrameScrollingNodeCoordinated.cpp
++++ b/Source/WebCore/page/scrolling/coordinated/ScrollingTreeFrameScrollingNodeCoordinated.cpp
+@@ -68,8 +68,11 @@ bool ScrollingTreeFrameScrollingNodeCoordinated::commitStateBeforeChildren(const
+ 
+     const auto& scrollingStateNode = downcast<ScrollingStateFrameScrollingNode>(stateNode);
+ 
+-    if (scrollingStateNode.hasChangedProperty(ScrollingStateNode::Property::RootContentsLayer))
++    if (scrollingStateNode.hasChangedProperty(ScrollingStateNode::Property::RootContentsLayer)) {
++        // The thread that handles events starts its hit tests here, without the tree's lock
++        ScrollingTree::HitTestLocker hitTestLocker { *scrollingTree() };
+         m_rootContentsLayer = static_cast<CoordinatedPlatformLayer*>(scrollingStateNode.rootContentsLayer());
++    }
+     if (scrollingStateNode.hasChangedProperty(ScrollingStateNode::Property::CounterScrollingLayer))
+         m_counterScrollingLayer = static_cast<CoordinatedPlatformLayer*>(scrollingStateNode.counterScrollingLayer());
+     if (scrollingStateNode.hasChangedProperty(ScrollingStateNode::Property::InsetClipLayer))
+diff --git a/Source/WebCore/page/scrolling/coordinated/ScrollingTreeFrameScrollingNodeCoordinated.h b/Source/WebCore/page/scrolling/coordinated/ScrollingTreeFrameScrollingNodeCoordinated.h
+index 774f932f9..fb7338119 100644
+--- a/Source/WebCore/page/scrolling/coordinated/ScrollingTreeFrameScrollingNodeCoordinated.h
++++ b/Source/WebCore/page/scrolling/coordinated/ScrollingTreeFrameScrollingNodeCoordinated.h
+@@ -41,6 +41,8 @@ public:
+     static Ref<ScrollingTreeFrameScrollingNode> create(ScrollingTree&, ScrollingNodeType, ScrollingNodeID);
+     virtual ~ScrollingTreeFrameScrollingNodeCoordinated();
+ 
++    // Null in the commit that makes this node until its layers follow: the thread that handles events
++    // may look at the node in between.
+     RefPtr<CoordinatedPlatformLayer> rootContentsLayer() const { return m_rootContentsLayer; }
+ 
+ private:
