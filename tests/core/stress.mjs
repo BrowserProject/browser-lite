@@ -38,6 +38,47 @@ const { url: siteURL } = await serve(stressSite);
 const stack = await startStack();
 const browser = await launch({ args: SWIFTSHADER });
 
+// Where the threads of a page that hangs are: the stack of each that still runs code. The others
+// wait (Atomics.wait) or sit in a call of the browser.
+async function stacks(cdp) {
+  const threads = new Map();
+  const describe = ({ callFrames }) =>
+    callFrames
+      .slice(0, 40)
+      .map(
+        ({ functionName, location: { lineNumber, columnNumber } }) =>
+          `    ${functionName || 'anonymous'} ${lineNumber}:${columnNumber}`,
+      );
+  const paused = (name, params) => threads.set(name, describe(params));
+  cdp.on('Debugger.paused', (params) => paused('main thread', params));
+  cdp.on('Target.attachedToTarget', ({ sessionId, targetInfo }) => {
+    const name = `${targetInfo.type} ${targetInfo.title || targetInfo.url} ${targetInfo.targetId.slice(0, 6)}`;
+    threads.set(name, ['    does not run code']);
+    cdp.on('Target.receivedMessageFromTarget', ({ sessionId: from, message }) => {
+      const { method, params } = JSON.parse(message);
+      if (from === sessionId && method === 'Debugger.paused') paused(name, params);
+    });
+    for (const [id, method] of ['Debugger.enable', 'Debugger.pause'].entries())
+      cdp
+        .send('Target.sendMessageToTarget', { sessionId, message: JSON.stringify({ id, method }) })
+        .catch(() => {});
+  });
+  threads.set('main thread', ['    does not run code']);
+  cdp
+    .send('Target.setAutoAttach', {
+      autoAttach: true,
+      waitForDebuggerOnStart: false,
+      flatten: false,
+    })
+    .catch((error) => threads.set('workers', [`    ${error.message}`]));
+  cdp.send('Debugger.enable').catch(() => {});
+  cdp.send('Debugger.pause').catch(() => {});
+  await sleep(4000);
+  // Else the page never closes
+  cdp.send('Debugger.disable').catch(() => {});
+  return [...threads].map(([name, lines]) => `  ${name}\n${lines.join('\n')}`).join('\n');
+}
+
 // One host page with one engine, until `end` or the engine's end. Returns what it did.
 async function run(seed, end) {
   const { random, int, pick } = seeded(seed);
@@ -357,7 +398,18 @@ async function run(seed, end) {
       ]).catch(() => false);
       if (answered) return;
     }
-    failure ??= `the engine does not answer for ${HANG / 1000} s`;
+    if (failure) return;
+    const hostAnswers = await Promise.race([
+      tab.evaluate(() =>
+        JSON.stringify([
+          window.blHost.dialogMode,
+          window.blHost.heldDialogs.length,
+          window.blTest.views().map(({ id, url, loading }) => [id, url, loading]),
+        ]),
+      ),
+      sleep(5000).then(() => 'no'),
+    ]).catch((error) => error.message);
+    failure = `the engine does not answer for ${HANG / 1000} s; the host page answers: ${hostAnswers}\n${cdp ? await stacks(cdp) : ''}`;
   };
 
   const start = Date.now();
@@ -416,7 +468,7 @@ async function run(seed, end) {
       return `${count('commit')} commits, ${count('load')} loads, ${count('new-view')} popups, ${count('scroll')} scrolls, ${selectRequests.length} select lists, ${dialogs.length} dialogs, ${count('fullscreen:true')} fullscreens, ${count('print')} prints, ${count('find')} searches, ${contextMenus.length} menus, ${downloads.length} downloads`;
     })
     .catch(() => 'nothing known');
-  await context.close().catch(() => {});
+  await Promise.race([context.close().catch(() => {}), sleep(20000)]);
   return { failure, done, lines, count, seen, seconds: Math.round((Date.now() - start) / 1000) };
 }
 
