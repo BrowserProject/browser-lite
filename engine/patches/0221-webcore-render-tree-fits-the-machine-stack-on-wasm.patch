@@ -1,0 +1,392 @@
+diff --git a/Source/WebCore/page/LocalFrameViewLayoutContext.cpp b/Source/WebCore/page/LocalFrameViewLayoutContext.cpp
+index 5436bebaa..c65c700b1 100644
+--- a/Source/WebCore/page/LocalFrameViewLayoutContext.cpp
++++ b/Source/WebCore/page/LocalFrameViewLayoutContext.cpp
+@@ -180,7 +180,12 @@ void LocalFrameViewLayoutContext::layout(bool canDeferUpdateLayerPositions)
+         return;
+ 
+     Style::DocumentScope::LayoutDependencyUpdateContext layoutDependencyUpdateContext;
+-    while (document() && document()->styleScope().invalidateForLayoutDependencies(layoutDependencyUpdateContext)) {
++    // browser-lite: also when a part of the render tree was too deep
++    auto needsAnotherLayout = [&] {
++        bool wasTooDeep = renderView() && renderView()->takeDepthReduction();
++        return document()->styleScope().invalidateForLayoutDependencies(layoutDependencyUpdateContext) || wasTooDeep;
++    };
++    while (document() && needsAnotherLayout()) {
+         protect(document())->updateStyleIfNeeded();
+ 
+         if (!needsLayout())
+diff --git a/Source/WebCore/rendering/RenderBlock.cpp b/Source/WebCore/rendering/RenderBlock.cpp
+index 390727f34..0a4700200 100644
+--- a/Source/WebCore/rendering/RenderBlock.cpp
++++ b/Source/WebCore/rendering/RenderBlock.cpp
+@@ -89,6 +89,7 @@
+ #include "StylePrimitiveNumericTypes+Evaluation.h"
+ #include "StylePrimitiveNumericTypes+EvaluationMinimum.h"
+ #include "TransformState.h"
++#include <wtf/MachineStack.h>
+ #include <wtf/NeverDestroyed.h>
+ #include <wtf/SetForScope.h>
+ #include <wtf/StackStats.h>
+@@ -575,6 +576,15 @@ static bool canContainDescendantScrollbarChanges(const RenderBlock& renderBlock,
+ 
+ void RenderBlock::layout()
+ {
++    MachineStackLevel level { 6 * KB };
++    if (!level.hasRoom()) [[unlikely]] {
++        if (!WTF::withMoreMachineStack([&] { RenderBlock::layout(); })) {
++            view().isTooDeepAt(*this);
++            clearNeedsLayoutForSkippedContent();
++        }
++        return;
++    }
++
+     StackStats::LayoutCheckPoint layoutCheckPoint;
+ 
+     auto& layoutContext = this->layoutContext();
+@@ -1013,6 +1023,13 @@ void RenderBlock::paintCarets(PaintInfo& paintInfo, const LayoutPoint& paintOffs
+ 
+ void RenderBlock::paint(PaintInfo& paintInfo, const LayoutPoint& paintOffset)
+ {
++    MachineStackLevel level { 4 * KB };
++    if (!level.hasRoom()) [[unlikely]] {
++        if (!WTF::withMoreMachineStack([&] { paint(paintInfo, paintOffset); }))
++            view().isTooDeepAt(*this);
++        return;
++    }
++
+     auto adjustedPaintOffset = paintOffset + location();
+     PaintPhase phase = paintInfo.phase;
+ 
+@@ -2047,6 +2064,14 @@ bool RenderBlock::hitTestChildren(const HitTestRequest& request, HitTestResult&
+ 
+ bool RenderBlock::nodeAtPoint(const HitTestRequest& request, HitTestResult& result, const HitTestLocation& locationInContainer, const LayoutPoint& accumulatedOffset, HitTestAction hitTestAction)
+ {
++    MachineStackLevel level { 4 * KB };
++    if (!level.hasRoom()) [[unlikely]] {
++        bool hit = false;
++        if (!WTF::withMoreMachineStack([&] { hit = nodeAtPoint(request, result, locationInContainer, accumulatedOffset, hitTestAction); }))
++            view().isTooDeepAt(*this);
++        return hit;
++    }
++
+     const LayoutPoint adjustedLocation(accumulatedOffset + location());
+     const LayoutSize localOffset = toLayoutSize(adjustedLocation);
+ 
+diff --git a/Source/WebCore/rendering/RenderBox.cpp b/Source/WebCore/rendering/RenderBox.cpp
+index dd816a2c9..62eeb48f5 100644
+--- a/Source/WebCore/rendering/RenderBox.cpp
++++ b/Source/WebCore/rendering/RenderBox.cpp
+@@ -110,6 +110,7 @@
+ #include <algorithm>
+ #include <math.h>
+ #include <wtf/Assertions.h>
++#include <wtf/MachineStack.h>
+ #include <wtf/RuntimeApplicationChecks.h>
+ #include <wtf/StackStats.h>
+ #include <wtf/TZoneMallocInlines.h>
+@@ -1416,21 +1417,36 @@ bool RenderBox::applyCachedClipAndScrollPosition(RepaintRects& rects, const Rend
+     return intersects;
+ }
+ 
+-LayoutUnit RenderBox::minContentLogicalWidthContribution() const
++void RenderBox::computeInvalidLogicalWidthContributions() const
+ {
+-    if (hasInvalidContentLogicalWidths()) {
+-        SetLayoutNeededForbiddenScope layoutForbiddenScope(*this);
+-        const_cast<RenderBox&>(*this).computeIntrinsicLogicalWidthContributions();
++    if (!hasInvalidContentLogicalWidths())
++        return;
++
++    auto& box = const_cast<RenderBox&>(*this);
++    // browser-lite: a flex item or an inline block takes up to 3.5 KB for this in the first tier of
++    // Chromium
++    MachineStackLevel level { 6 * KB };
++    if (!level.hasRoom()) [[unlikely]] {
++        if (!WTF::withMoreMachineStack([&] { computeInvalidLogicalWidthContributions(); })) {
++            view().isTooDeepAt(*this);
++            box.clearContentLogicalWidthsInvalidation();
++        }
++        return;
+     }
++
++    SetLayoutNeededForbiddenScope layoutForbiddenScope(*this);
++    box.computeIntrinsicLogicalWidthContributions();
++}
++
++LayoutUnit RenderBox::minContentLogicalWidthContribution() const
++{
++    computeInvalidLogicalWidthContributions();
+     return m_minContentLogicalWidthContribution;
+ }
+ 
+ LayoutUnit RenderBox::maxContentLogicalWidthContribution() const
+ {
+-    if (hasInvalidContentLogicalWidths()) {
+-        SetLayoutNeededForbiddenScope layoutForbiddenScope(*this);
+-        const_cast<RenderBox&>(*this).computeIntrinsicLogicalWidthContributions();
+-    }
++    computeInvalidLogicalWidthContributions();
+     return m_maxContentLogicalWidthContribution;
+ }
+ 
+diff --git a/Source/WebCore/rendering/RenderBox.h b/Source/WebCore/rendering/RenderBox.h
+index f5efe415d..807219c2a 100644
+--- a/Source/WebCore/rendering/RenderBox.h
++++ b/Source/WebCore/rendering/RenderBox.h
+@@ -731,6 +731,7 @@ private:
+     // These values are used in shrink-to-fit layout systems.
+     // These include tables, positioned objects, floats and flexible boxes.
+     virtual void computeIntrinsicLogicalWidthContributions();
++    void computeInvalidLogicalWidthContributions() const;
+ 
+     LayoutRect frameRectForStickyPositioning() const override { return borderBoxRectInContainer(); }
+ 
+diff --git a/Source/WebCore/rendering/RenderTable.cpp b/Source/WebCore/rendering/RenderTable.cpp
+index 73fa508e0..4895e2363 100644
+--- a/Source/WebCore/rendering/RenderTable.cpp
++++ b/Source/WebCore/rendering/RenderTable.cpp
+@@ -65,6 +65,7 @@
+ #include "StylePrimitiveNumericTypes+Evaluation.h"
+ #include "StylePrimitiveNumericTypes+EvaluationMinimum.h"
+ #include "StyleSizing.h"
++#include <wtf/MachineStack.h>
+ #include <wtf/SetForScope.h>
+ #include <wtf/StackStats.h>
+ #include <wtf/TZoneMallocInlines.h>
+@@ -522,6 +523,15 @@ void RenderTable::setNeedsSectionRecalc()
+ 
+ void RenderTable::layout()
+ {
++    MachineStackLevel level { 8 * KB };
++    if (!level.hasRoom()) [[unlikely]] {
++        if (!WTF::withMoreMachineStack([&] { layout(); })) {
++            view().isTooDeepAt(*this);
++            clearNeedsLayoutForSkippedContent();
++        }
++        return;
++    }
++
+     StackStats::LayoutCheckPoint layoutCheckPoint;
+     ASSERT(needsLayout());
+ 
+diff --git a/Source/WebCore/rendering/RenderView.cpp b/Source/WebCore/rendering/RenderView.cpp
+index 918744889..5b07b7674 100644
+--- a/Source/WebCore/rendering/RenderView.cpp
++++ b/Source/WebCore/rendering/RenderView.cpp
+@@ -87,6 +87,7 @@ RenderView::RenderView(Document& document, Style::ComputedStyle&& style)
+     , m_initialContainingBlock(makeUniqueRef<Layout::InitialContainingBlock>(Style::ComputedStyle::clone(this->style())))
+     , m_layoutState(makeUniqueRef<Layout::LayoutState>(document, m_initialContainingBlock, Layout::LayoutState::Type::Primary, LayoutIntegration::layoutWithFormattingContextForBox, LayoutIntegration::formattingContextRootLogicalWidthForType, LayoutIntegration::formattingContextRootLogicalHeightForType, LayoutIntegration::layoutWithFormattingContextForBlockInInline))
+     , m_selection(*this)
++    , m_maximumDepth(Settings::defaultMaximumRenderTreeDepth)
+ {
+     // FIXME: We should find a way to enforce this at compile time.
+     ASSERT(document.view());
+@@ -104,6 +105,52 @@ RenderView::RenderView(Document& document, Style::ComputedStyle&& style)
+     ASSERT(isRenderView());
+ }
+ 
++void RenderView::isTooDeepAt(const RenderObject& renderer)
++{
++    CheckedPtr ancestor = &renderer;
++    while (ancestor && !is<Element>(ancestor->node()))
++        ancestor = ancestor->parent();
++    if (!ancestor)
++        return;
++    RefPtr element = downcast<Element>(ancestor->node());
++
++    unsigned depth = 0;
++    for (RefPtr current = element; current; current = current->parentElementInComposedTree())
++        ++depth;
++
++    constexpr unsigned minimumDepth = 24;
++    if (depth <= minimumDepth) {
++        element->invalidateStyleAndRenderersForSubtree();
++        return;
++    }
++
++    // Other recursions, or the same one in another tier of the browser, may take more per level
++    unsigned maximum = std::max(depth - depth / 8, minimumDepth);
++    if (maximum >= m_maximumDepth)
++        return; // The tree is already to be built again
++    m_maximumDepth = maximum;
++    m_depthWasReduced = true;
++    rebuild();
++
++    // What is left out because the browser gave no more stacks, or script had used them up, comes later
++    constexpr unsigned maximumRetries = 3;
++    if (!m_depthRetryTimer.isActive() && m_depthRetries < maximumRetries)
++        m_depthRetryTimer.startOneShot(3_s * (1 << 2 * m_depthRetries++));
++}
++
++// The whole tree: other branches may have renderers below the new maximum too, which style updates skip
++void RenderView::rebuild()
++{
++    if (RefPtr root = document().documentElement())
++        root->invalidateStyleAndRenderersForSubtree();
++}
++
++void RenderView::retryDepth()
++{
++    m_maximumDepth = Settings::defaultMaximumRenderTreeDepth;
++    rebuild();
++}
++
+ RenderView::~RenderView()
+ {
+     ASSERT_WITH_MESSAGE(!m_rendererCount, "All renderers should be in the process of being deleted.");
+diff --git a/Source/WebCore/rendering/RenderView.h b/Source/WebCore/rendering/RenderView.h
+index b8ac17da5..2dbe2fd8d 100644
+--- a/Source/WebCore/rendering/RenderView.h
++++ b/Source/WebCore/rendering/RenderView.h
+@@ -25,6 +25,7 @@
+ #include <WebCore/RenderBlockFlow.h>
+ #include <WebCore/RenderSelection.h>
+ #include <WebCore/RenderWidget.h>
++#include <WebCore/Timer.h>
+ #include <memory>
+ #include <wtf/HashSet.h>
+ #include <wtf/WeakHashSet.h>
+@@ -216,6 +217,14 @@ public:
+ 
+     void registerBoxWithScrollSnapPositions(const RenderBox&);
+     void unregisterBoxWithScrollSnapPositions(const RenderBox&);
++    // browser-lite: elements deeper than this get no renderer
++    unsigned maximumDepth() const { return m_maximumDepth; }
++    // A recursion with the render tree has no machine stack left at this renderer (wtf/MachineStack.h)
++    // and leaves out what is below it: the next style update builds that part of the tree again
++    void isTooDeepAt(const RenderObject&);
++    // Whether the maximum became smaller since the last call
++    bool takeDepthReduction() { return std::exchange(m_depthWasReduced, false); }
++
+     const SingleThreadWeakHashSet<const RenderBox>& boxesWithScrollSnapPositions() LIFETIME_BOUND { return m_boxesWithScrollSnapPositions; }
+ 
+     void registerContainerQueryBox(const RenderBox&);
+@@ -291,6 +300,14 @@ private:
+ 
+     std::unique_ptr<ImageQualityController> m_imageQualityController;
+     std::optional<LayoutSize> m_pageLogicalSize;
++    void rebuild();
++    void retryDepth();
++
++    bool m_depthWasReduced { false };
++    unsigned m_maximumDepth;
++    unsigned m_depthRetries { 0 };
++    Timer m_depthRetryTimer { *this, &RenderView::retryDepth };
++
+     bool m_pageLogicalHeightChanged { false };
+     std::unique_ptr<RenderLayerCompositor> m_compositor;
+ 
+diff --git a/Source/WebCore/rendering/svg/RenderSVGContainer.cpp b/Source/WebCore/rendering/svg/RenderSVGContainer.cpp
+index 9155da869..cb61c1cc0 100644
+--- a/Source/WebCore/rendering/svg/RenderSVGContainer.cpp
++++ b/Source/WebCore/rendering/svg/RenderSVGContainer.cpp
+@@ -38,6 +38,7 @@
+ #include "SVGLayerTransformUpdater.h"
+ #include "SVGRenderSupport.h"
+ #include "SVGVisitedRendererTracking.h"
++#include <wtf/MachineStack.h>
+ #include <wtf/SetForScope.h>
+ #include <wtf/StackStats.h>
+ #include <wtf/TZoneMallocInlines.h>
+@@ -60,6 +61,15 @@ RenderSVGContainer::~RenderSVGContainer() = default;
+ 
+ void RenderSVGContainer::layout()
+ {
++    MachineStackLevel level { 4 * KB };
++    if (!level.hasRoom()) [[unlikely]] {
++        if (!WTF::withMoreMachineStack([&] { RenderSVGContainer::layout(); })) {
++            view().isTooDeepAt(*this);
++            clearNeedsLayoutForSkippedContent();
++        }
++        return;
++    }
++
+     StackStats::LayoutCheckPoint layoutCheckPoint;
+     ASSERT(needsLayout());
+ 
+diff --git a/Source/WebCore/rendering/svg/legacy/LegacyRenderSVGContainer.cpp b/Source/WebCore/rendering/svg/legacy/LegacyRenderSVGContainer.cpp
+index 319548565..d527b29f8 100644
+--- a/Source/WebCore/rendering/svg/legacy/LegacyRenderSVGContainer.cpp
++++ b/Source/WebCore/rendering/svg/legacy/LegacyRenderSVGContainer.cpp
+@@ -37,6 +37,7 @@
+ #include "SVGResources.h"
+ #include "SVGResourcesCache.h"
+ #include "SVGVisitedRendererTracking.h"
++#include <wtf/MachineStack.h>
+ #include <wtf/SetForScope.h>
+ #include <wtf/StackStats.h>
+ #include <wtf/TZoneMallocInlines.h>
+@@ -73,6 +74,15 @@ LegacyRenderSVGContainer::~LegacyRenderSVGContainer() = default;
+ 
+ void LegacyRenderSVGContainer::layout()
+ {
++    MachineStackLevel level { 4 * KB };
++    if (!level.hasRoom()) [[unlikely]] {
++        if (!WTF::withMoreMachineStack([&] { LegacyRenderSVGContainer::layout(); })) {
++            view().isTooDeepAt(*this);
++            clearNeedsLayoutForSkippedContent();
++        }
++        return;
++    }
++
+     StackStats::LayoutCheckPoint layoutCheckPoint;
+     ASSERT(needsLayout());
+ 
+@@ -124,8 +134,15 @@ bool LegacyRenderSVGContainer::selfWillPaint()
+     return resources && resources->filter();
+ }
+ 
+-void LegacyRenderSVGContainer::paint(PaintInfo& paintInfo, const LayoutPoint&)
++void LegacyRenderSVGContainer::paint(PaintInfo& paintInfo, const LayoutPoint& paintOffset)
+ {
++    MachineStackLevel level { 4 * KB };
++    if (!level.hasRoom()) [[unlikely]] {
++        if (!WTF::withMoreMachineStack([&] { paint(paintInfo, paintOffset); }))
++            view().isTooDeepAt(*this);
++        return;
++    }
++
+     if (paintInfo.phase != PaintPhase::EventRegion && paintInfo.context().paintingDisabled())
+         return;
+ 
+@@ -241,6 +258,14 @@ FloatRect LegacyRenderSVGContainer::decoratedBoundingBox() const
+ 
+ bool LegacyRenderSVGContainer::nodeAtFloatPoint(const HitTestRequest& request, HitTestResult& result, const FloatPoint& pointInParent, HitTestAction hitTestAction)
+ {
++    MachineStackLevel level { 4 * KB };
++    if (!level.hasRoom()) [[unlikely]] {
++        bool hit = false;
++        if (!WTF::withMoreMachineStack([&] { hit = nodeAtFloatPoint(request, result, pointInParent, hitTestAction); }))
++            view().isTooDeepAt(*this);
++        return hit;
++    }
++
+     // Give LegacyRenderSVGViewportContainer a chance to apply its viewport clip
+     if (!pointIsInsideViewportClip(pointInParent))
+         return false;
+diff --git a/Source/WebCore/style/StyleTreeResolver.cpp b/Source/WebCore/style/StyleTreeResolver.cpp
+index 9bf0a929e..129c33a2e 100644
+--- a/Source/WebCore/style/StyleTreeResolver.cpp
++++ b/Source/WebCore/style/StyleTreeResolver.cpp
+@@ -1519,6 +1519,9 @@ void TreeResolver::resolveComposedTree()
+     ASSERT(m_parentStack.size() == 1);
+     ASSERT(m_scopeStack.size() == 1);
+ 
++    CheckedPtr renderView = m_document->renderView();
++    auto maximumDepth = renderView ? renderView->maximumDepth() : maximumRenderTreeDepth();
++
+     auto descendants = composedTreeDescendants(m_document);
+     auto it = descendants.begin();
+     auto end = descendants.end();
+@@ -1577,8 +1580,8 @@ void TreeResolver::resolveComposedTree()
+         // The HTML parser caps DOM depth by attaching overflow elements as siblings at this
+         // boundary (see HTMLConstructionSite::attachLater); skipping later siblings here keeps
+         // those overflow elements from being styled and laid out.
+-        if (auto depth = it.depth(); depth > maximumRenderTreeDepth()
+-            || (depth == maximumRenderTreeDepth() && element->previousElementSibling())) {
++        if (auto depth = it.depth(); depth > maximumDepth
++            || (depth == maximumDepth && element->previousElementSibling())) {
+             resetStyleForNonRenderedDescendants(element.get());
+             it.traverseNextSkippingChildren();
+             continue;

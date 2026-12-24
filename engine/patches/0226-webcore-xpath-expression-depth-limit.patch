@@ -1,0 +1,164 @@
+diff --git a/Source/WebCore/xml/XPathExpressionNode.cpp b/Source/WebCore/xml/XPathExpressionNode.cpp
+index da1776751..c7c3087c2 100644
+--- a/Source/WebCore/xml/XPathExpressionNode.cpp
++++ b/Source/WebCore/xml/XPathExpressionNode.cpp
+@@ -49,6 +49,17 @@ Expression::Expression()
+ {
+ }
+ 
++Expression::~Expression()
++{
++    // browser-lite: a long chain of operators nests its left sides deeper than the stack
++    auto subexpressions = WTF::move(m_subexpressions);
++    while (!subexpressions.isEmpty()) {
++        auto expression = subexpressions.takeLast();
++        for (auto& subexpression : std::exchange(expression->m_subexpressions, { }))
++            subexpressions.append(WTF::move(subexpression));
++    }
++}
++
+ void Expression::setSubexpressions(Vector<std::unique_ptr<Expression>> subexpressions)
+ {
+     ASSERT(m_subexpressions.isEmpty());
+@@ -57,6 +68,7 @@ void Expression::setSubexpressions(Vector<std::unique_ptr<Expression>> subexpres
+         m_isContextNodeSensitive |= subexpression->m_isContextNodeSensitive;
+         m_isContextPositionSensitive |= subexpression->m_isContextPositionSensitive;
+         m_isContextSizeSensitive |= subexpression->m_isContextSizeSensitive;
++        m_depth = std::max(m_depth, subexpression->m_depth + 1);
+     }
+ }
+ 
+diff --git a/Source/WebCore/xml/XPathExpressionNode.h b/Source/WebCore/xml/XPathExpressionNode.h
+index 61fd1df43..a16fe07ef 100644
+--- a/Source/WebCore/xml/XPathExpressionNode.h
++++ b/Source/WebCore/xml/XPathExpressionNode.h
+@@ -46,7 +46,7 @@ class Expression {
+ public:
+     static EvaluationContext& NODELETE evaluationContext();
+ 
+-    virtual ~Expression() = default;
++    virtual ~Expression();
+ 
+     virtual Value evaluate() const = 0;
+     virtual Value::Type resultType() const = 0;
+@@ -55,6 +55,9 @@ public:
+     bool isContextPositionSensitive() const { return m_isContextPositionSensitive; }
+     bool isContextSizeSensitive() const { return m_isContextSizeSensitive; }
+ 
++    // browser-lite: how deep evaluate() recurses
++    unsigned depth() const { return m_depth; }
++
+ protected:
+     Expression();
+ 
+@@ -66,6 +69,7 @@ protected:
+         m_isContextNodeSensitive |= expression->m_isContextNodeSensitive;
+         m_isContextPositionSensitive |= expression->m_isContextPositionSensitive;
+         m_isContextSizeSensitive |= expression->m_isContextSizeSensitive;
++        m_depth = std::max(m_depth, expression->m_depth + 1);
+         m_subexpressions.append(WTF::move(expression));
+     }
+ 
+@@ -75,8 +79,12 @@ protected:
+     void setIsContextPositionSensitive(bool value) { m_isContextPositionSensitive = value; }
+     void setIsContextSizeSensitive(bool value) { m_isContextSizeSensitive = value; }
+ 
++    // browser-lite: for what evaluate() calls besides the subexpressions
++    void containsExpression(unsigned depth) { m_depth = std::max(m_depth, depth + 1); }
++
+ private:
+     Vector<std::unique_ptr<Expression>> m_subexpressions;
++    unsigned m_depth { 1 };
+ 
+     // Evaluation details that can be used for optimization.
+     bool m_isContextNodeSensitive;
+diff --git a/Source/WebCore/xml/XPathParser.cpp b/Source/WebCore/xml/XPathParser.cpp
+index 9444ee268..c7165b749 100644
+--- a/Source/WebCore/xml/XPathParser.cpp
++++ b/Source/WebCore/xml/XPathParser.cpp
+@@ -470,6 +470,11 @@ ExceptionOr<std::unique_ptr<Expression>> Parser::parseStatement(const String& st
+     if (parseError)
+         return Exception { ExceptionCode::SyntaxError };
+ 
++    // browser-lite: evaluating it would take more than the machine stack
++    constexpr unsigned maximumDepth = 512;
++    if (parser.m_result->depth() > maximumDepth)
++        return Exception { ExceptionCode::SyntaxError };
++
+     return WTF::move(parser.m_result);
+ }
+ 
+diff --git a/Source/WebCore/xml/XPathPath.cpp b/Source/WebCore/xml/XPathPath.cpp
+index 1d0279947..9eae71c65 100644
+--- a/Source/WebCore/xml/XPathPath.cpp
++++ b/Source/WebCore/xml/XPathPath.cpp
+@@ -47,6 +47,9 @@ Filter::Filter(std::unique_ptr<Expression> expression, Vector<std::unique_ptr<Ex
+     setIsContextNodeSensitive(m_expression->isContextNodeSensitive());
+     setIsContextPositionSensitive(m_expression->isContextPositionSensitive());
+     setIsContextSizeSensitive(m_expression->isContextSizeSensitive());
++    containsExpression(m_expression->depth());
++    for (auto& predicate : m_predicates)
++        containsExpression(predicate->depth());
+ }
+ 
+ Value Filter::evaluate() const
+@@ -144,6 +147,7 @@ void LocationPath::evaluate(NodeSet& nodes) const
+ 
+ void LocationPath::appendStep(std::unique_ptr<Step> step)
+ {
++    containsExpression(step->depth());
+     unsigned stepCount = m_steps.size();
+     if (stepCount) {
+         bool dropSecondStep;
+@@ -157,6 +161,7 @@ void LocationPath::appendStep(std::unique_ptr<Step> step)
+ 
+ void LocationPath::prependStep(std::unique_ptr<Step> step)
+ {
++    containsExpression(step->depth());
+     if (m_steps.size()) {
+         bool dropSecondStep;
+         optimizeStepPair(*step, *m_steps[0], dropSecondStep);
+@@ -176,6 +181,8 @@ Path::Path(std::unique_ptr<Expression> filter, std::unique_ptr<LocationPath> pat
+     setIsContextNodeSensitive(m_filter->isContextNodeSensitive());
+     setIsContextPositionSensitive(m_filter->isContextPositionSensitive());
+     setIsContextSizeSensitive(m_filter->isContextSizeSensitive());
++    containsExpression(m_filter->depth());
++    containsExpression(m_path->depth());
+ }
+ 
+ Value Path::evaluate() const
+diff --git a/Source/WebCore/xml/XPathStep.cpp b/Source/WebCore/xml/XPathStep.cpp
+index dcd667ff7..c82ccac30 100644
+--- a/Source/WebCore/xml/XPathStep.cpp
++++ b/Source/WebCore/xml/XPathStep.cpp
+@@ -55,6 +55,8 @@ Step::Step(Axis axis, NodeTest nodeTest, Vector<std::unique_ptr<Expression>> pre
+     , m_nodeTest(WTF::move(nodeTest))
+     , m_predicates(WTF::move(predicates))
+ {
++    for (auto& predicate : m_predicates)
++        m_depth = std::max(m_depth, predicate->depth());
+ }
+ 
+ Step::~Step() = default;
+diff --git a/Source/WebCore/xml/XPathStep.h b/Source/WebCore/xml/XPathStep.h
+index a4cc6682f..eaef2ac5c 100644
+--- a/Source/WebCore/xml/XPathStep.h
++++ b/Source/WebCore/xml/XPathStep.h
+@@ -81,6 +81,9 @@ public:
+ 
+     Axis axis() const { return m_axis; }
+ 
++    // browser-lite: how deep its predicates nest (Expression::depth)
++    unsigned depth() const { return m_depth; }
++
+ private:
+     friend void optimizeStepPair(Step&, Step&, bool&);
+ 
+@@ -92,6 +95,7 @@ private:
+     Axis m_axis;
+     NodeTest m_nodeTest;
+     Vector<std::unique_ptr<Expression>> m_predicates;
++    unsigned m_depth { 0 };
+ };
+ 
+ void optimizeStepPair(Step&, Step&, bool& dropSecondStep);

@@ -68,7 +68,8 @@ function blReadChunkOnce(chunk) {
   return bytes;
 }
 
-function blLoadDeferred(chunk) {
+/** The compiled chunk, read now when it has not arrived. */
+function blDeferredModule(chunk) {
   if (!blDeferred.modules[chunk]) {
     const start = performance.now();
     blDeferred.modules[chunk] = new WebAssembly.Module(blReadChunk(chunk));
@@ -76,7 +77,11 @@ function blLoadDeferred(chunk) {
     if (ms > BL_SLOW_CHUNK_READ_MS)
       err(`[deferred] ${ENVIRONMENT_IS_PTHREAD ? 'a thread' : 'the main thread'} waited ${ms} ms for chunk ${chunk}`);
   }
-  blDeferred.instances[chunk] ??= new WebAssembly.Instance(blDeferred.modules[chunk], {
+  return blDeferred.modules[chunk];
+}
+
+function blLoadDeferred(chunk) {
+  blDeferred.instances[chunk] ??= new WebAssembly.Instance(blDeferredModule(chunk), {
     bl_primary: wasmExports,
   });
 }

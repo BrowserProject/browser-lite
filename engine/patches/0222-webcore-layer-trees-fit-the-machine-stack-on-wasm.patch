@@ -1,0 +1,197 @@
+diff --git a/Source/WebCore/rendering/RenderLayer.cpp b/Source/WebCore/rendering/RenderLayer.cpp
+index ecccd9415..1a159c5db 100644
+--- a/Source/WebCore/rendering/RenderLayer.cpp
++++ b/Source/WebCore/rendering/RenderLayer.cpp
+@@ -169,6 +169,7 @@
+ #include <ranges>
+ #include <stdio.h>
+ #include <wtf/HexNumber.h>
++#include <wtf/MachineStack.h>
+ #include <wtf/MonotonicTime.h>
+ #include <wtf/StdLibExtras.h>
+ #include <wtf/TZoneMallocInlines.h>
+@@ -943,6 +944,13 @@ void RenderLayer::setWasIncludedInZOrderTree()
+ 
+ void RenderLayer::collectLayers(std::unique_ptr<Vector<RenderLayer*>>& positiveZOrderList, std::unique_ptr<Vector<RenderLayer*>>& negativeZOrderList, OptionSet<Compositing>& accumulatedDirtyFlags)
+ {
++    MachineStackLevel level { 1 * KB };
++    if (!level.hasRoom()) [[unlikely]] {
++        if (!WTF::withMoreMachineStack([&] { collectLayers(positiveZOrderList, negativeZOrderList, accumulatedDirtyFlags); }))
++            renderer().view().isTooDeepAt(renderer());
++        return;
++    }
++
+     ASSERT(!descendantDependentFlagsAreDirty());
+     if (establishesTopLayer() || renderer().isViewTransitionContainingBlock())
+         return;
+@@ -1244,6 +1252,13 @@ bool RenderLayer::ancestorLayerPositionStateChanged(OptionSet<UpdateLayerPositio
+ template<RenderLayer::UpdateLayerPositionsMode mode>
+ void RenderLayer::recursiveUpdateLayerPositions(OptionSet<UpdateLayerPositionsFlag> flags)
+ {
++    MachineStackLevel level { 4 * KB };
++    if (!level.hasRoom()) [[unlikely]] {
++        if (!WTF::withMoreMachineStack([&] { recursiveUpdateLayerPositions<mode>(flags); }))
++            renderer().view().isTooDeepAt(renderer());
++        return;
++    }
++
+ #if ASSERT_ENABLED
+     if (mode == Write)
+         gVisitedPositionsCount++;
+@@ -1591,6 +1606,13 @@ void RenderLayer::updateLayerPositionsAfterDocumentScroll()
+ 
+ void RenderLayer::recursiveUpdateLayerPositionsAfterScroll(OptionSet<UpdateLayerPositionsAfterScrollFlag> flags)
+ {
++    MachineStackLevel level { 2 * KB };
++    if (!level.hasRoom()) [[unlikely]] {
++        if (!WTF::withMoreMachineStack([&] { recursiveUpdateLayerPositionsAfterScroll(flags); }))
++            renderer().view().isTooDeepAt(renderer());
++        return;
++    }
++
+     // FIXME: This shouldn't be needed, but there are some corner cases where
+     // these flags are still dirty. Update so that the check below is valid.
+     updateDescendantDependentFlags();
+@@ -2024,6 +2046,13 @@ void RenderLayer::updateCompositingForViewportConstrainedLayerWithNoVisibleConte
+ 
+ void RenderLayer::updateDescendantDependentFlags()
+ {
++    MachineStackLevel level { 1 * KB };
++    if (!level.hasRoom()) [[unlikely]] {
++        if (!WTF::withMoreMachineStack([&] { updateDescendantDependentFlags(); }))
++            renderer().view().isTooDeepAt(renderer());
++        return;
++    }
++
+     if (m_visibleDescendantStatusDirty || m_hasSelfPaintingLayerDescendantDirty || hasNotIsolatedBlendingDescendantsStatusDirty() || m_hasAlwaysIncludedInZOrderListsDescendantsStatusDirty || m_hasViewportConstrainedDescendantStatusDirty) {
+         bool hasVisibleDescendant = false;
+         bool hasSelfPaintingLayerDescendant = false;
+@@ -3361,6 +3390,13 @@ static inline bool NODELETE paintForFixedRootBackground(const RenderLayer* layer
+ 
+ void RenderLayer::paintLayer(GraphicsContext& context, const LayerPaintingInfo& paintingInfo, OptionSet<PaintLayerFlag> paintFlags)
+ {
++    MachineStackLevel level { 6 * KB };
++    if (!level.hasRoom()) [[unlikely]] {
++        if (!WTF::withMoreMachineStack([&] { paintLayer(context, paintingInfo, paintFlags); }))
++            renderer().view().isTooDeepAt(renderer());
++        return;
++    }
++
+     auto shouldContinuePaint = [&] () {
+         return backing()->paintsIntoWindow()
+             || backing()->paintsIntoCompositedAncestor()
+@@ -3663,10 +3699,15 @@ RenderLayerFilters* RenderLayer::filtersForPainting(GraphicsContext& context, Op
+     return &ensureLayerFilters();
+ }
+ 
++// browser-lite: the image of an outer filter lives until the inner ones are drawn, as large as the
++// view: filters nested deeper are left out before they take all memory
++static constexpr unsigned maximumFilterNesting = 32;
++static unsigned s_filterNesting;
++
+ GraphicsContext* RenderLayer::setupFilters(GraphicsContext& destinationContext, LayerPaintingInfo& paintingInfo, OptionSet<PaintLayerFlag>& paintFlags, const LayoutSize& offsetFromRoot, const ClipRect& backgroundRect)
+ {
+     auto* paintingFilters = filtersForPainting(destinationContext, paintFlags, paintingInfo.paintBehavior);
+-    if (!paintingFilters)
++    if (!paintingFilters || s_filterNesting >= maximumFilterNesting)
+         return nullptr;
+ 
+     LayoutRect filterRepaintRect = paintingFilters->dirtySourceRect();
+@@ -3696,11 +3737,13 @@ GraphicsContext* RenderLayer::setupFilters(GraphicsContext& destinationContext,
+     }
+     paintingInfo.requireSecurityOriginAccessForWidgets = paintingFilters->hasFilterThatShouldBeRestrictedBySecurityOrigin();
+ 
++    ++s_filterNesting;
+     return filterContext;
+ }
+ 
+ void RenderLayer::applyFilters(GraphicsContext& originalContext, const LayerPaintingInfo& paintingInfo, OptionSet<PaintBehavior> behavior, const ClipRect& backgroundRect)
+ {
++    --s_filterNesting;
+     GraphicsContextStateSaver stateSaver(originalContext, false);
+     bool needsClipping = m_filters->hasSourceImage();
+ 
+@@ -4748,6 +4791,14 @@ RenderLayer::HitLayer RenderLayer::hitTestLayer(RenderLayer* rootLayer, RenderLa
+     const LayoutRect& hitTestRect, const HitTestLocation& hitTestLocation, bool appliedTransform,
+     const HitTestingTransformState* transformState, double* zOffset)
+ {
++    MachineStackLevel level { 6 * KB };
++    if (!level.hasRoom()) [[unlikely]] {
++        HitLayer hit;
++        if (!WTF::withMoreMachineStack([&] { hit = hitTestLayer(rootLayer, containerLayer, request, result, hitTestRect, hitTestLocation, appliedTransform, transformState, zOffset); }))
++            renderer().view().isTooDeepAt(renderer());
++        return hit;
++    }
++
+     updateLayerListsIfNeeded();
+ 
+     if (!isSelfPaintingLayer() && !hasSelfPaintingLayerDescendant())
+@@ -5670,6 +5721,14 @@ LayoutRect RenderLayer::overlapBounds() const
+ 
+ LayoutRect RenderLayer::calculateLayerBounds(const RenderLayer* ancestorLayer, const LayoutSize& offsetFromRoot, OptionSet<CalculateLayerBoundsFlag> flags) const
+ {
++    MachineStackLevel level { 2 * KB };
++    if (!level.hasRoom()) [[unlikely]] {
++        LayoutRect result;
++        if (!WTF::withMoreMachineStack([&] { result = calculateLayerBounds(ancestorLayer, offsetFromRoot, flags); }))
++            renderer().view().isTooDeepAt(renderer());
++        return result;
++    }
++
+     if (!isSelfPaintingLayer())
+         return LayoutRect();
+ 
+diff --git a/Source/WebCore/rendering/RenderLayerCompositor.cpp b/Source/WebCore/rendering/RenderLayerCompositor.cpp
+index 55bea0d0a..f4f350fc6 100644
+--- a/Source/WebCore/rendering/RenderLayerCompositor.cpp
++++ b/Source/WebCore/rendering/RenderLayerCompositor.cpp
+@@ -83,6 +83,7 @@
+ #include "ViewTransition.h"
+ #include <wtf/HexNumber.h>
+ #include <wtf/InlineWeakPtr.h>
++#include <wtf/MachineStack.h>
+ #include <wtf/MemoryPressureHandler.h>
+ #include <wtf/ObjectIdentifier.h>
+ #include <wtf/Scope.h>
+@@ -1273,6 +1274,13 @@ void RenderLayerCompositor::updateRepaintRectsAfterCompositingChange(RenderLayer
+ 
+ void RenderLayerCompositor::computeCompositingRequirements(RenderLayer* ancestorLayer, RenderLayer& layer, LayerOverlapMap& overlapMap, CompositingState& compositingState, BackingSharingState& backingSharingState)
+ {
++    MachineStackLevel level { 4 * KB };
++    if (!level.hasRoom()) [[unlikely]] {
++        if (!WTF::withMoreMachineStack([&] { computeCompositingRequirements(ancestorLayer, layer, overlapMap, compositingState, backingSharingState); }))
++            layer.renderer().view().isTooDeepAt(layer.renderer());
++        return;
++    }
++
+ #if !LOG_DISABLED
+     unsigned treeDepth = compositingState.depth;
+ #else
+@@ -1572,6 +1580,13 @@ void RenderLayerCompositor::computeCompositingRequirements(RenderLayer* ancestor
+ // We have to traverse unchanged layers to fill in the overlap map.
+ void RenderLayerCompositor::traverseUnchangedSubtree(RenderLayer* ancestorLayer, RenderLayer& layer, LayerOverlapMap& overlapMap, CompositingState& compositingState, BackingSharingState& backingSharingState)
+ {
++    MachineStackLevel level { 4 * KB };
++    if (!level.hasRoom()) [[unlikely]] {
++        if (!WTF::withMoreMachineStack([&] { traverseUnchangedSubtree(ancestorLayer, layer, overlapMap, compositingState, backingSharingState); }))
++            layer.renderer().view().isTooDeepAt(layer.renderer());
++        return;
++    }
++
+ #if !LOG_DISABLED
+     unsigned treeDepth = compositingState.depth;
+ #else
+@@ -1707,6 +1722,13 @@ void RenderLayerCompositor::collectViewTransitionNewContentLayers(RenderLayer& l
+ 
+ void RenderLayerCompositor::updateBackingAndHierarchy(RenderLayer& layer, Vector<Ref<GraphicsLayer>>& childLayersOfEnclosingLayer, UpdateBackingTraversalState& traversalState, ScrollingTreeState& scrollingTreeState, OptionSet<UpdateLevel> updateLevel)
+ {
++    MachineStackLevel level { 4 * KB };
++    if (!level.hasRoom()) [[unlikely]] {
++        if (!WTF::withMoreMachineStack([&] { updateBackingAndHierarchy(layer, childLayersOfEnclosingLayer, traversalState, scrollingTreeState, updateLevel); }))
++            layer.renderer().view().isTooDeepAt(layer.renderer());
++        return;
++    }
++
+     layer.updateDescendantDependentFlags();
+     layer.updateLayerListsIfNeeded();
+ 

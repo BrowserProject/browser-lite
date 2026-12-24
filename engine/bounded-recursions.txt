@@ -1,0 +1,17 @@
+# Functions that tools/stack-guards.mjs gives no guard, because the recursions through them cannot
+# get deep: a regular expression for the name, "#" and the reason.
+^JSC::LLInt::CLoop::execute\(|^vmEntryToJavaScript|^JSC::vmEntryTo  # scripts: JSC checks at every call into them (VM::isSafeToRecurse)
+^JSC::JSValue::to(Number|String|Primitive|PropertyKey|Object|BigInt)\w*Slow\w*\(  # run a script or end
+^JSC::(Heap|GCClient::Heap|SlotVisitor|sanitizeStackForVM|LocalAllocator|MarkedBlock|MarkedSpace|BlockDirectory)\b  # the collector marks with a list
+^(WTF::)?(try)?(fast|Fast|bmalloc|malloc|free|calloc|realloc|dl|mi_|_mi_|emmalloc|sbrk)\w*(Malloc|Free|alloc|free)?\w*(\(|$)  # memory
+^(__)?(pthread|emscripten|wasm)_\w+  # threads
+^WTF::StringImpl::  # a substring refers to a string that is none
+(^|[ :])(__)?(introsort|stable_sort|insertion_sort|sort|inplace_merge|nth_element|sift)\w*[<(\[]  # log2 of the length
+^SkTIntroSort|^void SkTIntroSort|^SkRTree::  # log2 of the length
+Blitter::blit|Blitter::flush  # at most four blitters in each other
+^(CRYPTO|OPENSSL|ossl|OSSL|ASN1|asn1|BN|bn|EVP|evp|BIO|bio|X509|x509|EC|ec|ERR|err|tls|ssl|SSL|RSA|rsa|DH|dh|PKCS|pkcs|provider)_  # OpenSSL limits nested ASN.1
+^(uhash|ures|uloc|ucnv|udata|umtx|ubidi|unorm|utrie|ucol|u)_\w+|^\(anonymous namespace\)::init_resb_result|^(icu_\d+::)  # ICU data comes with the engine
+^sqlite3|^(walk|resolve|expr|subst|vdbe|btree|json|fts)\w+$  # SQLite: no SQL from pages
+^WebCore::RenderObject::containingBlock(ForPositionType)?\(  # goes on once from an inline or an anonymous box
+^WebCore::Element::renderOrDisplayContentsStyle\(  # a pseudo-element asks once for the style of its element
+^WebCore::Style::ComputedStyleBase::~  # a style holds those of its pseudo-elements, which hold none

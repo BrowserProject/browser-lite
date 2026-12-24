@@ -1,0 +1,747 @@
+diff --git a/Source/WebCore/Headers.cmake b/Source/WebCore/Headers.cmake
+index 481eb62dd..c8e57d4ae 100644
+--- a/Source/WebCore/Headers.cmake
++++ b/Source/WebCore/Headers.cmake
+@@ -1416,6 +1416,7 @@ set(WebCore_PRIVATE_FRAMEWORK_HEADERS
+     dom/SelectionRestorationMode.h
+     dom/SelectionType.h
+     dom/SerializedNode.h
++    dom/ShadowIncludingTraversal.h
+     dom/ShadowRoot.h
+     dom/ShadowRootMode.h
+     dom/SimpleRange.h
+diff --git a/Source/WebCore/dom/ContainerNode.cpp b/Source/WebCore/dom/ContainerNode.cpp
+index 3f5317bc3..f992439f6 100644
+--- a/Source/WebCore/dom/ContainerNode.cpp
++++ b/Source/WebCore/dom/ContainerNode.cpp
+@@ -72,6 +72,8 @@
+ #include "StaticNodeList.h"
+ #include "TemplateContentDocumentFragment.h"
+ #include <algorithm>
++#include <wtf/BoundedRecursion.h>
++#include <wtf/NeverDestroyed.h>
+ #include <wtf/TZoneMallocInlines.h>
+ #include "AsyncNodeDeletionQueueInlines.h"
+ 
+@@ -1172,33 +1174,68 @@ void ContainerNode::cloneSubtreeForFastParser(Document& document, CustomElementR
+     clone.parserNotifyChildrenChanged();
+ }
+ 
+-void ContainerNode::cloneChildNodes(Document& document, CustomElementRegistry* fallbackRegistry, ContainerNode& clone, size_t currentDepth) const
++namespace {
++struct NodesToClone {
++    Ref<const ContainerNode> parent;
++    Ref<Document> document;
++    RefPtr<CustomElementRegistry> fallbackRegistry;
++    Ref<ContainerNode> clone;
++};
++}
++
++// browser-lite: the walk over the children is a loop without a depth limit, script can nest them
++// deeper than any stack
++void ContainerNode::cloneChildNodes(Document& document, CustomElementRegistry* fallbackRegistry, ContainerNode& clone, size_t) const
+ {
+-    if (currentDepth >= cloneMaxDepth)
+-        return;
++    static NeverDestroyed<BoundedRecursion<NodesToClone>> recursion;
++    recursion->run({ *this, document, fallbackRegistry, clone }, [](auto& nodes) {
++        nodes.parent->cloneChildNodesNow(nodes.document, nodes.fallbackRegistry.get(), nodes.clone);
++    });
++}
+ 
++void ContainerNode::cloneChildNodesNow(Document& document, CustomElementRegistry* fallbackRegistry, ContainerNode& clone) const
++{
++    // The targets of all open levels and where those of each level start
+     NodeVector postInsertionNotificationTargets;
+-    bool hadElement = false;
+-    for (RefPtr child = firstChild(); child; child = child->nextSibling()) {
++    Vector<size_t, 32> levels { 0 };
++    RefPtr<const ContainerNode> parent = this;
++    Ref parentClone = clone;
++    RefPtr child = firstChild();
++    while (true) {
++        while (!child) {
++            parentClone->childrenChanged(makeChildChangeForCloneInsertion(parentClone->firstElementChild() ? ClonedChildIncludesElements::Yes : ClonedChildIncludesElements::No));
++
++            size_t start = levels.takeLast();
++            for (size_t i = start; i < postInsertionNotificationTargets.size(); ++i)
++                Ref { postInsertionNotificationTargets[i] }->postConnectionSteps();
++            postInsertionNotificationTargets.shrink(start);
++
++            if (levels.isEmpty())
++                return;
++            child = parent->nextSibling();
++            parent = parent->parentNode();
++            parentClone = *parentClone->parentNode();
++        }
++
+         Ref clonedChild = child->cloneNodeInternal(document, CloningOperation::SelfWithTemplateContent, fallbackRegistry);
+         {
+             WidgetHierarchyUpdatesSuspensionScope suspendWidgetHierarchyUpdates;
+             ScriptDisallowedScope::InMainThread scriptDisallowedScope;
+ 
+-            clonedChild->setTreeScopeRecursively(clone.treeScope());
++            clonedChild->setTreeScopeRecursively(parentClone->treeScope());
+ 
+-            clone.appendChildCommon(clonedChild);
+-            notifyChildNodeInserted(clone, clonedChild, postInsertionNotificationTargets);
+-
+-            hadElement = hadElement || is<Element>(clonedChild);
++            parentClone->appendChildCommon(clonedChild);
++            notifyChildNodeInserted(parentClone, clonedChild, postInsertionNotificationTargets);
+         }
+-        if (RefPtr childAsContainerNode = dynamicDowncast<ContainerNode>(*child))
+-            childAsContainerNode->cloneChildNodes(document, fallbackRegistry, downcast<ContainerNode>(clonedChild), currentDepth + 1);
+-    }
+-    clone.childrenChanged(makeChildChangeForCloneInsertion(hadElement ? ClonedChildIncludesElements::Yes : ClonedChildIncludesElements::No));
+ 
+-    for (auto& target : postInsertionNotificationTargets)
+-        target->postConnectionSteps();
++        if (RefPtr childAsContainerNode = dynamicDowncast<ContainerNode>(*child)) {
++            child = childAsContainerNode->firstChild();
++            parent = WTF::move(childAsContainerNode);
++            parentClone = downcast<ContainerNode>(WTF::move(clonedChild));
++            levels.append(postInsertionNotificationTargets.size());
++        } else
++            child = child->nextSibling();
++    }
+ }
+ 
+ Vector<SerializedNode> ContainerNode::serializeChildNodes(size_t currentDepth) const
+diff --git a/Source/WebCore/dom/ContainerNode.h b/Source/WebCore/dom/ContainerNode.h
+index 98426ff93..3a7de4a8b 100644
+--- a/Source/WebCore/dom/ContainerNode.h
++++ b/Source/WebCore/dom/ContainerNode.h
+@@ -78,6 +78,7 @@ public:
+     void takeAllChildrenFrom(ContainerNode*);
+ 
+     void cloneChildNodes(Document&, CustomElementRegistry*, ContainerNode& clone, size_t currentDepth = 0) const;
++    void cloneChildNodesNow(Document&, CustomElementRegistry*, ContainerNode& clone) const;
+     void cloneSubtreeForFastParser(Document&, CustomElementRegistry*, ContainerNode& clone, size_t currentDepth = 0) const;
+     Vector<SerializedNode> serializeChildNodes(size_t currentDepth = 0) const;
+ 
+diff --git a/Source/WebCore/dom/ContainerNodeAlgorithms.cpp b/Source/WebCore/dom/ContainerNodeAlgorithms.cpp
+index 41839103e..95421b2bd 100644
+--- a/Source/WebCore/dom/ContainerNodeAlgorithms.cpp
++++ b/Source/WebCore/dom/ContainerNodeAlgorithms.cpp
+@@ -33,8 +33,10 @@
+ #include "HTMLTextAreaElement.h"
+ #include "InspectorInstrumentation.h"
+ #include "ScriptDisallowedScope.h"
++#include "ShadowIncludingTraversal.h"
+ #include "ShadowRoot.h"
+ #include "TypedElementDescendantIteratorInlines.h"
++#include <wtf/SetForScope.h>
+ 
+ namespace WebCore {
+ 
+@@ -49,13 +51,12 @@ static void notifyNodeInsertedIntoDocument(ContainerNode& parentOfInsertedTree,
+     ASSERT(parentOfInsertedTree.isConnected());
+     ASSERT(!node.isConnected());
+ 
+-    for (RefPtr currentNode = node; currentNode; currentNode = NodeTraversal::next(*currentNode, &node)) {
+-        auto result = currentNode->insertionSteps(Node::InsertionType { /* connectedToDocument */ true, treeScopeChange == TreeScopeChange::Changed }, parentOfInsertedTree);
++    forEachShadowIncludingInclusiveDescendant(node, [&](Node& currentNode, Node& treeRoot) {
++        auto result = currentNode.insertionSteps(Node::InsertionType { /* connectedToDocument */ true, treeScopeChange == TreeScopeChange::Changed && &treeRoot == &node }, parentOfInsertedTree);
+         if (result == Node::NeedsPostConnectionSteps::Yes)
+-            postInsertionNotificationTargets.append(*currentNode);
+-        if (RefPtr root = currentNode->shadowRoot())
+-            notifyNodeInsertedIntoDocument(parentOfInsertedTree, *root, TreeScopeChange::DidNotChange, postInsertionNotificationTargets);
+-    }
++            postInsertionNotificationTargets.append(currentNode);
++        return true;
++    });
+ }
+ 
+ static void notifyNodeInsertedIntoTree(ContainerNode& parentOfInsertedTree, Node& node, TreeScopeChange treeScopeChange)
+@@ -63,12 +64,11 @@ static void notifyNodeInsertedIntoTree(ContainerNode& parentOfInsertedTree, Node
+     ASSERT(!parentOfInsertedTree.isConnected());
+     ASSERT(!node.isConnected());
+ 
+-    for (RefPtr currentNode = node; currentNode; currentNode = NodeTraversal::next(*currentNode, &node)) {
+-        auto result = currentNode->insertionSteps(Node::InsertionType { /* connectedToDocument */ false, treeScopeChange == TreeScopeChange::Changed }, parentOfInsertedTree);
++    forEachShadowIncludingInclusiveDescendant(node, [&](Node& currentNode, Node& treeRoot) {
++        auto result = currentNode.insertionSteps(Node::InsertionType { /* connectedToDocument */ false, treeScopeChange == TreeScopeChange::Changed && &treeRoot == &node }, parentOfInsertedTree);
+         UNUSED_PARAM(result);
+-        if (RefPtr root = currentNode->shadowRoot())
+-            notifyNodeInsertedIntoTree(parentOfInsertedTree, *root, TreeScopeChange::DidNotChange);
+-    }
++        return true;
++    });
+ }
+ 
+ // We intentionally use an out-parameter for postInsertionNotificationTargets instead of returning the vector. This is because
+@@ -110,52 +110,23 @@ inline void NODELETE updateObservability(RemovedSubtreeObservability& currentObs
+         currentObservability = newStatus;
+ }
+ 
+-static RemovedSubtreeResult notifyNodeRemovedFromDocument(ContainerNode& oldParentOfRemovedTree, TreeScopeChange treeScopeChange, Node& node)
++static RemovedSubtreeResult notifyNodeRemoved(ContainerNode& oldParentOfRemovedTree, TreeScopeChange treeScopeChange, Node& node)
+ {
+     ASSERT(!node.parentNode());
+-    ASSERT(oldParentOfRemovedTree.isConnected());
+-    ASSERT(node.isConnected());
+-
+-    RemovedSubtreeObservability observability = RemovedSubtreeObservability::NotObservable;
+-    auto canDelayNodeDeletion = ContainerNode::CanDelayNodeDeletion::Yes;
+-    unsigned subTreeSize = 0;
+-    for (RefPtr currentNode = node; currentNode; currentNode = NodeTraversal::next(*currentNode)) {
+-        ++subTreeSize;
+-        currentNode->removingSteps(Node::RemovalType { /* disconnectedFromDocument */ true, treeScopeChange == TreeScopeChange::Changed }, oldParentOfRemovedTree);
+-        updateCanDelayNodeDeletion(canDelayNodeDeletion, AsyncNodeDeletionQueue::canNodeBeDeletedAsync(*currentNode));
+-        updateObservability(observability, observabilityOfRemovedNode(*currentNode));
+-        if (RefPtr root = currentNode->shadowRoot()) {
+-            updateObservability(observability, observabilityOfRemovedShadowRoot(*root));
+-            auto [shadowTreeSize, newObservability, canBeDelayed] = notifyNodeRemovedFromDocument(oldParentOfRemovedTree, TreeScopeChange::DidNotChange, *root);
+-            subTreeSize += shadowTreeSize;
+-            updateCanDelayNodeDeletion(canDelayNodeDeletion, canBeDelayed);
+-            updateObservability(observability, newObservability);
+-        }
+-    }
+-    return { subTreeSize, observability, canDelayNodeDeletion };
+-}
+-
+-static RemovedSubtreeResult notifyNodeRemovedFromTree(ContainerNode& oldParentOfRemovedTree, TreeScopeChange treeScopeChange, Node& node)
+-{
+-    ASSERT(!node.parentNode());
+-    ASSERT(!oldParentOfRemovedTree.isConnected());
+-    unsigned subTreeSize = 0;
+-    auto canDelayNodeDeletion = ContainerNode::CanDelayNodeDeletion::Yes;
+-    RemovedSubtreeObservability observability = RemovedSubtreeObservability::NotObservable;
+-    for (RefPtr currentNode = node; currentNode; currentNode = NodeTraversal::next(*currentNode)) {
+-        ++subTreeSize;
+-        currentNode->removingSteps(Node::RemovalType { /* disconnectedFromDocument */ false, treeScopeChange == TreeScopeChange::Changed }, oldParentOfRemovedTree);
+-        updateCanDelayNodeDeletion(canDelayNodeDeletion, AsyncNodeDeletionQueue::canNodeBeDeletedAsync(*currentNode));
+-        updateObservability(observability, observabilityOfRemovedNode(*currentNode));
+-        if (RefPtr root = currentNode->shadowRoot()) {
+-            updateObservability(observability, observabilityOfRemovedShadowRoot(*root));
+-            auto [shadowTreeSize, newObservability, canBeDelayed] = notifyNodeRemovedFromTree(oldParentOfRemovedTree, TreeScopeChange::DidNotChange, *root);
+-            subTreeSize += shadowTreeSize;
+-            updateCanDelayNodeDeletion(canDelayNodeDeletion, canBeDelayed);
+-            updateObservability(observability, newObservability);
+-        }
+-    }
+-    return { subTreeSize, observability, canDelayNodeDeletion };
++    ASSERT(oldParentOfRemovedTree.isConnected() == node.isConnected());
++
++    bool disconnectedFromDocument = node.isConnected();
++    RemovedSubtreeResult result { 0, RemovedSubtreeObservability::NotObservable, ContainerNode::CanDelayNodeDeletion::Yes };
++    forEachShadowIncludingInclusiveDescendant(node, [&](Node& currentNode, Node& treeRoot) {
++        ++result.subTreeSize;
++        currentNode.removingSteps(Node::RemovalType { disconnectedFromDocument, treeScopeChange == TreeScopeChange::Changed && &treeRoot == &node }, oldParentOfRemovedTree);
++        updateCanDelayNodeDeletion(result.canBeDelayed, AsyncNodeDeletionQueue::canNodeBeDeletedAsync(currentNode));
++        updateObservability(result.removedSubtreeObservability, observabilityOfRemovedNode(currentNode));
++        if (RefPtr root = currentNode.shadowRoot())
++            updateObservability(result.removedSubtreeObservability, observabilityOfRemovedShadowRoot(*root));
++        return true;
++    });
++    return result;
+ }
+ 
+ RemovedSubtreeResult notifyChildNodeRemoved(ContainerNode& oldParentOfRemovedTree, Node& child)
+@@ -166,13 +137,18 @@ RemovedSubtreeResult notifyChildNodeRemoved(ContainerNode& oldParentOfRemovedTre
+ 
+     // Tree scope has changed if the container node from which "node" is removed is in a document or a shadow root.
+     auto treeScopeChange = oldParentOfRemovedTree.isInTreeScope() ? TreeScopeChange::Changed : TreeScopeChange::DidNotChange;
+-    if (child.isConnected())
+-        return notifyNodeRemovedFromDocument(oldParentOfRemovedTree, treeScopeChange, child);
+-    return notifyNodeRemovedFromTree(oldParentOfRemovedTree, treeScopeChange, child);
++    return notifyNodeRemoved(oldParentOfRemovedTree, treeScopeChange, child);
+ }
+ 
+ void removeDetachedChildrenInContainer(ContainerNode& container)
+ {
++    // browser-lite: script can nest nodes deeper than any stack, so the children of a node that
++    // goes away with its parent follow after it, from the outermost call
++    static NodeVector* s_nodesToDelete;
++    NodeVector ownNodesToDelete;
++    bool isOutermost = !s_nodesToDelete;
++    SetForScope scope { s_nodesToDelete, isOutermost ? &ownNodesToDelete : s_nodesToDelete };
++
+     container.setLastChild(nullptr);
+ 
+     RefPtr<Node> next;
+@@ -193,6 +169,14 @@ void removeDetachedChildrenInContainer(ContainerNode& container)
+         else if (node->refCount() > 1)
+             node->updateShadowIncludingRootForSubtree();
+         ASSERT_WITH_SECURITY_IMPLICATION(!node->isInTreeScope());
++
++        if (!isOutermost) {
++            s_nodesToDelete->append(node.releaseNonNull());
++            continue;
++        }
++        node = nullptr;
++        while (!s_nodesToDelete->isEmpty())
++            s_nodesToDelete->takeLast();
+     }
+ }
+ 
+@@ -228,22 +212,15 @@ static unsigned assertConnectedSubrameCountIsConsistent(ContainerNode& node)
+ 
+ static void collectFrameOwners(Vector<Ref<HTMLFrameOwnerElement>>& frameOwners, ContainerNode& root)
+ {
+-    auto elementDescendants = descendantsOfType<Element>(root);
+-    auto it = elementDescendants.begin();
+-    auto end = elementDescendants.end();
+-    while (it != end) {
+-        Ref element = *it;
+-        if (!element->connectedSubframeCount()) {
+-            it.traverseNextSkippingChildren();
+-            continue;
+-        }
+-
+-        if (RefPtr frameOwnerElement = dynamicDowncast<HTMLFrameOwnerElement>(element.get()))
+-            frameOwners.append(frameOwnerElement.releaseNonNull());
+-
+-        if (RefPtr shadowRoot = element->shadowRoot())
+-            collectFrameOwners(frameOwners, *shadowRoot);
+-        ++it;
++    for (RefPtr child = root.firstChild(); child; child = child->nextSibling()) {
++        forEachShadowIncludingInclusiveDescendant(*child, [&](Node& node, Node&) {
++            RefPtr containerNode = dynamicDowncast<ContainerNode>(node);
++            if (!containerNode || !containerNode->connectedSubframeCount())
++                return false;
++            if (RefPtr frameOwnerElement = dynamicDowncast<HTMLFrameOwnerElement>(node))
++                frameOwners.append(frameOwnerElement.releaseNonNull());
++            return true;
++        });
+     }
+ }
+ 
+diff --git a/Source/WebCore/dom/Node.cpp b/Source/WebCore/dom/Node.cpp
+index 9ac6bd410..caee52d3e 100644
+--- a/Source/WebCore/dom/Node.cpp
++++ b/Source/WebCore/dom/Node.cpp
+@@ -85,6 +85,7 @@
+ #include "ScopedEventQueue.h"
+ #include "ScriptDisallowedScope.h"
+ #include "Settings.h"
++#include "ShadowIncludingTraversal.h"
+ #include "StorageEvent.h"
+ #include "StyleResolver.h"
+ #include "StyleSheetContents.h"
+@@ -1547,11 +1548,10 @@ void Node::movingSteps(bool, ContainerNode&)
+ 
+ void Node::updateShadowIncludingRootForSubtree()
+ {
+-    SUPPRESS_UNCOUNTED_LOCAL for (auto* current = this; current; current = NodeTraversal::next(*current, this)) {
+-        current->updateShadowIncludingRoot();
+-        SUPPRESS_UNCOUNTED_LOCAL if (auto* shadowRoot = current->shadowRoot())
+-            shadowRoot->updateShadowIncludingRootForSubtree();
+-    }
++    forEachShadowIncludingInclusiveDescendant(*this, [](Node& node, Node&) {
++        node.updateShadowIncludingRoot();
++        return true;
++    });
+ }
+ 
+ bool Node::isRootEditableElement() const
+@@ -1580,19 +1580,17 @@ const URL& Node::baseURI() const
+     return url.isNull() ? aboutBlankURL() : url;
+ }
+ 
+-bool Node::isEqualNode(Node* other) const
++// browser-lite: the walk over the tree is a loop, script can nest it deeper than any stack
++static bool isEqualIgnoringChildren(const Node& node, const Node& other)
+ {
+-    if (!other)
+-        return false;
+-    
+-    NodeType nodeType = this->nodeType();
+-    if (nodeType != other->nodeType())
++    NodeType nodeType = node.nodeType();
++    if (nodeType != other.nodeType())
+         return false;
+     
+     switch (nodeType) {
+     case NodeType::DocumentType: {
+-        auto& thisDocType = uncheckedDowncast<DocumentType>(*this);
+-        auto& otherDocType = uncheckedDowncast<DocumentType>(*other);
++        auto& thisDocType = uncheckedDowncast<DocumentType>(node);
++        auto& otherDocType = uncheckedDowncast<DocumentType>(other);
+         if (thisDocType.name() != otherDocType.name())
+             return false;
+         if (thisDocType.publicId() != otherDocType.publicId())
+@@ -1602,8 +1600,8 @@ bool Node::isEqualNode(Node* other) const
+         break;
+         }
+     case NodeType::Element: {
+-        auto& thisElement = uncheckedDowncast<Element>(*this);
+-        auto& otherElement = uncheckedDowncast<Element>(*other);
++        auto& thisElement = uncheckedDowncast<Element>(node);
++        auto& otherElement = uncheckedDowncast<Element>(other);
+         if (thisElement.tagQName() != otherElement.tagQName())
+             return false;
+         if (!thisElement.hasEquivalentAttributes(otherElement))
+@@ -1611,8 +1609,8 @@ bool Node::isEqualNode(Node* other) const
+         break;
+         }
+     case NodeType::ProcessingInstruction: {
+-        auto& thisProcessingInstruction = uncheckedDowncast<ProcessingInstruction>(*this);
+-        auto& otherProcessingInstruction = uncheckedDowncast<ProcessingInstruction>(*other);
++        auto& thisProcessingInstruction = uncheckedDowncast<ProcessingInstruction>(node);
++        auto& otherProcessingInstruction = uncheckedDowncast<ProcessingInstruction>(other);
+         if (thisProcessingInstruction.target() != otherProcessingInstruction.target())
+             return false;
+         if (thisProcessingInstruction.data() != otherProcessingInstruction.data())
+@@ -1622,15 +1620,15 @@ bool Node::isEqualNode(Node* other) const
+     case NodeType::CDATASection:
+     case NodeType::Text:
+     case NodeType::Comment: {
+-        auto& thisCharacterData = uncheckedDowncast<CharacterData>(*this);
+-        auto& otherCharacterData = uncheckedDowncast<CharacterData>(*other);
++        auto& thisCharacterData = uncheckedDowncast<CharacterData>(node);
++        auto& otherCharacterData = uncheckedDowncast<CharacterData>(other);
+         if (thisCharacterData.data() != otherCharacterData.data())
+             return false;
+         break;
+         }
+     case NodeType::Attribute: {
+-        auto& thisAttribute = uncheckedDowncast<Attr>(*this);
+-        auto& otherAttribute = uncheckedDowncast<Attr>(*other);
++        auto& thisAttribute = uncheckedDowncast<Attr>(node);
++        auto& otherAttribute = uncheckedDowncast<Attr>(other);
+         if (thisAttribute.qualifiedName() != otherAttribute.qualifiedName())
+             return false;
+         if (thisAttribute.value() != otherAttribute.value())
+@@ -1642,21 +1640,37 @@ bool Node::isEqualNode(Node* other) const
+         break;
+     }
+ 
+-    SUPPRESS_UNCHECKED_LOCAL Node* child = firstChild();
+-    SUPPRESS_UNCHECKED_LOCAL Node* otherChild = other->firstChild();
+-    
+-    while (child) {
+-        if (!child->isEqualNode(otherChild))
++    return true;
++}
++
++bool Node::isEqualNode(Node* other) const
++{
++    if (!other)
++        return false;
++
++    SUPPRESS_UNCHECKED_LOCAL const Node* node = this;
++    SUPPRESS_UNCHECKED_LOCAL const Node* otherNode = other;
++    while (true) {
++        if (!isEqualIgnoringChildren(*node, *otherNode))
+             return false;
+-        
+-        child = child->nextSibling();
+-        otherChild = otherChild->nextSibling();
++
++        SUPPRESS_UNCHECKED_LOCAL const Node* next = node->firstChild();
++        SUPPRESS_UNCHECKED_LOCAL const Node* otherNext = otherNode->firstChild();
++        while (!next && !otherNext) {
++            if (node == this)
++                return true;
++            next = node->nextSibling();
++            otherNext = otherNode->nextSibling();
++            if (!next && !otherNext) {
++                node = node->parentNode();
++                otherNode = otherNode->parentNode();
++            }
++        }
++        if (!next || !otherNext)
++            return false;
++        node = next;
++        otherNode = otherNext;
+     }
+-    
+-    if (otherChild)
+-        return false;
+-    
+-    return true;
+ }
+ 
+ // https://dom.spec.whatwg.org/#locate-a-namespace
+@@ -1763,7 +1777,8 @@ const AtomString& Node::lookupPrefix(const AtomString& namespaceURI) const
+     }
+ }
+ 
+-static void appendTextContent(const Node* node, bool convertBRsToNewlines, bool& isNullString, StringBuilder& content)
++// Returns whether the children follow
++static bool appendTextContent(const Node* node, bool convertBRsToNewlines, bool& isNullString, StringBuilder& content)
+ {
+     switch (node->nodeType()) {
+     case NodeType::Text:
+@@ -1792,24 +1807,26 @@ static void appendTextContent(const Node* node, bool convertBRsToNewlines, bool&
+         [[fallthrough]];
+     case NodeType::DocumentFragment:
+         isNullString = false;
+-        for (RefPtr child = node->firstChild(); child; child = child->nextSibling()) {
+-            if (child->nodeType() == NodeType::Comment || child->nodeType() == NodeType::ProcessingInstruction)
+-                continue;
+-            appendTextContent(child.get(), convertBRsToNewlines, isNullString, content);
+-        }
+-        break;
++        return true;
+ 
+     case NodeType::Document:
+     case NodeType::DocumentType:
+         break;
+     }
++    return false;
+ }
+ 
+ String Node::textContent(bool convertBRsToNewlines) const
+ {
+     StringBuilder content;
+     bool isNullString = true;
+-    appendTextContent(this, convertBRsToNewlines, isNullString, content);
++    // browser-lite: a loop, script can nest the tree deeper than any stack
++    RefPtr<const Node> node = this;
++    while (node) {
++        bool isIgnored = node != this && (node->nodeType() == NodeType::Comment || node->nodeType() == NodeType::ProcessingInstruction);
++        bool childrenFollow = !isIgnored && appendTextContent(node.get(), convertBRsToNewlines, isNullString, content);
++        node = childrenFollow ? NodeTraversal::next(*node, this) : NodeTraversal::nextSkippingChildren(*node, this);
++    }
+     return isNullString ? String() : content.toString();
+ }
+ 
+@@ -2188,6 +2205,25 @@ static unsigned traverseSubtreeToUpdateTreeScope(Node& root, NOESCAPE const Move
+     return count;
+ }
+ 
++// The same for a shadow tree and those nested in it, for which it calls moveShadowRoot first
++template <typename MoveNodeFunction, typename MoveShadowRootFunction>
++static unsigned traverseShadowTreesToMove(ShadowRoot& root, NOESCAPE const MoveNodeFunction& moveNode, NOESCAPE const MoveShadowRootFunction& moveShadowRoot)
++{
++    unsigned count = 0;
++    forEachShadowIncludingInclusiveDescendant(root, [&](Node& node, Node& treeRoot) {
++        auto& shadowRoot = downcast<ShadowRoot>(treeRoot);
++        if (&node == &treeRoot)
++            moveShadowRoot(shadowRoot, &shadowRoot != &root);
++        count += moveNode(node, shadowRoot);
++        if (RefPtr element = dynamicDowncast<Element>(node); element && element->hasSyntheticAttrChildNodes()) {
++            for (auto& attr : element->attrNodeList())
++                count += moveNode(attr, shadowRoot);
++        }
++        return true;
++    });
++    return count;
++}
++
+ static ALWAYS_INLINE bool isDocumentEligibleForFastAdoption(Document& oldDocument, Document& newDocument)
+ {
+     return !oldDocument.hasNodeIterators()
+@@ -2209,40 +2245,42 @@ static ALWAYS_INLINE void adoptCustomElementRegistryIfNotExplicitlySet(ShadowRoo
+     shadowRoot.setCustomElementRegistry(newDocument.customElementRegistry());
+ }
+ 
++static void moveShadowRootToNewDocument(ShadowRoot& shadowRoot, bool isNested, Document& oldDocument, Document& newDocument)
++{
++    if (isNested) {
++        RELEASE_ASSERT_WITH_SECURITY_IMPLICATION(&shadowRoot.document() == &oldDocument);
++        shadowRoot.moveShadowRootToNewDocument(oldDocument, newDocument);
++    }
++    adoptCustomElementRegistryIfNotExplicitlySet(shadowRoot, newDocument);
++}
++
+ inline unsigned Node::moveShadowTreeToNewDocumentFastCase(ShadowRoot& shadowRoot, Document& oldDocument, Document& newDocument)
+ {
+     ASSERT(isDocumentEligibleForFastAdoption(oldDocument, newDocument));
+-    adoptCustomElementRegistryIfNotExplicitlySet(shadowRoot, newDocument);
+-    return traverseSubtreeToUpdateTreeScope(shadowRoot, [&](Node& node) -> unsigned {
+-        if (&node.treeScope() != static_cast<TreeScope*>(&shadowRoot)) {
++    return traverseShadowTreesToMove(shadowRoot, [&](Node& node, ShadowRoot& treeRoot) -> unsigned {
++        if (&node.treeScope() != static_cast<TreeScope*>(&treeRoot)) {
+             RELEASE_ASSERT_WITH_SECURITY_IMPLICATION(&node.document() == &newDocument);
+             return 0;
+         }
+         node.moveNodeToNewDocumentFastCase(oldDocument, newDocument);
+         return 1;
+-    }, [&oldDocument, &newDocument](ShadowRoot& innerShadowRoot) {
+-        RELEASE_ASSERT_WITH_SECURITY_IMPLICATION(&innerShadowRoot.document() == &oldDocument);
+-        innerShadowRoot.moveShadowRootToNewDocument(oldDocument, newDocument);
+-        return moveShadowTreeToNewDocumentFastCase(innerShadowRoot, oldDocument, newDocument);
++    }, [&](ShadowRoot& treeRoot, bool isNested) {
++        moveShadowRootToNewDocument(treeRoot, isNested, oldDocument, newDocument);
+     });
+ }
+ 
+ inline void Node::moveShadowTreeToNewDocumentSlowCase(ShadowRoot& shadowRoot, Document& oldDocument, Document& newDocument)
+ {
+     ASSERT(!isDocumentEligibleForFastAdoption(oldDocument, newDocument));
+-    adoptCustomElementRegistryIfNotExplicitlySet(shadowRoot, newDocument);
+-    traverseSubtreeToUpdateTreeScope(shadowRoot, [&](Node& node) -> unsigned {
+-        if (&node.treeScope() != static_cast<TreeScope*>(&shadowRoot)) {
++    traverseShadowTreesToMove(shadowRoot, [&](Node& node, ShadowRoot& treeRoot) -> unsigned {
++        if (&node.treeScope() != static_cast<TreeScope*>(&treeRoot)) {
+             RELEASE_ASSERT_WITH_SECURITY_IMPLICATION(&node.document() == &newDocument);
+             return 0;
+         }
+         node.moveNodeToNewDocumentSlowCase(oldDocument, newDocument);
+         return 1;
+-    }, [&oldDocument, &newDocument](ShadowRoot& innerShadowRoot) {
+-        RELEASE_ASSERT_WITH_SECURITY_IMPLICATION(&innerShadowRoot.document() == &oldDocument);
+-        innerShadowRoot.moveShadowRootToNewDocument(oldDocument, newDocument);
+-        moveShadowTreeToNewDocumentSlowCase(innerShadowRoot, oldDocument, newDocument);
+-        return 0; // Unused.
++    }, [&](ShadowRoot& treeRoot, bool isNested) {
++        moveShadowRootToNewDocument(treeRoot, isNested, oldDocument, newDocument);
+     });
+ }
+ 
+diff --git a/Source/WebCore/dom/ShadowIncludingTraversal.h b/Source/WebCore/dom/ShadowIncludingTraversal.h
+new file mode 100644
+index 000000000..6d4537448
+--- /dev/null
++++ b/Source/WebCore/dom/ShadowIncludingTraversal.h
+@@ -0,0 +1,38 @@
++/*
++ * browser-lite: script can nest shadow trees deeper than any stack, so the algorithms that every
++ * inserted, removed or adopted subtree goes through visit them in a loop.
++ */
++#pragma once
++
++#include <WebCore/NodeTraversal.h>
++#include <WebCore/ShadowRoot.h>
++#include <wtf/Vector.h>
++
++namespace WebCore {
++
++// Calls visit(node, treeRoot) for the node and everything below it in shadow-including tree order:
++// a host, its shadow root and the tree of that, then the children of the host. treeRoot is the node
++// at the start or the shadow root the visited node is in. Where visit returns false the walk leaves
++// out what is below the node, the shadow tree too.
++template<typename Visitor> void forEachShadowIncludingInclusiveDescendant(Node& start, NOESCAPE const Visitor& visit)
++{
++    Vector<Ref<Node>, 8> treeRoots { Ref { start } };
++    RefPtr<Node> node = start;
++    while (true) {
++        bool descends = visit(*node, treeRoots.last().get());
++        if (RefPtr shadowRoot = descends ? node->shadowRoot() : nullptr) {
++            treeRoots.append(*shadowRoot);
++            node = WTF::move(shadowRoot);
++            continue;
++        }
++        node = descends ? NodeTraversal::next(*node, treeRoots.last().ptr()) : NodeTraversal::nextSkippingChildren(*node, treeRoots.last().ptr());
++        while (!node) {
++            if (treeRoots.size() == 1)
++                return;
++            RefPtr host = downcast<ShadowRoot>(treeRoots.takeLast().get()).host();
++            node = NodeTraversal::next(*host, treeRoots.last().ptr());
++        }
++    }
++}
++
++} // namespace WebCore
+diff --git a/Source/WebCore/html/HTMLTemplateElement.cpp b/Source/WebCore/html/HTMLTemplateElement.cpp
+index 0b455dcc8..29efd021a 100644
+--- a/Source/WebCore/html/HTMLTemplateElement.cpp
++++ b/Source/WebCore/html/HTMLTemplateElement.cpp
+@@ -45,6 +45,8 @@
+ #include "SlotAssignmentMode.h"
+ #include "TemplateContentDocumentFragment.h"
+ #include "markup.h"
++#include <wtf/BoundedRecursion.h>
++#include <wtf/NeverDestroyed.h>
+ #include <wtf/TZoneMallocInlines.h>
+ 
+ namespace WebCore {
+@@ -167,7 +169,11 @@ void HTMLTemplateElement::didMoveToNewDocument(Document& oldDocument, Document&
+     if (!m_content)
+         return;
+     ASSERT_WITH_SECURITY_IMPLICATION(&document() == &newDocument);
+-    m_content->setTreeScopeRecursively(protect(newDocument.ensureTemplateDocument()));
++
++    static NeverDestroyed<BoundedRecursion<std::pair<Ref<DocumentFragment>, Ref<Document>>>> recursion;
++    recursion->run({ *m_content, newDocument.ensureTemplateDocument() }, [](auto& move) {
++        move.first->setTreeScopeRecursively(move.second);
++    });
+ }
+ 
+ } // namespace WebCore
+diff --git a/Source/WebCore/rendering/svg/legacy/LegacyRenderSVGResourceContainer.cpp b/Source/WebCore/rendering/svg/legacy/LegacyRenderSVGResourceContainer.cpp
+index 76da7b573..f15fdc122 100644
+--- a/Source/WebCore/rendering/svg/legacy/LegacyRenderSVGResourceContainer.cpp
++++ b/Source/WebCore/rendering/svg/legacy/LegacyRenderSVGResourceContainer.cpp
+@@ -31,7 +31,9 @@
+ #include "SVGGraphicsElement.h"
+ #include "SVGRenderingContext.h"
+ #include "SVGResourcesCache.h"
++#include <wtf/BoundedRecursion.h>
+ #include <wtf/InlineWeakPtr.h>
++#include <wtf/NeverDestroyed.h>
+ #include <wtf/SetForScope.h>
+ #include <wtf/StackStats.h>
+ #include <wtf/TZoneMallocInlines.h>
+@@ -122,6 +124,26 @@ void LegacyRenderSVGResourceContainer::markAllClientsForInvalidationIfNeeded(Inv
+     if ((m_clients.isEmptyIgnoringNullReferences() && m_clientLayers.isEmptyIgnoringNullReferences()) || m_isInvalidating)
+         return;
+ 
++    // browser-lite: a page can chain more gradients and patterns than any stack holds. What is put off
++    // comes up once, so a circle of them ends.
++    struct Work {
++        SingleThreadWeakPtr<LegacyRenderSVGResourceContainer> container;
++        InvalidationMode mode;
++    };
++    static NeverDestroyed<BoundedRecursion<Work>> recursion;
++    static NeverDestroyed<SingleThreadWeakHashSet<LegacyRenderSVGResourceContainer>> putOff;
++    if (recursion->isFull() && !putOff->add(*this).isNewEntry)
++        return;
++    recursion->run({ *this, mode }, [&](auto& work) {
++        if (CheckedPtr container = work.container.get(); container && !container->m_isInvalidating)
++            container->markAllClientsForInvalidationNow(work.mode, visitedRenderers);
++    });
++    if (!recursion->isRunning())
++        putOff->clear();
++}
++
++void LegacyRenderSVGResourceContainer::markAllClientsForInvalidationNow(InvalidationMode mode, SingleThreadWeakHashSet<RenderObject>* visitedRenderers)
++{
+     SetForScope isInvalidating(m_isInvalidating, true);
+ 
+     bool needsLayout = mode == LayoutAndBoundariesInvalidation;
+diff --git a/Source/WebCore/rendering/svg/legacy/LegacyRenderSVGResourceContainer.h b/Source/WebCore/rendering/svg/legacy/LegacyRenderSVGResourceContainer.h
+index 5a30eb392..1315e0f1f 100644
+--- a/Source/WebCore/rendering/svg/legacy/LegacyRenderSVGResourceContainer.h
++++ b/Source/WebCore/rendering/svg/legacy/LegacyRenderSVGResourceContainer.h
+@@ -65,6 +65,7 @@ protected:
+ 
+     void markAllClientsForInvalidation(InvalidationMode);
+     void markAllClientsForInvalidationIfNeeded(InvalidationMode, SingleThreadWeakHashSet<RenderObject>* visitedRenderers);
++    void markAllClientsForInvalidationNow(InvalidationMode, SingleThreadWeakHashSet<RenderObject>* visitedRenderers);
+     void markClientForInvalidation(RenderObject&, InvalidationMode);
+ 
+ private:
+diff --git a/Source/WebCore/svg/animation/SVGSMILElement.cpp b/Source/WebCore/svg/animation/SVGSMILElement.cpp
+index 231e03b1b..8735558fa 100644
+--- a/Source/WebCore/svg/animation/SVGSMILElement.cpp
++++ b/Source/WebCore/svg/animation/SVGSMILElement.cpp
+@@ -50,6 +50,7 @@
+ #include "SVGVisitedElementTracking.h"
+ #include "XLinkNames.h"
+ #include <wtf/Borrow.h>
++#include <wtf/BoundedRecursion.h>
+ #include <wtf/MathExtras.h>
+ #include <wtf/RobinHoodHashSet.h>
+ #include <wtf/StdLibExtras.h>
+@@ -1284,10 +1285,22 @@ void SVGSMILElement::notifyDependentsIntervalChanged()
+     if (recursionTracking.isVisiting(*this))
+         return;
+ 
+-    SVGVisitedElementTracking::Scope recursionScope(recursionTracking, *this);
+-
+-    for (Ref dependent : m_timeDependents)
+-        dependent->createInstanceTimesFromSyncbase(this);
++    // browser-lite: a page can chain more animations than any stack holds. What is put off comes up
++    // once, so a circle of them ends.
++    static NeverDestroyed<BoundedRecursion<Ref<SVGSMILElement>>> recursion;
++    static NeverDestroyed<SVGVisitedElementTracking::VisitedSet> putOff;
++    if (recursion->isFull()) {
++        if (putOff->contains(*this))
++            return;
++        putOff->add(*this);
++    }
++    recursion->run(*this, [&](auto& element) {
++        SVGVisitedElementTracking::Scope recursionScope(recursionTracking, element.get());
++        for (Ref dependent : element->m_timeDependents)
++            dependent->createInstanceTimesFromSyncbase(element.ptr());
++    });
++    if (!recursion->isRunning())
++        putOff->clear();
+ }
+     
+ void SVGSMILElement::createInstanceTimesFromSyncbase(SVGSMILElement* syncbase)

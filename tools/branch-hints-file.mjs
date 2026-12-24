@@ -58,14 +58,19 @@ export function writeBranchHints(file, functions) {
 export function withBranchHints(bytes, list) {
   const entries = [];
   let hints = 0;
-  for (const { index, name, start, branches } of functionBranches(bytes)) {
+  for (const { index, name, start, guards, branches } of functionBranches(bytes)) {
     const own = name === undefined ? undefined : list.get(keyOf(name, branches.length));
-    if (!own) continue;
-    const offsets = own.map(({ branch, likely }) =>
-      Buffer.concat([encodeLEB(branches[branch] - start), Buffer.from([1, likely ? 1 : 0])]),
+    // A stack guard (tools/stack-guards.mjs) hardly ever finds the stack full
+    const all = guards.map((offset) => ({ offset, likely: false }));
+    for (const { branch, likely } of own ?? []) all.push({ offset: branches[branch], likely });
+    if (!all.length) continue;
+    // V8 drops the whole section when one hint is out of order
+    all.sort((a, b) => a.offset - b.offset);
+    const offsets = all.map(({ offset, likely }) =>
+      Buffer.concat([encodeLEB(offset - start), Buffer.from([1, likely ? 1 : 0])]),
     );
-    entries.push(Buffer.concat([encodeLEB(index), encodeLEB(own.length), ...offsets]));
-    hints += own.length;
+    entries.push(Buffer.concat([encodeLEB(index), encodeLEB(all.length), ...offsets]));
+    hints += all.length;
   }
   if (!entries.length) return { bytes, functions: 0, hints };
   // The section has to come before the code section

@@ -44,3 +44,36 @@ export function writeHotList(file, list) {
   ];
   writeFileSync(file, `${[...header, ...lines].join('\n')}\n`);
 }
+
+// Called at least so often on the pages of tools/branch-hints.mjs
+const FREQUENT_CALLS = 4096;
+
+/** Name hash -> calls (a power of two) of the functions in engine/frequent-functions.txt. */
+export function readFrequentFunctions(file) {
+  const list = new Map();
+  for (const line of readFileSync(file, 'utf8').split('\n')) {
+    if (!line || line.startsWith('#')) continue;
+    if (!/^[0-9a-f]{8} \d+$/.test(line)) throw new Error(`${file}: bad line "${line}"`);
+    const [hash, power] = line.split(' ');
+    list.set(hash, 2 ** Number(power));
+  }
+  return list;
+}
+
+/** Writes the functions ([{ name, calls }]) that are called often; equal names add up. */
+export function writeFrequentFunctions(file, functions) {
+  const sums = new Map();
+  for (const { name, calls } of functions) {
+    const hash = nameHash(name);
+    sums.set(hash, (sums.get(hash) ?? 0) + calls);
+  }
+  const lines = [...sums]
+    .filter(([, calls]) => calls >= FREQUENT_CALLS)
+    .map(([hash, calls]) => `${hash} ${Math.floor(Math.log2(calls))}`)
+    .sort();
+  const header = [
+    '# Engine functions that common pages call most often, for tools/stack-guards.mjs: FNV-1a hash of',
+    '# the name and the power of two of the calls. Written by tools/branch-hints.mjs.',
+  ];
+  writeFileSync(file, `${[...header, ...lines].join('\n')}\n`);
+}

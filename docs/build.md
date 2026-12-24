@@ -142,6 +142,23 @@ node tools/hot-functions.mjs build/webcore/bin   # writes engine/hot-functions.t
 node tools/hot-functions.mjs build/webcore/bin --add https://example.com/   # only adds
 ```
 
+### Stack guards
+
+Before the split `tools/stack-guards.mjs` makes the recursive functions of the engine look for
+machine stack ([deep trees](architecture.md#deep-trees), #815), half a minute. Nothing has to be
+declared for new code. Where it can choose, it guards what pages call least:
+`engine/frequent-functions.txt`, written with the branch hints, has the functions they call most. A
+recursion that cannot get deep and runs very often may go into `engine/bounded-recursions.txt`, a
+pattern for the name and the reason. A function that can leave out a part of its work where the
+stack ends looks itself with `MachineStackLevel` (`wtf/MachineStack.h`) and gets no guard. What a
+page can chain without end needs a loop, `wtf/BoundedRecursion.h` or a limit as well: also added
+stacks end. `BL_STACK_GUARDS=<file>` writes the names of the guarded functions:
+
+```bash
+cp build/webcore/bin/engine.wasm /tmp/engine.wasm   # as linked, before this step
+BL_STACK_GUARDS=/tmp/guards.txt node tools/stack-guards.mjs /tmp/engine.wasm engine/frequent-functions.txt engine/bounded-recursions.txt
+```
+
 ### Branch hints
 
 The split also writes `engine/branch-hints.txt` into the modules (WebAssembly branch hinting,
@@ -151,7 +168,7 @@ spills there. A hint never changes what the code does, a function whose number o
 goes without hints until the list is renewed (after a WebKit update, about 10 minutes):
 
 ```bash
-node tools/branch-hints.mjs build/webcore/bin   # writes engine/branch-hints.txt, then link again
+node tools/branch-hints.mjs build/webcore/bin   # writes engine/branch-hints.txt and engine/frequent-functions.txt, then link again
 ```
 
 ## Packaging

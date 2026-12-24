@@ -1280,7 +1280,8 @@ the browser stops in the middle of the engine's C++ when it is full. Deep recurs
 proxies, `toString`, `JSON.stringify`) fills the machine stack long before the shadow stack, so
 JSC's recursion checks also probe the machine stack (patch 0075, `engine/jit/MachineStack.cpp`,
 #354): the page gets a RangeError instead of the engine crashing. A check asks for 94 KB
-of room (#374), enough to throw and little enough for the deep scripts of Instagram or Twitch.
+of room (#374), enough to throw and little enough for the deep scripts of Instagram or Twitch. In
+Firefox, whose workers have twice the stack, it asks for 282 KB (#815).
 The probe is a WASM function with a frame that large, whose prologue alone checks it against the
 browser's limit (about 0.1 us); it holds for at most 64 checks and while the shadow stack stays
 within 4 KB below and 16 KB above its point, so recursions that take no shadow stack or follow a
@@ -1292,10 +1293,69 @@ the frame at once and has a second one for the JIT's 214 KB (#802): its workers 
 a script runs (iPhone 15), and a level of compiled code that goes through the interpreter takes 3 to
 4 KB there, so compiled code hands over to the interpreter earlier ([JIT](jit.md), #800). A one-character `replace` on a
 deep rope string (a string built by appending) probes too and then replaces in the resolved string
-(#368). `JSON.parse` recurses 128 levels and parses deeper values without recursion (patch 0213,
-#795). The parser and the bytecode generator take the else branches of a conditional chain
+(#368). `JSON.parse` recurses 16 levels of 3 KB and parses deeper values without recursion (patch
+0213, #819). The parser and the bytecode generator take the else branches of a conditional chain
 (`a ? b : c ? d : ...`, webpack's map of chunk names) in a loop, and the parser gives up at once
 when out of stack instead of retrying other readings of a deep literal at every level (patch
 0109, #499). Recursion through C++ (a getter calling a getter, proxies, `toString`, a `sort`
 comparator) takes about 1.1 KB of machine stack per level and so stops after 300 to 550 levels
 in Chromium, where Chromium's own pages reach thousands (open, [status](status.md)).
+
+### Deep trees
+
+The size of the machine stack is up to the browser and no page can change it: a Chromium worker has
+500 KB, one in Firefox 1 MB, in Safari 512 KB of which its own reserve leaves 350. One level of
+nested boxes takes 1 to 3.5 KB of it in Chromium and Firefox and 4 to 9 KB in Safari's first tiers,
+and script can nest them as deep as it likes. A RangeError in the middle of WebCore cannot be
+contained: nothing unwinds the C++ frames, so locks, counters and half-changed trees stay behind, in
+memory that all views share. So no recursion with a page's data may reach the end:
+
+- **A guard in every recursion** (`tools/stack-guards.mjs`, #815), a build step on the linked
+  module. It reads the call graph from the module: direct calls, and virtual calls by the slot they
+  load, with the vtables found in the data. Then it picks functions that every cycle goes through,
+  about 9700 of 98000 and of the possible ones those that pages call least, and puts a guard at
+  their start: an addition to a WebAssembly global of the thread, the size of the frame in Safari's
+  interpreter (16 bytes for each local and operand), and a comparison. New code is guarded without
+  anybody thinking of it. Left without a guard are the recursions listed in
+  `engine/bounded-recursions.txt` with the reason why they cannot get deep, those that JSC checks
+  itself, C code that uses `longjmp`, and what the graph cannot show: a cycle through the lambdas of
+  several classes at once, or through function pointers of the C libraries.
+- **More stacks** (`engine/jit/MachineStack.cpp`, patch 0220): where the counted frames reach 16 KB
+  a guard looks for more. A probe asks this stack for 188 KB (in Firefox 282) and lets the functions
+  called from there count 31 KB, in Safari 94 KB and 4 KB: the functions between two guards count
+  nothing, and an iPhone's optimizing tier inlines them into frames eight times as large. A depth where a probe
+  found room is not probed again until the next script. Without room the function runs on another
+  stack of about 1 MB: a function wrapped in `WebAssembly.promising` (JSPI) starts on one, and as
+  nothing suspends it, it returns like any call. Chromium and Firefox have that. In Safari such a
+  function runs on the caller's stack, so there another thread lends its own
+  (`engine/jit/LentStack.cpp`, `engine/js/lent-stacks.js`): the borrower waits, and the lender runs
+  the call in an instance of the engine with the borrower's thread pointer, thread locals and shadow
+  stack; what that instance imports from JavaScript it asks the borrower to call. Up to eight
+  lenders start when a tree needs them (about 25 ms and 50 MB each) and end after 30 seconds without
+  a call. A loan costs about 30 us, a new stack in Chromium 3 us. Calls to JavaScript run on
+  the first stack, where each added one takes 1 KB in Chromium and 4 KB in Firefox: 512 levels of the
+  heaviest boxes need about 50 of them. Once the first stack was full the
+  outermost function moves to an added one, not each that it calls. An added stack is refused where
+  the thread's shadow stack has less than an eighth left: nothing checks its end.
+- **Scripts run on the first stack** (patch 0227), from JSC's recursion check on: there it can probe,
+  the compiler of a long chain is seen, and the JIT's functions are in the table.
+- **Bounded render tree** (patch 0221, #816): elements deeper than 512 get no renderer, WebKit's own
+  limit. Layout, painting, hit testing, layers and the compositor look for room themselves
+  (`MachineStackLevel`, patches 0221 to 0223). They get neither the last half of the shadow stack nor
+  Safari's last three lenders, which are for the functions that must run to their end: one thread at
+  a time has those, others that need them wait for it, and it never waits for a thread that waits.
+  Without more room they leave out the rest and call `RenderView::isTooDeepAt` (the compositor does
+  not), which makes the limit of the page 1/8 smaller than that
+  depth, has that part of the tree built again before anything shows, and tries the full depth again
+  after 3, 12 and 48 seconds. The deepest trees of 36 sites (phone and desktop, 2026-12-23) have 52
+  levels (Facebook), 39 (CNN) and 36 (Notion, Booking), half of them less than 22.
+- **Loops** (patch 0224, #817) for what has no limit: `cloneNode()`, `isEqualNode()`, `textContent`,
+  the insertion, removal, adoption and deletion of a subtree walk the DOM and the shadow trees in it
+  without recursion. Nested template contents, chains of SVG animations and of gradients recurse 32
+  levels and put off the rest until the outermost call is done (`wtf/BoundedRecursion.h`).
+- **Limits** (patches 0223, 0225 and 0226, #818): selectors, media and container conditions, colors
+  and images nest 128 levels like rules, an XPath expression and the values of CSS Typed OM 512, a
+  `filter` has 256 functions, 64 in the compositor. Regular expressions and fallbacks of `var()` nest
+  as deep as the stacks allow, then they are invalid. Filters and other effects that need an image of
+  their own nest 32 deep, inner ones are left out: each takes as much memory as the view. An effect
+  that several others of its filter use is computed once (patches 0260 and 0261, #875, #876).

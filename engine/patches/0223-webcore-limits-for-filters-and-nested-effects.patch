@@ -1,0 +1,273 @@
+diff --git a/Source/WebCore/platform/graphics/skia/SkiaCompositingLayer.cpp b/Source/WebCore/platform/graphics/skia/SkiaCompositingLayer.cpp
+index 195e27b6d..5ee21d9b5 100644
+--- a/Source/WebCore/platform/graphics/skia/SkiaCompositingLayer.cpp
++++ b/Source/WebCore/platform/graphics/skia/SkiaCompositingLayer.cpp
+@@ -54,6 +54,7 @@ WTF_IGNORE_WARNINGS_IN_THIRD_PARTY_CODE_BEGIN
+ #include <skia/gpu/ganesh/gl/GrGLDirectContext.h>
+ #include <skia/utils/SkNoDrawCanvas.h>
+ WTF_IGNORE_WARNINGS_IN_THIRD_PARTY_CODE_END
++#include <wtf/MachineStack.h>
+ #include <wtf/Scope.h>
+ #include <wtf/SetForScope.h>
+ #include <wtf/TZoneMallocInlines.h>
+@@ -1500,6 +1501,13 @@ void SkiaCompositingLayer::paintWithIntermediateSurface(SkCanvas& canvas, PaintC
+         return;
+     }
+ #endif
++    if (context.surfaceNesting >= PaintContext::maximumSurfaceNesting) {
++        // The caller paints the subtree once per rectangle of its region
++        ScopedFlush autoFlush(canvas, context.imageSetBatch, ScopedFlush::Mode::FlushBeforeAndAfter);
++        clipRectIgnoringCanvasMatrix(canvas, surfaceRect);
++        paintFunction(canvas, context);
++        return;
++    }
+ 
+     auto* grContext = PlatformDisplay::sharedDisplay().skiaGrContext();
+     auto imageInfo = SkImageInfo::Make(surfaceRect.width(), surfaceRect.height(), kRGBA_8888_SkColorType, kPremul_SkAlphaType, SkColorSpace::MakeSRGB());
+@@ -1520,6 +1528,7 @@ void SkiaCompositingLayer::paintWithIntermediateSurface(SkCanvas& canvas, PaintC
+     {
+         // The filter may sample outside the damage, so paint the whole subtree and limit only the composite.
+         SetForScope scopedNoDamageRestriction(context.compositingDamageRegion, std::nullopt);
++        SetForScope scopedSurfaceNesting(context.surfaceNesting, context.surfaceNesting + 1);
+         paintFunction(*surfaceCanvas, context);
+         context.imageSetBatch.flushIfNeeded(*surfaceCanvas);
+     }
+@@ -1719,6 +1728,12 @@ void SkiaCompositingLayer::paintWithFilter(SkCanvas& canvas, PaintContext& conte
+ void SkiaCompositingLayer::paintWithFilter(SkCanvas& canvas, PaintContext& context, const TransformationMatrix& layerTransform, const TransformationMatrix& inverseLayerTransform, const FloatRect& localBounds, const SkPaint& layerPaint, FilterSurfaceAlignment alignment, PaintFunction&& paintFunction, ShouldReuseFilteredBackdrop shouldReuseFilteredBackdrop)
+ #endif
+ {
++    if (context.surfaceNesting >= PaintContext::maximumSurfaceNesting) {
++        if (shouldReuseFilteredBackdrop == ShouldReuseFilteredBackdrop::No)
++            paintFunction(canvas, context);
++        return;
++    }
++
+     // Like Chromium, paint the subtree into a surface in the layer plane at a fixed scale, filter it there and
+     // draw the result with the layer transform. SkCanvas::saveLayer() would pick the layer resolution at the
+     // center of the bounds instead, which under a perspective can be far off the resolution anywhere else.
+@@ -1858,6 +1873,7 @@ void SkiaCompositingLayer::paintWithFilter(SkCanvas& canvas, PaintContext& conte
+     {
+         // The filter may sample outside the damage, so paint the whole subtree and limit only the composite.
+         SetForScope scopedNoDamageRestriction(context.compositingDamageRegion, std::nullopt);
++        SetForScope scopedSurfaceNesting(context.surfaceNesting, context.surfaceNesting + 1);
+         paintFunction(*surfaceCanvas, context);
+         context.imageSetBatch.flushIfNeeded(*surfaceCanvas);
+     }
+@@ -1959,6 +1975,12 @@ void SkiaCompositingLayer::paintWithFilterAndMask(SkCanvas& canvas, PaintContext
+     }
+ #endif
+ 
++    // Without another surface the filter does nothing: neither do the bounds of the whole subtree
++    if (context.surfaceNesting >= PaintContext::maximumSurfaceNesting && !m_mask) {
++        paintSelfAndChildren(canvas, context);
++        return;
++    }
++
+     const auto layerTransform = combinedTransform(context);
+     const auto inverseTransform = inverseLayerPlaneTransform(layerTransform);
+     if (!inverseTransform) {
+@@ -2063,6 +2085,14 @@ void SkiaCompositingLayer::recursivePaint(SkCanvas& canvas, PaintContext& contex
+ {
+     if (context.skipAfterBackdrop)
+         return;
++    MachineStackLevel level { 4 * KB };
++    if (!level.hasRoom()) [[unlikely]] {
++        // Without more stacks the layers from here on are left out
++        WTF::withMoreMachineStack([&] {
++            recursivePaint(canvas, context);
++        });
++        return;
++    }
+ #if PLATFORM(WASM)
+     if (context.onlyLayer) {
+         paintOnlyLayer(canvas, context);
+diff --git a/Source/WebCore/platform/graphics/skia/SkiaCompositingLayer.h b/Source/WebCore/platform/graphics/skia/SkiaCompositingLayer.h
+index fc5057099..675d2a091 100644
+--- a/Source/WebCore/platform/graphics/skia/SkiaCompositingLayer.h
++++ b/Source/WebCore/platform/graphics/skia/SkiaCompositingLayer.h
+@@ -311,6 +311,10 @@ private:
+         TransformationMatrix accumulatedReplicaTransform;
+         RefPtr<SkiaCompositingLayer> paintingBackdropForLayer;
+         bool skipAfterBackdrop { false };
++        // browser-lite: each surface in a surface lives until the inner one is drawn, as large as the
++        // view: effects nested deeper are left out before they take all graphics memory of the browser
++        static constexpr unsigned maximumSurfaceNesting = 32;
++        unsigned surfaceNesting { 0 };
+         SkiaCompositingLayerImageSetBatch imageSetBatch;
+ 
+         // Painting a backdrop walks the backdrop root's subtree, which reaches the earlier backdrop-filter
+diff --git a/Source/WebCore/platform/graphics/skia/SkiaCompositingLayerFilters.cpp b/Source/WebCore/platform/graphics/skia/SkiaCompositingLayerFilters.cpp
+index efbaf5b32..42c90ce71 100644
+--- a/Source/WebCore/platform/graphics/skia/SkiaCompositingLayerFilters.cpp
++++ b/Source/WebCore/platform/graphics/skia/SkiaCompositingLayerFilters.cpp
+@@ -29,6 +29,7 @@
+ #if USE(COORDINATED_GRAPHICS) && USE(SKIA)
+ #include "ColorMatrix.h"
+ #include "FilterOperations.h"
++#include <algorithm>
+ WTF_IGNORE_WARNINGS_IN_THIRD_PARTY_CODE_BEGIN
+ #include <skia/core/SkColorFilter.h>
+ #include <skia/effects/SkImageFilters.h>
+@@ -93,9 +94,18 @@ sk_sp<SkImageFilter> create(const FilterOperation& filterOperation, sk_sp<SkImag
+ 
+ sk_sp<SkImageFilter> create(const FilterOperations& filterOperations, SkTileMode blurTileMode)
+ {
++    // browser-lite: each one is around those before it, for Skia a recursion, drawn anew for each frame.
++    // A shadow has them twice, below and above, so each one more doubles the work: 32 took hours
++    constexpr size_t maximumFunctions = 64;
++    constexpr size_t maximumShadows = 12;
++    size_t shadows = 0;
+     sk_sp<SkImageFilter> filter;
+-    for (const auto& filterOperation : filterOperations)
+-        filter = create(filterOperation, filter, blurTileMode);
++    for (size_t i = 0; i < std::min(filterOperations.size(), maximumFunctions); ++i) {
++        auto& operation = *filterOperations.at(i);
++        if (operation.type() == FilterOperation::Type::DropShadow && ++shadows > maximumShadows)
++            break;
++        filter = create(operation, filter, blurTileMode);
++    }
+     return filter;
+ }
+ 
+diff --git a/Source/WebCore/rendering/CSSFilterRenderer.cpp b/Source/WebCore/rendering/CSSFilterRenderer.cpp
+index e45f16e15..e4f435f76 100644
+--- a/Source/WebCore/rendering/CSSFilterRenderer.cpp
++++ b/Source/WebCore/rendering/CSSFilterRenderer.cpp
+@@ -154,7 +154,12 @@ RefPtr<FilterFunction> CSSFilterRenderer::buildFilterFunction(RenderElement& ren
+ 
+ bool CSSFilterRenderer::buildFilterFunctions(RenderElement& renderer, const Style::Filter& filter, OptionSet<FilterRenderingMode> preferredRenderingModes, OptionSet<FilterRenderingOption> renderingOptions, const GraphicsContext& destinationContext)
+ {
++    // browser-lite: every function is an image around the ones before it, for Skia a recursion
++    // (SkiaCompositingLayerFilters.cpp has its own limits)
++    constexpr unsigned maximumFunctions = 256;
+     for (auto& value : filter) {
++        if (m_functions.size() > maximumFunctions)
++            break;
+         auto function = buildFilterFunction(renderer, value, preferredRenderingModes, renderingOptions, destinationContext);
+         if (!function)
+             continue;
+diff --git a/Source/WebCore/rendering/svg/SVGRenderSupport.cpp b/Source/WebCore/rendering/svg/SVGRenderSupport.cpp
+index c80ba65c4..4458d162d 100644
+--- a/Source/WebCore/rendering/svg/SVGRenderSupport.cpp
++++ b/Source/WebCore/rendering/svg/SVGRenderSupport.cpp
+@@ -58,6 +58,7 @@
+ #include "SVGClipPathElement.h"
+ #include "SVGElementTypeHelpers.h"
+ #include "SVGGeometryElement.h"
++#include "SVGRenderingContext.h"
+ #include "SVGResources.h"
+ #include "SVGResourcesCache.h"
+ #include "Settings.h"
+@@ -66,6 +67,7 @@
+ #include "TransformState.h"
+ #include "VisibleRectContext.h"
+ #include <numbers>
++#include <wtf/SetForScope.h>
+ 
+ namespace WebCore {
+ 
+@@ -379,6 +381,12 @@ void SVGRenderSupport::intersectRepaintRectWithResources(const RenderElement& re
+     if (!resources)
+         return;
+ 
++    // browser-lite: without the resource the rectangle is only larger than needed
++    static unsigned nesting;
++    if (nesting >= SVGRenderingContext::maximumResourceNesting)
++        return;
++    SetForScope nestingScope(nesting, nesting + 1);
++
+     if (LegacyRenderSVGResourceFilter* filter = resources->filter())
+         repaintRect = filter->resourceBoundingBox(renderer, repaintRectCalculation);
+ 
+diff --git a/Source/WebCore/rendering/svg/SVGRenderingContext.cpp b/Source/WebCore/rendering/svg/SVGRenderingContext.cpp
+index aa773d119..32eefcf76 100644
+--- a/Source/WebCore/rendering/svg/SVGRenderingContext.cpp
++++ b/Source/WebCore/rendering/svg/SVGRenderingContext.cpp
+@@ -48,6 +48,7 @@
+ #include "StylePrimitiveNumericTypes+Evaluation.h"
+ #include <numbers>
+ #include <wtf/MathExtras.h>
++#include <wtf/SetForScope.h>
+ 
+ namespace WebCore {
+ 
+@@ -245,6 +246,12 @@ AffineTransform SVGRenderingContext::calculateTransformationToOutermostCoordinat
+ 
+ void SVGRenderingContext::renderSubtreeToContext(GraphicsContext& context, RenderElement& item, const AffineTransform& subtreeContentTransformation)
+ {
++    // browser-lite: a pattern filled with a pattern and so on, each into an image of its own
++    static unsigned nesting;
++    if (nesting >= maximumResourceNesting)
++        return;
++    SetForScope nestingScope(nesting, nesting + 1);
++
+     // Rendering into a buffer implies we're being used for masking, clipping, patterns or filters. In each of these
+     // cases we don't want to paint the selection.
+     PaintInfo info(context, LayoutRect::infiniteRect(), PaintPhase::Foreground, PaintBehavior::SkipSelectionHighlight);
+diff --git a/Source/WebCore/rendering/svg/SVGRenderingContext.h b/Source/WebCore/rendering/svg/SVGRenderingContext.h
+index c23fa11c3..71252883e 100644
+--- a/Source/WebCore/rendering/svg/SVGRenderingContext.h
++++ b/Source/WebCore/rendering/svg/SVGRenderingContext.h
+@@ -65,6 +65,10 @@ public:
+ 
+     bool pathClippingIsEntirelyWithinRendererContents() const { return m_pathClippingIsEntirelyWithinRendererContents; }
+ 
++    // browser-lite: how deep clips, masks, patterns and filter images are used inside each other. What is
++    // deeper is left out: painting, hit testing and bounds recurse through them
++    static constexpr unsigned maximumResourceNesting = 32;
++
+     static void renderSubtreeToContext(GraphicsContext&, RenderElement&, const AffineTransform&);
+     static void clipToImageBuffer(GraphicsContext&, const FloatRect& targetRect, const FloatSize& scale, RefPtr<ImageBuffer>&, bool safeToClear);
+ 
+diff --git a/Source/WebCore/rendering/svg/legacy/LegacyRenderSVGResourceClipper.cpp b/Source/WebCore/rendering/svg/legacy/LegacyRenderSVGResourceClipper.cpp
+index 07ce3cffe..114a3549b 100644
+--- a/Source/WebCore/rendering/svg/legacy/LegacyRenderSVGResourceClipper.cpp
++++ b/Source/WebCore/rendering/svg/legacy/LegacyRenderSVGResourceClipper.cpp
+@@ -46,6 +46,7 @@
+ #include "SVGUseElement.h"
+ #include "SVGVisitedRendererTracking.h"
+ #include "StyleComputedStyle+GettersInlines.h"
++#include <wtf/SetForScope.h>
+ #include <wtf/TZoneMallocInlines.h>
+ #include <wtf/text/TextStream.h>
+ 
+@@ -191,6 +192,12 @@ auto LegacyRenderSVGResourceClipper::applyClippingToContext(GraphicsContext& con
+ {
+     LOG_WITH_STREAM(SVG, stream << "LegacyRenderSVGResourceClipper " << this << " applyClippingToContext: renderer " << &renderer << " objectBoundingBox " << objectBoundingBox << " clippedContentBounds " << clippedContentBounds);
+ 
++    // browser-lite: a clip path clipped by a clip path and so on
++    static unsigned nesting;
++    if (nesting >= SVGRenderingContext::maximumResourceNesting)
++        return { };
++    SetForScope nestingScope(nesting, nesting + 1);
++
+     AffineTransform animatedLocalTransform = protect(clipPathElement())->animatedLocalTransform();
+ 
+     auto clipResult = pathOnlyClipping(context, renderer, animatedLocalTransform, objectBoundingBox, usedZoom);
+@@ -331,6 +338,9 @@ bool LegacyRenderSVGResourceClipper::hitTestClipContent(const FloatRect& objectB
+     SVGVisitedRendererTracking recursionTracking(s_visitedSet);
+     if (recursionTracking.isVisiting(*this))
+         return false;
++    // browser-lite: nothing is painted through more clips either
++    if (s_visitedSet->computeSize() >= SVGRenderingContext::maximumResourceNesting)
++        return false;
+ 
+     SVGVisitedRendererTracking::Scope recursionScope(recursionTracking, *this);
+ 
+diff --git a/Source/WebCore/rendering/svg/legacy/SVGResourcesCycleSolver.cpp b/Source/WebCore/rendering/svg/legacy/SVGResourcesCycleSolver.cpp
+index b2989c230..4d8a131f3 100644
+--- a/Source/WebCore/rendering/svg/legacy/SVGResourcesCycleSolver.cpp
++++ b/Source/WebCore/rendering/svg/legacy/SVGResourcesCycleSolver.cpp
+@@ -41,6 +41,12 @@ bool SVGResourcesCycleSolver::resourceContainsCycles(LegacyRenderSVGResourceCont
+     if (acyclicResources.contains(resource))
+         return false;
+ 
++    // browser-lite: a chain far longer than anything shows (SVGRenderingContext::maximumResourceNesting)
++    // counts as a cycle and is broken too
++    constexpr unsigned maximumChain = 256;
++    if (activeResources.computeSize() >= maximumChain)
++        return true;
++
+     activeResources.add(resource);
+     auto activeResourceAcquisition = WTF::makeScopeExit([&]() {
+         activeResources.remove(resource);

@@ -3,6 +3,8 @@
 // CHROMIUM_PATH, FIREFOX_PATH or WEBKIT_PATH start another executable. Firefox runs headed when
 // DISPLAY is set (`xvfb-run -a`): headless Firefox has no WebGL, headed under Xvfb it has WebGL 2
 // (llvmpipe).
+import { writeFileSync } from 'node:fs';
+import path from 'node:path';
 import { chromium, firefox, webkit } from 'playwright';
 import { tempDir } from './processes.mjs';
 
@@ -19,9 +21,12 @@ export const NO_WEBGL = ['--disable-gpu', '--disable-software-rasterizer'];
 
 // Firefox preferences that stand in for the Chromium switches of the tests; other switches are
 // dropped. Firefox has no clipboard permission, the testing pref lets pages read without a prompt.
-// Sound starts without a gesture, like in headless Chromium.
+// Sound starts without a gesture, like in headless Chromium. With a debugger, which Playwright is,
+// Firefox records the whole stack for every promise: 9 ms for each machine stack that the engine
+// adds (docs/architecture.md, "Deep trees").
 const FIREFOX_BASE_PREFS = {
   'dom.events.testing.asyncClipboard': true,
+  'javascript.options.asyncstack': false,
   'media.autoplay.default': 0,
   'media.autoplay.blocking_policy': 0,
 };
@@ -39,12 +44,27 @@ const GRANTABLE = {
   webkit: new Set(['geolocation']),
 };
 
+let phoneWebKit;
+/**
+ * WebKit with the thread stack of an iPhone, 512 KB: on Linux it takes the limit of the process,
+ * 8 MB, in which nothing of the engine runs out of stack (engine/jit/MachineStack.cpp).
+ */
+function webkitWithPhoneStacks() {
+  if (!phoneWebKit) {
+    phoneWebKit = path.join(tempDir('webkit'), 'webkit.sh');
+    const executable = process.env.WEBKIT_PATH || webkit.executablePath();
+    writeFileSync(phoneWebKit, `#!/bin/sh\nulimit -s 512\nexec '${executable}' "$@"\n`, {
+      mode: 0o755,
+    });
+  }
+  return phoneWebKit;
+}
+
 /** Launch options of the browser under test; args are Chromium switches. */
 function launchOptions(args, options) {
   if (BROWSER === 'chromium')
     return { executablePath: process.env.CHROMIUM_PATH || undefined, args, ...options };
-  if (BROWSER === 'webkit')
-    return { executablePath: process.env.WEBKIT_PATH || undefined, ...options };
+  if (BROWSER === 'webkit') return { executablePath: webkitWithPhoneStacks(), ...options };
   return {
     executablePath: process.env.FIREFOX_PATH || undefined,
     headless: !process.env.DISPLAY,

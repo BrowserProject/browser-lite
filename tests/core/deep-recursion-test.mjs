@@ -1,12 +1,9 @@
 // Deep recursion of page scripts goes on in the interpreter when compiled code runs out of the
 // host's machine stack (engine/jit/WasmJIT.cpp, #800): React's recursion over 5000 levels, plain
-// recursion with many values, and recursion through C++. WebKit gets the thread stack of an
-// iPhone (512 KB, on Linux it takes the process's limit), where these stopped with a RangeError.
-import { readFileSync, writeFileSync } from 'node:fs';
-import path from 'node:path';
-import { webkit } from 'playwright';
+// recursion with many values, and recursion through C++. With the thread stack of an iPhone, which
+// WebKit gets in all tests (lib/browser.mjs), these stopped with a RangeError.
+import { readFileSync } from 'node:fs';
 import {
-  BROWSER,
   check,
   collect,
   finish,
@@ -14,7 +11,6 @@ import {
   openHost,
   serve,
   startStack,
-  tempDir,
   timeLimit,
 } from '../lib/index.mjs';
 
@@ -24,15 +20,8 @@ const { url } = await serve((req, res) => {
   res.writeHead(200, { 'Content-Type': 'text/html' }).end(html);
 });
 
-function smallStacks() {
-  const script = path.join(tempDir('webkit'), 'webkit.sh');
-  const executable = process.env.WEBKIT_PATH || webkit.executablePath();
-  writeFileSync(script, `#!/bin/sh\nulimit -s 512\nexec '${executable}' "$@"\n`, { mode: 0o755 });
-  return { executablePath: script };
-}
-
 const stack = await startStack();
-const browser = await launch(BROWSER === 'webkit' ? smallStacks() : {});
+const browser = await launch();
 const page = await browser.newPage();
 const results = collect(page);
 await openHost(page, stack.app({ url }));

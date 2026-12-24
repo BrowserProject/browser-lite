@@ -9,8 +9,12 @@
 // The same in a worker of the page. Every engine thread that probed its machine stack trusts the
 // probe by a frame after a test of a few milliseconds, also under V8's sampling profiler (its
 // first version took 60 to 1000 ms there).
+// DOM trees, regular expressions, selectors and style sheets nested ten times deeper than what ended
+// the engine before (fixtures/deep-trees.html) work or fail with an error, also where script has
+// used up the stack.
 //
 //   node tests/core/stack-test.mjs [engine-dir]
+import { readFileSync } from 'node:fs';
 import {
   BROWSER,
   check,
@@ -19,13 +23,14 @@ import {
   evalPage,
   finish,
   launch,
+  load,
   openHost,
   serve,
   startStack,
   timeLimit,
 } from '../lib/index.mjs';
 
-timeLimit();
+timeLimit(600000);
 
 // Runs in the engine page: one line "name:result" per case
 function stackCases() {
@@ -177,8 +182,11 @@ function startWorker() {
   worker.onerror = (e) => console.log('RESULT workerCases=' + encodeURIComponent('error:' + e.message));
 }
 </script>`;
+const deepTrees = readFileSync(new URL('../fixtures/deep-trees.html', import.meta.url));
 const { url: siteURL } = await serve((req, res) => {
-  res.writeHead(200, { 'Content-Type': 'text/html' }).end(PAGE);
+  res
+    .writeHead(200, { 'Content-Type': 'text/html' })
+    .end(req.url.startsWith('/deep') ? deepTrees : PAGE);
 });
 
 const stack = await startStack();
@@ -199,11 +207,21 @@ const expected = Object.fromEntries(
     .split(' ')
     .map((line) => line.split(':')),
 );
+// The stack of an iPhone holds less than 100 levels of the recursions through C++ (deep-recursion-test
+// checks 40): a RangeError there too
+const MAY_THROW = [
+  'stringifyDeep',
+  'orDeep',
+  'orAfterDeep',
+  ...(BROWSER === 'webkit'
+    ? ['getter100', 'getter250', 'toString100', 'arrays300', 'objects300', 'after']
+    : []),
+];
 // skip: cases not checked (profiled below)
 const checkCases = (cases, prefix, skip = []) => {
   for (const [name, value] of Object.entries(expected)) {
     if (skip.includes(name)) continue;
-    const ok = ['stringifyDeep', 'orDeep', 'orAfterDeep'].includes(name)
+    const ok = MAY_THROW.includes(name)
       ? [value, 'RangeError'].includes(cases[name])
       : cases[name] === value;
     check(`${prefix}${name}: ${value}`, ok, cases[name]);
@@ -240,10 +258,49 @@ const probeOf = (worker) =>
     worker
       .evaluate(() => {
         const probe = globalThis.blMachineStack;
-        return probe && { calibrationMs: probe.calibrationMs, frame: !!probe.frame };
+        if (!probe) return probe;
+        const fits = (call) => {
+          try {
+            call();
+            return true;
+          } catch {
+            return false;
+          }
+        };
+        // The room left in KB, by frames of known size, and the least with which a probe found its own
+        const room = () => {
+          let least = 0;
+          let most = 8000;
+          while (most - least > 8) {
+            const middle = (least + most) >> 1;
+            if (fits(() => probe.recursion(middle))) least = middle;
+            else most = middle;
+          }
+          return (least * 313) / 1024;
+        };
+        const leastRoom = (frame) => {
+          let found = Number.POSITIVE_INFINITY;
+          const descend = () => {
+            if (!fits(() => frame(0))) return;
+            found = room();
+            fits(() => skip(20));
+          };
+          const skip = (levels) => (levels ? skip(levels - 1) : descend());
+          descend();
+          return found;
+        };
+        return {
+          calibrationMs: probe.calibrationMs,
+          frame: !!probe.engineFrame,
+          size: probe.isLarge ? 282 : 188,
+          room: probe.engineFrame && [
+            probe.frame && leastRoom(probe.frame),
+            leastRoom(probe.engineFrame),
+          ],
+        };
       })
       .catch(() => null),
-    new Promise((resolve) => setTimeout(() => resolve(null), 3000)),
+    new Promise((resolve) => setTimeout(() => resolve(null), 20000)),
   ]);
 const probes = (await Promise.all(page.workers().map(probeOf))).filter(
   (probe) => probe?.calibrationMs != null,
@@ -256,8 +313,88 @@ if (BROWSER !== 'webkit') {
     probes.every((probe) => probe.frame),
     probes.length,
   );
+  check(
+    'the frames only fit where their room is left',
+    probes.every(
+      ({ room: [small, large], size }) =>
+        (small ?? 94) > 85 && large > 0.9 * size && large < 1.2 * size,
+    ),
+    probes.map(({ room, size }) => `${room?.map(Math.round)} KB for 94,${size}`).join('; '),
+  );
   const slowest = Math.max(...probes.map((probe) => probe.calibrationMs));
   check('the test of the probe took at most 20 ms', slowest <= 20, `${slowest.toFixed(1)} ms`);
 }
+
+// What a deep tree or source gives, or an error the page can catch
+const DEEP = {
+  dom: /^20000,deep,true,false,320004,10,20000,true$/,
+  shadowTrees: /^true,false$/,
+  shadowClone: /^5000$/,
+  slots: /^ok$/,
+  templates: /^5001$/,
+  xpath: /^101,(20001|SyntaxError)$/,
+  xpathParts: /^1,1,SyntaxError,SyntaxError$/,
+  cutSiblings: /^true,true$/,
+  compiledInEvent: /^ok$/,
+  nestedEvents: /^ok$/,
+  regexpGroups: /^(true|SyntaxError|RangeError)$/,
+  regexpLoops: /^(true|SyntaxError|RangeError)$/,
+  regexpChoices: /^(true|SyntaxError|RangeError)$/,
+  regexpDepths: BROWSER === 'webkit' ? /./ : /^true(,(true|SyntaxError|RangeError))+$/,
+  regexpSets: /^(true|SyntaxError|RangeError)$/,
+  regexpAtEndOfStack: /^(true|SyntaxError|RangeError)$/,
+  is: /^(true|false|SyntaxError)$/,
+  not: /^(true|false|SyntaxError)$/,
+  nthChild: /^(true|false|SyntaxError)$/,
+  isNested100: /^true$/,
+  isAtEndOfStack: BROWSER === 'webkit' ? /^(true|false)$/ : /^true$/,
+  isInSheet: /^true$/,
+  rules: /^true$/,
+  media: /^true$/,
+  supports: /^true$/,
+  mediaQuery: /^boolean$/,
+  calc: /^ok$/,
+  max: /^ok$/,
+  variableChain: /^ok$/,
+  variables: /^ok$/,
+  colors: /^ok$/,
+  images: /^ok$/,
+  jsonAtEndOfStack: /^5000$/,
+  selectorLength: /^false true,false true$/,
+  filterList: /^ok$/,
+  layerFilter: /^ok$/,
+  layerBackdrop: /^ok$/,
+  layerBlur: /^ok$/,
+  typedValues: /^(string|RangeError)$/,
+  keyRange: /^(object|DataError)$/,
+  keyRange1900: /^object$/,
+  awaits: /^(function|SyntaxError|RangeError)$/,
+  parsedAtEndOfStack: /^x$/,
+  animations: /^ok$/,
+  gradients: /^ok$/,
+  patterns: /^ok$/,
+  nestedPatterns: /^ok$/,
+  nestedMasks: /^ok$/,
+  nestedClips: /^ok$/,
+  clippedClips: /^ok$/,
+  nestedMarkers: /^ok$/,
+};
+await load(page, `${siteURL}deep?cases=${Object.keys(DEEP).join()}`);
+let alive = true;
+for (const [name, expected] of Object.entries(DEEP)) {
+  const result = alive ? await results.wait(name, 120000) : null;
+  // Why the engine ended, or nothing when it hangs
+  const crash =
+    alive && result === null
+      ? await page.evaluate(() => window.blHost?.events?.find((event) => /^crash/.test(event)))
+      : '';
+  alive = result !== null;
+  check(
+    `deep ${name}`,
+    alive && expected.test(decodeURIComponent(result)),
+    result ?? `no result ${crash ?? ''}`,
+  );
+}
+check('the page keeps running after deep trees', (await results.wait('finished', 30000)) === '1');
 await browser.close();
 finish();

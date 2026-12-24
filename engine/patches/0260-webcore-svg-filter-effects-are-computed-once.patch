@@ -1,0 +1,195 @@
+diff --git a/Source/WebCore/svg/graphics/filters/SVGFilterGraph.h b/Source/WebCore/svg/graphics/filters/SVGFilterGraph.h
+index 460fd73f8..ed07f36eb 100644
+--- a/Source/WebCore/svg/graphics/filters/SVGFilterGraph.h
++++ b/Source/WebCore/svg/graphics/filters/SVGFilterGraph.h
+@@ -28,6 +28,7 @@
+ 
+ #include "SourceAlpha.h"
+ #include "SourceGraphic.h"
++#include <wtf/HashSet.h>
+ #include <wtf/text/AtomStringHash.h>
+ #include <wtf/text/WTFString.h>
+ 
+@@ -78,6 +79,8 @@ public:
+ 
+     NodeType* lastNode() const { return m_lastNode.get(); }
+ 
++    // browser-lite: a node is visited once for each path to it, which doubles with every one that is an
++    // input twice. The callback ends such a visit by returning false.
+     template<typename Callback>
+     bool visit(NOESCAPE const Callback& callback)
+     {
+@@ -89,6 +92,20 @@ public:
+         return visit(*lastNode, stack, 0, callback);
+     }
+ 
++    // browser-lite: the order of visit() from its end, inputs first, but a node comes with its inputs
++    // only the first time and alone for each further use, so there is one visit per input.
++    template<typename Callback>
++    bool visitInputsFirst(NOESCAPE const Callback& callback)
++    {
++        RefPtr lastNode = m_lastNode;
++        if (!lastNode)
++            return false;
++
++        HashSet<Ref<NodeType>> visited;
++        Vector<Ref<NodeType>> stack;
++        return visitInputsFirst(*lastNode, visited, stack, 0, callback);
++    }
++
+ protected:
+     static bool isSourceName(const AtomString& name)
+     {
+@@ -104,7 +121,8 @@ protected:
+ 
+         stack.append(node);
+ 
+-        callback(node, level);
++        if (!callback(node, level))
++            return false;
+ 
+         for (auto& input : getNodeInputs(node)) {
+             if (!visit(input, stack, level + 1, callback))
+@@ -118,6 +136,29 @@ protected:
+         return true;
+     }
+ 
++    template<typename Callback>
++    bool visitInputsFirst(NodeType& node, HashSet<Ref<NodeType>>& visited, Vector<Ref<NodeType>>& stack, unsigned level, NOESCAPE const Callback& callback)
++    {
++        // A cycle is detected.
++        if (stack.containsIf([&](auto& item) { return item.ptr() == &node; }))
++            return false;
++
++        if (visited.add(node).isNewEntry) {
++            stack.append(node);
++
++            auto inputs = getNodeInputs(node);
++            for (size_t i = inputs.size(); i--;) {
++                if (!visitInputsFirst(inputs[i], visited, stack, level + 1, callback))
++                    return false;
++            }
++
++            stack.removeLast();
++        }
++
++        callback(node, level);
++        return true;
++    }
++
+     HashMap<AtomString, Ref<NodeType>> m_namedNodes;
+     HashMap<Ref<NodeType>, NodeVector> m_nodeInputs;
+     RefPtr<NodeType> m_lastNode;
+diff --git a/Source/WebCore/svg/graphics/filters/SVGFilterRenderer.cpp b/Source/WebCore/svg/graphics/filters/SVGFilterRenderer.cpp
+index 506bcdea5..6c14011e9 100644
+--- a/Source/WebCore/svg/graphics/filters/SVGFilterRenderer.cpp
++++ b/Source/WebCore/svg/graphics/filters/SVGFilterRenderer.cpp
+@@ -140,7 +140,7 @@ std::optional<std::tuple<SVGFilterExpression, FilterEffectVector>> SVGFilterRend
+     SVGFilterExpression expression;
+     auto effects = graph.nodes();
+ 
+-    bool success = graph.visit([&](FilterEffect& effect, unsigned level) {
++    bool success = graph.visitInputsFirst([&](FilterEffect& effect, unsigned level) {
+         auto index = effects.findIf([&](auto& item) {
+             return item.ptr() == &effect;
+         });
+@@ -151,7 +151,6 @@ std::optional<std::tuple<SVGFilterExpression, FilterEffectVector>> SVGFilterRend
+     if (!success)
+         return std::nullopt;
+ 
+-    expression.reverse();
+     expression.shrinkToFit();
+     return { { WTF::move(expression), WTF::move(effects) } };
+ }
+@@ -181,7 +180,7 @@ bool SVGFilterRenderer::isIdentity(SVGFilterElement& filterElement)
+         return false;
+ 
+     bool isIdentity = true;
+-    graph->visit([&](SVGFilterPrimitiveStandardAttributes& primitive, unsigned) {
++    graph->visitInputsFirst([&](SVGFilterPrimitiveStandardAttributes& primitive, unsigned) {
+         if (!primitive.isIdentity())
+             isIdentity = false;
+     });
+@@ -205,7 +204,14 @@ IntOutsets SVGFilterRenderer::calculateOutsets(SVGFilterElement& filterElement,
+         return lastLevelOutsets;
+     });
+ 
++    // browser-lite: more paths than any filter of a page needs, see visit()
++    constexpr unsigned maximumVisits = 1024;
++    unsigned visits = 0;
++
+     bool result = graph->visit([&](SVGFilterPrimitiveStandardAttributes& primitive, unsigned level) {
++        if (++visits > maximumVisits)
++            return false;
++
+         auto primitiveOutsets = primitive.outsets(targetBoundingBox, filterElement.primitiveUnits());
+         unsigned lastLevel = outsetsStack.isEmpty() ? 0 : outsetsStack.last().second;
+ 
+@@ -216,8 +222,17 @@ IntOutsets SVGFilterRenderer::calculateOutsets(SVGFilterElement& filterElement,
+         }
+ 
+         outsetsStack.append(std::make_pair(primitiveOutsets, level));
++        return true;
+     });
+ 
++    if (visits > maximumVisits) {
++        // No path is longer than all primitives in a row
++        IntOutsets outsets;
++        for (Ref primitive : childrenOfType<SVGFilterPrimitiveStandardAttributes>(filterElement))
++            outsets += primitive->outsets(targetBoundingBox, filterElement.primitiveUnits());
++        return outsets;
++    }
++
+     if (!result)
+         return IntOutsets();
+ 
+@@ -340,10 +355,28 @@ RefPtr<FilterImage> SVGFilterRenderer::apply(FilterImage* sourceImage, FilterRes
+ 
+     FilterImageVector stack;
+ 
++    // browser-lite: the image of an effect that is an input several times waits here for its last use
++    struct Uses {
++        unsigned left { 0 };
++        RefPtr<FilterImage> image;
++    };
++    Vector<Uses> effectUses(m_effects.size());
++    for (auto& term : m_expression)
++        ++effectUses[term.index].left;
++
+     for (auto& term : m_expression) {
+         auto& effect = m_effects[term.index];
+         auto& geometry = term.geometry;
+ 
++        auto& uses = effectUses[term.index];
++        --uses.left;
++        if (uses.image) {
++            stack.append(*uses.image);
++            if (!uses.left)
++                uses.image = nullptr;
++            continue;
++        }
++
+         if (effect->filterType() == FilterEffect::Type::SourceGraphic) {
+             if (RefPtr result = results.effectResult(effect)) {
+                 stack.append(result.releaseNonNull());
+@@ -364,6 +397,8 @@ RefPtr<FilterImage> SVGFilterRenderer::apply(FilterImage* sourceImage, FilterRes
+         if (!result)
+             return nullptr;
+ 
++        if (uses.left)
++            uses.image = result;
+         stack.append(result.releaseNonNull());
+     }
+ 
+@@ -421,8 +456,9 @@ TextStream& SVGFilterRenderer::externalRepresentation(TextStream& ts, FilterRepr
+         auto& effect = m_effects[term.index];
+ 
+         // SourceAlpha is a built-in effect. No need to say SourceGraphic is its input.
+-        if (effect->filterType() == FilterEffect::Type::SourceAlpha)
+-            ++it;
++        // browser-lite: which comes only with its first use
++        if (auto next = it + 1; effect->filterType() == FilterEffect::Type::SourceAlpha && next != end && m_effects[next->index]->filterType() == FilterEffect::Type::SourceGraphic)
++            it = next;
+ 
+         TextStream::IndentScope indentScope(ts, term.level);
+         effect->externalRepresentation(ts, representation);

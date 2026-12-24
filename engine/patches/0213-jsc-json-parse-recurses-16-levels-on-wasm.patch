@@ -16,10 +16,10 @@ index c690d3637..2b1eb1a38 100644
  
 +#if OS(EMSCRIPTEN)
 +    // browser-lite: a level takes about 1 KB of the shadow stack, which JSC's limits measure, and 3 KB
-+    // of the machine stack, which they do not (engine/jit/MachineStack.cpp). Deeper values go to
-+    // parse(), which does not recurse.
++    // of the machine stack, which they do not. Script always has about 60 KB of it left
++    // (engine/jit/MachineStack.cpp). Deeper values go to parse(), which does not recurse.
 +    SetForScope nesting { m_nesting, m_nesting + 1 };
-+    if (m_nesting > 128) [[unlikely]]
++    if (m_nesting > 16) [[unlikely]]
 +        return parse(vm, StartParseExpression, nullptr);
 +#endif
 +

@@ -1,0 +1,556 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Deep trees</title>
+<style>
+  body { margin: 0; font: 16px sans-serif }
+</style>
+<body>
+<script>
+  // Trees and nested sources far deeper than the machine stack holds. Every case reports what it
+  // could see: Chromium's own tab ends with most of them. ?cases=a,b runs only these.
+  const SVG = 'http://www.w3.org/2000/svg';
+  const frame = () => new Promise((resolve) => requestAnimationFrame(() => setTimeout(resolve, 30)));
+
+  const MATHML = 'http://www.w3.org/1998/Math/MathML';
+  // Fewer or more levels than the case has: ?levels=100
+  const levels = Number(new URLSearchParams(location.search).get('levels'));
+
+  // n elements in each other with a text in the innermost: the outermost and the innermost
+  function nest(tag, css, n, namespace = 'http://www.w3.org/1999/xhtml') {
+    const root = document.createElementNS(namespace, tag);
+    root.style.cssText = css;
+    let leaf = root;
+    for (let i = 1; i < n; i++) leaf = leaf.appendChild(leaf.cloneNode());
+    leaf.append('deep');
+    return [root, leaf];
+  }
+
+  // Everything that walks the render tree: layout, paint, compositing, hit testing, a change deep
+  // down, scrolling, selection, search, editing, focus, text and the end of the tree, each also where
+  // script has used up the stack. Returns how deep it was rendered.
+  const boxes = (css, n, tag = 'div', namespace) => async () => {
+    const [root, leaf] = nest(tag, css, levels || n, namespace);
+    document.body.append(root);
+    root.offsetHeight;
+    await frame();
+    let depth = 0;
+    for (let element = root; element && element.getClientRects().length; element = element.firstElementChild)
+      depth++;
+    leaf.firstChild.data = 'changed';
+    leaf.style.paddingLeft = '1px';
+    root.tabIndex = 0;
+    for (const work of WALKS) {
+      work(root, leaf);
+      atEndOfStack(() => work(root, leaf));
+    }
+    await frame();
+    scrollBy(0, 40);
+    getSelection().selectAllChildren(document.body);
+    await frame();
+    root.remove();
+    await frame();
+    return depth;
+  };
+  const WALKS = [
+    (root, leaf) => leaf.getBoundingClientRect() && leaf.offsetTop,
+    () => document.elementFromPoint(5, 5),
+    () => document.caretRangeFromPoint(5, 5),
+    (root) => getSelection().selectAllChildren(root),
+    () => String(getSelection()),
+    () => window.find('changed'),
+    () => document.body.innerText,
+    (root) => {
+      root.style.outline = 'auto';
+      root.focus({ focusVisible: true });
+      root.offsetHeight;
+    },
+    (root) => {
+      root.style.display = 'none';
+      root.offsetHeight;
+      root.style.display = '';
+      root.offsetHeight;
+    },
+    (root) => {
+      root.remove();
+      document.body.append(root);
+      root.offsetHeight;
+    },
+    (root) => {
+      const copy = document.createElement('div');
+      copy.innerHTML = root.outerHTML;
+      document.body.append(copy);
+      copy.offsetHeight;
+      copy.remove();
+    },
+  ];
+
+  // Runs work where JS has just run out of stack, so with as little left as script ever has
+  function atEndOfStack(work) {
+    let done = false;
+    let value;
+    const level = () => {
+      try {
+        ({ get next() { level(); } }).next;
+      } catch (error) {
+        if (!(error instanceof RangeError)) throw error;
+      }
+      if (done) return;
+      value = work();
+      done = true;
+    };
+    level();
+    return value;
+  }
+
+  const layoutAtEndOfStack = (css, n) => async () => {
+    const [root] = nest('div', css, n);
+    document.body.append(root);
+    atEndOfStack(() => root.offsetHeight);
+    atEndOfStack(() => document.elementFromPoint(5, 5));
+    await frame();
+    const height = root.offsetHeight;
+    root.remove();
+    await frame();
+    return height > 0;
+  };
+
+  // Filters while the page tries again how deep its trees may be: the compositor then gets all levels
+  async function filterAfterRetry() {
+    for (const name of ['block', 'flex', 'table', 'empty']) {
+      await cases[name]();
+      await new Promise((resolve) => setTimeout(resolve, 3500));
+    }
+    return cases.filter();
+  }
+
+  // The compositor paints a deep tree in every frame while the page parses, copies and lays out others
+  async function twoThreads() {
+    const [root] = nest('div', 'filter: blur(.1px)', 1800);
+    document.body.append(root);
+    root.animate([{ transform: 'none' }, { transform: 'translateX(9px)' }], { duration: 300, iterations: Infinity });
+    const html = '<div>'.repeat(1800);
+    const end = performance.now() + 5000;
+    while (performance.now() < end) {
+      const copy = document.createElement('div');
+      copy.innerHTML = html;
+      document.body.append(copy.cloneNode(true));
+      document.caretRangeFromPoint(5, 5);
+      document.body.lastChild.remove();
+      await frame();
+    }
+    root.remove();
+    await frame();
+    return 'ok';
+  }
+
+  async function shown(element) {
+    document.body.append(element);
+    element.getBoundingClientRect();
+    await frame();
+    document.elementFromPoint(5, 5);
+    atEndOfStack(() => document.elementFromPoint(5, 5));
+    element.firstElementChild.setAttribute('class', 'a');
+    await frame();
+    element.remove();
+    return 'ok';
+  }
+
+  function svg(tag, n) {
+    const root = document.createElementNS(SVG, 'svg');
+    const [outer, leaf] = nest(tag, '', n, SVG);
+    leaf.appendChild(document.createElementNS(SVG, 'rect')).setAttribute('width', '9');
+    if (tag === 'tspan') root.appendChild(document.createElementNS(SVG, 'text')).append(outer);
+    else root.append(outer);
+    return shown(root);
+  }
+
+  function drawing(content) {
+    const root = document.createElementNS(SVG, 'svg');
+    root.innerHTML = content;
+    return shown(root);
+  }
+
+  // Gradients or patterns that each take what they lack from the next
+  function chain(tag, n) {
+    let content = `<rect width="9" height="9" fill="url(#c0)"/>`;
+    for (let i = 0; i < n; i++) content += `<${tag} id="c${i}" href="#c${i + 1}"/>`;
+    return drawing(content);
+  }
+
+  // Each one is painted with the next one
+  function nestedEffects(tag, property, n) {
+    let content = `<rect width="9" height="9" fill="red" ${property}="url(#e0)"/>`;
+    for (let i = 0; i < n; i++)
+      content += `<${tag} id="e${i}" width="9" height="9" patternUnits="userSpaceOnUse" maskUnits="userSpaceOnUse"><rect width="9" height="9" fill="red" ${property}="url(#e${i + 1})"/></${tag}>`;
+    return drawing(content);
+  }
+
+  // Clip paths that are clipped themselves, and markers on the lines of markers. From the last to the
+  // first, so that each one finds the chain behind it
+  function chainedEffects(property, content, n) {
+    const svg = document.createElementNS(SVG, 'svg');
+    const add = (html) => {
+      const holder = document.createElementNS(SVG, 'g');
+      holder.innerHTML = html;
+      svg.prepend(holder.firstChild);
+    };
+    document.body.append(svg);
+    for (let i = n; i > 0; i--) add(content.replaceAll('$', i).replaceAll('#', `#e${i + 1}`));
+    add(`<path d="M0 0L9 9L0 9" fill="red" stroke="red" ${property}="url(#e1)"/>`);
+    svg.getBoundingClientRect();
+    document.elementFromPoint(5, 5);
+    svg.remove();
+    return 'ok';
+  }
+
+  async function editing(tag, n) {
+    const [root] = nest(tag, '', n);
+    const host = document.createElement('div');
+    host.contentEditable = 'true';
+    host.append(root);
+    document.body.append(host);
+    host.focus();
+    for (const [command, value] of [['bold'], ['insertText', 'x'], ['insertHTML', '<b>1</b>'], ['delete'], ['undo'], ['copy']]) {
+      getSelection().selectAllChildren(host);
+      document.execCommand(command, false, value);
+      atEndOfStack(() => document.execCommand(command, false, value));
+    }
+    await frame();
+    host.remove();
+    return 'ok';
+  }
+
+  async function frames(n) {
+    let inner = window;
+    let depth = 0;
+    const outer = document.createElement('iframe');
+    for (; depth < n; depth++) {
+      const element = depth ? inner.document.createElement('iframe') : outer;
+      inner.document.body.append(element);
+      if (!element.contentWindow) break;
+      inner = element.contentWindow;
+    }
+    inner.document.body.append('deep');
+    inner.document.body.offsetHeight;
+    await frame();
+    atEndOfStack(() => inner.document.body.offsetHeight);
+    document.elementFromPoint(5, 5);
+    outer.remove();
+    return depth > 10;
+  }
+
+  function shadowClone(n) {
+    const root = document.createElement('div');
+    let host = root;
+    for (let i = 0; i < n; i++)
+      host = host.attachShadow({ mode: 'open', clonable: true }).appendChild(document.createElement('div'));
+    let depth = 0;
+    for (let copy = root.cloneNode(true); copy.shadowRoot; copy = copy.shadowRoot.firstChild) depth++;
+    document.implementation.createHTMLDocument('').adoptNode(root);
+    return depth;
+  }
+
+  function slots(n) {
+    const root = document.createElement('div');
+    let host = root;
+    for (let i = 0; i < n; i++) {
+      const slot = document.createElement('slot');
+      host.attachShadow({ mode: 'open' }).append(slot);
+      const next = document.createElement('div');
+      host.append(next);
+      host = next;
+    }
+    document.body.append(root);
+    root.offsetHeight;
+    host.assignedSlot;
+    root.remove();
+    return 'ok';
+  }
+
+  function dom(n) {
+    const [root, leaf] = nest('b', '', n);
+    const depth = (node) => {
+      let count = 0;
+      for (; node; node = node.firstElementChild) count++;
+      return count;
+    };
+    const copy = root.cloneNode(true);
+    const equal = root.isEqualNode(copy);
+    leaf.append('!');
+    return [
+      depth(copy),
+      copy.textContent,
+      equal,
+      root.isEqualNode(copy),
+      copy.outerHTML.length,
+      leaf.compareDocumentPosition(root),
+      atEndOfStack(() => depth(root.cloneNode(true))),
+      atEndOfStack(() => root.isEqualNode(root.cloneNode(true))),
+    ].join();
+  }
+
+  function shadowTrees(n) {
+    const root = document.createElement('div');
+    let host = root;
+    for (let i = 0; i < n; i++)
+      host = host.attachShadow({ mode: 'open' }).appendChild(document.createElement('div'));
+    document.body.append(root);
+    const connected = host.isConnected;
+    root.offsetHeight;
+    root.remove();
+    return [connected, host.isConnected].join();
+  }
+
+  // Long chains nest their left sides
+  function xpath(n) {
+    return orError(() => document.evaluate(`1${'+1'.repeat(n)}`, document, null, 0, null).numberValue);
+  }
+
+  // In a predicate and before one the operators are parts of a path
+  function xpathParts(n) {
+    const count = (path) => orError(() => document.evaluate(`count(${path})`, document, null, 0, null).numberValue);
+    return [count(`//body[1${'+0'.repeat(n)}]`), count(`(//body${'|//body'.repeat(n)})[1]`)].join();
+  }
+
+  // A filter of the compositor, not of the page's own painting
+  const layerFilter = (property, value) => async () => {
+    const root = document.body.appendChild(document.createElement('div'));
+    root.style.cssText = `will-change: transform; width: 9px; height: 9px; background: red; ${property}: ${value}`;
+    for (let i = 0; i < 4; i++) await frame();
+    root.remove();
+    await frame();
+    return 'ok';
+  };
+
+  // Where the render tree is cut off, elements with others before them still follow their style
+  async function cutSiblings() {
+    const root = document.createElement('div');
+    let last = root;
+    for (let i = 0; i < 500; i++) {
+      last.append(document.createElement('b'));
+      last = last.appendChild(document.createElement('div'));
+      last.style.cssText = 'display: inline-block; padding-left: 1px';
+    }
+    last.textContent = 'x';
+    document.body.append(root);
+    atEndOfStack(() => root.offsetHeight);
+    await frame();
+    let shown = root;
+    while (shown.lastElementChild?.getClientRects().length) shown = shown.lastElementChild;
+    const parent = shown.parentElement;
+    parent.style.display = 'none';
+    root.offsetHeight;
+    const hidden = !shown.getClientRects().length;
+    parent.style.display = 'inline-block';
+    root.offsetHeight;
+    const back = shown.getClientRects().length > 0;
+    root.remove();
+    await frame();
+    return `${hidden},${back}`;
+  }
+
+  // Script that an event starts from a deep recursion of the engine: compiled there, or again and again
+  function events(listener, times) {
+    const [root] = nest('div', 'display: flex', 100);
+    document.body.append(root);
+    let left = times;
+    root.addEventListener('t', (event) => {
+      if (left-- > 0) root.dispatchEvent(new Event('t'));
+      else listener(event);
+    });
+    atEndOfStack(() => {
+      root.offsetHeight;
+      root.dispatchEvent(new Event('t'));
+    });
+    root.remove();
+    return 'ok';
+  }
+
+  function templates(n) {
+    const root = document.createElement('template');
+    let last = root;
+    for (let i = 0; i < n; i++) last = last.content.appendChild(document.createElement('template'));
+    let depth = 0;
+    for (let node = root.cloneNode(true); node; node = node.content.firstChild) depth++;
+    return depth;
+  }
+
+  const repeat = (open, inner, close, n) => open.repeat(n) + inner + close.repeat(n);
+  // A selector or a pattern the parser may refuse, but only with an error
+  const orError = (work) => {
+    try {
+      return work();
+    } catch (error) {
+      return error.name;
+    }
+  };
+  const matches = (selector) => orError(() => document.body.matches(selector));
+  const color = (css) => {
+    const style = document.createElement('style');
+    style.textContent = css;
+    document.head.append(style);
+    getComputedStyle(document.body).color;
+    const rules = style.sheet.cssRules.length;
+    style.remove();
+    return rules >= 0;
+  };
+  const styled = (property, value) => {
+    document.body.style.setProperty(property, value);
+    getComputedStyle(document.body).getPropertyValue(property);
+    document.body.offsetHeight;
+    document.body.removeAttribute('style');
+    return 'ok';
+  };
+
+  const cases = {
+    block: boxes('padding-top: 1px', 3500),
+    flex: boxes('display: flex; padding-top: 1px', 4200),
+    inlineBlock: boxes('display: inline-block; padding-top: 1px', 1800),
+    float: boxes('float: left; padding-top: 1px', 1800),
+    absolute: boxes('position: absolute; min-width: 5px; min-height: 5px', 1800),
+    overflow: boxes('overflow: auto; padding-top: 1px', 1800),
+    table: boxes('display: table', 1800),
+    button: boxes('padding: 0; border: 0', 1800, 'button'),
+    percent: boxes('height: 100%', 1800),
+    positioned: boxes('position: relative; z-index: 1', 1800),
+    opacity: boxes('opacity: .99', 1800),
+    transform: boxes('transform: translateX(.1px)', 1800),
+    // Every box has a margin that collapses with that of its parent
+    margins: boxes('margin: 1px 0; font-size: 0', 1800),
+    empty: boxes('font-size: 0; line-height: 0', 1800),
+    filter: boxes('filter: blur(.1px)', 1800),
+    flexColumn: boxes('display: flex; flex-direction: column', 1800),
+    scrollBox: boxes('overflow: scroll; height: 90%; border: 1px solid', 1800),
+    fieldset: boxes('margin: 0; padding: 0; border: 0', 1800, 'fieldset'),
+    span: boxes('', 1800, 'span'),
+    spanPositioned: boxes('position: relative', 1800, 'span'),
+    spanPadded: boxes('padding: 1px', 1800, 'span'),
+    clipPath: boxes('clip-path: inset(0)', 1800),
+    math: boxes('', 1800, 'mrow', MATHML),
+    frameset: boxes('', 1800, 'frameset'),
+    preserve3d: boxes('transform-style: preserve-3d; transform: translateZ(.1px)', 1800),
+    blockAtEndOfStack: layoutAtEndOfStack('padding-top: 1px', 3500),
+    inlineBlockAtEndOfStack: layoutAtEndOfStack('display: inline-block', 1800),
+    svg: () => svg('g', 3500),
+    svgInSvg: () => svg('svg', 3500),
+    tspan: () => svg('tspan', 3500),
+    underover: () => {
+      const [root, leaf] = nest('munderover', '', 1800, MATHML);
+      for (let parent = root; parent !== leaf; parent = parent.firstChild)
+        parent.append(...['1', '2'].map((text) => {
+          const mo = document.createElementNS(MATHML, 'mo');
+          mo.append(text);
+          return mo;
+        }));
+      return shown(root);
+    },
+    editing: () => editing('div', 200),
+    editingInline: () => editing('b', 200),
+    frames: () => frames(1000),
+    filterAfterRetry,
+    twoThreads,
+    dom: () => dom(20000),
+    shadowTrees: () => shadowTrees(5000),
+    shadowClone: () => shadowClone(5000),
+    slots: () => slots(2000),
+    templates: () => templates(5000),
+    xpath: () => [xpath(100), xpath(20000)].join(),
+    xpathParts: () => [xpathParts(100), xpathParts(20000)].join(),
+    cutSiblings,
+    compiledInEvent: () => events(new Function('event', `return ${'event==='.repeat(50000)}1`), 0),
+    nestedEvents: () => events(() => [3, 1, 2].sort((a, b) => a - b), 1000),
+    regexpGroups: () => orError(() => new RegExp(repeat('(', 'a', ')', 16000)).test('a')),
+    regexpLoops: () => orError(() => new RegExp(repeat('(?:', 'a', ')*', 16000)).test('a')),
+    regexpChoices: () => orError(() => new RegExp(repeat('(?:b|', 'a', ')', 16000)).test('a')),
+    // Each depth finds its match, or the pattern is refused
+    regexpDepths: () => [200, 500, 800, 1100, 1300, 1500].map((n) => orError(() => new RegExp(repeat('(?:', 'a', ')*', n)).test('xa'))).join(),
+    regexpSets: () => orError(() => new RegExp(repeat('[', 'a', ']', 16000), 'v').test('a')),
+    regexpAtEndOfStack: () => atEndOfStack(() => orError(() => new RegExp(repeat('(', 'a', ')', 3000)).test('a'))),
+    is: () => matches(repeat(':is(', 'body', ')', 20000)),
+    not: () => matches(repeat(':not(', 'body', ')', 20000)),
+    nthChild: () => matches(repeat(':nth-child(1 of ', 'body', ')', 20000)),
+    isNested100: () => matches(repeat(':is(', 'body', ')', 100)),
+    isAtEndOfStack: () => atEndOfStack(() => matches(repeat(':is(', 'body', ')', 100))),
+    isInSheet: () => color(`${repeat(':is(.a,', 'body', ')', 20000)}{color:red}`),
+    rules: () => color(repeat('body{&{', 'color:red', '}}', 10000)),
+    media: () => color(repeat('@media all{', 'body{color:red}', '}', 20000)),
+    supports: () => color(`@supports ${repeat('(', 'width:1px', ')', 20000)}{body{color:red}}`),
+    mediaQuery: () => typeof matchMedia(repeat('(', 'width>1px', ')', 20000)).matches,
+    calc: () => styled('width', `calc(${repeat('(', '5px', ')', 20000)})`),
+    max: () => styled('width', repeat('max(1em,', '5px', ')', 20000)),
+    variableChain: () => {
+      let css = '--v20000: 5px; width: var(--v0)';
+      for (let i = 0; i < 20000; i++) css += `;--v${i}:var(--v${i + 1})`;
+      document.body.style.cssText = css;
+      document.body.offsetHeight;
+      document.body.removeAttribute('style');
+      return 'ok';
+    },
+    variables: () => styled('width', repeat('var(--a,', '5px', ')', 20000)),
+    colors: () => styled('color', repeat('color-mix(in srgb,red,', 'blue', ')', 20000)),
+    images: () => styled('background-image', repeat('-webkit-cross-fade(url(x),', 'url(y)', ',50%)', 20000)),
+    selectorLength: () =>
+      [`${'div '.repeat(50000)}.a`, `${'*>'.repeat(50000)}.a`].map((selector) => `${matches(selector)} ${color(`${selector}{color:red}`)}`).join(),
+    filterList: () => styled('filter', 'blur(0px) '.repeat(3000)),
+    layerFilter: layerFilter('filter', 'drop-shadow(0 0 0 red) '.repeat(20000)),
+    layerBackdrop: layerFilter('backdrop-filter', 'invert(1) '.repeat(20000)),
+    layerBlur: layerFilter('filter', 'blur(1px) '.repeat(20000)),
+    typedValues: () => orError(() => {
+      let value = CSS.px(1);
+      for (let i = 0; i < 20000; i++) value = new CSSMathSum(value, CSS.em(1));
+      return typeof value.toString();
+    }),
+    keyRange: () => orError(() => {
+      let key = 'a';
+      for (let i = 0; i < 20000; i++) key = [key];
+      return typeof IDBKeyRange.only(key);
+    }),
+    keyRange1900: () => orError(() => {
+      let key = 'a';
+      for (let i = 0; i < 1900; i++) key = [key];
+      return typeof IDBKeyRange.only(key).lower;
+    }),
+    awaits: () => orError(() => typeof new Function(`return async () => ${'await '.repeat(50000)}1`)),
+    parsedAtEndOfStack: () => {
+      const html = repeat('<div style="padding-top:1px">', 'x', '</div>', 500);
+      return atEndOfStack(() => new DOMParser().parseFromString(html, 'text/html').body.textContent);
+    },
+    animations: () => {
+      const count = 3000;
+      let content = '<rect id="r" width="9" height="9"/>';
+      for (let i = 0; i < count; i++)
+        content += `<animate id="a${i}" href="#r" attributeName="x" to="5" dur="1s" begin="${i ? `a${i - 1}.begin` : '0s'}"/>`;
+      return drawing(content);
+    },
+    gradients: () => chain('linearGradient', 5000),
+    patterns: () => chain('pattern', 5000),
+    nestedPatterns: () => nestedEffects('pattern', 'fill', 3000),
+    nestedMasks: () => nestedEffects('mask', 'mask', 3000),
+    nestedClips: () => nestedEffects('clipPath', 'clip-path', 3000),
+    clippedClips: () => chainedEffects('clip-path', '<clipPath id="e$" clip-path="url(#)"><rect width="9" height="9"/><circle r="9"/></clipPath>', 3000),
+    nestedMarkers: () => chainedEffects('marker-end', '<marker id="e$" markerWidth="9" markerHeight="9"><path d="M0 0L9 9L0 9" stroke="red" marker-end="url(#)"/></marker>', 3000),
+    jsonAtEndOfStack: () => atEndOfStack(() => {
+      let value = JSON.parse(repeat('[', '1', ']', 5000));
+      let depth = 0;
+      for (; value !== 1; value = value[0]) depth++;
+      return depth;
+    }),
+  };
+
+  async function run() {
+    const wanted = new URLSearchParams(location.search).get('cases')?.split(',') ?? Object.keys(cases);
+    for (const name of wanted) {
+      let result;
+      try {
+        result = await cases[name]();
+      } catch (error) {
+        result = `${error.name}:${error.message}`;
+      }
+      console.log(`RESULT ${name}=${encodeURIComponent(result)}`);
+      // The engine ends only after the frame that follows
+      await frame();
+    }
+    console.log('RESULT finished=1');
+  }
+  run();
+</script>

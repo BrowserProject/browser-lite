@@ -1,0 +1,246 @@
+diff --git a/Source/WTF/wtf/BoundedRecursion.h b/Source/WTF/wtf/BoundedRecursion.h
+new file mode 100644
+index 000000000..b5b7d389a
+--- /dev/null
++++ b/Source/WTF/wtf/BoundedRecursion.h
+@@ -0,0 +1,50 @@
++/*
++ * browser-lite: a page can nest or chain what these recursions follow deeper than any stack.
++ */
++#pragma once
++
++#include <wtf/Noncopyable.h>
++#include <wtf/Vector.h>
++
++namespace WTF {
++
++// Work that calls itself for what is nested in it, where the nested work may as well follow later:
++// 32 levels run in each other, the deeper ones after the outermost.
++template<typename Work> class BoundedRecursion {
++    WTF_MAKE_NONCOPYABLE(BoundedRecursion);
++public:
++    BoundedRecursion() = default;
++
++    bool isRunning() const { return m_nesting; }
++    // Whether the next work is for later
++    bool isFull() const { return m_nesting >= maximumNesting; }
++
++    template<typename Function> void run(Work&& work, NOESCAPE const Function& function)
++    {
++        if (isFull()) {
++            m_later.append(WTF::move(work));
++            return;
++        }
++        runNested(work, function);
++        while (!m_nesting && !m_later.isEmpty()) {
++            auto next = m_later.takeLast();
++            runNested(next, function);
++        }
++    }
++
++private:
++    template<typename Function> void runNested(Work& work, NOESCAPE const Function& function)
++    {
++        ++m_nesting;
++        function(work);
++        --m_nesting;
++    }
++
++    static constexpr unsigned maximumNesting = 32;
++    Vector<Work> m_later;
++    unsigned m_nesting { 0 };
++};
++
++} // namespace WTF
++
++using WTF::BoundedRecursion;
+diff --git a/Source/WTF/wtf/CMakeLists.txt b/Source/WTF/wtf/CMakeLists.txt
+index 9a413b18b..75e7a22ba 100644
+--- a/Source/WTF/wtf/CMakeLists.txt
++++ b/Source/WTF/wtf/CMakeLists.txt
+@@ -32,6 +32,7 @@ set(WTF_PUBLIC_HEADERS
+     Borrow.h
+     BorrowedBytes.h
+     Box.h
++    BoundedRecursion.h
+     BoxPtr.h
+     Brigand.h
+     BubbleSort.h
+@@ -184,6 +185,7 @@ set(WTF_PUBLIC_HEADERS
+     LoggingHashTraits.h
+     MachSendRight.h
+     MachSendRightAnnotated.h
++    MachineStack.h
+     MainThread.h
+     MainThreadDispatcher.h
+     MallocCommon.h
+diff --git a/Source/WTF/wtf/MachineStack.h b/Source/WTF/wtf/MachineStack.h
+new file mode 100644
+index 000000000..09db982e1
+--- /dev/null
++++ b/Source/WTF/wtf/MachineStack.h
+@@ -0,0 +1,129 @@
++/*
++ * browser-lite: WebAssembly frames nest on the browser's machine stack, which nothing in the
++ * engine can measure and whose end kills it (engine/jit/MachineStack.cpp). Recursive functions
++ * count what they take of it and go on where there is more room: tools/stack-guards.mjs adds that
++ * to all of them in the linked engine. What is here is for the few that can leave out a part of
++ * their work when there is no more room either.
++ */
++#pragma once
++
++#include <limits>
++#include <wtf/Noncopyable.h>
++#include <wtf/StdLibExtras.h>
++
++namespace WTF {
++
++#if OS(EMSCRIPTEN)
++
++// Bytes of machine stack that recursive functions took since the last look for room: a WebAssembly
++// global, so each thread has its own. The clobber keeps the compiler from moving calls around it.
++ALWAYS_INLINE int machineStackUse()
++{
++    int use;
++    asm volatile(".globaltype bl_machine_stack_use, i32\n global.get bl_machine_stack_use\n local.set %0" : "=r"(use) :: "memory");
++    return use;
++}
++
++ALWAYS_INLINE void setMachineStackUse(int use)
++{
++    asm volatile(".globaltype bl_machine_stack_use, i32\n local.get %0\n global.set bl_machine_stack_use" :: "r"(use) : "memory");
++}
++
++// What they may take before they have to look (also in tools/stack-guards.mjs)
++constexpr int machineStackLimit = 16 * 1024;
++
++// Looks for room on this stack. With room it sets the use so that the next budget is free, and
++// returns what to add to it when the function ends, which then calls leaveMachineStackBudget.
++// noMachineStack without any.
++constexpr int noMachineStack = std::numeric_limits<int>::min();
++extern "C" int lookForMachineStack();
++extern "C" void leaveMachineStackBudget();
++
++// Calls the function on another stack. Returns false without calling it when none is left but for the
++// functions that cannot leave out anything, which tools/stack-guards.mjs guards.
++WTF_EXPORT_PRIVATE bool callWithMoreMachineStack(void (*)(void*), void*);
++
++// Whether only room for functions is left that cannot leave out anything
++extern thread_local constinit bool onReservedMachineStack;
++
++// Whether the thread is on a stack that callWithMoreMachineStack added
++extern thread_local constinit bool onAddedMachineStack;
++
++// Calls the function on the thread's first stack, where JavaScript runs
++WTF_EXPORT_PRIVATE void callOnFirstMachineStack(void (*)(void*), void*);
++
++#else
++
++inline bool callWithMoreMachineStack(void (*function)(void*), void* argument)
++{
++    function(argument);
++    return true;
++}
++
++constexpr bool onAddedMachineStack = false;
++inline void callOnFirstMachineStack(void (*)(void*), void*) { }
++
++#endif
++
++template<typename Functor> bool withMoreMachineStack(Functor&& functor)
++{
++    return callWithMoreMachineStack([](void* argument) {
++        (*static_cast<std::remove_reference_t<Functor>*>(argument))();
++    }, std::addressof(functor));
++}
++
++template<typename Functor> ALWAYS_INLINE void onFirstMachineStack(Functor&& functor)
++{
++    if (!onAddedMachineStack) [[likely]]
++        return functor();
++    callOnFirstMachineStack([](void* argument) {
++        (*static_cast<std::remove_reference_t<Functor>*>(argument))();
++    }, std::addressof(functor));
++}
++
++// One level of a recursion, counted while it is in scope. bytes: at least what the level takes in
++// any compiler tier of Chromium and Firefox, half of it in Safari. A level without room calls the
++// function again with withMoreMachineStack(), and leaves out the rest when that fails.
++class MachineStackLevel {
++    WTF_MAKE_NONCOPYABLE(MachineStackLevel);
++public:
++#if OS(EMSCRIPTEN)
++    ALWAYS_INLINE explicit MachineStackLevel(int bytes)
++        : m_bytes(bytes)
++    {
++        setMachineStackUse(machineStackUse() + bytes);
++    }
++    ALWAYS_INLINE ~MachineStackLevel()
++    {
++        setMachineStackUse(machineStackUse() - m_bytes + m_change);
++        if (m_change) [[unlikely]]
++            leaveMachineStackBudget();
++    }
++    ALWAYS_INLINE bool hasRoom()
++    {
++        if (onReservedMachineStack) [[unlikely]]
++            return false;
++        return machineStackUse() <= machineStackLimit || look();
++    }
++
++private:
++    bool look()
++    {
++        int change = lookForMachineStack();
++        if (change == noMachineStack)
++            return false;
++        m_change = change;
++        return true;
++    }
++
++    const int m_bytes;
++    int m_change { 0 };
++#else
++    explicit MachineStackLevel(int) { }
++    static constexpr bool hasRoom() { return true; }
++#endif
++};
++
++} // namespace WTF
++
++using WTF::MachineStackLevel;
+diff --git a/Source/WTF/wtf/StackCheck.h b/Source/WTF/wtf/StackCheck.h
+index ccfb5acb9..3a85f5507 100644
+--- a/Source/WTF/wtf/StackCheck.h
++++ b/Source/WTF/wtf/StackCheck.h
+@@ -44,6 +44,13 @@
+ constexpr bool verboseStackCheckVerification = false;
+ #endif
+ 
++#if OS(EMSCRIPTEN)
++namespace JSC {
++// browser-lite: probes the browser's machine stack (engine/jit/MachineStack.cpp)
++bool machineStackAllowsRecursion(void* stackPointer);
++}
++#endif
++
+ namespace WTF {
+ 
+ class StackCheck {
+@@ -110,7 +117,15 @@ public:
+ #endif
+     { }
+ 
+-    inline bool isSafeToRecurse() { return currentStackPointer() >= m_stackLimit; }
++    inline bool isSafeToRecurse()
++    {
++#if OS(EMSCRIPTEN)
++        void* current = currentStackPointer();
++        return current >= m_stackLimit && JSC::machineStackAllowsRecursion(current);
++#else
++        return currentStackPointer() >= m_stackLimit;
++#endif
++    }
+ 
+ private:
+     void* m_stackLimit;

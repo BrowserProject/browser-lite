@@ -1,0 +1,31 @@
+diff --git a/Source/WebCore/platform/graphics/skia/SkiaCompositingLayerFilters.cpp b/Source/WebCore/platform/graphics/skia/SkiaCompositingLayerFilters.cpp
+index 42c90ce71..58e2f8864 100644
+--- a/Source/WebCore/platform/graphics/skia/SkiaCompositingLayerFilters.cpp
++++ b/Source/WebCore/platform/graphics/skia/SkiaCompositingLayerFilters.cpp
+@@ -94,17 +94,19 @@ sk_sp<SkImageFilter> create(const FilterOperation& filterOperation, sk_sp<SkImag
+ 
+ sk_sp<SkImageFilter> create(const FilterOperations& filterOperations, SkTileMode blurTileMode)
+ {
+-    // browser-lite: each one is around those before it, for Skia a recursion, drawn anew for each frame.
+-    // A shadow has them twice, below and above, so each one more doubles the work: 32 took hours
++    // browser-lite: each one is around those before it, for Skia a recursion, drawn anew for each frame
+     constexpr size_t maximumFunctions = 64;
+-    constexpr size_t maximumShadows = 12;
+-    size_t shadows = 0;
++    // A shadow has its input twice, below and above. Skia computes it for the area of each, so every
++    // shadow doubles the work for those before it. As the input of a composition it is computed once for
++    // both, but a blur then rounds differently (by 1 or 2 of 255): only in filters longer than this
++    constexpr size_t maximumNested = 8;
+     sk_sp<SkImageFilter> filter;
+     for (size_t i = 0; i < std::min(filterOperations.size(), maximumFunctions); ++i) {
+         auto& operation = *filterOperations.at(i);
+-        if (operation.type() == FilterOperation::Type::DropShadow && ++shadows > maximumShadows)
+-            break;
+-        filter = create(operation, filter, blurTileMode);
++        if (operation.type() == FilterOperation::Type::DropShadow && i >= maximumNested)
++            filter = SkImageFilters::Compose(create(operation, nullptr, blurTileMode), filter);
++        else
++            filter = create(operation, filter, blurTileMode);
+     }
+     return filter;
+ }

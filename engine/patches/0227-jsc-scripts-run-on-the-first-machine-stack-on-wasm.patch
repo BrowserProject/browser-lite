@@ -1,0 +1,143 @@
+diff --git a/Source/JavaScriptCore/interpreter/Interpreter.cpp b/Source/JavaScriptCore/interpreter/Interpreter.cpp
+index ff22a5339..26aec77b7 100644
+--- a/Source/JavaScriptCore/interpreter/Interpreter.cpp
++++ b/Source/JavaScriptCore/interpreter/Interpreter.cpp
+@@ -89,6 +89,7 @@
+ #include "WasmThunks.h"
+ #include "parser/ParserModes.h"
+ #include <stdio.h>
++#include <wtf/MachineStack.h>
+ #include <wtf/NeverDestroyed.h>
+ #include <wtf/Scope.h>
+ #include <wtf/StdLibExtras.h>
+@@ -1026,6 +1027,14 @@ void Interpreter::notifyDebuggerOfExceptionToBeThrown(VM& vm, JSGlobalObject* gl
+ 
+ JSValue Interpreter::executeProgram(const SourceCode& source, JSGlobalObject*, JSObject* thisObj)
+ {
++    // browser-lite: a recursion may call this on an added machine stack, which JSC's checks cannot
++    // measure. So the check, the compiler and the script run on the first one (wtf/MachineStack.h)
++    if (WTF::onAddedMachineStack) [[unlikely]] {
++        JSValue result;
++        WTF::onFirstMachineStack([&] { result = executeProgram(source, nullptr, thisObj); });
++        return result;
++    }
++
+     VM& vm = this->vm();
+     auto throwScope = DECLARE_THROW_SCOPE(vm);
+     JSScope* scope = thisObj->realm()->globalScope();
+@@ -1240,6 +1249,14 @@ failedJSONP:
+ 
+ JSValue Interpreter::executeBoundCall(VM& vm, JSBoundFunction* function, JSCell* context, const ArgList& args)
+ {
++    // browser-lite: a recursion may call this on an added machine stack, which JSC's checks cannot
++    // measure. So the check, the compiler and the script run on the first one (wtf/MachineStack.h)
++    if (WTF::onAddedMachineStack) [[unlikely]] {
++        JSValue result;
++        WTF::onFirstMachineStack([&] { result = executeBoundCall(vm, function, context, args); });
++        return result;
++    }
++
+     auto scope = DECLARE_THROW_SCOPE(vm);
+ 
+     ASSERT(function->boundArgsLength());
+@@ -1340,6 +1357,14 @@ ALWAYS_INLINE JSValue Interpreter::executeCallImpl(VM& vm, JSObject* function, c
+ 
+ JSValue Interpreter::executeCall(JSObject* function, const CallData& callData, JSValue thisValue, JSCell* context, const ArgList& args)
+ {
++    // browser-lite: a recursion may call this on an added machine stack, which JSC's checks cannot
++    // measure. So the check, the compiler and the script run on the first one (wtf/MachineStack.h)
++    if (WTF::onAddedMachineStack) [[unlikely]] {
++        JSValue result;
++        WTF::onFirstMachineStack([&] { result = executeCall(function, callData, thisValue, context, args); });
++        return result;
++    }
++
+     VM& vm = this->vm();
+     if (callData.type == CallData::Type::JS || !callData.native.isBoundFunction)
+         return executeCallImpl(vm, function, callData, thisValue, context, args);
+@@ -1362,6 +1387,14 @@ JSValue Interpreter::executeCall(JSObject* function, const CallData& callData, J
+ 
+ JSObject* Interpreter::executeConstruct(JSObject* constructor, const CallData& constructData, const ArgList& args, JSValue newTarget)
+ {
++    // browser-lite: a recursion may call this on an added machine stack, which JSC's checks cannot
++    // measure. So the check, the compiler and the script run on the first one (wtf/MachineStack.h)
++    if (WTF::onAddedMachineStack) [[unlikely]] {
++        JSObject* result { nullptr };
++        WTF::onFirstMachineStack([&] { result = executeConstruct(constructor, constructData, args, newTarget); });
++        return result;
++    }
++
+     VM& vm = this->vm();
+     auto throwScope = DECLARE_THROW_SCOPE(vm);
+ 
+@@ -1680,6 +1713,14 @@ JSValue Interpreter::executeEval(EvalExecutable* eval, JSValue thisValue, JSScop
+ 
+ JSValue Interpreter::executeModuleProgram(JSModuleRecord* record, ModuleProgramExecutable* executable, JSGlobalObject* lexicalGlobalObject, JSModuleEnvironment* scope, JSValue sentValue, JSValue resumeMode)
+ {
++    // browser-lite: a recursion may call this on an added machine stack, which JSC's checks cannot
++    // measure. So the check, the compiler and the script run on the first one (wtf/MachineStack.h)
++    if (WTF::onAddedMachineStack) [[unlikely]] {
++        JSValue result;
++        WTF::onFirstMachineStack([&] { result = executeModuleProgram(record, executable, lexicalGlobalObject, scope, sentValue, resumeMode); });
++        return result;
++    }
++
+     VM& vm = this->vm();
+     auto throwScope = DECLARE_THROW_SCOPE(vm);
+ 
+diff --git a/Source/JavaScriptCore/llint/LLIntThunks.cpp b/Source/JavaScriptCore/llint/LLIntThunks.cpp
+index 92ab007a6..a7890a5ab 100644
+--- a/Source/JavaScriptCore/llint/LLIntThunks.cpp
++++ b/Source/JavaScriptCore/llint/LLIntThunks.cpp
+@@ -40,6 +40,7 @@
+ #include "VMEntryRecord.h"
+ #include "WasmCallingConvention.h"
+ #include "WasmContext.h"
++#include <wtf/MachineStack.h>
+ #include <wtf/NeverDestroyed.h>
+ 
+ namespace JSC {
+@@ -949,7 +950,10 @@ DEFINE_IPINT_THUNK_FOR_CATCH(inPlaceInterpreterTableCatchAllrefEntryThunk, ipint
+ 
+ EncodedJSValue vmEntryToJavaScript(void* executableAddress, VM* vm, ProtoCallFrame* protoCallFrame)
+ {
+-    JSValue result = CLoop::execute(llint_vm_entry_to_javascript, executableAddress, vm, protoCallFrame);
++    // browser-lite: a recursion may call this on a stack that JSC's recursion checks cannot probe and
++    // where the functions of the JIT are not callable (wtf/MachineStack.h)
++    JSValue result;
++    WTF::onFirstMachineStack([&] { result = CLoop::execute(llint_vm_entry_to_javascript, executableAddress, vm, protoCallFrame); });
+     return JSValue::encode(result);
+ }
+ 
+diff --git a/Source/JavaScriptCore/runtime/VMEntryScope.cpp b/Source/JavaScriptCore/runtime/VMEntryScope.cpp
+index 1980ea980..bfae0be00 100644
+--- a/Source/JavaScriptCore/runtime/VMEntryScope.cpp
++++ b/Source/JavaScriptCore/runtime/VMEntryScope.cpp
+@@ -36,11 +36,17 @@
+ 
+ namespace JSC {
+ 
++#if OS(EMSCRIPTEN)
++// browser-lite: the VM this thread runs script in, none outside of script (engine/jit/MachineStack.cpp)
++void setMachineStackVM(VM*);
++#endif
++
+ void VMEntryScope::setUpSlow()
+ {
+     m_vm.entryScope = this;
+ #if OS(EMSCRIPTEN)
+     machineStackEnteredVM();
++    setMachineStackVM(&m_vm);
+ #endif
+ 
+     auto& thread = Thread::currentSingleton();
+@@ -63,6 +69,9 @@ void VMEntryScope::tearDownSlow()
+     ASSERT_WITH_MESSAGE(!m_vm.hasCheckpointOSRSideState(), "Exitting the VM but pending checkpoint side state still available");
+ 
+     m_vm.entryScope = nullptr;
++#if OS(EMSCRIPTEN)
++    setMachineStackVM(nullptr);
++#endif
+ 
+     if (m_vm.hasAnyEntryScopeServiceRequest()) [[unlikely]]
+         m_vm.executeEntryScopeServicesOnExit();

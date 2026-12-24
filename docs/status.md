@@ -203,8 +203,6 @@ Real devices on BrowserStack, demo builds of the working tree:
   instead of 14 times (#734, local Chromium and Firefox).
 
 - After a crash the demo can restore tabs without loading the last page again (#727).
-  Deep block layouts still overflow Safari's machine stack on iPhone and iPad.
-  See [device checks](compatibility.md) for the reproducer.
 
 - Branch hints from a profile (#747): 11.5 % less CPU for fixed work and 9 % less blocking on
   ten sites (desktop Chromium, code cache warm).
@@ -2383,10 +2381,19 @@ browser (Safari keeps Cmd+L, T and W for itself).
   `vmEntryToJavaScript`, `CLoop::execute` and the slow path). Calling getters and setters from
   the interpreter and the JIT like JS calls would lift it for those; the other paths re-enter
   through C++ in JavaScriptCore itself.
-- Deep trees still end the engine (2026-12-23, Chromium): the layout of about 350 nested blocks,
-  420 flex or 180 inline-block boxes, a regular expression of 1600 nested groups, a selector of 1000
-  nested `:is()`. These recursions check no stack. Firefox and Playwright's WebKit lay out 25000
-  nested blocks and 370 inline-block boxes.
+- Deep trees (2026-12-24, #815 to #819): nested boxes, DOM trees, regular expressions and selectors
+  of thousands of levels render, are cut off at 512 levels or are refused with an error, also where
+  script has used up its stack. All 87 cases of `tests/fixtures/deep-trees.html` end well on an
+  iPhone 15 and in WebKit with an iPhone's 512 KB of stack. Left: heavy boxes in Safari (tables,
+  inline blocks) are cut off early, on the iPhone at 91 to 306 levels, the deepest real page has 52.
+  Nested grids, sticky boxes and filters are slow: 60 nested grids or sticky boxes took more than 30
+  s (before these changes too), Chromium shows 1000 in seconds.
+- Many blurs in one `filter` of a layer still take long without a real GPU, as each makes the area larger:
+  64 `drop-shadow()` blurred by 1 px about 5 s with SwiftShader, by 20 px 98 s (2026-12-24). The compositor leaves out what
+  comes after the first 64 functions (#876).
+- Without WebGL 2 a box whose `filter: url()` has a primitive with a subregion in percent (`feFlood` with
+  `x`, `y`, `width` and `height`) is not painted, and `feFlood` is too dark there (2026-12-24, not new).
+  With WebGL 2 both are right; SVG elements with such a filter are painted.
 - With damage tracking a box that rotates while it moves can leave 1 to 8 pixels of an earlier frame
   at its edge (2026-12-23, `damage-test` "animation like the whole view", about one of ten runs on a
   busy machine, also before patches 0210 to 0218).

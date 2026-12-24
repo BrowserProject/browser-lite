@@ -276,6 +276,8 @@ set(BL_PRE_JS
     sync-requests.js
     # Deferred engine code of a split engine.wasm (tools/split-engine.mjs)
     deferred.js
+    # Machine stacks that threads lend each other in Safari (engine/jit/LentStack.cpp)
+    lent-stacks.js
     # Web workers for new threads (engine/src/main.cpp)
     workers.js
     # WebAssembly of the pages (engine/src/wasm/WasmBridge.cpp)
@@ -341,6 +343,21 @@ if (BROWSER_LITE_RUNTIME_DIR)
         "SHELL:--preload-file ${BROWSER_LITE_ENGINE_DIR}/lazy-idle.txt@/usr/share/browser-lite/lazy-idle.txt"
     )
 endif ()
+
+# Every recursive function looks for machine stack (tools/stack-guards.mjs)
+add_custom_command(TARGET BrowserLiteEngine POST_BUILD
+    COMMAND node --max-old-space-size=4096 ${BROWSER_LITE_ENGINE_DIR}/../tools/stack-guards.mjs
+        $<TARGET_FILE_DIR:BrowserLiteEngine>/engine.wasm ${BROWSER_LITE_ENGINE_DIR}/frequent-functions.txt
+        ${BROWSER_LITE_ENGINE_DIR}/bounded-recursions.txt
+    VERBATIM
+)
+set_property(TARGET BrowserLiteEngine APPEND PROPERTY LINK_DEPENDS
+    ${BROWSER_LITE_ENGINE_DIR}/bounded-recursions.txt
+    ${BROWSER_LITE_ENGINE_DIR}/frequent-functions.txt
+    ${BROWSER_LITE_ENGINE_DIR}/../tools/call-graph.mjs
+    ${BROWSER_LITE_ENGINE_DIR}/../tools/recursion.mjs
+    ${BROWSER_LITE_ENGINE_DIR}/../tools/stack-guards.mjs
+)
 
 # engine.wasm becomes the code the start and common pages run, chunks engine.deferred-<n>.wasm
 # the rest, loaded after the start; the linked module stays as engine.full.wasm

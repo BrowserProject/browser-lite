@@ -59,6 +59,18 @@ const state = () =>
       headerTop: header ? Math.round(header.getBoundingClientRect().top) : null,
     };
   });
+// Waits for the open panel; without it the state of the demo says why (seen rarely in Firefox)
+const panelShown = (name) =>
+  page.waitForSelector(`#side-panel[data-panel="${name}"]:not([hidden])`).catch(async (error) => {
+    const seen = await page.evaluate(() => ({
+      panel: document.getElementById('side-panel').outerHTML.slice(0, 200),
+      history: [history.length, history.state],
+      focus: document.activeElement?.outerHTML.slice(0, 100),
+      popovers: [...document.querySelectorAll(':popover-open')].map((element) => element.id),
+      page: window.blTest?.view()?.url,
+    }));
+    throw new Error(`the ${name} panel is not open: ${JSON.stringify(seen)}`, { cause: error });
+  });
 const scrollPanel = (top) =>
   page.evaluate((top) => {
     const panel = document.getElementById('side-panel');
@@ -68,11 +80,11 @@ const scrollPanel = (top) =>
 
 // Phone: History from a scrolled menu sheet
 await page.locator('#menu-button').tap();
-await page.waitForSelector('#side-panel[data-panel="menu"]:not([hidden])');
+await panelShown('menu');
 const menuScrolled = await scrollPanel(60);
 check('phone: the menu sheet scrolls', menuScrolled > 0, String(menuScrolled));
 await page.locator('#side-panel .panel-menu-item', { hasText: 'History' }).tap();
-await page.waitForSelector('#side-panel[data-panel="history"]');
+await panelShown('history');
 const history = await state();
 check(
   'phone: History from a scrolled menu starts at its top, title and close button visible',
@@ -89,11 +101,11 @@ check(
 // Desktop: History from a scrolled dropdown menu
 await page.setViewportSize({ width: 1000, height: 300 });
 await page.click('#menu-button');
-await page.waitForSelector('#side-panel[data-panel="menu"]:not([hidden])');
+await panelShown('menu');
 const dropdownScrolled = await scrollPanel(60);
 check('desktop: the dropdown menu scrolls', dropdownScrolled > 0, String(dropdownScrolled));
 await page.click('#side-panel .panel-menu-item:has-text("History")');
-await page.waitForSelector('#side-panel[data-panel="history"]');
+await panelShown('history');
 const desktop = await state();
 check(
   'desktop: History from a scrolled menu starts at its top',

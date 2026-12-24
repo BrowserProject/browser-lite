@@ -51,9 +51,9 @@ const counted = withBranchCounts(module);
 assert.equal(counted.branches, 2);
 const { f, m } = run(counted.bytes);
 assert.equal(f(100), expected);
-const counts = [...new Uint32Array(m.buffer, counted.base, 4)];
-assert.deepEqual(counts, [1, 100, 99, 100]);
-assert.ok(new Uint32Array(m.buffer, 16, 1)[0] >= counted.base + 16, 'the heap starts behind them');
+const counts = [...new Uint32Array(m.buffer, counted.base, 5)];
+assert.deepEqual(counts, [1, 100, 99, 100, 1], 'both branches, then the calls of f');
+assert.ok(new Uint32Array(m.buffer, 16, 1)[0] >= counted.base + 20, 'the heap starts behind them');
 
 const [{ name, start, branches }] = functionBranches(module);
 const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'bl-hints-')), 'hints.txt');

@@ -1,0 +1,542 @@
+diff --git a/Source/WebCore/css/parser/CSSPropertyParserConsumer+Color.cpp b/Source/WebCore/css/parser/CSSPropertyParserConsumer+Color.cpp
+index 5ae836e8f..668009c26 100644
+--- a/Source/WebCore/css/parser/CSSPropertyParserConsumer+Color.cpp
++++ b/Source/WebCore/css/parser/CSSPropertyParserConsumer+Color.cpp
+@@ -858,6 +858,8 @@ bool isColorKeywordAllowed(CSSValueID id, const CSSParserContext& context)
+ std::optional<CSS::Color> consumeColor(CSSParserTokenRange& range, ColorParserState& state)
+ {
+     ColorParserStateNester nester { state };
++    if (state.nestingLevel > CSS::PropertyParserState::maximumNestingLevel)
++        return { };
+ 
+     auto keyword = range.peek().id();
+     if (CSS::isColorKeyword(keyword, state.allowedColorTypes)) {
+diff --git a/Source/WebCore/css/parser/CSSPropertyParserConsumer+Image.cpp b/Source/WebCore/css/parser/CSSPropertyParserConsumer+Image.cpp
+index 589481c23..14b87aa6d 100644
+--- a/Source/WebCore/css/parser/CSSPropertyParserConsumer+Image.cpp
++++ b/Source/WebCore/css/parser/CSSPropertyParserConsumer+Image.cpp
+@@ -67,6 +67,7 @@
+ #include "CSSValueList.h"
+ #include "CSSValuePool.h"
+ #include "CSSVariableData.h"
++#include "NestingLevelIncrementer.h"
+ #include <wtf/SortedArrayMap.h>
+ 
+ namespace WebCore {
+@@ -1187,6 +1188,10 @@ static RefPtr<CSSValue> consumeImageSet(CSSParserTokenRange& args, CSS::Property
+ 
+ RefPtr<CSSValue> consumeImage(CSSParserTokenRange& range, CSS::PropertyParserState& state, OptionSet<AllowedImageType> allowedImageTypes)
+ {
++    NestingLevelIncrementer incrementer { state.imageNestingLevel };
++    if (state.imageNestingLevel > CSS::PropertyParserState::maximumNestingLevel)
++        return nullptr;
++
+     if (range.peek().type() == StringToken && allowedImageTypes.contains(AllowedImageType::RawStringAsURL)) {
+         auto imageURL = CSS::completeURL(range.peek().value().toAtomString().string(), state.context);
+         if (!imageURL)
+diff --git a/Source/WebCore/css/parser/CSSPropertyParserState.h b/Source/WebCore/css/parser/CSSPropertyParserState.h
+index 42abec557..eba4f85c2 100644
+--- a/Source/WebCore/css/parser/CSSPropertyParserState.h
++++ b/Source/WebCore/css/parser/CSSPropertyParserState.h
+@@ -46,6 +46,11 @@ struct PropertyParserState {
+     // Count of CSS random() functions seen so far for the current property.
+     unsigned cssRandomFunctionCount { 0 };
+ 
++    // browser-lite: everything that works with a value recurses into the images and colors in it.
++    // The same limit as for nested rules (CSSParser.cpp)
++    static constexpr unsigned maximumNestingLevel = 128;
++    unsigned imageNestingLevel { 0 };
++
+     // Used by non-CSS users of the CSS parsers like `DOMMatrix` to limit <length> and <length-percentage> parsing to only absolute units.
+     bool absoluteLengthUnitsOnly { false };
+ };
+diff --git a/Source/WebCore/css/parser/CSSSelectorParser.cpp b/Source/WebCore/css/parser/CSSSelectorParser.cpp
+index 5dd761d52..a3a8cce7a 100644
+--- a/Source/WebCore/css/parser/CSSSelectorParser.cpp
++++ b/Source/WebCore/css/parser/CSSSelectorParser.cpp
+@@ -39,6 +39,7 @@
+ #include "CommonAtomStrings.h"
+ #include "Document.h"
+ #include "MutableCSSSelector.h"
++#include "NestingLevelIncrementer.h"
+ #include "PseudoElementIdentifier.h"
+ #include "SelectorPseudoTypeMap.h"
+ #include "UserAgentParts.h"
+@@ -882,6 +883,13 @@ std::unique_ptr<MutableCSSSelector> CSSSelectorParser::consumePseudo(CSSParserTo
+     CSSParserTokenRange block = range.consumeBlock();
+     block.consumeWhitespace();
+ 
++    // browser-lite: everything that works with selectors recurses into these arguments. The same
++    // limit as for nested rules (CSSParser.cpp)
++    constexpr unsigned maximumNestingLevel = 128;
++    NestingLevelIncrementer incrementer { m_nestingLevel };
++    if (m_nestingLevel > maximumNestingLevel)
++        return nullptr;
++
+     if (selector->match() == CSSSelector::Match::PseudoClass) {
+         switch (selector->pseudoClass()) {
+         case CSSSelector::PseudoClass::Not: {
+diff --git a/Source/WebCore/css/parser/CSSSelectorParser.h b/Source/WebCore/css/parser/CSSSelectorParser.h
+index cb9158038..f764cd665 100644
+--- a/Source/WebCore/css/parser/CSSSelectorParser.h
++++ b/Source/WebCore/css/parser/CSSSelectorParser.h
+@@ -110,6 +110,7 @@ private:
+     bool m_resistDefaultNamespace { false };
+     bool m_ignoreDefaultNamespace { false };
+     bool m_disableForgivingParsing { false };
++    unsigned m_nestingLevel { 0 };
+     const MutableCSSSelector* m_precedingPseudoElement { nullptr };
+ };
+ 
+diff --git a/Source/WebCore/css/parser/CSSSubstitutionParser.cpp b/Source/WebCore/css/parser/CSSSubstitutionParser.cpp
+index 781bda43f..4842e74be 100644
+--- a/Source/WebCore/css/parser/CSSSubstitutionParser.cpp
++++ b/Source/WebCore/css/parser/CSSSubstitutionParser.cpp
+@@ -44,6 +44,7 @@
+ #include "CSSValueKeywords.h"
+ #include "StyleCustomProperty.h"
+ #include "StyleSheetContents.h"
++#include <wtf/MachineStack.h>
+ #include <wtf/Vector.h>
+ 
+ namespace WebCore {
+@@ -76,6 +77,14 @@ struct ClassifyBlockResult {
+ 
+ static std::optional<ClassifyBlockResult> classifyBlock(CSSParserTokenRange range, const CSSParserContext& parserContext)
+ {
++    // browser-lite: fallbacks in fallbacks of var() come back here
++    MachineStackLevel level { 2 * KB };
++    if (!level.hasRoom()) [[unlikely]] {
++        std::optional<ClassifyBlockResult> result;
++        WTF::withMoreMachineStack([&] { result = classifyBlock(range, parserContext); });
++        return result;
++    }
++
+     struct ClassifyBlockState {
+         CSSParserTokenRange range;
+         bool isTopLevelBlock = true;
+diff --git a/Source/WebCore/css/parser/CSSSupportsParser.cpp b/Source/WebCore/css/parser/CSSSupportsParser.cpp
+index d0416045d..3a0cbf440 100644
+--- a/Source/WebCore/css/parser/CSSSupportsParser.cpp
++++ b/Source/WebCore/css/parser/CSSSupportsParser.cpp
+@@ -37,6 +37,7 @@
+ #include "CSSTokenizer.h"
+ #include "FontCustomPlatformData.h"
+ #include "StyleRule.h"
++#include <wtf/MachineStack.h>
+ 
+ namespace WebCore {
+ 
+@@ -204,6 +205,13 @@ CSSSupportsParser::SupportsResult CSSSupportsParser::consumeSupportsFontTechFunc
+ // <supports-in-parens> = ( <supports-condition> ) | <supports-feature> | <general-enclosed>
+ CSSSupportsParser::SupportsResult CSSSupportsParser::consumeConditionInParenthesis(CSSParserTokenRange& range,  CSSParserTokenType startTokenType)
+ {
++    MachineStackLevel level { 1 * KB };
++    if (!level.hasRoom()) [[unlikely]] {
++        auto result = Invalid;
++        WTF::withMoreMachineStack([&] { result = consumeConditionInParenthesis(range, startTokenType); });
++        return result;
++    }
++
+     if (startTokenType == IdentToken && range.peek().type() != LeftParenthesisToken) {
+         if (auto result = consumeSupportsFunction(range); result != Invalid)
+             return result;
+diff --git a/Source/WebCore/css/query/GenericMediaQueryParser.h b/Source/WebCore/css/query/GenericMediaQueryParser.h
+index a03002968..e35c5c770 100644
+--- a/Source/WebCore/css/query/GenericMediaQueryParser.h
++++ b/Source/WebCore/css/query/GenericMediaQueryParser.h
+@@ -58,6 +58,7 @@ template<typename ConcreteParser>
+ struct GenericMediaQueryParser  {
+     struct State {
+         std::optional<CSSValueID> inFunctionId;
++        unsigned nestingLevel { 0 };
+     };
+     static std::optional<Condition> consumeCondition(CSSParserTokenRange& range, const MediaQueryParserContext& context)
+     {
+@@ -154,8 +155,13 @@ std::optional<QueryInParens> GenericMediaQueryParser<ConcreteParser>::consumeQue
+ 
+     SetForScope functionScope(state.inFunctionId, functionId ? *functionId : state.inFunctionId);
+ 
++    // browser-lite: everything that works with conditions recurses into the nested ones. The same
++    // limit as for nested rules (CSSParser.cpp)
++    constexpr unsigned maximumNestingLevel = 128;
++    SetForScope nestingScope(state.nestingLevel, state.nestingLevel + 1);
++
+     auto conditionRange = blockRange;
+-    if (auto condition = consumeCondition(conditionRange, context, state)) {
++    if (auto condition = state.nestingLevel <= maximumNestingLevel ? consumeCondition(conditionRange, context, state) : std::nullopt) {
+         condition->functionId = functionId;
+         return { condition };
+     }
+diff --git a/Source/WebCore/css/typedom/CSSNumericValue.cpp b/Source/WebCore/css/typedom/CSSNumericValue.cpp
+index f2013ddad..a35fb9f6b 100644
+--- a/Source/WebCore/css/typedom/CSSNumericValue.cpp
++++ b/Source/WebCore/css/typedom/CSSNumericValue.cpp
+@@ -188,14 +188,14 @@ ExceptionOr<Ref<CSSNumericValue>> CSSNumericValue::reifyMathExpression(const CSS
+     );
+ }
+ 
+-static Ref<CSSNumericValue> negate(Ref<CSSNumericValue>&& value)
++static ExceptionOr<Ref<CSSNumericValue>> negate(Ref<CSSNumericValue>&& value)
+ {
+     // https://drafts.css-houdini.org/css-typed-om/#cssmath-negate-a-cssnumericvalue
+     if (auto* mathNegate = dynamicDowncast<CSSMathNegate>(value.get()))
+-        return mathNegate->value();
++        return protect(mathNegate->value());
+     if (auto* unitValue = dynamicDowncast<CSSUnitValue>(value.get()))
+-        return CSSUnitValue::create(-unitValue->value(), unitValue->unitEnum());
+-    return CSSMathNegate::create(WTF::move(value));
++        return Ref<CSSNumericValue> { CSSUnitValue::create(-unitValue->value(), unitValue->unitEnum()) };
++    return convertToExceptionOrNumericValue(CSSMathNegate::create(WTF::move(value)));
+ }
+ 
+ static ExceptionOr<Ref<CSSNumericValue>> invert(Ref<CSSNumericValue>&& value)
+@@ -212,7 +212,7 @@ static ExceptionOr<Ref<CSSNumericValue>> invert(Ref<CSSNumericValue>&& value)
+         }
+     }
+ 
+-    return Ref<CSSNumericValue> { CSSMathInvert::create(WTF::move(value)) };
++    return convertToExceptionOrNumericValue(CSSMathInvert::create(WTF::move(value)));
+ }
+ 
+ template<typename T>
+@@ -262,9 +262,13 @@ ExceptionOr<Ref<CSSNumericValue>> CSSNumericValue::add(FixedVector<CSSNumberish>
+ 
+ ExceptionOr<Ref<CSSNumericValue>> CSSNumericValue::sub(FixedVector<CSSNumberish>&& values)
+ {
+-    return addInternal(WTF::map(WTF::move(values), [] (CSSNumberish&& numberish) {
+-        return WebCore::negate(rectifyNumberish(WTF::move(numberish)));
+-    }));
++    Vector<Ref<CSSNumericValue>> negatedValues;
++    negatedValues.reserveInitialCapacity(values.size());
++    for (auto&& value : WTF::move(values)) {
++        CSS_NUMERIC_RETURN_IF_EXCEPTION(negated, WebCore::negate(rectifyNumberish(WTF::move(value))));
++        negatedValues.append(WTF::move(negated));
++    }
++    return addInternal(WTF::move(negatedValues));
+ }
+ 
+ ExceptionOr<Ref<CSSNumericValue>> CSSNumericValue::multiplyInternal(Vector<Ref<CSSNumericValue>>&& numericValues)
+diff --git a/Source/WebCore/css/typedom/CSSNumericValue.h b/Source/WebCore/css/typedom/CSSNumericValue.h
+index eaf7dce8e..2b74a912b 100644
+--- a/Source/WebCore/css/typedom/CSSNumericValue.h
++++ b/Source/WebCore/css/typedom/CSSNumericValue.h
+@@ -93,15 +93,22 @@ public:
+     static ExceptionOr<Ref<CSSNumericValue>> reifyMathExpression(const CSSCalc::Child&);
+     static ExceptionOr<Ref<CSSNumericValue>> reifyMathExpression(const CSSCalc::ChildOrNone&);
+ 
++    // browser-lite: how deep the values nest. What works with them recurses, so CSSMathValue has a limit
++    unsigned nesting() const { return m_nesting; }
++
+ protected:
+     ExceptionOr<Ref<CSSNumericValue>> addInternal(Vector<Ref<CSSNumericValue>>&&);
+     ExceptionOr<Ref<CSSNumericValue>> multiplyInternal(Vector<Ref<CSSNumericValue>>&&);
+     template<typename T> Vector<Ref<CSSNumericValue>> prependItemsOfTypeOrThis(Vector<Ref<CSSNumericValue>>&&);
+ 
+-    CSSNumericValue(CSSNumericType type = { })
+-        : m_type(WTF::move(type)) { }
++    CSSNumericValue(CSSNumericType type = { }, unsigned nesting = 1)
++        : m_type(WTF::move(type))
++        , m_nesting(nesting)
++    {
++    }
+ 
+     CSSNumericType m_type;
++    const unsigned m_nesting;
+ };
+ 
+ } // namespace WebCore
+diff --git a/Source/WebCore/css/typedom/numeric/CSSMathClamp.cpp b/Source/WebCore/css/typedom/numeric/CSSMathClamp.cpp
+index 58f3b2ee7..11b69b08c 100644
+--- a/Source/WebCore/css/typedom/numeric/CSSMathClamp.cpp
++++ b/Source/WebCore/css/typedom/numeric/CSSMathClamp.cpp
+@@ -42,6 +42,9 @@ ExceptionOr<Ref<CSSMathClamp>> CSSMathClamp::create(CSSNumberish&& lower, CSSNum
+     auto rectifiedValue = rectifyNumberish(WTF::move(value));
+     auto rectifiedUpper = rectifyNumberish(WTF::move(upper));
+ 
++    if (nestingWith(std::array { rectifiedLower, rectifiedValue, rectifiedUpper }) > maximumNesting)
++        return Exception { ExceptionCode::RangeError };
++
+     auto addedType = CSSNumericType::addTypes(rectifiedLower->type(), rectifiedValue->type());
+     if (!addedType)
+         return Exception { ExceptionCode::TypeError };
+@@ -53,7 +56,7 @@ ExceptionOr<Ref<CSSMathClamp>> CSSMathClamp::create(CSSNumberish&& lower, CSSNum
+ }
+ 
+ CSSMathClamp::CSSMathClamp(CSSNumericType&& type, Ref<CSSNumericValue>&& lower, Ref<CSSNumericValue>&& value, Ref<CSSNumericValue>&& upper)
+-    : CSSMathValue(WTF::move(type))
++    : CSSMathValue(WTF::move(type), nestingWith(std::array { lower, value, upper }))
+     , m_lower(WTF::move(lower))
+     , m_value(WTF::move(value))
+     , m_upper(WTF::move(upper))
+diff --git a/Source/WebCore/css/typedom/numeric/CSSMathInvert.cpp b/Source/WebCore/css/typedom/numeric/CSSMathInvert.cpp
+index 7fcdf0833..20843afc4 100644
+--- a/Source/WebCore/css/typedom/numeric/CSSMathInvert.cpp
++++ b/Source/WebCore/css/typedom/numeric/CSSMathInvert.cpp
+@@ -29,6 +29,7 @@
+ #include "CSSCalcTree.h"
+ #include "CSSNumericValue.h"
+ #include "CSSPrimitiveValue.h"
++#include "ExceptionOr.h"
+ #include <wtf/TZoneMallocInlines.h>
+ #include <wtf/text/StringBuilder.h>
+ 
+@@ -36,8 +37,10 @@ namespace WebCore {
+ 
+ WTF_MAKE_TZONE_ALLOCATED_IMPL(CSSMathInvert);
+ 
+-Ref<CSSMathInvert> CSSMathInvert::create(CSSNumberish&& numberish)
++ExceptionOr<Ref<CSSMathInvert>> CSSMathInvert::create(CSSNumberish&& numberish)
+ {
++    if (nestingWith(numberish) > maximumNesting)
++        return Exception { ExceptionCode::RangeError };
+     return adoptRef(*new CSSMathInvert(WTF::move(numberish)));
+ }
+ 
+@@ -65,7 +68,7 @@ static CSSNumericType negatedType(const CSSNumberish& numberish)
+ }
+ 
+ CSSMathInvert::CSSMathInvert(CSSNumberish&& numberish)
+-    : CSSMathValue(negatedType(numberish))
++    : CSSMathValue(negatedType(numberish), nestingWith(numberish))
+     , m_value(rectifyNumberish(WTF::move(numberish)))
+ {
+ }
+diff --git a/Source/WebCore/css/typedom/numeric/CSSMathInvert.h b/Source/WebCore/css/typedom/numeric/CSSMathInvert.h
+index 16cff8e83..00e886522 100644
+--- a/Source/WebCore/css/typedom/numeric/CSSMathInvert.h
++++ b/Source/WebCore/css/typedom/numeric/CSSMathInvert.h
+@@ -32,7 +32,7 @@ namespace WebCore {
+ class CSSMathInvert final : public CSSMathValue {
+     WTF_MAKE_TZONE_ALLOCATED(CSSMathInvert);
+ public:
+-    static Ref<CSSMathInvert> create(CSSNumberish&&);
++    static ExceptionOr<Ref<CSSMathInvert>> create(CSSNumberish&&);
+     CSSNumericValue& value() { return m_value.get(); }
+     const CSSNumericValue& value() const { return m_value.get(); }
+ 
+diff --git a/Source/WebCore/css/typedom/numeric/CSSMathMax.cpp b/Source/WebCore/css/typedom/numeric/CSSMathMax.cpp
+index 94b247662..b9eff5054 100644
+--- a/Source/WebCore/css/typedom/numeric/CSSMathMax.cpp
++++ b/Source/WebCore/css/typedom/numeric/CSSMathMax.cpp
+@@ -46,6 +46,8 @@ ExceptionOr<Ref<CSSMathMax>> CSSMathMax::create(Vector<Ref<CSSNumericValue>>&& v
+ {
+     if (values.isEmpty())
+         return Exception { ExceptionCode::SyntaxError };
++    if (nestingWith(values.span()) > maximumNesting)
++        return Exception { ExceptionCode::RangeError };
+ 
+     auto type = CSSNumericType::addTypes(values);
+     if (!type)
+@@ -55,7 +57,7 @@ ExceptionOr<Ref<CSSMathMax>> CSSMathMax::create(Vector<Ref<CSSNumericValue>>&& v
+ }
+ 
+ CSSMathMax::CSSMathMax(Vector<Ref<CSSNumericValue>>&& values, CSSNumericType&& type)
+-    : CSSMathValue(WTF::move(type))
++    : CSSMathValue(WTF::move(type), nestingWith(values.span()))
+     , m_values(CSSNumericArray::create(WTF::move(values)))
+ {
+ }
+diff --git a/Source/WebCore/css/typedom/numeric/CSSMathMin.cpp b/Source/WebCore/css/typedom/numeric/CSSMathMin.cpp
+index f27bd3e17..51a590463 100644
+--- a/Source/WebCore/css/typedom/numeric/CSSMathMin.cpp
++++ b/Source/WebCore/css/typedom/numeric/CSSMathMin.cpp
+@@ -46,6 +46,8 @@ ExceptionOr<Ref<CSSMathMin>> CSSMathMin::create(Vector<Ref<CSSNumericValue>>&& v
+ {
+     if (values.isEmpty())
+         return Exception { ExceptionCode::SyntaxError };
++    if (nestingWith(values.span()) > maximumNesting)
++        return Exception { ExceptionCode::RangeError };
+ 
+     auto type = CSSNumericType::addTypes(values);
+     if (!type)
+@@ -55,7 +57,7 @@ ExceptionOr<Ref<CSSMathMin>> CSSMathMin::create(Vector<Ref<CSSNumericValue>>&& v
+ }
+ 
+ CSSMathMin::CSSMathMin(Vector<Ref<CSSNumericValue>>&& values, CSSNumericType&& type)
+-    : CSSMathValue(WTF::move(type))
++    : CSSMathValue(WTF::move(type), nestingWith(values.span()))
+     , m_values(CSSNumericArray::create(WTF::move(values)))
+ {
+ }
+diff --git a/Source/WebCore/css/typedom/numeric/CSSMathNegate.cpp b/Source/WebCore/css/typedom/numeric/CSSMathNegate.cpp
+index 242cec3e3..42fca2bcf 100644
+--- a/Source/WebCore/css/typedom/numeric/CSSMathNegate.cpp
++++ b/Source/WebCore/css/typedom/numeric/CSSMathNegate.cpp
+@@ -28,6 +28,7 @@
+ 
+ #include "CSSCalcTree.h"
+ #include "CSSNumericValue.h"
++#include "ExceptionOr.h"
+ #include <wtf/TZoneMallocInlines.h>
+ #include <wtf/text/StringBuilder.h>
+ 
+@@ -35,6 +36,13 @@ namespace WebCore {
+ 
+ WTF_MAKE_TZONE_ALLOCATED_IMPL(CSSMathNegate);
+ 
++ExceptionOr<Ref<CSSMathNegate>> CSSMathNegate::create(CSSNumberish&& numberish)
++{
++    if (nestingWith(numberish) > maximumNesting)
++        return Exception { ExceptionCode::RangeError };
++    return adoptRef(*new CSSMathNegate(WTF::move(numberish)));
++}
++
+ static CSSNumericType copyType(const CSSNumberish& numberish)
+ {
+     return WTF::switchOn(numberish,
+@@ -46,7 +54,7 @@ static CSSNumericType copyType(const CSSNumberish& numberish)
+ }
+ 
+ CSSMathNegate::CSSMathNegate(CSSNumberish&& numberish)
+-    : CSSMathValue(copyType(numberish))
++    : CSSMathValue(copyType(numberish), nestingWith(numberish))
+     , m_value(rectifyNumberish(WTF::move(numberish)))
+ {
+ }
+diff --git a/Source/WebCore/css/typedom/numeric/CSSMathNegate.h b/Source/WebCore/css/typedom/numeric/CSSMathNegate.h
+index 1aafa9ed1..e2feaa825 100644
+--- a/Source/WebCore/css/typedom/numeric/CSSMathNegate.h
++++ b/Source/WebCore/css/typedom/numeric/CSSMathNegate.h
+@@ -35,7 +35,7 @@ class CSSNumericValue;
+ class CSSMathNegate final : public CSSMathValue {
+     WTF_MAKE_TZONE_ALLOCATED(CSSMathNegate);
+ public:
+-    template<typename... Args> static Ref<CSSMathNegate> create(Args&&... args) { return adoptRef(*new CSSMathNegate(std::forward<Args>(args)...)); }
++    static ExceptionOr<Ref<CSSMathNegate>> create(CSSNumberish&&);
+     CSSNumericValue& value() { return m_value.get(); }
+     const CSSNumericValue& value() const { return m_value.get(); }
+ 
+diff --git a/Source/WebCore/css/typedom/numeric/CSSMathProduct.cpp b/Source/WebCore/css/typedom/numeric/CSSMathProduct.cpp
+index 9a266f5fe..531957444 100644
+--- a/Source/WebCore/css/typedom/numeric/CSSMathProduct.cpp
++++ b/Source/WebCore/css/typedom/numeric/CSSMathProduct.cpp
+@@ -46,6 +46,8 @@ ExceptionOr<Ref<CSSMathProduct>> CSSMathProduct::create(Vector<Ref<CSSNumericVal
+ {
+     if (values.isEmpty())
+         return Exception { ExceptionCode::SyntaxError };
++    if (nestingWith(values.span()) > maximumNesting)
++        return Exception { ExceptionCode::RangeError };
+ 
+     auto type = CSSNumericType::multiplyTypes(values);
+     if (!type)
+@@ -55,7 +57,7 @@ ExceptionOr<Ref<CSSMathProduct>> CSSMathProduct::create(Vector<Ref<CSSNumericVal
+ }
+ 
+ CSSMathProduct::CSSMathProduct(Vector<Ref<CSSNumericValue>> values, CSSNumericType type)
+-    : CSSMathValue(WTF::move(type))
++    : CSSMathValue(WTF::move(type), nestingWith(values.span()))
+     , m_values(CSSNumericArray::create(WTF::move(values)))
+ {
+ }
+diff --git a/Source/WebCore/css/typedom/numeric/CSSMathSum.cpp b/Source/WebCore/css/typedom/numeric/CSSMathSum.cpp
+index 845919b0f..1e8f13489 100644
+--- a/Source/WebCore/css/typedom/numeric/CSSMathSum.cpp
++++ b/Source/WebCore/css/typedom/numeric/CSSMathSum.cpp
+@@ -46,6 +46,8 @@ ExceptionOr<Ref<CSSMathSum>> CSSMathSum::create(Vector<Ref<CSSNumericValue>> val
+ {
+     if (values.isEmpty())
+         return Exception { ExceptionCode::SyntaxError };
++    if (nestingWith(values.span()) > maximumNesting)
++        return Exception { ExceptionCode::RangeError };
+ 
+     auto type = CSSNumericType::addTypes(values);
+     if (!type)
+@@ -55,7 +57,7 @@ ExceptionOr<Ref<CSSMathSum>> CSSMathSum::create(Vector<Ref<CSSNumericValue>> val
+ }
+ 
+ CSSMathSum::CSSMathSum(Vector<Ref<CSSNumericValue>> values, CSSNumericType type)
+-    : CSSMathValue(WTF::move(type))
++    : CSSMathValue(WTF::move(type), nestingWith(values.span()))
+     , m_values(CSSNumericArray::create(WTF::move(values)))
+ {
+ }
+diff --git a/Source/WebCore/css/typedom/numeric/CSSMathValue.h b/Source/WebCore/css/typedom/numeric/CSSMathValue.h
+index 49b12086e..52166c383 100644
+--- a/Source/WebCore/css/typedom/numeric/CSSMathValue.h
++++ b/Source/WebCore/css/typedom/numeric/CSSMathValue.h
+@@ -34,8 +34,8 @@ namespace WebCore {
+ 
+ class CSSMathValue : public CSSNumericValue {
+ public:
+-    CSSMathValue(CSSNumericType type)
+-        : CSSNumericValue(WTF::move(type))
++    CSSMathValue(CSSNumericType type, unsigned nesting)
++        : CSSNumericValue(WTF::move(type), nesting)
+     {
+     }
+ 
+@@ -44,6 +44,20 @@ public:
+     template<typename T> bool equalsImpl(const CSSNumericValue&) const;
+ 
+     RefPtr<CSSValue> toCSSValue() const final;
++
++protected:
++    static constexpr unsigned maximumNesting = 512;
++    static unsigned nestingWith(const CSSNumberish& numberish)
++    {
++        return WTF::switchOn(numberish, [](double) { return 2u; }, [](const Ref<CSSNumericValue>& value) { return value->nesting() + 1; });
++    }
++    static unsigned nestingWith(std::span<const Ref<CSSNumericValue>> values)
++    {
++        unsigned nesting = 0;
++        for (auto& value : values)
++            nesting = std::max(nesting, value->nesting());
++        return nesting + 1;
++    }
+ };
+ 
+ template<typename T> bool CSSMathValue::equalsImpl(const CSSNumericValue& other) const
+diff --git a/Source/WebCore/style/StyleBuilder.cpp b/Source/WebCore/style/StyleBuilder.cpp
+index 362e44daa..c2a3f3d5b 100644
+--- a/Source/WebCore/style/StyleBuilder.cpp
++++ b/Source/WebCore/style/StyleBuilder.cpp
+@@ -58,6 +58,7 @@
+ #include "StyleFontSizeFunctions.h"
+ #include "StylePropertyShorthand.h"
+ #include "StyleSubstitutionResolver.h"
++#include <wtf/MachineStack.h>
+ #include <wtf/SetForScope.h>
+ #include <wtf/TZoneMallocInlines.h>
+ 
+@@ -288,7 +289,12 @@ void Builder::applyCustomPropertyImpl(const AtomString& name, const PropertyCasc
+     SetForScope levelScope(m_state->m_currentProperty, &property);
+     SetForScope scopedLinkMatchMutation(m_state->m_linkMatch, SelectorChecker::MatchDefault);
+ 
+-    auto resolvedValue = resolveCustomPropertyValue(customPropertyValue.get());
++    // browser-lite: a custom property that uses the next one comes back here
++    std::optional<CustomPropertyOrKeyword> resolvedValue;
++    if (MachineStackLevel level { 4 * KB }; level.hasRoom()) [[likely]]
++        resolvedValue = resolveCustomPropertyValue(customPropertyValue.get());
++    else
++        WTF::withMoreMachineStack([&] { resolvedValue = resolveCustomPropertyValue(customPropertyValue.get()); });
+ 
+     // If the context became cyclic during resolution, the value is invalid.
+     if (!resolvedValue || guard.isCyclicContext())
+diff --git a/Source/WebCore/style/StyleSubstitutionResolver.cpp b/Source/WebCore/style/StyleSubstitutionResolver.cpp
+index b0c2c837f..7ba7fd497 100644
+--- a/Source/WebCore/style/StyleSubstitutionResolver.cpp
++++ b/Source/WebCore/style/StyleSubstitutionResolver.cpp
+@@ -67,6 +67,7 @@
+ #include "StyleResolver.h"
+ #include "StyleScope.h"
+ #include <wtf/IndexedRange.h>
++#include <wtf/MachineStack.h>
+ 
+ namespace WebCore {
+ namespace Style {
+@@ -989,6 +990,14 @@ bool SubstitutionResolver::substituteIfFunction(CSSParserTokenRange argumentsRan
+ 
+ std::optional<Vector<CSSParserToken>> SubstitutionResolver::substituteTokenRange(CSSParserTokenRange range, const CSSParserContext& context)
+ {
++    // browser-lite: a fallback, or a custom property that uses the next one, comes back here
++    MachineStackLevel level { 4 * KB };
++    if (!level.hasRoom()) [[unlikely]] {
++        std::optional<Vector<CSSParserToken>> result;
++        WTF::withMoreMachineStack([&] { result = substituteTokenRange(range, context); });
++        return result;
++    }
++
+     Vector<CSSParserToken> tokens;
+     bool success = true;
+ 

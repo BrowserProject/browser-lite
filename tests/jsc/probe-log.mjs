@@ -22,6 +22,9 @@ Object.defineProperty(globalThis, 'blMachineStack', {
   get: () => stack,
   set(value) {
     stack = value;
+    // The stack of Chromium: in a larger one, as Node has too, the recursion checks and the JIT ask
+    // for the same room
+    value.isLarge = false;
     const { recursion, makeFrame } = value;
     if (recursion) {
       const log = logged('recursion', recursion);

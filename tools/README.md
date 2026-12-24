@@ -29,10 +29,11 @@ Scripts for build, packaging and release. The shell scripts load `env.sh` (paths
 | `optimize-assets.mjs` | smaller delivered files (no "name" section in .wasm, .br/.gz) |
 | `icu-data.mjs` | splits the ICU data of the sysroot into the part linked into the engine and the files of `lazy/icu` (build step, #228) |
 | `icu-word-rules.cpp` | ICU's word break rules with Chromium's change, compiled for the engine's ICU data (build step, run in node, #572) |
+| `stack-guards.mjs` | puts a guard into every recursive function of the linked engine that looks for machine stack (build step, #815), with `call-graph.mjs` (calls and vtables of a module) and `recursion.mjs` (functions that every cycle goes through) |
 | `split-engine.mjs` | splits the linked `engine.wasm` into `engine.wasm` and chunks `engine.deferred-<n>.wasm` (build step, #238) |
 | `hot-functions.mjs` | records the engine functions common pages run into `engine/hot-functions.txt` |
-| `hot-functions-file.mjs` | reads and writes `engine/hot-functions.txt` |
-| `branch-hints.mjs` | counts the engine's branches on common pages (`branch-counts.mjs`) into `engine/branch-hints.txt` |
+| `hot-functions-file.mjs` | reads and writes `engine/hot-functions.txt` and `engine/frequent-functions.txt` |
+| `branch-hints.mjs` | counts the engine's branches on common pages (`branch-counts.mjs`) and the calls of its functions into `engine/branch-hints.txt` and `engine/frequent-functions.txt` |
 | `branch-hints-file.mjs` | reads, writes and applies `engine/branch-hints.txt` |
 | `wasm-binary.mjs` | shared helper: sections, names, imports and exports of WebAssembly binaries |
 | `pins.mjs` | shared helper of the node tools: `versions.env`, `deps/sources.txt`, the product version |

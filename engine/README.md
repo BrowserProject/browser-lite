@@ -67,16 +67,20 @@ ran before the messages of ports and workers posted before its deadline) comes a
 - `engine.cmake`: included by the WebKit build (patch 0006): sources, link options, data
   package, the split of the ICU data (`icu-core.txt` is linked, the rest goes to `lazy/icu`
   through `tools/icu-data.mjs`; its word break rules are Chrome's, `tools/icu-word-rules.cpp`).
-  `BL_PRE_JS` is the only list of the `--pre-js` files. After the
-  link `tools/split-engine.mjs` splits `engine.wasm` (`BROWSER_LITE_SPLIT_ENGINE`, #238). Also
+  `BL_PRE_JS` is the only list of the `--pre-js` files. After the link `tools/stack-guards.mjs`
+  guards the recursive functions (#815) and `tools/split-engine.mjs` splits `engine.wasm` (`BROWSER_LITE_SPLIT_ENGINE`, #238). Also
   builds the native WTF tests (`tests/engine/wtf-tests.cpp`, `wtf-tests.js`).
 - `lazy-prefetch.txt`: files of `lazy/` the engine fetches in the background once it runs (data
   package, #240).
 - `lazy-idle.txt`: files of `lazy/` that load into memory in idle time once the first page loaded,
   so canvas text and `Intl` names inside a long task read them without a request (data package,
   #703).
+- `bounded-recursions.txt`: recursive functions that need no stack guard, with the reason
+  ([docs/build.md](../docs/build.md#stack-guards)).
 - `branch-hints.txt`: branches that nearly always go one way, written by `tools/branch-hints.mjs`
   ([docs/build.md](../docs/build.md#branch-hints)).
+- `frequent-functions.txt`: the functions that common pages call most often, which get no stack guard
+  where another one can have it, written by `tools/branch-hints.mjs` as well.
 - `hot-functions.txt`: the functions that stay in `engine.wasm` when it is split, written by
   `tools/hot-functions.mjs` ([docs/build.md](../docs/build.md#split-engine)).
 - `js/`: JavaScript parts of the engine

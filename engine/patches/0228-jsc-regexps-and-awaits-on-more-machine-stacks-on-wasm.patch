@@ -1,0 +1,40 @@
+diff --git a/Source/JavaScriptCore/parser/Parser.cpp b/Source/JavaScriptCore/parser/Parser.cpp
+index 422c3442a..faa294f3d 100644
+--- a/Source/JavaScriptCore/parser/Parser.cpp
++++ b/Source/JavaScriptCore/parser/Parser.cpp
+@@ -4485,6 +4485,8 @@ template <class TreeBuilder> TreeExpression Parser<LexerType>::parseAwaitExpress
+     ASSERT(isAsyncFunctionParseMode(sourceParseMode()) || isModuleParseMode(sourceParseMode()));
+     ASSERT(m_parserState.functionParsePhase != FunctionParsePhase::Parameters);
+     ASSERT(!m_parserState.classFieldInitMasksAsync);
++    // browser-lite: await of await comes back here
++    failIfStackOverflow();
+     JSTokenLocation location(tokenLocation());
+     JSTextPosition divotStart = tokenStartPosition();
+     next();
+diff --git a/Source/JavaScriptCore/yarr/YarrInterpreter.cpp b/Source/JavaScriptCore/yarr/YarrInterpreter.cpp
+index 28a414178..70dfd00cf 100644
+--- a/Source/JavaScriptCore/yarr/YarrInterpreter.cpp
++++ b/Source/JavaScriptCore/yarr/YarrInterpreter.cpp
+@@ -38,6 +38,7 @@
+ #include <wtf/BumpPointerAllocator.h>
+ #include <wtf/CheckedArithmetic.h>
+ #include <wtf/DataLog.h>
++#include <wtf/MachineStack.h>
+ #include <wtf/StackCheck.h>
+ #include <wtf/TZoneMallocInlines.h>
+ #include <wtf/ThreadSafeRefCounted.h>
+@@ -1756,8 +1757,12 @@ public:
+ 
+     JSRegExpResult matchDisjunction(ByteDisjunction* disjunction, DisjunctionContext* context, bool btrack)
+     {
+-        if (!isSafeToRecurse()) [[unlikely]]
+-            return JSRegExpResult::ErrorNoMemory;
++        if (!isSafeToRecurse()) [[unlikely]] {
++            // browser-lite: script would take this error for no match
++            auto result = JSRegExpResult::ErrorNoMemory;
++            WTF::withMoreMachineStack([&] { result = matchDisjunction(disjunction, context, btrack); });
++            return result;
++        }
+ 
+         if (!--remainingMatchCount) {
+             dataLogLnIf(verbose, "      Reached match limit - Returning ErrorHitLimit");

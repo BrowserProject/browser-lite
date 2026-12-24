@@ -26,6 +26,30 @@ export function encodeLEB(value) {
   return Buffer.from(out);
 }
 
+/** Signed LEB128 of `value` (32 bits). */
+export function encodeSignedLEB(value) {
+  const out = [];
+  for (;;) {
+    const byte = value & 0x7f;
+    value >>= 7;
+    if ((value === 0 && !(byte & 0x40)) || (value === -1 && byte & 0x40))
+      return Buffer.from([...out, byte]);
+    out.push(byte | 0x80);
+  }
+}
+
+/** Signed LEB128 at `offset` as a 32 bit integer: [value, offset after it]. */
+export function readSignedLEB(bytes, offset) {
+  let result = 0;
+  let shift = 0;
+  for (;;) {
+    const byte = bytes[offset++];
+    result |= (byte & 0x7f) << shift;
+    shift += 7;
+    if (byte < 0x80) return [shift < 32 && byte & 0x40 ? result | (-1 << shift) : result, offset];
+  }
+}
+
 /** Every section: id, name (custom sections only), start, payload start and end. */
 export function* wasmSections(bytes) {
   let offset = 8;
@@ -236,7 +260,7 @@ function skipMemoryArgument(bytes, offset) {
 }
 
 /** Offset after the instruction at `offset` (MVP, threads, SIMD, bulk memory, tail calls). */
-function skipInstruction(bytes, offset) {
+export function skipInstruction(bytes, offset) {
   const opcode = bytes[offset++];
   const lebs = (count) => {
     while (count--) offset = skipLEB(bytes, offset);
@@ -280,11 +304,10 @@ function skipInstruction(bytes, offset) {
 }
 
 /**
- * The defined functions with their conditional branches: { index, name, params (count), locals
- * (count), start (of the body, its local declarations), code (first instruction), end, branches
- * (offsets of every `if` and `br_if`) }.
+ * The defined functions: { index, name, type (its index), params (count), locals (count), start (of
+ * the body, its local declarations), code (first instruction), end }.
  */
-export function* functionBranches(bytes) {
+export function* wasmFunctions(bytes) {
   const names = functionNames(bytes);
   const types = functionTypes(bytes);
   const imported = wasmImports(bytes).filter((entry) => entry.kind === 'function').length;
@@ -311,21 +334,54 @@ export function* functionBranches(bytes) {
         locals += n;
         code++;
       }
-      const branches = [];
-      for (let at = code; at < end; at = skipInstruction(bytes, at))
-        if (bytes[at] === 0x04 || bytes[at] === 0x0d) branches.push(at);
       yield {
         index: imported + i,
         name: names.get(imported + i),
+        type: typeOf[i],
         params: types[typeOf[i]].params.length,
         locals,
         start,
         code,
         end,
-        branches,
       };
       offset = end;
     }
+  }
+}
+
+/**
+ * Offsets of the two `if` that a function starts with when tools/stack-guards.mjs guards it, else
+ * none: use += bytes, then use > limit, then no room. A third one ends the function.
+ */
+function guardBranches(bytes, code, end) {
+  const offsets = [];
+  for (let at = code; offsets.length < 13 && at < end; at = skipInstruction(bytes, at))
+    offsets.push(at);
+  const opcodes = offsets.map((offset) => bytes[offset]);
+  const guard = [0x23, 0x41, 0x6a, 0x24, 0x23, 0x41, 0x4a, 0x04, 0x10, 0x22, 0x41, 0x46, 0x04];
+  return opcodes.join() === guard.join() ? [offsets[7], offsets[12]] : [];
+}
+
+/** Whether the branch at `at` is the last one of a guard. A function that never returns has none. */
+function endsGuard(bytes, at, end) {
+  const opcodes = [];
+  for (; at < end && opcodes.length < 5; at = skipInstruction(bytes, at)) opcodes.push(bytes[at]);
+  // if (change) leave(), then the result
+  return at === end && /^4,16,11,(32,)?11$/.test(opcodes.join());
+}
+
+/**
+ * The defined functions (wasmFunctions) with their conditional branches: `branches`, the offsets of
+ * every `if` and `br_if`, without those of a stack guard, `guards`.
+ */
+export function* functionBranches(bytes) {
+  for (const entry of wasmFunctions(bytes)) {
+    const guards = guardBranches(bytes, entry.code, entry.end);
+    const branches = [];
+    for (let at = entry.code; at < entry.end; at = skipInstruction(bytes, at))
+      if ((bytes[at] === 0x04 || bytes[at] === 0x0d) && !guards.includes(at)) branches.push(at);
+    if (guards.length && endsGuard(bytes, branches.at(-1), entry.end)) guards.push(branches.pop());
+    yield { ...entry, guards, branches };
   }
 }
 

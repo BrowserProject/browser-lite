@@ -167,10 +167,19 @@ function blKeepWorkers(count) {
   // The pool has loaded before the start
   const loaded = new WeakSet(PThread.unusedWorkers);
   const created = new WeakMap();
+  // Workers whose thread lends its stack (lent-stacks.js)
+  const lenders = new WeakSet();
+  const noteLender = (worker) =>
+    worker.addEventListener?.('message', ({ data }) => {
+      if (data?.blLendsStack) lenders.add(worker);
+    });
+  for (const worker of [...PThread.unusedWorkers, ...Object.values(PThread.pthreads)])
+    noteLender(worker);
   const allocate = PThread.allocateUnusedWorker;
   PThread.allocateUnusedWorker = () => {
     const worker = allocate();
     created.set(worker, performance.now());
+    noteLender(worker);
     return worker;
   };
   // Resolves with the worker that loaded: a replacement when `worker` did not load
@@ -201,6 +210,15 @@ function blKeepWorkers(count) {
       refillTimer = 0;
       refill();
     }, Math.max(0, reserveFrom - performance.now()));
+  };
+  // Up to eight threads lend stacks for a deep tree, for a moment: their workers, 25 MB each in
+  // Safari, end with them. All others wait for the next thread, which else waits for a new worker
+  const giveBack = PThread.returnWorkerToPool;
+  PThread.returnWorkerToPool = (worker) => {
+    giveBack(worker);
+    if (!lenders.has(worker) || PThread.unusedWorkers.length <= count) return;
+    PThread.unusedWorkers.splice(PThread.unusedWorkers.indexOf(worker), 1);
+    terminateWorker(worker);
   };
   PThread.getNewWorker = () => {
     if (!PThread.unusedWorkers.length)
