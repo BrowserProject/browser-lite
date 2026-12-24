@@ -17,6 +17,7 @@
 #include <wtf/NeverDestroyed.h>
 #include <wtf/ThreadSafeRefCounted.h>
 #include <wtf/Vector.h>
+#include <wtf/threads/BinarySemaphore.h>
 
 namespace BrowserLite {
 
@@ -225,6 +226,15 @@ void stopForView(int viewId)
     entries().remove(viewId);
 }
 
+void finishThread()
+{
+    BinarySemaphore done;
+    ScrollingThread::dispatch([&done] {
+        done.signal();
+    });
+    done.wait();
+}
+
 void wheelEvent(int viewId, const PlatformWheelEvent& event)
 {
     RefPtr tree = treeForView(viewId);
@@ -351,6 +361,7 @@ namespace BrowserLite::Scrolling {
 
 // Without a scrolling thread the engine thread scrolls
 void stopForView(int) { }
+void finishThread() { }
 void wheelEvent(int viewId, const WebCore::PlatformWheelEvent& event)
 {
     runOnEngineThread([viewId, event] {

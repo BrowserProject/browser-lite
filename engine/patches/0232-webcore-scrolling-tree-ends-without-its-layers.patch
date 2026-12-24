@@ -1,0 +1,13 @@
+diff --git a/Source/WebCore/page/scrolling/ThreadedScrollingTree.cpp b/Source/WebCore/page/scrolling/ThreadedScrollingTree.cpp
+index 77e274b5f..2af2e3a6c 100644
+--- a/Source/WebCore/page/scrolling/ThreadedScrollingTree.cpp
++++ b/Source/WebCore/page/scrolling/ThreadedScrollingTree.cpp
+@@ -147,6 +147,8 @@ void ThreadedScrollingTree::invalidate()
+     Locker locker { m_treeLock };
+     
+     removeAllNodes();
++    // Its layers call the client of the view, which may end once this thread was here
++    setRootNode(nullptr);
+     m_delayedRenderingUpdateDetectionTimer = nullptr;
+ 
+     // Since this can potentially be the last reference to the scrolling coordinator,

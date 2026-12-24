@@ -497,6 +497,8 @@ WebView::~WebView()
     }
     // The layers belong to the page, so tear down the compositor only afterwards
     m_page = nullptr;
+    if (m_layerTreeHost)
+        Scrolling::finishThread();
     m_layerTreeHost = nullptr;
 }
 

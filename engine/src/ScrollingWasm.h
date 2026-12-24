@@ -41,6 +41,11 @@ namespace Scrolling {
 // Engine thread: wheel through the engine thread again (e.g. after a GPU loss)
 void stopForView(int viewId);
 
+// Engine thread: returns once the scrolling thread did what it had to do. After the end of a page
+// (ThreadedScrollingTree::invalidate) it then no longer reaches its layers, which point to the
+// view's LayerTreeHostWasm
+void finishThread();
+
 // Compositor thread: wheel event to the scrolling thread, otherwise to the
 // engine thread
 void wheelEvent(int viewId, const WebCore::PlatformWheelEvent&);
