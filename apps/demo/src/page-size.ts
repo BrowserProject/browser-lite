@@ -32,7 +32,8 @@ const opensKeyboard = (target: EventTarget | null) =>
  * the height stays until then. Fields in the page area (the pages' own, the find bar) still make it
  * smaller, so the engine keeps the field visible above the keyboard, but not the field of a page
  * that is being left (`leavingPage`): it has the focus again after Enter and keeps the keyboard
- * open, or opens it again, until the next page commits. A rotation (another window width) gives the size free at once.
+ * open, or opens it again, until the next page commits. A rotation (another window width) gives the
+ * size free at once.
  */
 export function keepPageSizeWhileEditing(pages: HTMLElement, leavingPage: () => boolean): void {
   const measure = (): Size => ({
