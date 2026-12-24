@@ -1,0 +1,15 @@
+diff --git a/Source/WebCore/html/HTMLMediaElement.cpp b/Source/WebCore/html/HTMLMediaElement.cpp
+index f396002cc..15f18a361 100644
+--- a/Source/WebCore/html/HTMLMediaElement.cpp
++++ b/Source/WebCore/html/HTMLMediaElement.cpp
+@@ -3208,7 +3208,9 @@ void HTMLMediaElement::mediaPlayerReadyStateChanged()
+ 
+         if (m_remainingReadyStateChangedAttempts.exchangeSub(1)) {
+             queueTaskKeepingObjectAlive(*this, TaskSource::MediaElement, [](auto& element) {
+-                element.mediaPlayerReadyStateChanged();
++                // browser-lite: another load() or the end of the page may have taken the player away
++                if (element.m_player)
++                    element.mediaPlayerReadyStateChanged();
+             });
+         }
+         return;
