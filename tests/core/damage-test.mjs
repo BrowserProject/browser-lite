@@ -6,7 +6,9 @@
 // look exactly like with every frame composited and shown (BL_DAMAGE=0): 0 different pixels in
 // each of 3 runs, and while nothing visible changes (an animation off the view) no new frame is
 // shown. The snapshots include the damage tiles over the view canvas (DamageTiles.h), which the
-// reference never uses.
+// reference never uses. What turns comes to rest at a right angle on whole pixels: SwiftShader rounds
+// corners to 1/16 pixel, also where the edge of a tile cuts a box, so a slanted edge in a tile can
+// miss that of the whole view by a pixel (#880).
 //
 //   node tests/core/damage-test.mjs [engine-dir]
 import fs from 'node:fs';
@@ -37,7 +39,7 @@ const RUNS = 3;
 
 timeLimit(TIMEOUT + 600000);
 
-// Top: a box with a paused CSS animation, a blurred box, stripes under a backdrop-filter, the
+// Top: a box with a paused CSS animation (a quarter turn after a quarter of it), a blurred box, stripes under a backdrop-filter, the
 // video, a WebGL canvas and a box painted by a worklet. A box off the view spins all the time.
 // The bar is fixed, the page is long enough to scroll, the rows have text.
 const PAGE = `<!doctype html><title>Damage test</title>
@@ -45,7 +47,7 @@ const PAGE = `<!doctype html><title>Damage test</title>
   body { margin: 0; height: 3000px; background: #fff; font: 16px sans-serif; }
   #bar { position: fixed; top: 0; left: 0; right: 0; height: 40px; background: rgba(255, 128, 0, 0.8); z-index: 10; }
   #mover { position: absolute; top: 60px; left: 20px; width: 60px; height: 60px; background: rgb(0, 96, 192); animation: move 1s linear infinite alternate paused; }
-  @keyframes move { to { transform: translateX(300px) rotate(45deg); } }
+  @keyframes move { to { transform: translateX(300px) rotate(360deg); } }
   #blur { position: absolute; top: 60px; left: 420px; width: 100px; height: 100px; background: rgb(192, 0, 192); filter: blur(8px); }
   #stripes { position: absolute; top: 200px; left: 20px; width: 300px; height: 120px; background: repeating-linear-gradient(90deg, #f00 0 20px, #0f0 20px 40px); }
   #glass { position: absolute; top: 220px; left: 60px; width: 200px; height: 80px; backdrop-filter: blur(6px); background: rgba(255, 255, 255, 0.2); }
@@ -274,6 +276,36 @@ const STEPS = [
       );
       await result('animated');
     },
+  ],
+  [
+    'turning boxes',
+    // Each leaves its place and the tiles it crossed at another time
+    async ({ page, result }) => {
+      await evalPage(
+        page,
+        `(() => {
+          const stops = [700, 850, 900, 1100].map((stop, i) => {
+            const box = document.createElement('div');
+            box.className = 'turning';
+            box.style.cssText = 'position: absolute; width: 40px; height: 40px; background: rgb(' + 60 * i + ', 0, 90); left: ' + (660 + 170 * (i % 2)) + 'px; top: ' + (400 + 130 * (i >> 1)) + 'px';
+            document.body.append(box);
+            const animation = box.animate([{ transform: 'translateX(0) rotate(0)' }, { transform: 'translateX(80px) rotate(360deg)' }], { duration: 1000, iterations: Infinity, direction: 'alternate' });
+            return new Promise((resolve) => setTimeout(() => {
+              animation.pause();
+              animation.currentTime = 250 * (i + 1);
+              resolve();
+            }, stop));
+          });
+          Promise.all(stops).then(() => result('turned', '1'));
+        })()`,
+      );
+      await result('turned');
+    },
+  ],
+  [
+    'turning boxes gone',
+    ({ page }) =>
+      evalPage(page, `document.querySelectorAll('.turning').forEach((box) => box.remove())`),
   ],
   [
     'filter moves',

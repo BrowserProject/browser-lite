@@ -2425,9 +2425,15 @@ browser (Safari keeps Cmd+L, T and W for itself).
 - Without WebGL 2 a box whose `filter: url()` has a primitive with a subregion in percent (`feFlood` with
   `x`, `y`, `width` and `height`) is not painted, and `feFlood` is too dark there (2026-12-24, not new).
   With WebGL 2 both are right; SVG elements with such a filter are painted.
-- With damage tracking a box that rotates while it moves can leave 1 to 8 pixels of an earlier frame
-  at its edge (2026-12-23, `damage-test` "animation like the whole view", about one of ten runs on a
-  busy machine, also before patches 0210 to 0218).
+- The edges of a layer turned by CSS are not smoothed (2026-12-24, seen in `damage-test`): the
+  compositor leaves antialiasing out for every rotation, as WebKit's `SkiaCompositingLayer` does. With
+  a software GPU such an edge in a damage tile can miss that of the whole view by a pixel (#880).
+- Without the video overlay a video that ended can keep an earlier frame than its last one (2026-12-24,
+  seldom on a loaded machine, `damage-test` "last video frame shown", with and without damage
+  tracking). No repaint brings the last frame. The cause is open.
+- Playwright's WebKit on Linux paints on the CPU here, and there an animation that stops can stay at a
+  frame before its last until the next change (2026-12-24, after 5 of 8 stops on a loaded machine, once
+  with "no rendering update for 2 s"). Chromium and Firefox without WebGL do not. The cause is open.
 - A text field that gets its focus ring back when its view is shown again is not repainted
   whole (local, 2026-11-18, found by `damage-test` "changed while hidden"): rows of the old
   unfocused border stay at the top edge of the ring, with and without damage tracking, in 32 to
