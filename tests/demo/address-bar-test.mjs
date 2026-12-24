@@ -8,7 +8,8 @@
 // its page cache (WebKit resets fields with autocomplete=off). Every tab keeps an unfinished edit
 // across a tab switch, the first Escape after choosing a row with the arrow keys returns to the
 // typed text, and after a javascript: address the field shows the page's address again. What is
-// typed while the engine starts stays when the first tab opens.
+// typed while the engine starts stays when the first tab opens. An emoji that is typed as the two
+// halves of its surrogate pair throws no error.
 //
 //   node tests/demo/address-bar-test.mjs [engine-dir]
 import {
@@ -122,6 +123,27 @@ check(
   'Backspace removes the completion',
   deleted.value === prefix && deleted.first !== host,
   JSON.stringify(deleted),
+);
+await page.keyboard.press('Escape');
+
+// An emoji typed as two halves of a surrogate pair, one input event each
+await typeIn('caf\u00e9 ');
+const halves = await page.evaluate(() => {
+  const errors = [];
+  const onError = (event) => errors.push(event.message);
+  addEventListener('error', onError);
+  const address = document.getElementById('address');
+  for (const half of ['\ud83d', '\ude00']) {
+    address.setRangeText(half, address.value.length, address.value.length, 'end');
+    address.dispatchEvent(new InputEvent('input', { inputType: 'insertText', data: half }));
+  }
+  removeEventListener('error', onError);
+  return { errors, rows: document.querySelector('#suggestions:not([hidden])')?.textContent ?? '' };
+});
+check(
+  'an emoji typed in two halves is searched for, without an error for the first half',
+  !halves.errors.length && halves.rows.includes('caf\u00e9 \u{1f600}'),
+  JSON.stringify(halves),
 );
 await page.keyboard.press('Escape');
 

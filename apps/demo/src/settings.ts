@@ -82,9 +82,12 @@ export function searchEngine(): SearchEngine {
   return engines[settings().searchEngine] ?? SEARCH_ENGINES.bing;
 }
 
-/** Address of a search for text with the search engine of the settings. */
+/**
+ * Address of a search for text with the search engine of the settings. An emoji can arrive as the
+ * two halves of its surrogate pair, one input event each: encodeURIComponent throws on a lone half.
+ */
 export function searchURL(text: string): string {
-  return searchEngine().url.replace('%s', encodeURIComponent(text.trim()));
+  return searchEngine().url.replace('%s', encodeURIComponent(text.trim().toWellFormed()));
 }
 
 export function saveSettings(changes: Partial<Settings>): void {
