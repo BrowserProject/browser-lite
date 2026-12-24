@@ -132,7 +132,8 @@ inside the obfuscated script and repeats). Etsy, Coop, Reuters and AliExpress bl
 address in native Chromium too. codepen.io scrolled faster than the engine painted its animated
 background: the unpainted area showed white for seconds (now the page's background, #305).
 The same 40 sites with Firefox as host (headless, without WebGL, so without compositing): codepen.io,
-airbnb.com and soundcloud.com ended the engine (#306, fixed, see #863); the rest looks like
+airbnb.com and soundcloud.com got layers and were painted flattened (#306; codepen.io's came from a
+view transition, #863, the other two get none today); the rest looks like
 in Chromium. chatgpt.com keeps the engine thread busy for 15 s (Chromium) to 21 s (Firefox) in
 one task shortly after loading: a timer's async function, 12 of 20 s in the interpreter loop
 itself with `charCodeAt` and bit operations on top (hashing, likely its proof of work); only a

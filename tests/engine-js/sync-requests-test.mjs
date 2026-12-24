@@ -1,10 +1,11 @@
 // Synchronous requests of the engine threads (engine/js/sync-requests.js): Safari runs timers and
-// animation frames during the wait, the engine must get them afterwards, one per task.
+// animation frames during the wait, the engine must get them afterwards, one per task. Before a
+// request it sets the overdue timers of the browser to now (engine/js/overdue-timers.js).
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 
-const code = ['engine-pre.js', 'sync-requests.js']
+const code = ['engine-pre.js', 'overdue-timers.js', 'sync-requests.js']
   .map((name) => readFileSync(new URL(`../../engine/js/${name}`, import.meta.url), 'utf8'))
   .join('\n');
 const safari =
@@ -28,11 +29,13 @@ function worker(userAgent, pthread = true) {
     cancelAnimationFrame: (id) => due.delete(id),
   };
   const native = self.setTimeout;
+  const timers = { waits: 0, answers: 0 };
   const context = vm.createContext({
     self,
     navigator: { userAgent },
     ENVIRONMENT_IS_PTHREAD: pthread,
     ENVIRONMENT_IS_NODE: false,
+    Atomics: { waitAsync: () => timers.waits++, notify: () => timers.answers++ },
   });
   vm.runInContext(code, context);
   const fire = () => {
@@ -41,7 +44,7 @@ function worker(userAgent, pthread = true) {
     for (const call of calls) call();
     return calls.length;
   };
-  return { self, fire, native, send: (request) => context.blSendSync(request) };
+  return { self, fire, native, timers, send: (request) => context.blSendSync(request) };
 }
 
 for (const [userAgent, pthread] of [
@@ -49,14 +52,15 @@ for (const [userAgent, pthread] of [
   ['Mozilla/5.0 Gecko/20100101 Firefox/140.0', true],
   [safari, false],
 ]) {
-  const { self, native, send } = worker(userAgent, pthread);
+  const { self, native, timers, send } = worker(userAgent, pthread);
   assert.equal(self.setTimeout, native);
   let sent = 0;
   send({ send: () => sent++ });
   assert.equal(sent, 1);
+  assert.equal(timers.waits, 0);
 }
 
-const { self, fire, send } = worker(safari);
+const { self, fire, timers, send } = worker(safari);
 const log = [];
 self.setTimeout((...args) => log.push(args), 5, 'a', 'b');
 fire();
@@ -68,7 +72,12 @@ self.setTimeout(() => log.push('timeout'));
 self.requestAnimationFrame((time) => log.push(`frame ${time}`));
 const cancelled = self.setTimeout(() => log.push('cancelled'));
 self.setInterval(() => log.push('interval'));
-send({ send: () => assert.equal(fire(), 4) });
+send({
+  send() {
+    assert.deepEqual(timers, { waits: 1, answers: 1 });
+    assert.equal(fire(), 4);
+  },
+});
 assert.deepEqual(log, []);
 self.clearTimeout(cancelled);
 fire();

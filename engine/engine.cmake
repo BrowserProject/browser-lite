@@ -273,6 +273,7 @@ target_link_options(BrowserLiteEngine PRIVATE
 set(BL_PRE_JS
     engine-pre.js
     # Synchronous requests of the engine threads
+    overdue-timers.js
     sync-requests.js
     # Deferred engine code of a split engine.wasm (tools/split-engine.mjs)
     deferred.js

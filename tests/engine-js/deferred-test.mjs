@@ -14,7 +14,7 @@ const CHROME =
 // The smallest module
 const MODULE = new Uint8Array([0, 0x61, 0x73, 0x6d, 1, 0, 0, 0]);
 
-const code = ['engine-pre.js', 'sync-requests.js', 'deferred.js']
+const code = ['engine-pre.js', 'overdue-timers.js', 'sync-requests.js', 'deferred.js']
   .map((name) => readFileSync(new URL(`../../engine/js/${name}`, import.meta.url), 'utf8'))
   .join('\n');
 
@@ -23,6 +23,7 @@ function engine(userAgent, pthread, globals) {
     ABORT: false,
     ENVIRONMENT_IS_NODE: false,
     ENVIRONMENT_IS_PTHREAD: pthread,
+    AbortSignal,
     WebAssembly,
     SharedArrayBuffer,
     Int32Array,

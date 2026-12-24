@@ -9,6 +9,7 @@
 //
 //   node tests/core/view-transition-test.mjs [engine-dir]
 import {
+  BROWSER,
   TIMEOUT,
   check,
   collect,
@@ -220,7 +221,14 @@ await run('without WebGL', { gpu: '0' }, false);
 await runResized('compositor', {}, true);
 await runResized('without WebGL', { gpu: '0' }, false);
 await runResized('GPU lost', {}, false, loseGpu);
-await runGpuLostMeanwhile();
+// Without WebGL there is no old picture to keep: headless Firefox and Playwright's WebKit
+const probe = await browser.newPage();
+const composites =
+  BROWSER !== 'webkit' &&
+  (await probe.evaluate(() => !!new OffscreenCanvas(1, 1).getContext('webgl2')));
+await probe.close();
+if (composites) await runGpuLostMeanwhile();
+else console.log('skip GPU lost while the callback runs (no compositor)');
 
 await browser.close();
 finish();

@@ -40,6 +40,7 @@ function blHoldTimers() {
   }
   blSendSync = (request) => {
     waiting = true;
+    blTimersDueNow();
     try {
       request.send();
     } finally {

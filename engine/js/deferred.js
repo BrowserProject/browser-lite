@@ -172,7 +172,10 @@ if (ENVIRONMENT_IS_PTHREAD) {
       return;
     }
     waiting.set(chunk, [data.shared]);
-    fetch(locateFile(`engine.deferred-${chunk}.wasm`), { priority: 'high' })
+    fetch(locateFile(`engine.deferred-${chunk}.wasm`), {
+      priority: 'high',
+      signal: AbortSignal.timeout(BL_CHUNK_READ_TIMEOUT_MS),
+    })
       .then((response) => (response.ok ? response.arrayBuffer() : null))
       .catch(() => null)
       .then((bytes) => answer(chunk, bytes));

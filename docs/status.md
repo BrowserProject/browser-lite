@@ -2090,12 +2090,6 @@ browser (Safari keeps Cmd+L, T and W for itself).
    come with it (#660), but its time did not move. Not reached: within 8 s in 3 of 3 runs, under
    4 s on a Moto G71 (not measured, the fix is not deployed); it needs the general costs above
    to come down (item 1).
-18. Safari loses a second after a long task of an engine thread (2026-12-24, iPhone 15 and macOS
-   Safari 26.4): its worker then runs overdue timers of the browser for a whole second before the
-   next message (`WorkerDedicatedRunLoop::runInMode` of WebKit, the cause of #885). In a worker of
-   its own the first message after 1.5 s without the event loop came after 1002 to 1004 ms, after
-   0.5 s at once. In the engine on the iPhone a script of 1.6 s and the next two frames took 2.6 s.
-   Not solved.
 
 ## Open: features
 
@@ -2415,6 +2409,13 @@ browser (Safari keeps Cmd+L, T and W for itself).
 - Many blurs in one `filter` of a layer still take long without a real GPU, as each makes the area larger:
   64 `drop-shadow()` blurred by 1 px about 5 s with SwiftShader, by 20 px 98 s (2026-12-24). The compositor leaves out what
   comes after the first 64 functions (#876).
+- Without WebGL a view transition that is skipped while it animates leaves its half blended picture
+  until something else repaints (2026-12-24, not new). Transitions that end by themselves are right.
+- In Playwright's WebKit without WebGL a view sometimes stops painting after about 30 s, a resize and a
+  change right after it (7 of 20 rounds of a test, 2026-12-24). The page itself goes on. Cause open.
+- On an iPhone 15 the last write of the storage when a page is left runs into its limit of 500 ms
+  (`storage.flush` in the core, 6 of 6 leaves, 2026-12-24, not new), so the newest database writes may
+  be lost. Probably its thread needs deferred code while the page main thread waits for it.
 - Without WebGL 2 a box whose `filter: url()` has a primitive with a subregion in percent (`feFlood` with
   `x`, `y`, `width` and `height`) is not painted, and `feFlood` is too dark there (2026-12-24, not new).
   With WebGL 2 both are right; SVG elements with such a filter are painted.
