@@ -1,4 +1,4 @@
-# Status (2026-12-23)
+# Status (2026-12-24)
 
 Where the project stands, what was measured, what is open. Numbers like #142 refer to
 [decisions.md](decisions.md); real sites are in [compatibility.md](compatibility.md).
@@ -16,6 +16,21 @@ Where the project stands, what was measured, what is open. Numbers like #142 ref
 - The update drops the stored cookies once: the cookie database has a new schema (#785).
 - Open: the update targets in [security.md](security.md#security-updates) are proposed, not
   confirmed (#763), and the gaps of SameSite cookies [below](#open-features).
+
+## Device checks of 2026-12-24
+
+The engine of 37312d3 (the first with the security update) on BrowserStack: iPhone 15, iPad 10,
+Moto G71, Galaxy S25, Pixel 9, macOS Safari, Windows Firefox, Chrome and Edge. It never ended.
+
+- iPhone and iPad: 12 of 12 starts in one tab each, no `RangeError` on GitHub, BBC News, 20min.ch
+  and galaxus.ch. Later starts show the page after about 2 s on the iPhone, 4 to 5 s on the iPad.
+- YouTube at 720p60 drops no frame in Safari and Firefox. Arial and Times have the widths and line
+  heights of the host browser.
+- Open, found there: Arabic words sit at different heights and the dots of a final yeh touch the
+  letter, in every browser, also before the update. In Chrome and Edge a YouTube page in a frame
+  turned white when a script switched the video quality (3 of 3). Safari painted one of 8 loads of
+  Google's consent dialog from misplaced tiles. On the Moto the picture of a page being left once
+  lost its lower part. 20min.ch still blocks the Moto for 3 to 4 s at a time while it loads.
 
 ## Verification of 2026-12-23
 
