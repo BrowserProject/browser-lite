@@ -35,7 +35,8 @@ const key = "v";
 function keyedGetters(n) { let s = 0; for (let i = 0; i < n; i++) s += box[key]; sink = s; }
 // Compiled before timing
 for (let i = 0; i < 300; i++) { literals(100); writes(100); constants(100); getters(100); methods(100); keyedGetters(100); }
-const n = 1500000;
+// Long enough for a clock of whole milliseconds
+const n = 7500000;
 const [literal, constant, write] = fastest([literals, constants, writes], n);
 const [getter, keyed, method] = fastest([getters, keyedGetters, methods], n);
 const ratios = [literal / write, constant / write, getter / method, keyed / method];

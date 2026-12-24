@@ -27,7 +27,8 @@ function f() { try { return 1; } catch { return 0; } }
 function calls(n) { let o = null; for (let i = 0; i < n; i++) o = f(); sink = o; }
 // Compiled before timing
 for (let i = 0; i < 300; i++) { empties(100); writes(100); constructs(100); calls(100); }
-const n = 1000000;
+// Long enough for a clock of whole milliseconds
+const n = 5000000;
 const [empty, write] = fastest([empties, writes], n);
 const [construct, call] = fastest([constructs, calls], n);
 const ratios = [empty / write, construct / call];

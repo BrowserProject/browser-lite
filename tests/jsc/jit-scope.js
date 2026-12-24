@@ -77,7 +77,7 @@ function locals(n) {
 let text = "";
 if (!(typeof arguments !== "undefined" && arguments[0] === "correctness")) {
     for (let i = 0; i < 300; i++) { globals(100); closures(100); locals(100); closureWrites(100); localWrites(100); }
-    const [global, closure, local, closureWrite, localWrite] = fastest([globals, closures, locals, closureWrites, localWrites], 1500000);
+    const [global, closure, local, closureWrite, localWrite] = fastest([globals, closures, locals, closureWrites, localWrites], 5000000);
     const ratios = [global / local, closure / local, closureWrite / localWrite];
     text = ratios.map((r) => r.toFixed(1)).join(" ");
     if (ratios.some((r) => r > 3))
