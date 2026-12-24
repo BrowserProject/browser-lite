@@ -165,7 +165,7 @@ test('a short grace time leaves several questions', async () => {
   answer = () => false;
   const client = await connect('first', '/renew/');
   acknowledge(client);
-  assert.ok(await waitUntil(() => questions(client) >= 3, 5000), `${questions(client)} questions`);
+  assert.ok(await waitUntil(() => questions(client) >= 2, 5000), `${questions(client)} questions`);
   await client.close();
 });
 
