@@ -6,8 +6,8 @@
 // every pixel. A progressive JPEG and one with EXIF orientation arrive in slow pieces (partial
 // decoding) and show correctly. HTMLImageElement.decode() decodes beside the page: a task the page
 // queues after the call runs before the image is decoded, and an image painted while it decodes
-// does not hold the page (patch 0255). A large animated GIF keeps its first frame for the
-// time the file says, also painted while it decodes.
+// does not hold the page (patch 0255). The frames of an animated GIF stay for the time the
+// file says from the first loop on, also when they are painted before their decode (patch 0257).
 // tests/fixtures/progressive.jpg: 1600 x 1200, the quadrants and stripes below, saved with Pillow
 // (quality 85, progressive).
 //
@@ -173,7 +173,7 @@ const IMAGES = {
   // Stored 2000 x 1000, shown turned a quarter clockwise (1000 x 2000)
   'exif.jpg': withOrientation(await picture(2000, 1000, false), 6),
   'photo.webp': await picture(4000, 3000, true, 'image/webp'),
-  'animation.gif': animation(4000, 3000, [RED, BLUE], 3),
+  'animation.gif': animation(1000, 750, [RED, GREEN, BLUE], 1),
   'progressive.jpg': fs.readFileSync(path.join(root, 'tests/fixtures/progressive.jpg')),
 };
 await maker.close();
@@ -283,7 +283,7 @@ window.animate = async (decodes) => {
   img.style.cssText = 'left:0;top:320px;width:400px;height:300px';
   if (decodes) void img.decode();
   document.body.append(img);
-  console.log('RESULT animate' + decodes + '=1');
+  console.log('RESULT animate' + decodes + '=' + Date.now());
 };
 </script>`;
 
@@ -436,18 +436,17 @@ if (composites) {
   );
 } else console.log('skip painting while an image decodes (no WebGL)');
 
-const frameShown = (color) =>
-  waitFor(async () => near(await pagePixel(page, 200, 470), color, 30), 5000);
+// The first color comes back after the first loop
+const shows = (color) =>
+  waitFor(async () => near(await pagePixel(page, 200, 470), color, 30), 8000);
 for (const decodes of [true, false]) {
-  await small.value(`animate${decodes}`, `void animate(${decodes})`);
-  const start = Date.now();
-  const firstFrame = await frameShown(RED);
-  await page.waitForTimeout(Math.max(0, 1500 - (Date.now() - start)));
-  const pixel = await pagePixel(page, 200, 470);
+  const start = Number(await small.value(`animate${decodes}`, `void animate(${decodes})`));
+  const looped = (await shows(BLUE)) && (await shows(RED));
+  const ms = Date.now() - start;
   check(
-    `the first frame of an animation stays for its time${decodes ? ', painted while it decodes' : ''}`,
-    firstFrame && near(pixel, RED, 30) && (await frameShown(BLUE)),
-    `after 1.5 of 3 s: ${pixel}`,
+    `the first loop of an animation takes its time${decodes ? ', also painted while it decodes' : ''}`,
+    looped && ms > 2700,
+    `${ms} ms, 3000 in the file`,
   );
 }
 

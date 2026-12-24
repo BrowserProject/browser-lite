@@ -1,0 +1,111 @@
+diff --git a/Source/WebCore/platform/image-decoders/ScalableImageDecoder.cpp b/Source/WebCore/platform/image-decoders/ScalableImageDecoder.cpp
+index bd6949444..956f90da1 100644
+--- a/Source/WebCore/platform/image-decoders/ScalableImageDecoder.cpp
++++ b/Source/WebCore/platform/image-decoders/ScalableImageDecoder.cpp
+@@ -202,18 +202,18 @@ bool ScalableImageDecoder::frameHasAlphaAtIndex(size_t index) const
+ Seconds ScalableImageDecoder::frameDurationAtIndex(size_t index) const
+ {
+     Locker locker { m_lock };
+-    if (index >= m_frameBufferCache.size())
+-        return 0_s;
+-
+-    auto& frame = m_frameBufferCache[index];
+-    if (!frame.isComplete())
++    // browser-lite: also of a frame that waits for its decode or whose pixels were dropped. With 0 an
++    // animation went on at once, so its first loop took a fraction of its time.
++    bool isDecoded = index < m_frameBufferCache.size() && m_frameBufferCache[index].isComplete();
++    auto knownDuration = isDecoded ? std::optional { m_frameBufferCache[index].duration() } : encodedFrameDurationAtIndex(index);
++    if (!knownDuration)
+         return 0_s;
+ 
+     // Many annoying ads specify a 0 duration to make an image flash as quickly as possible.
+     // We follow Firefox's behavior and use a duration of 100 ms for any frames that specify
+     // a duration of <= 10 ms. See <rdar://problem/7689300> and <http://webkit.org/b/36082>
+     // for more information.
+-    Seconds duration = frame.duration();
++    Seconds duration = *knownDuration;
+     if (duration < 11_ms)
+         return 100_ms;
+     return duration;
+diff --git a/Source/WebCore/platform/image-decoders/ScalableImageDecoder.h b/Source/WebCore/platform/image-decoders/ScalableImageDecoder.h
+index b1155dd46..49717b55b 100644
+--- a/Source/WebCore/platform/image-decoders/ScalableImageDecoder.h
++++ b/Source/WebCore/platform/image-decoders/ScalableImageDecoder.h
+@@ -177,6 +177,9 @@ protected:
+     virtual void setSubsamplingLevel(SubsamplingLevel) WTF_REQUIRES_LOCK(m_lock) { }
+ #endif
+ 
++    // browser-lite: what the file says of a frame that is not decoded, once its header has arrived.
++    virtual std::optional<Seconds> encodedFrameDurationAtIndex(size_t) const WTF_REQUIRES_LOCK(m_lock) { return std::nullopt; }
++
+     // Decodes as much of the requested frame as possible, and returns an
+     // ScalableImageDecoder-owned pointer.
+     virtual ScalableImageDecoderFrame* frameBufferAtIndex(size_t) WTF_REQUIRES_LOCK(m_lock) = 0;
+diff --git a/Source/WebCore/platform/image-decoders/gif/GIFImageDecoder.cpp b/Source/WebCore/platform/image-decoders/gif/GIFImageDecoder.cpp
+index cc11f2e9b..772b117b2 100644
+--- a/Source/WebCore/platform/image-decoders/gif/GIFImageDecoder.cpp
++++ b/Source/WebCore/platform/image-decoders/gif/GIFImageDecoder.cpp
+@@ -133,6 +133,15 @@ size_t GIFImageDecoder::findFirstRequiredFrameToDecode(size_t frameIndex)
+     return 0;
+ }
+ 
++std::optional<Seconds> GIFImageDecoder::encodedFrameDurationAtIndex(size_t index) const
++{
++    assertIsHeld(m_lock);
++    auto* frame = m_reader ? m_reader->frameContext(index) : nullptr;
++    if (!frame || !frame->isHeaderDefined())
++        return std::nullopt;
++    return Seconds::fromMilliseconds(frame->delayTime);
++}
++
+ ScalableImageDecoderFrame* GIFImageDecoder::frameBufferAtIndex(size_t index)
+ {
+     assertIsHeld(m_lock);
+diff --git a/Source/WebCore/platform/image-decoders/gif/GIFImageDecoder.h b/Source/WebCore/platform/image-decoders/gif/GIFImageDecoder.h
+index a25f1f510..79556c091 100644
+--- a/Source/WebCore/platform/image-decoders/gif/GIFImageDecoder.h
++++ b/Source/WebCore/platform/image-decoders/gif/GIFImageDecoder.h
+@@ -66,6 +66,7 @@ private:
+     GIFImageDecoder(AlphaOption, GammaAndColorProfileOption);
+     void tryDecodeSize(bool allDataReceived) final { decode(0, GIFSizeQuery, allDataReceived); }
+     size_t findFirstRequiredFrameToDecode(size_t);
++    std::optional<Seconds> encodedFrameDurationAtIndex(size_t) const final;
+ 
+     // If the query is GIFFullQuery, decodes the image up to (but not
+     // including) |haltAtFrame|. Otherwise, decodes as much as is needed to
+diff --git a/Source/WebCore/platform/image-decoders/webp/WEBPImageDecoder.cpp b/Source/WebCore/platform/image-decoders/webp/WEBPImageDecoder.cpp
+index 8dae37e7c..78eafadf8 100644
+--- a/Source/WebCore/platform/image-decoders/webp/WEBPImageDecoder.cpp
++++ b/Source/WebCore/platform/image-decoders/webp/WEBPImageDecoder.cpp
+@@ -382,6 +382,11 @@ void WEBPImageDecoder::parseHeader()
+         ASSERT(m_repetitionCount == (m_repetitionCount & 0xffff)); // Loop count is always <= 16 bits.
+         if (!m_repetitionCount)
+             m_repetitionCount = WebCore::RepetitionCountInfinite;
++
++        // The frames that arrived since the last call
++        WebPIterator frame;
++        while (m_frameDurations.size() < m_frameCount && webpFrameAtIndex(demuxer, m_frameDurations.size(), &frame))
++            m_frameDurations.append(Seconds::fromMilliseconds(frame.duration));
+     }
+ 
+     WebPDemuxDelete(demuxer);
+diff --git a/Source/WebCore/platform/image-decoders/webp/WEBPImageDecoder.h b/Source/WebCore/platform/image-decoders/webp/WEBPImageDecoder.h
+index 62086f4db..27c66f686 100644
+--- a/Source/WebCore/platform/image-decoders/webp/WEBPImageDecoder.h
++++ b/Source/WebCore/platform/image-decoders/webp/WEBPImageDecoder.h
+@@ -63,6 +63,7 @@ private:
+     bool initFrameBuffer(size_t, const WebPIterator*);
+     void applyPostProcessing(size_t, WebPIDecoder*, WebPDecBuffer&, bool);
+     size_t findFirstRequiredFrameToDecode(size_t, WebPDemuxer*);
++    std::optional<Seconds> encodedFrameDurationAtIndex(size_t index) const final { return index < m_frameDurations.size() ? std::optional { m_frameDurations[index] } : std::nullopt; }
+ #if PLATFORM(WASM)
+     void setSubsamplingLevel(SubsamplingLevel) final;
+     bool decodesScaled() const { return !(m_formatFlags & ANIMATION_FLAG); }
+@@ -72,6 +73,7 @@ private:
+ 
+     int m_repetitionCount { 0 };
+     size_t m_frameCount { 0 };
++    Vector<Seconds> m_frameDurations;
+     int m_formatFlags { 0 };
+     bool m_headerParsed { false };
+ };

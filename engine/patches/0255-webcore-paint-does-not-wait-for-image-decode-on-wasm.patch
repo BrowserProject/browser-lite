@@ -1,5 +1,5 @@
 diff --git a/Source/WebCore/platform/graphics/BitmapImageSource.cpp b/Source/WebCore/platform/graphics/BitmapImageSource.cpp
-index 41f4d36e8..16d9d05a8 100644
+index 41f4d36e8..67baf5781 100644
 --- a/Source/WebCore/platform/graphics/BitmapImageSource.cpp
 +++ b/Source/WebCore/platform/graphics/BitmapImageSource.cpp
 @@ -497,6 +497,21 @@ void BitmapImageSource::cacheMetadataAtIndex(unsigned index, SubsamplingLevel su
@@ -24,23 +24,6 @@ index 41f4d36e8..16d9d05a8 100644
      protect(m_decoder)->fetchFrameMetaDataAtIndex(index, subsamplingLevel, options, frame);
  
      if (repetitionCount())
-@@ -659,6 +674,16 @@ Expected<Ref<NativeImage>, DecodingStatus> BitmapImageSource::nativeImageAtIndex
- 
- Expected<Ref<NativeImage>, DecodingStatus> BitmapImageSource::currentNativeImageForDrawing(SubsamplingLevel subsamplingLevel, const DecodingOptions& options)
- {
-+#if PLATFORM(WASM)
-+    // browser-lite: the first frame before the animation starts, which takes the frame's duration: that of
-+    // a frame without a picture is 0, and a large first frame was gone at once
-+    if (isAnimated() && !hasEverAnimated()) {
-+        auto nativeImage = nativeImageAtIndexForDrawing(currentFrameIndex(), subsamplingLevel, { DecodingMode::Synchronous, options.decodingDestination(), options.sizeForDrawing() });
-+        if (nativeImage)
-+            startAnimation(subsamplingLevel, options);
-+        return nativeImage;
-+    }
-+#endif
-     startAnimation(subsamplingLevel, options);
- 
-     auto effectiveOptions = options;
 diff --git a/Source/WebCore/platform/graphics/ImageDecoder.h b/Source/WebCore/platform/graphics/ImageDecoder.h
 index db3fb6211..77a8638f3 100644
 --- a/Source/WebCore/platform/graphics/ImageDecoder.h
