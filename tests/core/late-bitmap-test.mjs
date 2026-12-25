@@ -1,8 +1,8 @@
 // WebKit copies the bitmap of a WebGL canvas later than transferToImageBitmap() returns, from one
 // of the three buffers the canvas draws into in turn. A frame that filled more damage tiles than
 // that showed in a tile what a later one drew: the consent dialog of google.com in Safari 26 lay in
-// pieces beside its place. The engine's workers here get such a WebGL canvas and the user agent of
-// Safari, in any browser: twelve cells on twelve tiles change their colors at once, and each has
+// pieces beside its place. The engine's workers here get such a WebGL canvas, and the engine takes
+// any browser for Safari: twelve cells on twelve tiles change their colors at once, and each has
 // to show its own. Whole frames are not read one by one, so four views as large as a tile change
 // with them: none may show another view or a tile.
 //
@@ -51,9 +51,6 @@ show(1);
 // In the engine's workers before the engine: a WebGL canvas that copies late
 function copyLate() {
   if (typeof WorkerGlobalScope === 'undefined' || typeof OffscreenCanvas === 'undefined') return;
-  Object.defineProperty(navigator, 'userAgent', {
-    value: 'Mozilla/5.0 (Macintosh) AppleWebKit/605.1.15 (KHTML, like Gecko) Safari/605.1.15',
-  });
   const BUFFERS = 3;
   const webGL = new WeakMap();
   const getContext = OffscreenCanvas.prototype.getContext;
@@ -129,11 +126,17 @@ const tab = await browser.newPage({ viewport: { width: 1280, height: 720 } });
 let patched = 0;
 await tab.route(/\/engine\.js(\?|$)/, async (route) => {
   const response = await route.fetch();
-  patched++;
-  await route.fulfill({ response, body: `(${copyLate})();\n${await response.text()}` });
+  // For the whole engine: its threads ask the page main thread for what only Safari needs
+  const engine = (await response.text()).replace(/var blWebKitHost ?=/, '$&true||');
+  if (engine.includes('blWebKitHost=true||')) patched++;
+  await route.fulfill({ response, body: `(${copyLate})();\n${engine}` });
 });
 check('host page starts', await openHost(tab, stack.app({ url })));
-check('the engine got the late copies', patched > 0, `${patched} requests`);
+check(
+  'the engine and its threads got the late copies and take the host for Safari',
+  patched > 1,
+  `${patched} requests`,
+);
 
 const center = (cell) => [
   (cell % COLUMNS) * TILE + TILE / 2,
