@@ -1,5 +1,5 @@
 // The engine's JS probe of the machine stack: how deep it recurses, and in Safari one frame for
-// each size, whose prologue alone checks it.
+// each size, whose prologue alone checks it and which makes no memory (#912).
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
@@ -10,6 +10,7 @@ const body = readFileSync(file, 'utf8')
   .split('\n});')[0];
 const reserve = 94 * 1024;
 const jit = 214 * 1024;
+const wasmMemory = new WebAssembly.Memory({ initial: 1, maximum: 65536, shared: true });
 
 // A worker whose stack has room for `room` nested frames of the recursion, in Safari for a frame
 // of `room` bytes. calls: the argument of each probe, modules: the bytes of each module.
@@ -19,6 +20,7 @@ function worker(room, safari) {
   const probe = vm.runInNewContext(`(bytes) => ((bytes, safari) => {${body}})(bytes, ${safari})`, {
     ENVIRONMENT_IS_PTHREAD: true,
     performance,
+    wasmMemory,
     WebAssembly: {
       Module: class {
         constructor(bytes) {
@@ -27,8 +29,9 @@ function worker(room, safari) {
         }
       },
       Instance: class {
-        constructor({ module }) {
-          const { a } = new WebAssembly.Instance(module).exports;
+        constructor({ module }, imports) {
+          const { a, m } = new WebAssembly.Instance(module, imports).exports;
+          assert.equal(m === wasmMemory, safari, 'only elsewhere a memory of its own');
           // The frame loads a vector of 16 bytes (0xfd 0 4 0) for each 16 bytes of its size
           const frame =
             safari &&

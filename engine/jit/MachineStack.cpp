@@ -101,13 +101,17 @@ EM_JS(int, probeMachineStack, (int bytes, int safari), {
             return out;
         };
         // A module of functions (func (param i32) (result i32)) with these bodies, exported as
-        // a, b and so on, and its memory of one page exported as m
+        // a, b and so on, and its memory exported as m: one page of its own. In Safari the engine's
+        // (e.m), which no probe there touches: Safari has room for few memories (8, some devices 3)
+        // and collects all garbage of the thread before it makes another one, for which new
+        // threads sometimes waited half a minute (#912)
         const module = (...bodies) => {
             const exports = [bodies.length + 1, 1, 0x6d, 2, 0];
             bodies.forEach((_, k) => exports.push(1, 0x61 + k, 0, k));
             const code = join([bodies.length], ...bodies.flatMap((body) => [leb(body.length), body]));
-            return join([0, 0x61, 0x73, 0x6d, 1, 0, 0, 0, 1, 6, 1, 0x60, 1, 0x7f, 1, 0x7f,
-                3, bodies.length + 1, bodies.length, ...bodies.map(() => 0), 5, 3, 1, 0, 1,
+            const imported = safari ? [2, 11, 1, 1, 0x65, 1, 0x6d, 2, 3, 0, 0x80, 0x80, 4] : [];
+            return join([0, 0x61, 0x73, 0x6d, 1, 0, 0, 0, 1, 6, 1, 0x60, 1, 0x7f, 1, 0x7f, ...imported,
+                3, bodies.length + 1, bodies.length, ...bodies.map(() => 0), ...(safari ? [] : [5, 3, 1, 0, 1]),
                 7, ...leb(exports.length), ...exports, 10, ...leb(code.length)], code);
         };
         // n nested frames of the function `self`, each with 32 values live across its call, each
@@ -147,7 +151,8 @@ EM_JS(int, probeMachineStack, (int bytes, int safari), {
                 repeat(0xfd, 0x6e),
                 [0xfd, 0x1b, 0, 0x0b, 0x0b]);
         };
-        const compile = (body) => new WebAssembly.Instance(new WebAssembly.Module(module(body))).exports.a;
+        const compile = (body) =>
+            new WebAssembly.Instance(new WebAssembly.Module(module(body)), safari ? { e: { m: wasmMemory } } : {}).exports.a;
         const descend = safari ? null : compile(recursion);
         stack = home.blMachineStack = {
             fits,
