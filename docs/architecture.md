@@ -1107,6 +1107,11 @@ the duration WebCore would pause a host that is still a few frames behind (#905)
 number that goes with the states and the copied frames. A page that reads a video whose newest copy is
 not of its last stop, or that starts to read one, makes the engine thread wait for the current frame
 (`readStoppedFrame`, command `read`, answer `bl_media_read`), at most 1 s and once per stop (#904).
+Safari on iOS loads only the metadata of a file until `play()`. The core reports such an element as ready
+(#295), with `frame` false: the engine punches the hole only once there is a frame. A seek before that
+`play()` makes the element load (#914). The first seek of Media Source waits until the host has the
+metadata and the first data of its current time, at most 1 s, and every later one goes at once (#915).
+An element that may play with sound goes to the next player when its own ends (`media-unlock.ts`, #916).
 Sound comes straight from the host element. A hidden page pauses media that never played with sound like
 Chrome: video without an audio track (#170) and media muted ever since it started (#555, Chrome's
 "was always muted"); media that played unmuted keeps playing. The host reports whether its element

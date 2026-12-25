@@ -140,7 +140,7 @@ function playerHost(t) {
         },
       },
     },
-    unlock: { take: () => video },
+    unlock: { take: () => video, give() {} },
     container: { append() {} },
     mediaUrl: () => '',
     stops: 0,

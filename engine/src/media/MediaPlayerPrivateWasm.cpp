@@ -636,7 +636,7 @@ bool MediaPlayerPrivateWasm::hasAvailableVideoFrame() const
 {
     BL_IF_STREAM(return !!m_stream->currentFrame())
     // Overlay: the host <video> shows the frame itself once it has one
-    return m_frame || (hasOverlay() && m_readyState >= MediaPlayer::ReadyState::HaveCurrentData);
+    return m_frame || (hasOverlay() && m_hostHasFrame);
 }
 
 void MediaPlayerPrivateWasm::play()
@@ -1137,14 +1137,18 @@ void MediaPlayerPrivateWasm::hostEvent(const String& json)
         player->playbackStateChanged();
     }
 
+    // Not from the ready state: a host that waits for play() counts as ready before its first frame
+    // (iOS). Once it has one it keeps showing a frame while it seeks or waits for data
+    bool firstFrame = !m_hostHasFrame && object->getBoolean("frame"_s).value_or(false);
+    if (firstFrame)
+        setHostHasFrame(true);
     auto readyState = readyStateFromHost(object->getInteger("readyState"_s).value_or(0));
     if (readyState != m_readyState) {
         m_readyState = readyState;
-        // It keeps showing its frame while it seeks or waits for data
-        if (m_readyState >= MediaPlayer::ReadyState::HaveCurrentData)
-            setHostHasFrame(true);
         player->readyStateChanged();
     }
+    if (firstFrame)
+        player->firstVideoFrameAvailable();
 
     if (m_networkState < MediaPlayer::NetworkState::FormatError && !m_isMediaSource) {
         bool loading = object->getBoolean("loading"_s).value_or(true);

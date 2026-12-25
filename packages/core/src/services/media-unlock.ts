@@ -5,22 +5,34 @@ const SPARES = 2;
  * Safari plays a media element with sound only after a `play()` of that element inside a user
  * gesture of the host page; the engine's play commands come later, from the engine thread. So
  * every gesture unlocks the elements of the players that were never unlocked (play and pause at
- * once) and keeps a few unlocked spare elements for players the page creates afterwards. In
- * Chromium the user activation of the page is enough; the calls cost nothing there.
+ * once) and keeps a few unlocked spare elements for players the page creates afterwards. A page
+ * that goes on to its next source gets a new player, so the unlocked element of the last one becomes a
+ * spare again: a playlist plays on without another gesture (#916). In Chromium the user activation of
+ * the page is enough; the calls cost nothing there.
  */
 export class MediaUnlock {
   private readonly spares: HTMLVideoElement[] = [];
   private pending = 0;
   private readonly unlocked = new WeakSet<HTMLVideoElement>();
+  /** Those of them known to play with sound, not only muted. */
+  private readonly withSound = new WeakSet<HTMLVideoElement>();
 
   /** A video element for a new player: an unlocked spare if there is one. */
   take(): HTMLVideoElement {
     return this.spares.pop() ?? document.createElement('video');
   }
 
-  /** The element played (a play command succeeded). */
-  played(video: HTMLVideoElement): void {
+  /** Takes back the empty element of a player that is gone. */
+  give(video: HTMLVideoElement): void {
+    if (!this.withSound.has(video) || this.spares.length >= SPARES) return;
+    video.style.cssText = '';
+    this.spares.push(video);
+  }
+
+  /** The element played, with or without sound (a play command succeeded). */
+  played(video: HTMLVideoElement, sound: boolean): void {
     this.unlocked.add(video);
+    if (sound) this.withSound.add(video);
   }
 
   /** Runs inside the activation events of the host page. */
@@ -51,12 +63,12 @@ export class MediaUnlock {
     // otherwise pause() aborts the playback and the restriction of the element is gone
     video.play().then(
       () => {
-        this.unlocked.add(video);
+        this.played(video, true);
         done(true);
       },
       (error: unknown) => {
         const ok = (error as Error | null)?.name !== 'NotAllowedError';
-        if (ok) this.unlocked.add(video);
+        if (ok) this.played(video, true);
         else {
           video.removeEventListener('play', swallow, options);
           video.removeEventListener('pause', swallow, options);

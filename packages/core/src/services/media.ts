@@ -42,6 +42,9 @@ interface PlayerOptions {
 
 type Operation = (() => void) & { retry?: boolean };
 
+// The longest a seek waits for the first data of a host that has the metadata
+const FIRST_DATA_MS = 1000;
+
 /** The parts of a host <video> that tell whether it has sound; only some browsers have each. */
 interface AudioProbe {
   audioTracks?: { length: number };
@@ -108,6 +111,13 @@ export class Player {
   private stop: number;
   /** Number of the last play or pause of the engine, sent back with every state (stale ones). */
   private playCommand = 0;
+  /** The host takes every seek at once: it had its first data or got a seek before. */
+  private takesSeeks: boolean;
+  /** The time of the last seek, while it waits for the host (`holdsSeek`). */
+  private heldSeek: number | undefined;
+  private holdTimer: ReturnType<typeof setTimeout> | undefined;
+  /** The element may play for a later player: what listens to it ends with this one. */
+  private readonly listening = new AbortController();
 
   constructor(
     private readonly host: MediaHost,
@@ -118,6 +128,7 @@ export class Player {
     this.hidden = !!options.hidden;
     this.overlay = !!options.overlay;
     this.copyFrames = !this.overlay;
+    this.takesSeeks = !options.mse;
     const video = host.unlock.take();
     this.video = video;
     this.stopped = new StoppedVideo(video, () => {
@@ -131,32 +142,37 @@ export class Player {
     video.muted = !!options.muted;
     video.volume = Math.min(1, Math.max(0, options.volume ?? 1));
     video.playbackRate = options.rate || 1;
+    video.preservesPitch = true;
+    const listen = (type: string, listener: () => void) =>
+      video.addEventListener(type, listener, { signal: this.listening.signal });
+    listen('loadedmetadata', () => this.seekHeld());
+    listen('loadeddata', () => this.seekNow());
     // A stopped video shows the frame of its time from now on: before the state goes to the engine
     for (const type of ['pause', 'ended', 'seeked'])
-      video.addEventListener(type, () => {
+      listen(type, () => {
         this.stop = ++host.stops;
         if (type === 'seeked') this.forceFrame = true;
         else this.newFrame = true;
         this.schedulePump();
         this.stopped.stopped();
       });
-    for (const type of STATE_EVENTS) video.addEventListener(type, () => this.sendState(type));
-    video.addEventListener('loadeddata', () => {
+    for (const type of STATE_EVENTS) listen(type, () => this.sendState(type));
+    listen('loadeddata', () => {
       this.forceFrame = true;
       this.schedulePump();
     });
-    for (const type of ['playing', 'resize'])
-      video.addEventListener(type, () => this.schedulePump());
-    video.addEventListener('error', () => {
+    for (const type of ['playing', 'resize']) listen(type, () => this.schedulePump());
+    listen('error', () => {
       this.send({ type: 'error', code: video.error?.code || 4 });
     });
     host.container.append(video);
     const hostSource = options.mse ? mediaSourceClass() : undefined;
+    // Safari opens a managed Media Source only without AirPlay
+    video.disableRemotePlayback = !!hostSource?.managed;
     if (hostSource) {
       // MSE: own MediaSource, the engine sends the data (SourceBufferPrivateWasm)
       this.mediaSource = new hostSource.Source();
       this.mediaSource.addEventListener('sourceopen', () => this.runQueue(), { once: true });
-      if (hostSource.managed) video.disableRemotePlayback = true;
       video.src = URL.createObjectURL(this.mediaSource);
     } else if (options.mse) {
       queueMicrotask(() => this.send({ type: 'error', code: 4 }));
@@ -203,14 +219,64 @@ export class Player {
   // iOS Safari loads only the metadata until play() even with preload auto and suspends; WebKit's
   // autoplay of the page waits for enough data, so the video never started. Suspended like that,
   // the element can play as soon as it is asked: enough data for the engine.
-  private readyState(): number {
+  private waitsForPlay(): boolean {
     const video = this.video;
-    const waitsForPlay =
+    return (
       video.preload === 'auto' &&
       video.paused &&
       video.readyState === HTMLMediaElement.HAVE_METADATA &&
-      video.networkState === HTMLMediaElement.NETWORK_IDLE;
-    return waitsForPlay ? HTMLMediaElement.HAVE_ENOUGH_DATA : video.readyState;
+      video.networkState === HTMLMediaElement.NETWORK_IDLE
+    );
+  }
+
+  private readyState(): number {
+    return this.waitsForPlay() ? HTMLMediaElement.HAVE_ENOUGH_DATA : this.video.readyState;
+  }
+
+  // Safari loses a seek of Media Source before the metadata, and one before the first data of the
+  // current time leaves a video standing that plays already (#915). So only the first seek waits: for
+  // the metadata, for the data sent before it and, when that covers the current time, for a frame.
+  // Later the host is at its metadata again in every seek, and there a new one must not wait.
+  private holdsSeek(): boolean {
+    const { readyState, currentTime, buffered } = this.video;
+    if (this.takesSeeks || readyState > HTMLMediaElement.HAVE_METADATA) return false;
+    if (readyState < HTMLMediaElement.HAVE_METADATA || this.queue.length || this.busy())
+      return true;
+    for (let i = 0; i < buffered.length; i++)
+      if (buffered.start(i) <= currentTime && currentTime < buffered.end(i)) return true;
+    return false;
+  }
+
+  private seek(time: number): void {
+    const video = this.video;
+    if (this.holdsSeek()) {
+      this.heldSeek = time;
+      // Whatever becomes of the data, the page gets its seek
+      if (video.readyState) this.holdTimer ??= setTimeout(() => this.seekNow(), FIRST_DATA_MS);
+      return;
+    }
+    this.heldSeek = undefined;
+    this.takesSeeks = true;
+    // play() of a video that ended seeks to the start itself. The same seek again brings Safari back
+    // to the end, where the engine pauses it (#915)
+    if (video.seeking && video.currentTime === time) return;
+    // While the element waits for play() (waitsForPlay), WebKit has nothing that could seek: the seek
+    // never ends and every later one waits for it. Only below preload auto a seek starts the loading
+    // (#914)
+    const waits = !video.seeking && this.waitsForPlay();
+    if (waits) video.preload = 'metadata';
+    video.currentTime = time;
+    if (waits) video.preload = 'auto';
+  }
+
+  private seekHeld(): void {
+    if (this.heldSeek !== undefined) this.seek(this.heldSeek);
+  }
+
+  private seekNow(): void {
+    clearTimeout(this.holdTimer);
+    this.takesSeeks = true;
+    this.seekHeld();
   }
 
   private sendState(event: string): void {
@@ -235,6 +301,7 @@ export class Player {
       stop: this.stop,
       ended: video.ended,
       readyState: this.readyState(),
+      frame: video.readyState >= 2,
       loading: video.networkState === HTMLMediaElement.NETWORK_LOADING,
       buffered,
       quality: this.quality.counts(video),
@@ -256,6 +323,11 @@ export class Player {
   private runQueue(): void {
     const source = this.mediaSource;
     if (!source) return;
+    this.runOperations(source);
+    this.seekHeld();
+  }
+
+  private runOperations(source: MediaSource): void {
     while (this.queue.length && source.readyState !== 'closed' && !this.busy()) {
       const operation = this.queue.shift() as Operation;
       try {
@@ -367,7 +439,7 @@ export class Player {
       case 'play':
         this.playCommand = data.command as number;
         video.play().then(
-          () => this.host.unlock.played(video),
+          () => this.host.unlock.played(video, !video.muted && hasAudioTrack(video)),
           () => this.sendState('pause'),
         );
         break;
@@ -377,9 +449,7 @@ export class Player {
         break;
       case 'seek':
         this.stopped.pageSeeks();
-        video.currentTime = data.time as number;
-        // Without data Chrome keeps the time but sends no seeked
-        if (video.readyState === 0) this.send({ type: 'seeked', time: data.time });
+        this.seek(data.time as number);
         break;
       case 'rate':
         video.playbackRate = (data.rate as number) || 1;
@@ -533,7 +603,9 @@ export class Player {
   /** The engine's player is gone: nothing plays any more, the last picture stays where it is. */
   end(): void {
     this.destroyed = true;
+    this.listening.abort();
     cancelAnimationFrame(this.raf);
+    clearTimeout(this.holdTimer);
     this.stopped.close();
     this.host.frames.release(this.id);
     this.video.pause();
@@ -546,6 +618,8 @@ export class Player {
     video.removeAttribute('src');
     video.load();
     video.remove();
+    // Picture-in-picture has listeners of its own
+    if (!this.pipHooked) this.host.unlock.give(video);
   }
 }
 

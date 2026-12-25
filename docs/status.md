@@ -578,7 +578,10 @@ Real devices on BrowserStack, demo builds of the working tree:
   at about half the rate in that case, since they now share the GPU process with the host's own
   frames; the copy is still as large as the video on screen, not as the reader needs (open). A video
   that ended or paused shows the frame of that time (#903), and `drawImage(video)` in its `seeked` or
-  `ended` event draws it (#904). A video in fullscreen shows its whole picture like
+  `ended` event draws it (#904). On an iPhone a page may seek before the first `play()`, as players do to
+  go on at a stored position (#914; before, the video stood still for good), also with Media Source
+  (#915), a video that ended plays again from its start, and a playlist with sound goes on by itself
+  (#916). A video in fullscreen shows its whole picture like
   the native players of phones, also with the page's `object-fit: cover` (#474; m.youtube.com
   fullscreens its `<video>` for the iPhone it sees and showed only a slice of the frame). The media
   controls show their icons (play, pause, skip, mute, fullscreen) and their exit button leaves
@@ -2461,9 +2464,15 @@ browser (Safari keeps Cmd+L, T and W for itself).
 - A composited layer whose size is no whole number of CSS pixels misses up to one at its right and bottom
   edge, turned or not (2026-12-25, not new): its tiles cover only whole ones. A box of 99.5 px is 198
   instead of 199 device pixels wide at ratio 2, one of 120 px at 50 px 149 instead of 150 at 1.25.
-- A page that draws a video in its `seeked` event still gets the frame of before now and then in Safari
-  (2026-12-25, iPhone 15: 3 of 12 seeks with the video overlay, none of 6 without; Safari itself none
-  of 6; before #904 every time). 700 ms later the right one is drawn.
+- A page that draws a video in its `seeked` event gets the frame of before now and then in Safari on
+  iPhone, as in Safari itself (2026-12-25, iPhone 15: 6 of 48 seeks here, 9 of 60 in Safari alone; 500 ms
+  later the right one is drawn). Safari sends the event before its video output has the new frame.
+- After several seeks of a paused file within some ms, Safari on iPhone and iPad sometimes keeps the frame
+  of an earlier one for good, also without the engine (2026-12-25, iPad 10: 17 of 64 here, 11 of 36 and 4
+  of 64 in Safari alone; iPhone 15: 8 of 32 here, 4 of 40 alone; the time is right). With Media Source and
+  HLS it did not happen.
+- On an iPhone `currentTime` in the `pause` event can be up to 0.2 s ahead of the frame (2026-12-25): iOS
+  starts a playback that much later than the engine counts. The next report of the host corrects it.
 - Firefox moves the time of a paused video now and then more than 200 ms after the pause (2026-12-25, 1 of
   160 pauses by 1 ms, once by 45 ms on a loaded machine); `currentTime` of the page then stays behind.
 - Firefox's `<video>` sometimes sends no `ended` when it is resumed within about 0.1 s of its end
