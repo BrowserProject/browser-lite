@@ -7,8 +7,11 @@
 // with them: none may show another view or a tile.
 //
 //   node tests/core/late-bitmap-test.mjs [engine-dir]
+import fs from 'node:fs';
+import path from 'node:path';
 import {
   check,
+  engineDir,
   evalPage,
   finish,
   launch,
@@ -18,6 +21,7 @@ import {
   serve,
   shownPixel,
   startStack,
+  tempDir,
   timeLimit,
   waitFor,
 } from '../lib/index.mjs';
@@ -120,23 +124,25 @@ function copyLate() {
 const { url } = await serve((_req, res) => {
   res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }).end(PAGE);
 });
-const stack = await startStack({ token: 'late-bitmap-token-0123456789ab', allowLocal: true });
+// The engine with both changes, for its workers and the page alike: threads ask the page main thread
+// for what only Safari needs. Not with page.route: Firefox then loads workers up to 30 s late
+const engine = tempDir('late-bitmap-engine');
+for (const name of fs.readdirSync(engineDir))
+  if (!name.startsWith('engine.js'))
+    fs.symlinkSync(path.join(engineDir, name), path.join(engine, name));
+const original = fs.readFileSync(path.join(engineDir, 'engine.js'), 'utf8');
+const forSafari = original.replace(/var blWebKitHost ?=/, '$&true||');
+check('the engine takes the host for Safari', forSafari !== original);
+fs.writeFileSync(path.join(engine, 'engine.js'), `(${copyLate})();\n${forSafari}`);
+
+const stack = await startStack({
+  token: 'late-bitmap-token-0123456789ab',
+  allowLocal: true,
+  engine,
+});
 const browser = await launch();
 const tab = await browser.newPage({ viewport: { width: 1280, height: 720 } });
-let patched = 0;
-await tab.route(/\/engine\.js(\?|$)/, async (route) => {
-  const response = await route.fetch();
-  // For the whole engine: its threads ask the page main thread for what only Safari needs
-  const engine = (await response.text()).replace(/var blWebKitHost ?=/, '$&true||');
-  if (engine.includes('blWebKitHost=true||')) patched++;
-  await route.fulfill({ response, body: `(${copyLate})();\n${engine}` });
-});
 check('host page starts', await openHost(tab, stack.app({ url })));
-check(
-  'the engine and its threads got the late copies and take the host for Safari',
-  patched > 1,
-  `${patched} requests`,
-);
 
 const center = (cell) => [
   (cell % COLUMNS) * TILE + TILE / 2,
