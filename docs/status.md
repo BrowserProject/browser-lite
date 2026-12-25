@@ -37,6 +37,9 @@ Moto G71, Galaxy S25, Pixel 9, macOS Safari, Windows Firefox, Chrome and Edge. I
 - Fixed since: without WebGL, or after the compositor lost its GPU, the engine ended when the view
   got narrower in a view transition and the page then needed a horizontal scrollbar (#863). Found
   with a test page in Chromium, Firefox and WebKit, not on a device.
+- Fixed since: without WebGL a view transition that was skipped, or whose view was hidden, while it
+  animated left its half blended picture in view (#909). A callback of a transition that removes its own
+  frame ended the engine (#910). Found with test pages in Chromium, Firefox and WebKit, not on a device.
 
 ## Long steps of 20min.ch and BBC News (2026-12-24)
 
@@ -2421,8 +2424,6 @@ browser (Safari keeps Cmd+L, T and W for itself).
 - Many blurs in one `filter` of a layer still take long without a real GPU, as each makes the area larger:
   64 `drop-shadow()` blurred by 1 px about 5 s with SwiftShader, by 20 px 98 s (2026-12-24). The compositor leaves out what
   comes after the first 64 functions (#876).
-- Without WebGL a view transition that is skipped while it animates leaves its half blended picture
-  until something else repaints (2026-12-24, not new). Transitions that end by themselves are right.
 - WebKit loses answers of `Atomics.waitAsync`, on which the threads of the engine wait for each other
   (2026-12-25, not new). The thread then stands still until a message or another timer of the browser
   comes. Playwright's WebKit on Linux: 12 to 13 times in 30 s in a page without the engine, so a test
@@ -2431,6 +2432,11 @@ browser (Safari keeps Cmd+L, T and W for itself).
   that answer messages all the time an iPad 10 had 10 pauses of 2 to 4 s in 186 s, with Emscripten's own
   mailbox (before #886) 17 of 2 to 5 s in 181 s. In a trial a sender also sent a message through the page
   main thread to a thread at rest: no pause in 184 s. Its cost is not measured. Chromium never loses one.
+- While a view transition animates, its picture is not the specified one (2026-12-25, not new). With WebGL
+  the old and the new state seem to be laid over each other instead of added (`mix-blend-mode:
+  plus-lighter`): half way from red to green the page shows 25 % red and 75 % green, in a frame also the
+  color of the page around it. Without WebGL a named box is half transparent then: its new state is
+  not painted, as `RenderViewTransitionCapture::canUseExistingLayers` counts on layers.
 - In Playwright's WebKit without WebGL a view sometimes stops painting after about 30 s, a resize and a
   change right after it (7 of 20 rounds of a test, 2026-12-24). The page itself goes on. Cause open.
 - On an iPhone 15 the last write of the storage when a page is left runs into its limit of 500 ms

@@ -1,0 +1,100 @@
+diff --git a/Source/WebCore/dom/ViewTransition.cpp b/Source/WebCore/dom/ViewTransition.cpp
+index fc97a0ceb..ff38baeca 100644
+--- a/Source/WebCore/dom/ViewTransition.cpp
++++ b/Source/WebCore/dom/ViewTransition.cpp
+@@ -54,6 +54,7 @@
+ #include "RenderLayer.h"
+ #include "RenderLayerModelObject.h"
+ #include "RenderObjectInlines.h"
++#include "RenderTreeUpdater.h"
+ #include "RenderView.h"
+ #include "RenderViewTransitionCapture.h"
+ #include "StyleComputedStyle+GettersInlines.h"
+@@ -817,8 +818,11 @@ void ViewTransition::handleTransitionFrame()
+         return;
+ 
+     RefPtr documentElement = document()->documentElement();
+-    if (!documentElement)
++    if (!documentElement) {
++        // browser-lite: the pseudo-elements went with it, so no animation would ever end the transition
++        skipViewTransition(Exception { ExceptionCode::InvalidStateError, "Skipping view transition because the document element was removed."_s });
+         return;
++    }
+ 
+     auto checkForActiveAnimations = [&](const Style::PseudoElementIdentifier& pseudoElementIdentifier) {
+         if (!documentElement->animations(pseudoElementIdentifier))
+@@ -889,6 +893,10 @@ void ViewTransition::clearViewTransition()
+ 
+     if (RefPtr documentElement = document->documentElement())
+         documentElement->invalidateStyle();
++    else if (CheckedPtr view = document->renderView()) {
++        // browser-lite: no style update gets to the pseudo-elements without the element they belong to
++        RenderTreeUpdater::tearDownViewTransition(*view);
++    }
+ }
+ 
+ // https://drafts.csswg.org/css-view-transitions-1/#snapshot-containing-block
+@@ -1014,6 +1022,9 @@ ExceptionOr<void> ViewTransition::updatePseudoElementStylesRead()
+                 return Exception { ExceptionCode::InvalidStateError, "One of the transitioned elements is longer renderer or is fragmented."_s };
+ 
+             copyElementBaseProperties(*renderer, capturedElement->newState);
++        } else if (capturedElement->newState.properties) {
++            // browser-lite: removed and already destroyed
++            return Exception { ExceptionCode::InvalidStateError, "One of the transitioned elements was removed."_s };
+         }
+     }
+     return { };
+diff --git a/Source/WebCore/rendering/updating/RenderTreeUpdater.cpp b/Source/WebCore/rendering/updating/RenderTreeUpdater.cpp
+index c2a5e26b7..e91ae2061 100644
+--- a/Source/WebCore/rendering/updating/RenderTreeUpdater.cpp
++++ b/Source/WebCore/rendering/updating/RenderTreeUpdater.cpp
+@@ -41,6 +41,7 @@
+ #include "LocalFrameViewLayoutContext.h"
+ #include "NodeRenderStyle.h"
+ #include "PseudoElement.h"
++#include "RenderBlockFlow.h"
+ #include "RenderBoxInlines.h"
+ #include "RenderDescendantIterator.h"
+ #include "RenderElementInlines.h"
+@@ -1008,6 +1009,21 @@ RenderView& RenderTreeUpdater::renderView()
+     return *m_document->renderView();
+ }
+ 
++// browser-lite: without compositing the boxes of a view transition are painted into the picture of the page,
++// which nothing else paints again when they go. What they show lies in the box around all of them.
++static void repaintViewTransition(RenderView& view)
++{
++    if (CheckedPtr containingBlock = view.viewTransitionContainingBlock().get())
++        containingBlock->repaint(RenderObject::ForceRepaint::Yes);
++}
++
++void RenderTreeUpdater::tearDownViewTransition(RenderView& view)
++{
++    repaintViewTransition(view);
++    if (WeakPtr containingBlock = view.viewTransitionContainingBlock())
++        RenderTreeBuilder { view }.destroy(*containingBlock);
++}
++
+ void RenderTreeUpdater::destroyAndCancelAnimationsForSubtree(RenderElement& renderer)
+ {
+     auto styleable = Styleable::fromRenderer(renderer);
+@@ -1020,6 +1036,7 @@ void RenderTreeUpdater::destroyAndCancelAnimationsForSubtree(RenderElement& rend
+             styleable->cancelStyleOriginatedAnimations();
+     }
+ 
++    repaintViewTransition(renderView());
+     m_builder.destroy(renderer);
+ }
+ 
+diff --git a/Source/WebCore/rendering/updating/RenderTreeUpdater.h b/Source/WebCore/rendering/updating/RenderTreeUpdater.h
+index f03ee6e82..3932f0190 100644
+--- a/Source/WebCore/rendering/updating/RenderTreeUpdater.h
++++ b/Source/WebCore/rendering/updating/RenderTreeUpdater.h
+@@ -57,6 +57,7 @@ public:
+     static void tearDownRenderersForShadowRootInsertion(Element&);
+     static void tearDownRenderersAfterSlotChange(Element& host);
+     static void tearDownRenderer(Text&);
++    static void tearDownViewTransition(RenderView&);
+ 
+ private:
+     class ViewTransition;

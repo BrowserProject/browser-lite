@@ -1,0 +1,32 @@
+diff --git a/Source/WebCore/dom/ViewTransition.cpp b/Source/WebCore/dom/ViewTransition.cpp
+index ff38baeca..81fe57894 100644
+--- a/Source/WebCore/dom/ViewTransition.cpp
++++ b/Source/WebCore/dom/ViewTransition.cpp
+@@ -267,7 +267,7 @@ void ViewTransition::callUpdateCallback()
+         return;
+ 
+     Ref document = *this->document();
+-    Ref callbackPromise = [&] -> Ref<DOMPromise> {
++    RefPtr callbackPromise = [&] -> RefPtr<DOMPromise> {
+         if (!m_updateCallback) {
+             auto promiseAndWrapper = createPromiseAndWrapper(document);
+             protect(promiseAndWrapper.second)->resolve();
+@@ -275,6 +275,9 @@ void ViewTransition::callUpdateCallback()
+         }
+ 
+         auto result = protect(m_updateCallback)->invoke();
++        // browser-lite: the callback removed the frame of the document, which has no promises any more
++        if (!document->globalObject())
++            return nullptr;
+         if (result.type() != CallbackResultType::Success || result.returnValue()->isSuspended()) {
+             auto promiseAndWrapper = createPromiseAndWrapper(document);
+             // FIXME: First case should reject with `ExceptionCode::ExistingExceptionError`.
+@@ -287,6 +290,8 @@ void ViewTransition::callUpdateCallback()
+ 
+         return result.releaseReturnValue();
+     }();
++    if (!callbackPromise)
++        return;
+ 
+     callbackPromise->whenSettledWithResult([weakThis = WeakPtr { *this }](auto*, bool isFulfilled, auto result) mutable {
+         RefPtr protectedThis = weakThis.get();
