@@ -13,6 +13,7 @@ function blHoldTimers() {
   // One call per task, like the browser: it may start the next request
   const run = () => {
     if (waiting || !held.size) return;
+    blTurnBegins();
     const [[key, call]] = held;
     held.delete(key);
     if (held.size) setTimeout(run);

@@ -18,6 +18,7 @@
 #include "FramePause.h"
 #include "HiddenViews.h"
 #include "MemoryWatch.h"
+#include "ThreadMailbox.h"
 #include "ThreadStop.h"
 #include "UserNavigation.h"
 #include "WebView.h"
@@ -331,10 +332,6 @@ bool userWorkWaiting()
     return s_urgentWaiting.load(std::memory_order_relaxed) > s_frameAnswersWaiting.load(std::memory_order_relaxed) && isEngineThread();
 }
 
-// From Emscripten (system/lib/pthread/thread_mailbox.c): runs the work other
-// threads sent to this one, what the JS event loop does on a notification
-extern "C" void _emscripten_check_mailbox();
-
 static bool s_localDrainScheduled;
 
 EM_JS(void, bl_schedule_local_drain, (), {
@@ -373,7 +370,7 @@ static void runPriorityTasks()
 static void takePriorityTasks()
 {
     if (urgentWorkWaiting())
-        _emscripten_check_mailbox();
+        checkMail();
     runPriorityTasks();
 }
 
@@ -703,10 +700,9 @@ static void runNestedWork(JSC::VM& vm, Work&& work)
 // here, so the loop does its work itself:
 // - the mailbox (host calls, curl, compositor), then the local tasks it queued
 // - due RunLoop timers (WebCore's timers)
-// - otherwise it waits with Atomics.wait on the thread's pthread address,
-//   where Emscripten notifies a thread that waits with Atomics.waitAsync
-//   (thread_mailbox.c); at most 10 ms, for a notification that came right
-//   before the wait or a browser without Atomics.waitAsync (postMessage then)
+// - otherwise it waits for the mailbox (waitForMail), at most 10 ms, for a
+//   notification that came right before the wait or a browser without
+//   Atomics.waitAsync (postMessage then)
 // Script of other views runs inside the VM entry of the waiting script. Its
 // JSExecState starts empty, so microtasks run after each script like in a
 // task, and it sees no frames of the waiting script, like at the top level:
@@ -732,9 +728,8 @@ void runNestedEventLoop(const Function<bool()>& done, const Function<bool()>& on
     auto outerStep = EngineStep::enterNestedEventLoop();
     // Called from a timer: WebCore's timers may fire again
     WebCore::TimerBase::fireTimersInNestedEventLoop();
-    pthread_t self = pthread_self();
     while (!done()) {
-        _emscripten_check_mailbox();
+        checkMail();
         bool urgentOnly = onlyUrgent && onlyUrgent();
         if (!priorityTasks().isEmpty() || (!urgentOnly && !localTasks().isEmpty())) {
             runNestedWork(vm, [urgentOnly] { urgentOnly ? runPriorityTasks() : runLocalTasks(); });
@@ -759,7 +754,7 @@ void runNestedEventLoop(const Function<bool()>& done, const Function<bool()>& on
         double wait = 10;
         if (next)
             wait = std::min(wait, (*next - now).milliseconds());
-        __builtin_wasm_memory_atomic_wait32(reinterpret_cast<int*>(self), static_cast<int>(self), static_cast<int64_t>(wait * 1e6));
+        waitForMail(wait);
         endThreadIfStopping();
     }
     --s_nestedEventLoops;

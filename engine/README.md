@@ -185,7 +185,8 @@ ran before the messages of ports and workers posted before its deadline) comes a
     `LazyIdleLoad.cpp` (the files of `lazy-idle.txt` in memory one after the other while the
     pages' loads and the user are quiet, #703), `InterfaceObjects.cpp` (the interface objects of a
     window read ahead in a realm of the engine's own in idle time, #709), `ThreadStop.cpp` (the
-    threads leave their waits at the end of the engine, #770),
+    threads leave their waits at the end of the engine, #770), `ThreadMailbox.cpp` (mail for a thread
+    whose mailbox is closed while it works, in Safari, #886),
     `FontPrefetch.cpp`
     (the fonts and dictionaries the rendered text outside Latin-1 needs, fetched side by side), `FontArrival.cpp`
     (fonts the text went on without arrived: the text that may take them is laid out again),
