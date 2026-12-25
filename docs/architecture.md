@@ -450,7 +450,8 @@ page starts at 1, and a gesture ends with its page (`WebView::resetPinchZoom`, #
 A layer gets tiles as far down as layout reaches (LayoutUnit, about 33.5 million px): its visible
 rect is no longer clamped to 2^24 px (patch 0081, #409).
 Tiles cover the visible rect of a layer and half a view around it (WPE). A rendering update waits
-only for the tiles in view that already showed something; tiles out of view, and new tiles while
+only for the tiles in view that already showed something (and for the bitmaps of its WebGL frames,
+see [WebGL](#webgl)); tiles out of view, and new tiles while
 the view moves, are painted after them (at most one per tile thread ahead of a rendering update's
 tiles) and each shows when it is done. While a layer's visible rect moves, the tiles where it gets
 within 1 s at its speed (at most 2.5 views ahead) are made at once, so a fling on a page whose
@@ -518,8 +519,25 @@ reads the state back: wrappers of the host context's setters record what each co
 slots of the other context and sets the initial value of every slot only the previous one had
 (texture units, constant vertex attributes, uniform buffer bindings, extension switches); it asks
 the host only for the pending errors (#115, #449). Each context has its own default VAO and
-transform feedback object, so no page sees another page's data. After each frame `GraphicsContextGLWasm` reads the
-pixels with `readPixels` into the page or, with compositing, into a layer. A lost context reports
+transform feedback object, so no page sees another page's data. The shim remembers which GL context of
+the thread is current, so a call of the page goes to JS only once (`angleShimForgetCurrent`, #921).
+
+A finished frame (`GraphicsContextGLWasm::prepareForDisplay`) keeps its texture while the page draws the
+next one into another. As the contents of a layer it goes to the compositor in one of two ways
+(patch 0280, #920):
+
+- as a bitmap: copied on the GPU into the canvas of the shared host context,
+  `transferToImageBitmap`, over a `MessagePort` between the two workers
+  (`engine/js/webgl-frames.js`), and with `texSubImage2D` into a texture of the compositor. No pixel
+  touches the engine memory. The layer carries only the number of the bitmap, so the rendering update
+  that brings it waits in the compositor until it arrived, like for its tiles.
+- through `readPixels` into engine memory and an upload in the compositor. The engine thread waits
+  until the GPU has drawn the frame.
+
+The first six frames go both ways in turn, the others the way that held the engine thread shorter.
+WebKit hosts always read (they copy a bitmap late, see `Module.blTakeFrame`), and so do hosts that run
+WebGL on the CPU. `BL_WEBGL_FRAMES` (`read`, `bitmap`) sets the way for tests. Without a layer, and for
+`captureStream`, the pixels are read when something asks for them. A lost context reports
 `webglcontextlost` at its next `clear` or draw, never synchronously from `makeContextCurrent`
 (WebGL often holds `objectGraphLock` there, #157).
 `WEBGL_debug_renderer_info` gives WebKit's fixed "Apple Inc." and "Apple GPU" like WebKitGTK and

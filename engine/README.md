@@ -96,6 +96,8 @@ ran before the messages of ports and workers posted before its deadline) comes a
     (#886, #911, #748)
   - `workers.js`: loaded web workers for new threads, a reserve refilled in the background; a
     worker whose `engine.js` did not load is replaced, its thread moves to the replacement
+  - `webgl-frames.js`: finished frames of WebGL canvases as bitmaps from the engine thread's worker to
+    the compositor's (#920)
   - `sockets.js`: TCP streams over `Module.blTransport`
   - `http-cache.js`: HTTP cache in the host's Cache API, and the index of its entries the engine
     thread reads. Each stored request carries the body size for cleanup with one key list.
@@ -164,6 +166,7 @@ ran before the messages of ports and workers posted before its deadline) comes a
     layer gets in one commit on one clock reading, so they share a timeline), `ScrollingWasm.cpp`
     (scrolling thread: wheel, swipe and scroll animations on the compositor's ticks; the main
     frame's position after a wheel or swipe goes to the host from there at once),
+    `WebGLFrames.cpp` (how the frames of WebGL canvases get to the compositor),
     `WorkerGraphics.cpp` (WebGL in dedicated and shared workers, on the worker's own thread)
   - Network: `LoaderStrategy.cpp` (loads, pings, downloads: a navigation that becomes one
     keeps its request; favicons, `data:` and `blob:` ones without a request; named like in

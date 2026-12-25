@@ -166,6 +166,14 @@ void loadEngineConfig()
     config.skipUnchangedFrames = !config.testHooks || flag("BL_DAMAGE", true);
     config.videoOverlay = flag("BL_VIDEO_OVERLAY", true);
     config.hostLayers = flag("BL_HOST_LAYERS", true);
+    if (const char* way = value("BL_WEBGL_FRAMES")) {
+        if (!strcmp(way, "read"))
+            config.webglFrames = EngineConfig::WebGLFrames::Read;
+        else if (!strcmp(way, "bitmap"))
+            config.webglFrames = EngineConfig::WebGLFrames::Bitmap;
+        else if (strcmp(way, "auto"))
+            log("BL_WEBGL_FRAMES: unknown value %s, auto", way);
+    }
     config.asyncImageDecoding = flag("BL_ASYNC_IMAGE_DECODING", true);
     config.imageSubsampling = flag("BL_IMAGE_SUBSAMPLING", true);
     config.firstPaintEarly = flag("BL_FIRST_PAINT_EARLY", true);

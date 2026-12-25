@@ -8,6 +8,7 @@
 #include "GpuRaster.h"
 #include "ScrollingWasm.h"
 #include "VideoOverlay.h"
+#include "WebGLFrames.h"
 #include "WebView.h"
 #include <EGL/egl.h>
 #include "GLDisplay.h"
@@ -183,7 +184,8 @@ static void compositeScene(CompositorScene& scene)
         // blocking this thread, without ticks for the scrolling thread.
         // Tiles painted ahead of the view (out of view, or new while it moves, patch 0097) do not
         // count: each shows when it is done (didPrepaintTile).
-        if (scene.reasons.contains(CompositionReason::RenderingUpdate) && scene.pendingTiles.load()) {
+        // The bitmaps of its WebGL canvases count until they arrived.
+        if (scene.reasons.contains(CompositionReason::RenderingUpdate) && (scene.pendingTiles.load() || !WebGLFrames::arrived(scene.pendingWebGLFrame))) {
             scene.waitingForTiles = true;
             // Look again in the next frame
             scene.scheduleFrameLocked();
@@ -859,6 +861,7 @@ void LayerTreeHostWasm::flush(bool firstPaint)
     m_scene->pendingPinchCommit = m_pinchCommit;
     m_scene->held = false;
     m_scene->reasons.add(CompositionReason::RenderingUpdate);
+    m_scene->pendingWebGLFrame = WebGLFrames::lastSent();
     m_scene->notifyEngine = true;
     m_scene->firstPaint |= firstPaint;
     if (std::exchange(m_tilesReleased, false)) {

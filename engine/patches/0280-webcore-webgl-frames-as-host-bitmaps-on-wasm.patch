@@ -1,0 +1,833 @@
+diff --git a/Source/WebCore/PlatformWasm.cmake b/Source/WebCore/PlatformWasm.cmake
+index 3cb997ee2..ecd414fbc 100644
+--- a/Source/WebCore/PlatformWasm.cmake
++++ b/Source/WebCore/PlatformWasm.cmake
+@@ -61,6 +61,7 @@ list(APPEND WebCore_SOURCES
+     platform/wasm/CurlSSLHandleWasm.cpp
+     platform/skia/DragImageSkia.cpp
+     platform/wasm/DragWasm.cpp
++    platform/wasm/CoordinatedPlatformLayerBufferWebGL.cpp
+     platform/wasm/GraphicsContextGLWasm.cpp
+     platform/wasm/angle/ANGLEShimForwardWasm.cpp
+     platform/wasm/angle/ANGLEShimWasm.cpp
+@@ -82,6 +83,7 @@ list(APPEND WebCore_SOURCES
+ 
+ list(APPEND WebCore_PRIVATE_FRAMEWORK_HEADERS
+     platform/wasm/WasmPlatform.h
++    platform/wasm/WebGLFrameWay.h
+     platform/wasm/angle/ANGLEShimWasm.h
+ )
+ 
+diff --git a/Source/WebCore/platform/graphics/texmap/coordinated/CoordinatedPlatformLayer.cpp b/Source/WebCore/platform/graphics/texmap/coordinated/CoordinatedPlatformLayer.cpp
+index 2ceb26b7e..530538d89 100644
+--- a/Source/WebCore/platform/graphics/texmap/coordinated/CoordinatedPlatformLayer.cpp
++++ b/Source/WebCore/platform/graphics/texmap/coordinated/CoordinatedPlatformLayer.cpp
+@@ -1534,7 +1534,14 @@ void CoordinatedPlatformLayer::flushCompositingStateOnSkiaTarget(const OptionSet
+             m_pendingChanges.remove(Change::Damage);
+         }
+ #endif
++#if PLATFORM(WASM)
++        // browser-lite: the bitmap of a WebGL frame may still be on its way here, only the rendering
++        // update that brings the frame waits for it
++        bool takesContents = reasons.contains(CompositionReason::RenderingUpdate) || !m_contentsBuffer.pending || m_contentsBuffer.pending->type() != CoordinatedPlatformLayerBuffer::Type::WebGL;
++        if (takesContents && m_pendingChanges.contains(Change::ContentsBuffer)) {
++#else
+         if (m_pendingChanges.contains(Change::ContentsBuffer)) {
++#endif
+             m_contentsBuffer.hasCommitted = !!m_contentsBuffer.pending;
+             FLUSH_STEP(5);
+             layer.setContentsBuffer(WTF::move(m_contentsBuffer.pending));
+diff --git a/Source/WebCore/platform/graphics/texmap/coordinated/CoordinatedPlatformLayerBuffer.h b/Source/WebCore/platform/graphics/texmap/coordinated/CoordinatedPlatformLayerBuffer.h
+index 0b66dc1af..7cb4e8899 100644
+--- a/Source/WebCore/platform/graphics/texmap/coordinated/CoordinatedPlatformLayerBuffer.h
++++ b/Source/WebCore/platform/graphics/texmap/coordinated/CoordinatedPlatformLayerBuffer.h
+@@ -51,6 +51,9 @@ public:
+         Video,
+         DMABuf,
+         NativeImage,
++#if PLATFORM(WASM)
++        WebGL,
++#endif
+ #if USE(SKIA)
+         SkiaImage
+ #endif
+diff --git a/Source/WebCore/platform/wasm/CoordinatedPlatformLayerBufferWebGL.cpp b/Source/WebCore/platform/wasm/CoordinatedPlatformLayerBufferWebGL.cpp
+new file mode 100644
+index 000000000..b710a4fc6
+--- /dev/null
++++ b/Source/WebCore/platform/wasm/CoordinatedPlatformLayerBufferWebGL.cpp
+@@ -0,0 +1,124 @@
++/*
++ * Copyright (C) 2026 browser-lite contributors
++ *
++ * Redistribution and use in source and binary forms, with or without
++ * modification, are permitted provided that the following conditions
++ * are met:
++ * 1. Redistributions of source code must retain the above copyright
++ *    notice, this list of conditions and the following disclaimer.
++ * 2. Redistributions in binary form must reproduce the above copyright
++ *    notice, this list of conditions and the following disclaimer in the
++ *    documentation and/or other materials provided with the distribution.
++ *
++ * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
++ * AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
++ * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
++ * ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE
++ * LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
++ * CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
++ * SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
++ * INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
++ * CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
++ * ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF
++ * THE POSSIBILITY OF SUCH DAMAGE.
++ */
++
++#include "config.h"
++#include "CoordinatedPlatformLayerBufferWebGL.h"
++
++#if ENABLE(WEBGL) && USE(COORDINATED_GRAPHICS)
++
++#include "BitmapTexturePool.h"
++#include "CoordinatedPlatformLayerBufferRGB.h"
++#include "GraphicsContextGLAttributes.h"
++#include "PixelBuffer.h"
++#include "TextureMapper.h"
++#include "WebGLFrameWay.h"
++#include <emscripten/emscripten.h>
++
++// Into the texture of the compositor's GL context, which is current. Its size is that of the frame,
++// which is at the top left of the bitmap.
++EM_JS(int, blUploadFrame, (int frame, int texture, int width, int height), {
++    var bitmap = Module.blFrames.take(frame);
++    if (!bitmap)
++        return 0;
++    var gl = GLctx;
++    var bound = gl.getParameter(0x8069);
++    gl.bindTexture(0x0DE1, GL.textures[texture]);
++    gl.texSubImage2D(0x0DE1, 0, 0, 0, width, height, 0x1908, 0x1401, bitmap);
++    gl.bindTexture(0x0DE1, bound);
++    bitmap.close();
++    return 1;
++});
++
++namespace WebCore {
++
++static OptionSet<TextureMapperFlags> flagsForAttributes(const GraphicsContextGLAttributes& attributes)
++{
++    OptionSet<TextureMapperFlags> flags;
++    if (attributes.alpha) {
++        flags.add(TextureMapperFlags::ShouldBlend);
++        if (!attributes.premultipliedAlpha)
++            flags.add(TextureMapperFlags::ShouldPremultiply);
++    }
++    return flags;
++}
++
++std::unique_ptr<CoordinatedPlatformLayerBufferWebGL> CoordinatedPlatformLayerBufferWebGL::create(int frame, const IntSize& size, const GraphicsContextGLAttributes& attributes)
++{
++    return makeUnique<CoordinatedPlatformLayerBufferWebGL>(frame, nullptr, size, flagsForAttributes(attributes));
++}
++
++std::unique_ptr<CoordinatedPlatformLayerBufferWebGL> CoordinatedPlatformLayerBufferWebGL::create(Ref<PixelBuffer>&& pixels, const GraphicsContextGLAttributes& attributes)
++{
++    auto size = pixels->size();
++    return makeUnique<CoordinatedPlatformLayerBufferWebGL>(0, WTF::move(pixels), size, flagsForAttributes(attributes) | TextureMapperFlags::ShouldFlipTexture);
++}
++
++CoordinatedPlatformLayerBufferWebGL::CoordinatedPlatformLayerBufferWebGL(int frame, RefPtr<PixelBuffer>&& pixels, const IntSize& size, OptionSet<TextureMapperFlags> flags)
++    : CoordinatedPlatformLayerBuffer(Type::WebGL, size, flags, nullptr)
++    , m_frame(frame)
++    , m_pixels(WTF::move(pixels))
++{
++}
++
++CoordinatedPlatformLayerBufferWebGL::~CoordinatedPlatformLayerBufferWebGL()
++{
++    // Never drawn
++    if (m_frame)
++        bl_webgl_drop_frame(m_frame);
++}
++
++bool CoordinatedPlatformLayerBufferWebGL::ensureTexture()
++{
++    if (m_texture)
++        return true;
++    if (!m_frame && !m_pixels)
++        return false;
++
++    OptionSet<BitmapTexture::Flags> textureFlags;
++    if (m_flags.contains(TextureMapperFlags::ShouldBlend))
++        textureFlags.add(BitmapTexture::Flags::SupportsAlpha);
++    auto texture = BitmapTexturePool::singleton().acquireTexture(m_size, textureFlags);
++    if (auto pixels = std::exchange(m_pixels, nullptr))
++        texture->updateContents(pixels->bytes().data(), IntRect { { }, m_size }, { }, m_size.width() * 4, PixelFormat::RGBA8);
++    else if (!blUploadFrame(std::exchange(m_frame, 0), texture->id(), m_size.width(), m_size.height()))
++        return false;
++    m_texture = CoordinatedPlatformLayerBufferRGB::create(WTF::move(texture), m_flags, nullptr);
++    return true;
++}
++
++void CoordinatedPlatformLayerBufferWebGL::paintToTextureMapper(TextureMapper& textureMapper, const FloatRect& targetRect, const TransformationMatrix& modelViewMatrix, float opacity)
++{
++    if (ensureTexture())
++        m_texture->paintToTextureMapper(textureMapper, targetRect, modelViewMatrix, opacity);
++}
++
++sk_sp<SkImage> CoordinatedPlatformLayerBufferWebGL::skiaImage()
++{
++    return ensureTexture() ? m_texture->skiaImage() : nullptr;
++}
++
++} // namespace WebCore
++
++#endif // ENABLE(WEBGL) && USE(COORDINATED_GRAPHICS)
+diff --git a/Source/WebCore/platform/wasm/CoordinatedPlatformLayerBufferWebGL.h b/Source/WebCore/platform/wasm/CoordinatedPlatformLayerBufferWebGL.h
+new file mode 100644
+index 000000000..50e1b4bbe
+--- /dev/null
++++ b/Source/WebCore/platform/wasm/CoordinatedPlatformLayerBufferWebGL.h
+@@ -0,0 +1,62 @@
++/*
++ * Copyright (C) 2026 browser-lite contributors
++ *
++ * Redistribution and use in source and binary forms, with or without
++ * modification, are permitted provided that the following conditions
++ * are met:
++ * 1. Redistributions of source code must retain the above copyright
++ *    notice, this list of conditions and the following disclaimer.
++ * 2. Redistributions in binary form must reproduce the above copyright
++ *    notice, this list of conditions and the following disclaimer in the
++ *    documentation and/or other materials provided with the distribution.
++ *
++ * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
++ * AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
++ * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
++ * ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE
++ * LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
++ * CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
++ * SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
++ * INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
++ * CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
++ * ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF
++ * THE POSSIBILITY OF SUCH DAMAGE.
++ */
++
++#pragma once
++
++#if ENABLE(WEBGL) && USE(COORDINATED_GRAPHICS)
++
++#include "CoordinatedPlatformLayerBuffer.h"
++#include <wtf/RefPtr.h>
++
++namespace WebCore {
++
++class PixelBuffer;
++struct GraphicsContextGLAttributes;
++
++// The finished frame of a WebGL canvas as the contents of its layer: a bitmap of the host browser,
++// which stays on the GPU, or the pixels read back. The compositor makes a texture of it when it
++// first draws the layer.
++class CoordinatedPlatformLayerBufferWebGL final : public CoordinatedPlatformLayerBuffer {
++public:
++    // A bitmap (angleShimSendFrame), upright
++    static std::unique_ptr<CoordinatedPlatformLayerBufferWebGL> create(int frame, const IntSize&, const GraphicsContextGLAttributes&);
++    // Pixels as WebGL reads them, the bottom row first
++    static std::unique_ptr<CoordinatedPlatformLayerBufferWebGL> create(Ref<PixelBuffer>&&, const GraphicsContextGLAttributes&);
++    CoordinatedPlatformLayerBufferWebGL(int frame, RefPtr<PixelBuffer>&&, const IntSize&, OptionSet<TextureMapperFlags>);
++    ~CoordinatedPlatformLayerBufferWebGL();
++
++private:
++    void paintToTextureMapper(TextureMapper&, const FloatRect&, const TransformationMatrix& modelViewMatrix = TransformationMatrix(), float opacity = 1.0) final;
++    sk_sp<SkImage> skiaImage() final;
++    bool ensureTexture();
++
++    int m_frame { 0 };
++    RefPtr<PixelBuffer> m_pixels;
++    std::unique_ptr<CoordinatedPlatformLayerBuffer> m_texture;
++};
++
++} // namespace WebCore
++
++#endif // ENABLE(WEBGL) && USE(COORDINATED_GRAPHICS)
+diff --git a/Source/WebCore/platform/wasm/GraphicsContextGLWasm.cpp b/Source/WebCore/platform/wasm/GraphicsContextGLWasm.cpp
+index 1f69d296a..95f47a0d6 100644
+--- a/Source/WebCore/platform/wasm/GraphicsContextGLWasm.cpp
++++ b/Source/WebCore/platform/wasm/GraphicsContextGLWasm.cpp
+@@ -30,17 +30,18 @@
+ 
+ #include "ANGLEHeaders.h"
+ #include "ANGLEShimWasm.h"
+-#include "PixelBuffer.h"
++#include "ANGLEUtilities.h"
++#include "PixelBufferConversion.h"
++#include "TypedArrayPixelBuffer.h"
++#include "VideoFrame.h"
++#include <array>
++#include <wtf/MonotonicTime.h>
+ #include <wtf/TZoneMallocInlines.h>
+ 
+ #if USE(COORDINATED_GRAPHICS)
+-#include "CoordinatedPlatformLayerBufferNativeImage.h"
++#include "CoordinatedPlatformLayerBufferWebGL.h"
+ #include "GraphicsLayerContentsDisplayDelegateCoordinated.h"
+-#include "NativeImage.h"
+-WTF_IGNORE_WARNINGS_IN_THIRD_PARTY_CODE_BEGIN
+-#include <skia/core/SkCanvas.h>
+-#include <skia/core/SkSurface.h>
+-WTF_IGNORE_WARNINGS_IN_THIRD_PARTY_CODE_END
++#include "WebGLFrameWay.h"
+ #endif
+ 
+ namespace WebCore {
+@@ -117,7 +118,14 @@ GraphicsContextGLWasm::GraphicsContextGLWasm(GraphicsContextGLAttributes&& attri
+ {
+ }
+ 
+-GraphicsContextGLWasm::~GraphicsContextGLWasm() = default;
++GraphicsContextGLWasm::~GraphicsContextGLWasm()
++{
++    if (!m_displayFBO || !makeContextCurrent())
++        return;
++    if (m_spareTexture)
++        GL_DeleteTextures(1, &m_spareTexture);
++    GL_DeleteFramebuffers(1, &m_displayFBO);
++}
+ 
+ bool GraphicsContextGLWasm::platformInitializeContext()
+ {
+@@ -145,37 +153,110 @@ bool GraphicsContextGLWasm::reshapeDrawingBuffer()
+     ScopedRestoreTextureBinding restoreBinding(TEXTURE_BINDING_2D, TEXTURE_2D);
+     GL_BindTexture(GL_TEXTURE_2D, m_texture);
+     GL_TexImage2D(GL_TEXTURE_2D, 0, colorFormat, size.width(), size.height(), 0, colorFormat, GL_UNSIGNED_BYTE, nullptr);
++    m_displaySize = { };
+     m_displayBuffer = nullptr;
+     return true;
+ }
+ 
+-// Finished frame: read it now, before WebGL clears the drawing buffer again
++// The finished frame goes into the color attachment of m_displayFBO. There it stays while the page
++// draws and reads the next one, so what shows without a layer (print, captureStream) reads it only
++// when asked.
++void GraphicsContextGLWasm::takeFrameForDisplay()
++{
++    if (contextAttributes().antialias)
++        resolveMultisamplingIfNecessary();
++    if (!m_displayFBO)
++        GL_GenFramebuffers(1, &m_displayFBO);
++
++    auto size = getInternalFramebufferSize();
++    m_frameTexture = m_preserveDrawingBufferTexture ? m_preserveDrawingBufferTexture : m_texture;
++    if (!contextAttributes().preserveDrawingBuffer) {
++        // The page's next frame starts empty: it draws into the texture shown before
++        if (m_displaySize != size) {
++            ScopedRestoreTextureBinding restoreBinding(TEXTURE_BINDING_2D, TEXTURE_2D);
++            ScopedBufferBinding scopedPixelUnpackBufferReset(GL_PIXEL_UNPACK_BUFFER, 0, m_isForWebGL2);
++            if (!m_spareTexture)
++                GL_GenTextures(1, &m_spareTexture);
++            GL_BindTexture(GL_TEXTURE_2D, m_spareTexture);
++            GL_TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
++            GL_TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
++            GL_TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
++            GL_TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
++            GLenum colorFormat = contextAttributes().alpha ? GL_RGBA : GL_RGB;
++            GL_TexImage2D(GL_TEXTURE_2D, 0, colorFormat, size.width(), size.height(), 0, colorFormat, GL_UNSIGNED_BYTE, nullptr);
++        }
++        std::swap(m_texture, m_spareTexture);
++        GL_BindFramebuffer(GL_FRAMEBUFFER, m_fbo);
++        GL_FramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, m_texture, 0);
++    }
++    m_displaySize = size;
++    GL_BindFramebuffer(GL_FRAMEBUFFER, m_displayFBO);
++    GL_FramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, m_frameTexture, 0);
++    GL_BindFramebuffer(GL_FRAMEBUFFER, m_state.boundDrawFBO);
++    if (m_isForWebGL2 && m_state.boundReadFBO != m_state.boundDrawFBO)
++        GL_BindFramebuffer(GL_READ_FRAMEBUFFER, m_state.boundReadFBO);
++}
++
++#if USE(COORDINATED_GRAPHICS)
++
++// A bitmap of the host browser stays on the GPU, readPixels waits until the GPU has drawn the frame.
++// But a browser may read its WebGL canvas back for a bitmap too, so the first frames go both ways in
++// turn and the ones after them the way that held this thread shorter. WebGL that runs on the CPU
++// shows more frames with readPixels, there every copy on the GPU costs what the wait saves (#221).
++class FrameWay {
++public:
++    bool isBitmap() const
++    {
++        return m_frames < tries * 2 ? m_frames % 2 : m_shortest[1] < m_shortest[0];
++    }
++
++    void took(bool bitmap, Seconds duration)
++    {
++        if (m_frames >= tries * 2)
++            return;
++        ++m_frames;
++        m_shortest[bitmap] = std::min(m_shortest[bitmap], duration);
++    }
++
++private:
++    static constexpr unsigned tries = 3;
++    unsigned m_frames { 0 };
++    std::array<Seconds, 2> m_shortest { Seconds::infinity(), Seconds::infinity() };
++};
++
++std::unique_ptr<CoordinatedPlatformLayerBuffer> GraphicsContextGLWasm::frameForLayer()
++{
++    // The main thread of the page only (bl_webgl_frames_can_be_sent)
++    static FrameWay way;
++    auto choice = bl_webgl_frame_way();
++    bool canSend = choice != WebGLFrameWay::ReadPixels && bl_webgl_frames_can_be_sent()
++        && (choice == WebGLFrameWay::Bitmap || !angleShimIsSoftware(m_handle));
++    bool asBitmap = canSend && (choice == WebGLFrameWay::Bitmap || way.isBitmap());
++    auto start = MonotonicTime::now();
++    std::unique_ptr<CoordinatedPlatformLayerBuffer> buffer;
++    if (asBitmap) {
++        if (int frame = angleShimSendFrame(m_handle, m_displayFBO, m_frameTexture, m_displaySize.width(), m_displaySize.height()))
++            buffer = CoordinatedPlatformLayerBufferWebGL::create(frame, m_displaySize, contextAttributes());
++    } else if (RefPtr pixels = readCompositedResults())
++        buffer = CoordinatedPlatformLayerBufferWebGL::create(pixels.releaseNonNull(), contextAttributes());
++    if (canSend && buffer)
++        way.took(asBitmap, MonotonicTime::now() - start);
++    return buffer;
++}
++
++#endif
++
++// Finished frame: take it now, before WebGL clears the drawing buffer again
+ void GraphicsContextGLWasm::prepareForDisplay()
+ {
+-    if (!makeContextCurrent())
++    if (!makeContextCurrent() || getInternalFramebufferSize().isEmpty())
+         return;
+-    m_displayBuffer = readRenderingResultsForPainting();
++    m_displayBuffer = nullptr;
++    takeFrameForDisplay();
+ #if USE(COORDINATED_GRAPHICS)
+-    if (m_layerContentsDisplayDelegate && m_displayBuffer) {
+-        // The GL image is upside down (it starts at the bottom left), the layer wants it upright
+-        auto image = createNativeImageFromPixelBuffer(contextAttributes(), Ref { *m_displayBuffer });
+-        if (!image)
+-            return;
+-        auto& source = image->platformImage();
+-        auto info = SkImageInfo::Make(source->width(), source->height(), kRGBA_8888_SkColorType, contextAttributes().alpha ? kPremul_SkAlphaType : kOpaque_SkAlphaType);
+-        auto surface = SkSurfaces::Raster(info);
+-        if (!surface)
+-            return;
+-        auto* canvas = surface->getCanvas();
+-        canvas->translate(0, source->height());
+-        canvas->scale(1, -1);
+-        SkPaint paint;
+-        paint.setBlendMode(SkBlendMode::kSrc);
+-        canvas->drawImage(source, 0, 0, SkSamplingOptions { }, &paint);
+-        auto upright = NativeImage::create(surface->makeImageSnapshot());
+-        if (!upright)
+-            return;
+-        static_cast<GraphicsLayerContentsDisplayDelegate&>(*m_layerContentsDisplayDelegate).setDisplayBuffer(CoordinatedPlatformLayerBufferNativeImage::create(upright.releaseNonNull(), nullptr));
++    if (m_layerContentsDisplayDelegate) {
++        if (auto buffer = frameForLayer())
++            static_cast<GraphicsLayerContentsDisplayDelegate&>(*m_layerContentsDisplayDelegate).setDisplayBuffer(WTF::move(buffer));
+     }
+ #endif
+ }
+@@ -193,9 +274,37 @@ RefPtr<GraphicsLayerContentsDisplayDelegate> GraphicsContextGLWasm::layerContent
+ 
+ RefPtr<PixelBuffer> GraphicsContextGLWasm::readCompositedResults()
+ {
++    if (!m_displayBuffer && !m_displaySize.isEmpty() && makeContextCurrent()) {
++        ScopedRestoreReadFramebufferBinding fboBinding(m_isForWebGL2, m_state.boundReadFBO, m_displayFBO);
++        m_displayBuffer = readPixelsForPaintResults();
++    }
+     return m_displayBuffer;
+ }
+ 
++#if ENABLE(MEDIA_STREAM) || ENABLE(WEB_CODECS)
++// For captureStream
++RefPtr<VideoFrame> GraphicsContextGLWasm::surfaceBufferToVideoFrame(SurfaceBuffer buffer)
++{
++    RefPtr pixels = buffer == SurfaceBuffer::DrawingBuffer ? readRenderingResultsForPainting() : readCompositedResults();
++    if (!pixels)
++        return nullptr;
++    auto size = pixels->size();
++    RefPtr frame = ByteArrayPixelBuffer::tryCreate({ AlphaPremultiplication::Unpremultiplied, PixelFormat::BGRA8, DestinationColorSpace::SRGB() }, size);
++    if (!frame)
++        return nullptr;
++    auto alpha = contextAttributes().alpha && contextAttributes().premultipliedAlpha ? AlphaPremultiplication::Premultiplied : AlphaPremultiplication::Unpremultiplied;
++    PixelBufferFormat format { alpha, PixelFormat::RGBA8, DestinationColorSpace::SRGB() };
++    // WebGL starts with the bottom row
++    unsigned bytesPerRow = size.width() * 4;
++    for (int y = 0; y < size.height(); ++y) {
++        ConstPixelBufferConversionView source { format, bytesPerRow, pixels->bytes().subspan((size.height() - 1 - y) * bytesPerRow, bytesPerRow) };
++        PixelBufferConversionView destination { frame->format(), bytesPerRow, frame->bytes().subspan(y * bytesPerRow, bytesPerRow) };
++        convertImagePixels(source, destination, { size.width(), 1 });
++    }
++    return VideoFrame::createFromPixelBuffer(frame.releaseNonNull());
++}
++#endif
++
+ } // namespace WebCore
+ 
+ #endif // ENABLE(WEBGL)
+diff --git a/Source/WebCore/platform/wasm/GraphicsContextGLWasm.h b/Source/WebCore/platform/wasm/GraphicsContextGLWasm.h
+index 02ecf33ce..134dd4e61 100644
+--- a/Source/WebCore/platform/wasm/GraphicsContextGLWasm.h
++++ b/Source/WebCore/platform/wasm/GraphicsContextGLWasm.h
+@@ -31,13 +31,14 @@
+ 
+ namespace WebCore {
+ 
++class CoordinatedPlatformLayerBuffer;
+ class GraphicsLayerContentsDisplayDelegateCoordinated;
+ class PixelBuffer;
+ 
+ // WebGL for PORT=Wasm: the GL calls go through the ANGLE replacement
+-// (platform/wasm/angle) to a WebGL context of the host browser. The image is
+-// read with readPixels and painted into the page or handed over as the contents
+-// of a layer (Coordinated Graphics).
++// (platform/wasm/angle) to a WebGL context of the host browser. A finished frame
++// becomes the contents of a layer (Coordinated Graphics), as a bitmap of the host
++// browser or read with readPixels, or is read and painted into the page.
+ class GraphicsContextGLWasm final : public GraphicsContextGLANGLE {
+     WTF_MAKE_TZONE_ALLOCATED(GraphicsContextGLWasm);
+ public:
+@@ -52,6 +53,7 @@ private:
+     bool platformInitializeContext() final;
+     bool reshapeDrawingBuffer() final;
+     void prepareForDisplay() final;
++    void takeFrameForDisplay();
+     RefPtr<PixelBuffer> readCompositedResults() final;
+     // With compositing (Coordinated Graphics) the image becomes the contents of a layer
+     RefPtr<GraphicsLayerContentsDisplayDelegate> layerContentsDisplayDelegate() final;
+@@ -59,12 +61,20 @@ private:
+     bool copyTextureFromVideoFrame(VideoFrame&, PlatformGLObject, GCGLenum, GCGLint, GCGLenum, GCGLenum, GCGLenum, bool, bool) final { return false; }
+ #endif
+ #if ENABLE(MEDIA_STREAM) || ENABLE(WEB_CODECS)
+-    RefPtr<VideoFrame> surfaceBufferToVideoFrame(SurfaceBuffer) final { return nullptr; }
++    RefPtr<VideoFrame> surfaceBufferToVideoFrame(SurfaceBuffer) final;
+ #endif
+ 
+     int m_handle { 0 };
++    // The frame for display (takeFrameForDisplay), empty size: none yet since the last reshape
++    GCGLuint m_displayFBO { 0 };
++    GCGLuint m_frameTexture { 0 };
++    IntSize m_displaySize;
++    // Without preserveDrawingBuffer in turn with m_texture: one holds the frame, the page draws into the other
++    GCGLuint m_spareTexture { 0 };
++    // Its pixels once something read them
+     RefPtr<PixelBuffer> m_displayBuffer;
+ #if USE(COORDINATED_GRAPHICS)
++    std::unique_ptr<CoordinatedPlatformLayerBuffer> frameForLayer();
+     RefPtr<GraphicsLayerContentsDisplayDelegateCoordinated> m_layerContentsDisplayDelegate;
+ #endif
+ };
+diff --git a/Source/WebCore/platform/wasm/WebGLFrameWay.h b/Source/WebCore/platform/wasm/WebGLFrameWay.h
+new file mode 100644
+index 000000000..314be1606
+--- /dev/null
++++ b/Source/WebCore/platform/wasm/WebGLFrameWay.h
+@@ -0,0 +1,38 @@
++/*
++ * Copyright (C) 2026 browser-lite contributors
++ *
++ * Redistribution and use in source and binary forms, with or without
++ * modification, are permitted provided that the following conditions
++ * are met:
++ * 1. Redistributions of source code must retain the above copyright
++ *    notice, this list of conditions and the following disclaimer.
++ * 2. Redistributions in binary form must reproduce the above copyright
++ *    notice, this list of conditions and the following disclaimer in the
++ *    documentation and/or other materials provided with the distribution.
++ *
++ * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
++ * AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
++ * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
++ * ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE
++ * LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
++ * CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
++ * SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
++ * INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
++ * CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
++ * ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF
++ * THE POSSIBILITY OF SUCH DAMAGE.
++ */
++
++#pragma once
++
++#include <cstdint>
++
++// How the finished frame of a WebGL canvas gets to the compositor, answered by the engine
++// (engine/src/WebGLFrames.cpp).
++enum class WebGLFrameWay : uint8_t { Measured, ReadPixels, Bitmap };
++extern "C" WebGLFrameWay bl_webgl_frame_way();
++// Whether frames can go as bitmaps of the host browser. Main thread only. The first call opens the
++// way, until it is open the answer is no.
++extern "C" bool bl_webgl_frames_can_be_sent();
++// Any thread: the frame is no longer needed
++extern "C" void bl_webgl_drop_frame(int frame);
+diff --git a/Source/WebCore/platform/wasm/angle/ANGLEShimWasm.cpp b/Source/WebCore/platform/wasm/angle/ANGLEShimWasm.cpp
+index d3ca4a422..8238727ac 100644
+--- a/Source/WebCore/platform/wasm/angle/ANGLEShimWasm.cpp
++++ b/Source/WebCore/platform/wasm/angle/ANGLEShimWasm.cpp
+@@ -84,6 +84,8 @@ struct HostContext {
+     int users { 0 };
+     // Context whose state is currently in the host context
+     int stateOwner { 0 };
++    // Its GL runs on the CPU (a host browser without a usable GPU)
++    bool software { false };
+ };
+ 
+ // A context of WebKit (virtual, shares the host context)
+@@ -104,6 +106,9 @@ struct ShimContext {
+     GLuint boundVertexArray { 0 };
+     GLuint defaultTransformFeedback { 0 };
+     GLuint boundTransformFeedback { 0 };
++    // Size of its last frame sent as a bitmap (angleShimSendFrame)
++    int frameWidth { 0 };
++    int frameHeight { 0 };
+ };
+ 
+ thread_local std::unordered_map<int, ShimContext>* contextMap;
+@@ -328,7 +333,14 @@ EM_JS(int, blCreateGLContext, (int webgl2), {
+             return { slots: Object.assign({}, initial), indexed: {}, cache: initialCache };
+         },
+         // The state that is in the host context right now
+-        live: null
++        live: null,
++        // Sets the slots of these keys again, after raw setters
++        reapply: function (keys) {
++            keys.forEach(function (key) {
++                var slot = tracker.live.slots[key] || defaultSlot(key);
++                raw[slot[0]].apply(null, slot.slice(1));
++            });
++        }
+     };
+     tracker.live = tracker.create();
+     var raw = tracker.raw;
+@@ -371,13 +383,19 @@ EM_JS(int, blCreateGLContext, (int webgl2), {
+             set(name, [name].concat(Array.prototype.slice.call(arguments)));
+         });
+     });
++    // Made once: pages set them in every draw
++    var capSlots = {};
+     ["enable", "disable"].forEach(function (name) {
++        capSlots[name] = {};
++        for (var cap in caps)
++            capSlots[name][cap] = { key: "cap:" + cap, setter: [name, +cap] };
+         wrap(gl, name, function (cap) {
+-            if (!(cap in caps))
++            var slot = capSlots[name][cap];
++            if (!slot)
+                 return;
+-            if (cap === BLEND)
++            if (cap === BLEND && "blend" in tracker.live.indexed)
+                 delete tracker.live.indexed.blend;
+-            set("cap:" + cap, [name, cap]);
++            set(slot.key, slot.setter);
+         });
+     });
+     wrap(gl, "blendEquation", function (mode) {
+@@ -547,6 +565,80 @@ EM_JS(int, blCreateGLContext, (int webgl2), {
+     return handle;
+ });
+ 
++// Copies the frame of a page context (in the color attachment of `framebuffer`, in WebGL 1, which
++// cannot copy between framebuffers, drawn from `texture`) into the canvas of the host context,
++// upright at its top left, and hands it over as a bitmap. The state in the host context stays.
++// Returns the number of the frame, 0 if there is none.
++EM_JS(int, blSendFrame, (int framebuffer, int texture, int width, int height, int canvasWidth, int canvasHeight), {
++    var gl = GLctx;
++    var canvas = gl.canvas;
++    if (gl.isContextLost())
++        return 0;
++    if (canvas.width !== canvasWidth || canvas.height !== canvasHeight) {
++        canvas.width = canvasWidth;
++        canvas.height = canvasHeight;
++    }
++    var tracker = gl.blTracker;
++    var raw = tracker.raw;
++    var bottom = canvasHeight - height;
++    if (gl.blitFramebuffer) {
++        raw.disable(0x0C11);
++        raw.bindFramebuffer(0x8CA8, GL.framebuffers[framebuffer]);
++        raw.bindFramebuffer(0x8CA9, null);
++        gl.blitFramebuffer(0, 0, width, height, 0, bottom, width, canvasHeight, 0x4000, 0x2600);
++        tracker.reapply(["cap:" + 0x0C11, "bindFramebuffer:" + 0x8CA8, "bindFramebuffer:" + 0x8CA9]);
++        return Module.blFrames.send(canvas.transferToImageBitmap());
++    }
++    var caps = [0x0BE2, 0x0B44, 0x0B71, 0x0BD0, 0x809E, 0x80A0, 0x0C11, 0x0B90];
++    var copier = tracker.copier;
++    if (!copier) {
++        copier = tracker.copier = { program: gl.createProgram(), vertices: gl.createVertexArray() };
++        [[0x8B31, "attribute vec2 p; varying vec2 t; void main() { t = p * 0.5 + 0.5; gl_Position = vec4(p, 0.0, 1.0); }"],
++            [0x8B30, "precision mediump float; varying highp vec2 t; uniform sampler2D s; void main() { gl_FragColor = texture2D(s, t); }"]].forEach(function (source) {
++            var shader = gl.createShader(source[0]);
++            gl.shaderSource(shader, source[1]);
++            gl.compileShader(shader);
++            gl.attachShader(copier.program, shader);
++            gl.deleteShader(shader);
++        });
++        gl.bindAttribLocation(copier.program, 0, "p");
++        gl.linkProgram(copier.program);
++        // One triangle that covers the frame
++        raw.bindVertexArray(copier.vertices);
++        raw.bindBuffer(0x8892, gl.createBuffer());
++        gl.bufferData(0x8892, new Float32Array([-1, -1, 3, -1, -1, 3]), 0x88E4);
++        gl.enableVertexAttribArray(0);
++        gl.vertexAttribPointer(0, 2, 0x1406, false, 0, 0);
++    }
++    caps.forEach(raw.disable);
++    raw.colorMask(true, true, true, true);
++    raw.viewport(0, bottom, width, height);
++    raw.bindFramebuffer(0x8D40, null);
++    raw.useProgram(copier.program);
++    raw.bindVertexArray(copier.vertices);
++    raw.bindTextureUnit(0, 0x0DE1, GL.textures[texture]);
++    var used = ["colorMask", "viewport", "bindFramebuffer:" + 0x8D40, "useProgram", "bindVertexArray", "bindBuffer:" + 0x8892, "tex:0:" + 0x0DE1, "activeTexture"];
++    if ("polygonMode" in tracker.live.slots) {
++        raw.polygonModeWEBGL(0x0408, 0x1B02);
++        used.push("polygonMode");
++    }
++    if ("clipControl" in tracker.live.slots) {
++        raw.clipControlEXT(0x8CA1, 0x935E);
++        used.push("clipControl");
++    }
++    gl.drawArrays(0x0004, 0, 3);
++    tracker.reapply(used.concat(caps.map(function (cap) { return "cap:" + cap; })));
++    return Module.blFrames.send(canvas.transferToImageBitmap());
++});
++
++// Whether the browser draws its WebGL on the CPU. By the names of the software renderers: neither
++// Chromium nor Firefox refuses them to a context with failIfMajorPerformanceCaveat.
++EM_JS(int, blRunsOnCPU, (int handle), {
++    var gl = GL.getContext(handle).GLctx;
++    var names = gl.getExtension("WEBGL_debug_renderer_info");
++    return /SwiftShader|llvmpipe|softpipe|Basic Render/i.test(gl.getParameter(names ? names.UNMASKED_RENDERER_WEBGL : gl.RENDERER)) ? 1 : 0;
++});
++
+ EM_JS(int, blIsContextLost, (int handle), {
+     var context = GL.getContext(handle);
+     return !context || context.GLctx.isContextLost() ? 1 : 0;
+@@ -623,15 +715,25 @@ EM_JS(void, blForgetState, (int key), {
+         delete GL.blStates[key];
+ });
+ 
++EM_JS(int, blMakeHostCurrent, (int handle), {
++    return GL.currentContext === GL.contexts[handle] || GL.makeContextCurrent(handle) ? 1 : 0;
++});
++
+ namespace {
+ 
++// Handle of the current GL context of Emscripten as far as this file knows, 0 when others may have
++// changed it (angleShimForgetCurrent). Asked before every GL call of a page: going to JS for it took
++// 2 to 4 of the 17 ms that a page with 4000 calls per frame spent in its script.
++thread_local int currentHandle = 0;
++
+ bool makeHostCurrent(HostContext& host)
+ {
+-    return EM_ASM_INT({
+-        if (GL.currentContext === GL.contexts[$0])
+-            return 1;
+-        return GL.makeContextCurrent($0) ? 1 : 0;
+-    }, host.handle);
++    if (currentHandle == host.handle)
++        return true;
++    if (!blMakeHostCurrent(host.handle))
++        return false;
++    currentHandle = host.handle;
++    return true;
+ }
+ 
+ // A replaced host context lives until the last context on it is gone
+@@ -659,6 +761,7 @@ void deleteHostIfUnused(HostContext* host)
+             extension.loseContext();
+         GL.deleteContext($0);
+     }, host->handle);
++    currentHandle = 0;
+     delete host;
+ }
+ 
+@@ -676,6 +779,7 @@ HostContext* ensureHost(bool webgl2)
+         if (!handle)
+             return nullptr;
+         host = new HostContext { handle };
++        host->software = blRunsOnCPU(handle);
+     }
+     return host;
+ }
+@@ -696,6 +800,11 @@ void drainErrors(std::vector<GLenum>* into)
+ 
+ namespace WebCore {
+ 
++void angleShimForgetCurrent()
++{
++    currentHandle = 0;
++}
++
+ void angleShimPrewarm()
+ {
+     // The first creation queries extensions synchronously from the GPU
+@@ -774,8 +883,8 @@ bool angleShimMakeCurrent(int id)
+         return true;
+     }
+     // The GPU rasterizer of the engine (engine/src/GpuRaster.cpp) also switches the
+-    // GL context of Emscripten. So check here too whether the host context is
+-    // still current (costs only a comparison in JS).
++    // GL context of Emscripten and says so (angleShimForgetCurrent). So make the
++    // host context current here too.
+     if (current && current->id == id)
+         return makeHostCurrent(*current->host);
+     auto it = contexts().find(id);
+@@ -831,6 +940,31 @@ bool angleShimIsContextLost(int id)
+     return blIsContextLost(it->second.host->handle);
+ }
+ 
++bool angleShimIsSoftware(int id)
++{
++    auto it = contexts().find(id);
++    return it != contexts().end() && it->second.host->software;
++}
++
++int angleShimSendFrame(int id, GLuint framebuffer, GLuint texture, int width, int height)
++{
++    if (!angleShimMakeCurrent(id) || !current)
++        return 0;
++    current->frameWidth = width;
++    current->frameHeight = height;
++    // One canvas for all contexts on the host context: a new size reallocates its drawing buffer,
++    // which contexts of different sizes would do several times a frame
++    int canvasWidth = width;
++    int canvasHeight = height;
++    for (auto& entry : contexts()) {
++        if (entry.second.host != current->host)
++            continue;
++        canvasWidth = std::max(canvasWidth, entry.second.frameWidth);
++        canvasHeight = std::max(canvasHeight, entry.second.frameHeight);
++    }
++    return blSendFrame(framebuffer, texture, width, height, canvasWidth, canvasHeight);
++}
++
+ void angleShimLoseHostContextsForTesting()
+ {
+     for (auto* host : hosts) {
+diff --git a/Source/WebCore/platform/wasm/angle/ANGLEShimWasm.h b/Source/WebCore/platform/wasm/angle/ANGLEShimWasm.h
+index 0db34e777..417860126 100644
+--- a/Source/WebCore/platform/wasm/angle/ANGLEShimWasm.h
++++ b/Source/WebCore/platform/wasm/angle/ANGLEShimWasm.h
+@@ -36,10 +36,18 @@ namespace WebCore {
+ int angleShimCreateContext(bool webgl2);
+ bool angleShimMakeCurrent(int handle);
+ void angleShimDestroyContext(int handle);
++// Someone else switched the GL context of Emscripten on the calling thread
++void angleShimForgetCurrent();
+ // Is the host context lost (GPU reset, limit of contexts per worker)?
+ // The context then stays lost; on restore WebKit creates a new one,
+ // which gets a new host context.
+ bool angleShimIsContextLost(int handle);
++// Does the host browser run the GL of the context on the CPU?
++bool angleShimIsSoftware(int handle);
++// Sends the frame in the color attachment of the framebuffer, which is the texture, to the
++// compositor as a bitmap of the host browser (engine/js/webgl-frames.js). Returns its number there,
++// 0 if there is none. Only while bl_webgl_frames_can_be_sent().
++int angleShimSendFrame(int handle, unsigned framebuffer, unsigned texture, int width, int height);
+ // Creates the host contexts in advance (at engine start, while the GPU is idle)
+ void angleShimPrewarm();
+ // For tests: loses the host contexts (WEBGL_lose_context)

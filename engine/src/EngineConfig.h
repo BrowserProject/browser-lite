@@ -54,6 +54,9 @@ struct EngineConfig {
     // BL_HOST_LAYERS: layers that only animate their opacity are shown by the host itself
     // (HostLayers.h); 0 composites them into the frames
     bool hostLayers { true };
+    // BL_WEBGL_FRAMES: how the frame of a WebGL canvas gets to the compositor (WebGLFrames.h)
+    enum class WebGLFrames : uint8_t { Auto, Read, Bitmap };
+    WebGLFrames webglFrames { WebGLFrames::Auto };
     // BL_ASYNC_IMAGE_DECODING: large images decode on the decoder thread (WebKit's default);
     // 0 decodes them where they are painted
     bool asyncImageDecoding { true };

@@ -77,8 +77,8 @@ public:
     float deviceScaleFactor WTF_GUARDED_BY_LOCK(lock) { 1 };
     OptionSet<WebCore::CompositionReason> reasons WTF_GUARDED_BY_LOCK(lock);
     bool frameScheduled WTF_GUARDED_BY_LOCK(lock) { false };
-    // A rendering update waits for tiles: the last finished tile schedules
-    // the next frame
+    // A rendering update waits for tiles (the last finished tile schedules the next frame) or for
+    // the bitmaps of WebGL frames
     bool waitingForTiles WTF_GUARDED_BY_LOCK(lock) { false };
     bool notifyEngine WTF_GUARDED_BY_LOCK(lock) { false };
     // Answers (didComposite) sent and not yet taken by the engine thread
@@ -99,6 +99,8 @@ public:
     // Next frame even without new content (tick for the scrolling thread)
     bool scrollingTick WTF_GUARDED_BY_LOCK(lock) { false };
     std::atomic<unsigned> pendingTiles { 0 };
+    // The last frame of a WebGL canvas that belongs to the rendering update (WebGLFrames.h)
+    int pendingWebGLFrame WTF_GUARDED_BY_LOCK(lock) { 0 };
     // Where the compositor thread is in a frame (stall diagnostics, stallState): 0 idle, 1 frame
     // state taken, 2 layers flushed, 3 painting, 4 GPU submit, 5 showing
     std::atomic<uint8_t> framePhase { 0 };

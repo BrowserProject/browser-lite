@@ -232,6 +232,8 @@ const engineInternal = new Set([
   'blEmptyCanvas',
   'blShowFrame',
   'blReleaseCanvas',
+  'blOpenFrameChannel',
+  'blFrames',
   'blTaskChannel',
   'blHostRegExps',
   'blGpuCanvas',

@@ -6,6 +6,7 @@
 #include "EngineConfig.h"
 #include "WebView.h"
 
+#include <WebCore/ANGLEShimWasm.h>
 #include <algorithm>
 #include <cstdlib>
 #include <emscripten/emscripten.h>
@@ -114,6 +115,14 @@ EM_JS(int, bl_gpu_transfer, (int viewId, int kind, unsigned key), {
     return Module.blShowFrame(target, kind == 0) ? 1 : 0;
 });
 
+// Every switch of the thread's GL context here: the WebGL of the pages (patch 0280) keeps in mind
+// whether its own is current
+static bool makeCurrent(int handle)
+{
+    WebCore::angleShimForgetCurrent();
+    return bl_gpu_make_current(handle);
+}
+
 namespace WebCore {
 // Patch in PlatformDisplaySkia.cpp: GrDirectContext for the compositor
 void setSkiaGrContextForWasm(GrDirectContext*);
@@ -148,11 +157,11 @@ static void dropLostContext()
 static bool createSkiaContext()
 {
     int previous = bl_gpu_current_context();
-    bl_gpu_make_current(s_handle);
+    makeCurrent(s_handle);
     auto interface = GrGLInterfaces::MakeWebGL();
     if (interface)
         s_context = GrDirectContexts::MakeGL(WTF::move(interface));
-    bl_gpu_make_current(previous);
+    makeCurrent(previous);
     return !!s_context;
 }
 
@@ -203,13 +212,13 @@ Scope::Scope()
     if (!context())
         return;
     m_previous = bl_gpu_current_context();
-    m_active = bl_gpu_make_current(s_handle);
+    m_active = makeCurrent(s_handle);
 }
 
 Scope::~Scope()
 {
     if (m_active)
-        bl_gpu_make_current(m_previous);
+        makeCurrent(m_previous);
 }
 
 sk_sp<SkSurface> createSurface(int width, int height)
@@ -393,5 +402,5 @@ extern "C" void bl_skia_ensure_gl_context()
 {
     using namespace BrowserLite::Gpu;
     if (s_handle && emscripten_webgl_get_current_context() != static_cast<EMSCRIPTEN_WEBGL_CONTEXT_HANDLE>(s_handle))
-        emscripten_webgl_make_context_current(static_cast<EMSCRIPTEN_WEBGL_CONTEXT_HANDLE>(s_handle));
+        makeCurrent(s_handle);
 }

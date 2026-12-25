@@ -43,6 +43,7 @@ add_executable(BrowserLiteEngine
     ${BL_ENGINE_SRC}/ScreenGeometry.cpp
     ${BL_ENGINE_SRC}/ScrollingWasm.cpp
     ${BL_ENGINE_SRC}/ServiceWorkerWasm.cpp
+    ${BL_ENGINE_SRC}/WebGLFrames.cpp
     ${BL_ENGINE_SRC}/WebPlatformExtras.cpp
     ${BL_ENGINE_SRC}/WebRTCPolyfill.cpp
     ${BL_ENGINE_SRC}/WorkerGraphics.cpp
@@ -274,6 +275,8 @@ target_link_options(BrowserLiteEngine PRIVATE
 # is linked again.
 set(BL_PRE_JS
     engine-pre.js
+    # Frames of WebGL canvases for the compositor (engine/src/WebGLFrames.cpp)
+    webgl-frames.js
     # Synchronous requests of the engine threads
     overdue-timers.js
     sync-requests.js

@@ -46,6 +46,31 @@ Moto G71, Galaxy S25, Pixel 9, macOS Safari, Windows Firefox, Chrome and Edge. I
   animated left its half blended picture in view (#909). A callback of a transition that removes its own
   frame ended the engine (#910). Found with test pages in Chromium, Firefox and WebKit, not on a device.
 
+## WebGL on phones (2026-12-25)
+
+- WebGL frames no longer go through `readPixels` on a host with a GPU (#920), and a call into WebGL
+  costs less (#921). Frames per second before and after, natively always 60 (BrowserStack, 8 s each):
+
+  | | Pixel 9 | Moto G71 |
+  |---|---|---|
+  | webglsamples.org aquarium, 500 fish | 15 / 25 | 11 / 19 |
+  | three.js, 300 meshes with shadows | 15 / 26 | 7 / 11 |
+  | MapLibre map with vector tiles that moves | 13 / 24 | 7 / 10 |
+  | pixi.js game, 800 sprites | 30 / 53 | 25 / 41 |
+  | 2D canvas (control) | 24 / 25 | 24 / 24 |
+
+  The iPhone 15 keeps `readPixels` and its 52 to 60 frames per second.
+- Open: still less than half of native on the aquarium. What is left is the page's script: its animation
+  frame callback takes 27 ms on the Pixel and 35 ms on the Moto, natively 2 ms, mostly calls into WebGL
+  through WebKit's bindings and compiled JS. A frame longer than one of the display also waits for the
+  next one, and the next update for the compositor.
+- Open: the aquarium loads as slowly as before. From the same server the Pixel needs 4.8 to 5.3 s
+  (natively 3.1) and the Moto 11.8 s (13.2 before, natively 7.4). On the live site the difference was
+  larger, there the engine's requests go through the relay and the native ones to a near CDN. In a CPU
+  profile of the load the engine thread draws the page's frames while the textures arrive, decodes them
+  and parses scripts.
+- A WebGL page in a `captureStream` gave no frame at all before (#920).
+
 ## Long steps of 20min.ch and BBC News (2026-12-24)
 
 - The steps of 3 to 4 s on the Moto are single tasks of the page: 20min.ch renders itself with React
@@ -1003,7 +1028,7 @@ under SwiftShader, no real GPU). S is a fast device with 2 cores, C a cheap Chro
 | Start, again: ready / first layout (LAN) | 2.9 / 3.5 s | 6.7 / 8.2 s | |
 | Start, first after an update, mobile network (80 ms, 20 Mbit) | | 11.6 / 18.9 s | |
 | Video VP9 360p / 720p, frames per second (#217) | 9.7 / 4.5 | 2.4 / 1.8 | 25 to 30 |
-| WebGL 1280x720, drawn every frame, frames per second (#221) | 9.6 | 2.6 | |
+| WebGL 1280x720 on the CPU (SwiftShader), drawn every frame, frames per second (#221) | 9.6 | 2.6 | |
 | Animation outside the view, CPU seconds per second (#220) | 0.025 | 0.026 | 0.012 |
 | CNN second visit, data received against before #222 | 6 to 61 % | 42 to 55 % | |
 
@@ -2309,8 +2334,8 @@ browser (Safari keeps Cmd+L, T and W for itself).
   beyond the filter's outsets still cuts their shadows off at its box (WebKit keeps no visual
   overflow without the outsets, #442); `interpolate-size`; Paint Worklet scripts are classic (no
   `import`/`export`) and runtime errors reject differently than in Chromium.
-- Graphics: WebGL frames through `readPixels` instead of a texture (a GPU path was slower under
-  SwiftShader, #221), tiles painted on the CPU (Skia's GPU painting exists upstream, but
+- Graphics: WebGL frames through `readPixels` in Safari and where the host runs WebGL on the CPU (#920),
+  frames of an `OffscreenCanvas` in a worker always, tiles painted on the CPU (Skia's GPU painting exists upstream, but
   `LayerTreeHostWasm.cpp` passes no GPU context; not measurable without a real GPU, #224), timer
   queries, queries and
   transform feedback across context switches, WebGPU. Views that lost the GPU while compositing
