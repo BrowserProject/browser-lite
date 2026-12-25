@@ -363,7 +363,10 @@ full rows in one operation from shared memory.
 Compositing follows WPE's Coordinated Graphics (`LayerTreeHostWasm.cpp`): the engine thread
 updates and flushes, tile threads paint, the compositor thread composites, so `transform` and
 `opacity` animations and scrolling continue while JS blocks (#94, #98). Blur and shadow run on
-the GPU with cached filtered layers (#156); `url()` and SVG filters on the CPU. Damage tracking
+the GPU with cached filtered layers (#156); `url()` and SVG filters on the CPU. Layers that are
+turned, skewed or seen in perspective have smoothed edges, but only on the outside of the layer, not
+between its tiles or where a plane in 3D cuts it (patches 0270 to 0272, #900 to #902); edges parallel
+to the pixels stay hard. Damage tracking
 like WPE (`ENABLE_DAMAGE_TRACKING`, #220): the layers report what changed, a frame without a
 visible change is neither composited nor shown. A frame whose damage touches at most 16 damage
 tiles of 128 CSS pixels and half of the view is composited only into those tiles, each into

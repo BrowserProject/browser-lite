@@ -1,0 +1,111 @@
+diff --git a/Source/WebCore/platform/graphics/skia/SkiaCompositingLayer.cpp b/Source/WebCore/platform/graphics/skia/SkiaCompositingLayer.cpp
+index 9e72ee3..4d2b663 100644
+--- a/Source/WebCore/platform/graphics/skia/SkiaCompositingLayer.cpp
++++ b/Source/WebCore/platform/graphics/skia/SkiaCompositingLayer.cpp
+@@ -2354,7 +2354,7 @@ FloatRect SkiaCompositingLayer::transformedFlattenedBounds() const
+     return bounds;
+ }
+ 
+-Polygon4D SkiaCompositingLayer::geometryFor3DRenderingContext() const
++FloatRect SkiaCompositingLayer::boundsIn3DRenderingContext() const
+ {
+     FloatRect bounds = m_rect;
+     if (bounds.isEmpty() && isLeafOf3DRenderingContext() && !m_children.isEmpty() && !m_masksToBounds && !m_mask) {
+@@ -2362,7 +2362,7 @@ Polygon4D SkiaCompositingLayer::geometryFor3DRenderingContext() const
+             bounds = inverse->mapRect(transformedFlattenedBounds());
+     }
+ 
+-    return Polygon4D(bounds, m_transforms.combined);
++    return bounds;
+ }
+ 
+ void SkiaCompositingLayer::collect3DRenderingContextLayers(Vector<SkiaCompositingLayer3DRenderingContext::Layer>& layers)
+@@ -2371,8 +2371,11 @@ void SkiaCompositingLayer::collect3DRenderingContextLayers(Vector<SkiaCompositin
+         // Add layers to 3d rendering context only if they get actually painted.
+         bool hasVisualContentOrFilters = hasVisualContent() || filter() || m_backdrop.filter;
+         if (isVisible() && (hasVisualContentOrFilters || (isLeafOf3DRenderingContext() && !m_children.isEmpty()))) {
+-            if (auto geometry = geometryFor3DRenderingContext(); geometry.numberOfVertices() >= 3)
+-                layers.append(SkiaCompositingLayer3DRenderingContext::Layer(Ref { *this }, WTF::move(geometry)));
++            auto bounds = boundsIn3DRenderingContext();
++            if (Polygon4D geometry(bounds, m_transforms.combined); geometry.numberOfVertices() >= 3) {
++                bounds.inflate(bounds.size());
++                layers.append(SkiaCompositingLayer3DRenderingContext::Layer(Ref { *this }, WTF::move(geometry), Polygon4D(bounds, m_transforms.combined)));
++            }
+         }
+ 
+         // Stop recursion on 3d rendering context leaf
+diff --git a/Source/WebCore/platform/graphics/skia/SkiaCompositingLayer.h b/Source/WebCore/platform/graphics/skia/SkiaCompositingLayer.h
+index 675d2a0..0e36c5b 100644
+--- a/Source/WebCore/platform/graphics/skia/SkiaCompositingLayer.h
++++ b/Source/WebCore/platform/graphics/skia/SkiaCompositingLayer.h
+@@ -412,7 +412,7 @@ private:
+     TransformationMatrix replicaTransform() const;
+     TransformationMatrix combinedTransform(const PaintContext&) const;
+     sk_sp<SkImage> maskImage();
+-    Polygon4D geometryFor3DRenderingContext() const;
++    FloatRect boundsIn3DRenderingContext() const;
+     FloatRect transformedFlattenedBounds() const;
+     void collect3DRenderingContextLayers(Vector<SkiaCompositingLayer3DRenderingContext::Layer>&);
+     void recursiveCleanUpAfterPaint();
+diff --git a/Source/WebCore/platform/graphics/skia/SkiaCompositingLayer3DRenderingContext.cpp b/Source/WebCore/platform/graphics/skia/SkiaCompositingLayer3DRenderingContext.cpp
+index e1b1060..4086adf 100644
+--- a/Source/WebCore/platform/graphics/skia/SkiaCompositingLayer3DRenderingContext.cpp
++++ b/Source/WebCore/platform/graphics/skia/SkiaCompositingLayer3DRenderingContext.cpp
+@@ -149,7 +149,7 @@ void SkiaCompositingLayer3DRenderingContext::paint(Vector<Layer>&& layers, const
+         if (layer.isSplit == Layer::IsSplit::No)
+             return std::nullopt;
+ 
+-        unsigned numVertices = layer.geometry.numberOfVertices();
++        unsigned numVertices = layer.surroundings.numberOfVertices();
+ 
+         // minimumW matches Skia's perspective clip threshold (kW0PlaneDistance in SkPathPriv.h). A vertex
+         // below it lies on the camera plane, so instead of dividing, it is moved 2^20 pixels along the
+@@ -157,7 +157,7 @@ void SkiaCompositingLayer3DRenderingContext::paint(Vector<Layer>&& layers, const
+         static constexpr double minimumW = 1.0 / (1 << 14);
+         static constexpr double beyondAnyCanvas = 1 << 20;
+         auto project = [&](unsigned index) {
+-            const auto& vertex = layer.geometry.vertexAt(index);
++            const auto& vertex = layer.surroundings.vertexAt(index);
+             if (vertex.w > minimumW)
+                 return SkPoint::Make(vertex.x / vertex.w, vertex.y / vertex.w);
+ 
+@@ -274,10 +274,11 @@ void SkiaCompositingLayer3DRenderingContext::buildTree(LayerNode& root, Deque<La
+             break;
+         case LayerPosition::Intersecting:
+             auto [backGeometry, frontGeometry] = layer.geometry.split(rootPlane);
++            auto [backSurroundings, frontSurroundings] = layer.surroundings.split(rootPlane);
+             if (backGeometry.numberOfVertices() > 2)
+-                backList.append(Layer(layer.compositingLayer.copyRef(), WTF::move(backGeometry), Layer::IsSplit::Yes));
++                backList.append(Layer(layer.compositingLayer.copyRef(), WTF::move(backGeometry), WTF::move(backSurroundings), Layer::IsSplit::Yes));
+             if (frontGeometry.numberOfVertices() > 2)
+-                frontList.append(Layer(layer.compositingLayer.copyRef(), WTF::move(frontGeometry), Layer::IsSplit::Yes));
++                frontList.append(Layer(layer.compositingLayer.copyRef(), WTF::move(frontGeometry), WTF::move(frontSurroundings), Layer::IsSplit::Yes));
+             break;
+         }
+     }
+diff --git a/Source/WebCore/platform/graphics/skia/SkiaCompositingLayer3DRenderingContext.h b/Source/WebCore/platform/graphics/skia/SkiaCompositingLayer3DRenderingContext.h
+index 20c36ff..56109b7 100644
+--- a/Source/WebCore/platform/graphics/skia/SkiaCompositingLayer3DRenderingContext.h
++++ b/Source/WebCore/platform/graphics/skia/SkiaCompositingLayer3DRenderingContext.h
+@@ -51,9 +51,10 @@ public:
+     struct Layer {
+         enum class IsSplit : bool { No, Yes };
+ 
+-        Layer(Ref<SkiaCompositingLayer>&& layer, Polygon4D&& layerGeometry, IsSplit layerIsSplit = IsSplit::No)
++        Layer(Ref<SkiaCompositingLayer>&& layer, Polygon4D&& layerGeometry, Polygon4D&& layerSurroundings, IsSplit layerIsSplit = IsSplit::No)
+             : compositingLayer(WTF::move(layer))
+             , geometry(WTF::move(layerGeometry))
++            , surroundings(WTF::move(layerSurroundings))
+             , isSplit(layerIsSplit)
+         {
+             if (isSplit == IsSplit::No)
+@@ -67,6 +68,9 @@ public:
+ 
+         Ref<SkiaCompositingLayer> compositingLayer;
+         Polygon4D geometry;
++        // The geometry and what lies around it in the same plane, split like it. A part is clipped to these, so that
++        // only where it was split an edge comes from the clip and the antialiased edges of the layer stay whole.
++        Polygon4D surroundings;
+         IsSplit isSplit { IsSplit::No };
+         BoundingBox boundingBox;
+     };

@@ -1,0 +1,102 @@
+diff --git a/Source/WebCore/platform/graphics/skia/SkiaCompositingLayer.cpp b/Source/WebCore/platform/graphics/skia/SkiaCompositingLayer.cpp
+index 9cfdbf9..9e72ee3 100644
+--- a/Source/WebCore/platform/graphics/skia/SkiaCompositingLayer.cpp
++++ b/Source/WebCore/platform/graphics/skia/SkiaCompositingLayer.cpp
+@@ -917,7 +917,7 @@ void SkiaCompositingLayer::clipRect(SkCanvas& canvas, const FloatRoundedRect& re
+         if (rect.hasNonZeroRadii())
+             canvas.clipRRect(SkRRect(rect), true);
+         else
+-            canvas.clipRect(SkRect(rect.rect()));
++            canvas.clipRect(SkRect(rect.rect()), hasSlantedEdges(canvas, SkMatrix::I(), SkRect(rect.rect())));
+         return;
+     }
+ 
+@@ -925,9 +925,9 @@ void SkiaCompositingLayer::clipRect(SkCanvas& canvas, const FloatRoundedRect& re
+     if (rect.hasNonZeroRadii())
+         canvas.clipPath(SkPath::RRect(SkRRect(rect)).makeTransform(matrix), true);
+     else if (matrix.rectStaysRect())
+-        canvas.clipRect(matrix.mapRect(SkRect(rect.rect())));
++        canvas.clipRect(matrix.mapRect(SkRect(rect.rect())), hasSlantedEdges(canvas, matrix, SkRect(rect.rect())));
+     else
+-        canvas.clipPath(SkPath::Rect(SkRect(rect.rect())).makeTransform(matrix));
++        canvas.clipPath(SkPath::Rect(SkRect(rect.rect())).makeTransform(matrix), hasSlantedEdges(canvas, matrix, SkRect(rect.rect())));
+ }
+ 
+ void SkiaCompositingLayer::paintSelf(SkCanvas& canvas, PaintContext& context)
+@@ -1082,14 +1082,43 @@ void SkiaCompositingLayer::paintContents(SkCanvas& canvas, PaintContext& context
+             return false;
+         }();
+ 
++        // What a slanted clip leaves of the contents, when that is a rect or a rounded rect as well. Drawn as this
++        // shape its edges are antialiased once. With a clip, contents that end with it would have such edges
++        // themselves, and the pixels there would be covered in part twice.
++        const auto clippedShape = [&]() -> std::optional<SkRRect> {
++            const SkRect contents = m_contentsRect;
++            SkRect clip = m_contentsClippingRect.rect();
++            if (!shouldPaintNow || !hasSlantedEdges(canvas, ctm, clip))
++                return std::nullopt;
++#if ENABLE(VIDEO)
++            if (is<CoordinatedPlatformLayerBufferHolePunch>(m_contentsBuffer))
++                return std::nullopt;
++#endif
++            if (m_contentsClippingRect.hasNonZeroRadii())
++                return contents.contains(clip) ? std::optional(SkRRect(m_contentsClippingRect)) : std::nullopt;
++            return clip.intersect(contents) ? std::optional(SkRRect::MakeRect(clip)) : std::nullopt;
++        }();
++
+         ScopedFlush autoFlush(canvas, context.imageSetBatch, shouldPaintNow ? ScopedFlush::Mode::FlushBefore : ScopedFlush::Mode::DoNothing);
+         if (shouldPaintNow) {
+             canvas.concat(transform);
+ 
+-            if (m_contentsClippingRect.hasNonZeroRadii() || !m_contentsClippingRect.rect().contains(m_contentsRect))
++            if (!clippedShape && (m_contentsClippingRect.hasNonZeroRadii() || !m_contentsClippingRect.rect().contains(m_contentsRect)))
+                 clipRect(canvas, m_contentsClippingRect);
+         }
+ 
++        auto drawContentsShader = [&](sk_sp<SkShader>&& shader) {
++            SkPaint paint = setupPaint();
++            paint.setShader(WTF::move(shader));
++            if (!clippedShape || clippedShape->isRect()) {
++                drawRectRestricted(canvas, context.damageRegionOrNull(), clippedShape ? clippedShape->rect() : SkRect(m_contentsRect), paint);
++                return;
++            }
++            if (const auto* damageRegion = context.damageRegionOrNull())
++                damageRegion->clipCanvasInDeviceSpace(canvas);
++            canvas.drawRRect(*clippedShape, paint);
++        };
++
+         sk_sp<SkImage> image;
+         std::optional<SkMatrix> rotationMatrix;
+         auto imageRect = m_contentsRect;
+@@ -1128,23 +1157,27 @@ void SkiaCompositingLayer::paintContents(SkCanvas& canvas, PaintContext& context
+                 SkMatrix matrix;
+                 matrix.setScale(m_contentsTiling.size.width() / tileImage->width(), m_contentsTiling.size.height() / tileImage->height());
+                 matrix.postTranslate(m_contentsRect.x() - m_contentsTiling.phase.width(), m_contentsRect.y() - m_contentsTiling.phase.height());
+-                SkPaint paint = setupPaint();
+                 // The shader matrix maps the tile image into layer space, so it needs to be taken into account here.
+                 const auto sampling = SkiaUtilities::samplingOptionsForMatrix(SkMatrix::Concat(canvas.getLocalToDeviceAs3x3(), matrix));
+                 // Clamp tiles that do not repeat, so bilinear sampling at an edge cannot pick up the opposite one.
+                 auto tileMode = [](float tileExtent, float contentsExtent, float phase) {
+                     return (phase || tileExtent < contentsExtent) ? SkTileMode::kRepeat : SkTileMode::kClamp;
+                 };
+-                paint.setShader(tileImage->makeShader(
++                drawContentsShader(tileImage->makeShader(
+                     tileMode(m_contentsTiling.size.width(), m_contentsRect.width(), m_contentsTiling.phase.width()),
+                     tileMode(m_contentsTiling.size.height(), m_contentsRect.height(), m_contentsTiling.phase.height()),
+                     sampling, matrix));
+-                drawRectRestricted(canvas, context.damageRegionOrNull(), SkRect(m_contentsRect), paint);
+             }
+         }
+ 
+         if (image) {
+-            if (shouldPaintNow) {
++            if (clippedShape) {
++                auto matrix = SkMatrix::RectToRect(SkRect::Make(image->dimensions()), SkRect(imageRect));
++                if (rotationMatrix)
++                    matrix.postConcat(*rotationMatrix);
++                const auto sampling = SkiaUtilities::samplingOptionsForMatrix(SkMatrix::Concat(canvas.getLocalToDeviceAs3x3(), matrix));
++                drawContentsShader(image->makeShader(SkTileMode::kClamp, SkTileMode::kClamp, sampling, matrix));
++            } else if (shouldPaintNow) {
+                 if (rotationMatrix)
+                     canvas.concat(*rotationMatrix);
+                 SkPaint paint = setupPaint();

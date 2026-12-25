@@ -1,0 +1,361 @@
+diff --git a/Source/WebCore/platform/graphics/skia/SkiaBackingStore.cpp b/Source/WebCore/platform/graphics/skia/SkiaBackingStore.cpp
+index 6d0bade..785d8bf 100644
+--- a/Source/WebCore/platform/graphics/skia/SkiaBackingStore.cpp
++++ b/Source/WebCore/platform/graphics/skia/SkiaBackingStore.cpp
+@@ -52,6 +52,8 @@ void SkiaBackingStore::update(const FloatSize& size, float scale, CoordinatedBac
+ {
+     m_size = size;
+     m_scale = scale;
++    m_tileGridSize = CoordinatedBackingStoreProxy::tileGridSize(size, scale);
++    m_tileGridSize.scale(1 / scale);
+ 
+     for (auto tileID : update.tilesToCreate())
+         m_tiles.add(tileID, Tile(m_scale));
+@@ -104,9 +106,27 @@ void SkiaBackingStore::processPendingTileUpdates()
+ }
+ #endif
+ 
+-static inline bool allTileEdgesExposed(const FloatRect& totalRect, const FloatRect& tileRect)
++// The edges of what is drawn of a tile that are antialiased.
++SkCanvas::QuadAAFlags SkiaBackingStore::antialiasedEdges(const Tile& tile, const SkRect& drawnRect, bool isSlanted) const
+ {
+-    return !tileRect.x() && !tileRect.y() && tileRect.width() + tileRect.x() >= totalRect.width() && tileRect.height() + tileRect.y() >= totalRect.height();
++    // Under a perspective that only scales the layer, as long as one tile is all of it
++    if (!isSlanted)
++        return tile.rect().contains(FloatRect({ }, m_size)) ? SkCanvas::kAll_QuadAAFlags : SkCanvas::kNone_QuadAAFlags;
++
++    // Only those on the edges of the tile grid: edges inside of it would let the background through, along the
++    // tiles and where a tile is cut off. The grid ends on a device pixel, not where the layer does, and also tiles
++    // that are not there yet belong to it. Half a device pixel is for the rounding of the tile rects.
++    const float tolerance = 0.5f / m_scale;
++    unsigned flags = SkCanvas::kNone_QuadAAFlags;
++    if (drawnRect.left() <= 0)
++        flags |= SkCanvas::kLeft_QuadAAFlag;
++    if (drawnRect.top() <= 0)
++        flags |= SkCanvas::kTop_QuadAAFlag;
++    if (drawnRect.right() > m_tileGridSize.width() - tolerance)
++        flags |= SkCanvas::kRight_QuadAAFlag;
++    if (drawnRect.bottom() > m_tileGridSize.height() - tolerance)
++        flags |= SkCanvas::kBottom_QuadAAFlag;
++    return static_cast<SkCanvas::QuadAAFlags>(flags);
+ }
+ 
+ static bool clipTileToBounds(const SkRect& clipBounds, SkRect& tileRect, SkRect& sourceRect)
+@@ -150,19 +170,21 @@ void SkiaBackingStore::paintToCanvas(SkCanvas& canvas, const SkPaint& paint, con
+     // tests the bounding box of the clip, which grows to the whole surface as soon as two damage rects
+     // are far apart.
+ 
+-    FloatRect layerRect = { { }, m_size };
+-
+     const auto ctm = canvas.getLocalToDeviceAs3x3();
+     const auto sampling = samplingOptionsForMatrix(ctm);
+     const auto constraint = requiresStrictSourceConstraint(sampling) ? SkCanvas::kStrict_SrcRectConstraint : SkCanvas::kFast_SrcRectConstraint;
+     const auto localClipBounds = canvas.getLocalClipBounds();
++    const bool isSlanted = paint.isAntiAlias() && SkiaUtilities::hasSlantedEdges(ctm, SkRect::MakeWH(m_size.width(), m_size.height()));
+     auto tilePaint = paint;
++    tilePaint.setAntiAlias(false);
+     for (auto& tile : m_tiles.values()) {
+         if (canvas.quickReject(tile.rect()))
+             continue;
+ 
+         if (damageRegion) {
+-            const auto deviceRect = ctm.mapRect(tile.rect());
++            auto deviceRect = ctm.mapRect(tile.rect());
++            if (paint.isAntiAlias())
++                deviceRect.outset(1, 1);
+             if (!damageRegion->intersects(deviceRect))
+                 continue;
+         }
+@@ -176,8 +198,13 @@ void SkiaBackingStore::paintToCanvas(SkCanvas& canvas, const SkPaint& paint, con
+         if (!clipTileToBounds(localClipBounds, tileRect, sourceRect))
+             continue;
+ 
+-        tilePaint.setAntiAlias(paint.isAntiAlias() && allTileEdgesExposed(layerRect, tile.rect()));
+-        canvas.drawImageRect(image, sourceRect, tileRect, sampling, &tilePaint, constraint);
++        const auto edges = paint.isAntiAlias() ? antialiasedEdges(tile, tileRect, isSlanted) : SkCanvas::kNone_QuadAAFlags;
++        if (edges == SkCanvas::kNone_QuadAAFlags) {
++            canvas.drawImageRect(image, sourceRect, tileRect, sampling, &tilePaint, constraint);
++            continue;
++        }
++        const SkCanvas::ImageSetEntry entry(image, sourceRect, tileRect, 1, edges);
++        canvas.experimental_DrawEdgeAAImageSet(&entry, 1, nullptr, nullptr, sampling, &tilePaint, constraint);
+     }
+ }
+ 
+@@ -199,12 +226,11 @@ void SkiaBackingStore::appendImageSetEntries(SkCanvas& canvas, const SkMatrix& c
+         return;
+     }
+ 
+-    FloatRect layerRect = { { }, m_size };
+-
+     SkAutoCanvasRestore autoRestore(&canvas, true);
+     canvas.concat(ctm);
+ 
+     const auto localClipBounds = canvas.getLocalClipBounds();
++    const bool isSlanted = enableAntialias && SkiaUtilities::hasSlantedEdges(canvas.getLocalToDeviceAs3x3(), SkRect::MakeWH(m_size.width(), m_size.height()));
+     for (auto& tile : m_tiles.values()) {
+         if (canvas.quickReject(tile.rect()))
+             continue;
+@@ -213,12 +239,11 @@ void SkiaBackingStore::appendImageSetEntries(SkCanvas& canvas, const SkMatrix& c
+         if (!image)
+             continue;
+ 
+-        // FIXME: implement per edge antialiasing.
+-        const unsigned aaFlags = enableAntialias && allTileEdgesExposed(layerRect, tile.rect()) ? SkCanvas::kAll_QuadAAFlags : SkCanvas::kNone_QuadAAFlags;
+         SkRect srcRectFull = tile.imageSourceRect();
+         SkRect dstRectFull = tile.rect();
+         if (!clipTileToBounds(localClipBounds, dstRectFull, srcRectFull))
+             continue;
++        const unsigned aaFlags = enableAntialias ? antialiasedEdges(tile, dstRectFull, isSlanted) : SkCanvas::kNone_QuadAAFlags;
+ 
+         if (!damageRegion) {
+             images.append(SkCanvas::ImageSetEntry(image, srcRectFull, dstRectFull, matrixIndex, opacity, aaFlags, false));
+diff --git a/Source/WebCore/platform/graphics/skia/SkiaBackingStore.h b/Source/WebCore/platform/graphics/skia/SkiaBackingStore.h
+index c378c4d..76bcbfd 100644
+--- a/Source/WebCore/platform/graphics/skia/SkiaBackingStore.h
++++ b/Source/WebCore/platform/graphics/skia/SkiaBackingStore.h
+@@ -120,8 +120,12 @@ private:
+         mutable sk_sp<SkImage> m_cachedImage;
+     };
+ 
++    SkCanvas::QuadAAFlags antialiasedEdges(const Tile&, const SkRect& drawnRect, bool isSlanted) const;
++
+     HashMap<uint32_t, Tile> m_tiles;
+     FloatSize m_size;
++    // In layer coordinates
++    FloatSize m_tileGridSize;
+     float m_scale { 1. };
+     bool m_hasPendingTileUpdates { false };
+     bool m_hasPaddedTiles { false };
+diff --git a/Source/WebCore/platform/graphics/skia/SkiaCompositingLayer.cpp b/Source/WebCore/platform/graphics/skia/SkiaCompositingLayer.cpp
+index 5ee21d9..9cfdbf9 100644
+--- a/Source/WebCore/platform/graphics/skia/SkiaCompositingLayer.cpp
++++ b/Source/WebCore/platform/graphics/skia/SkiaCompositingLayer.cpp
+@@ -906,6 +906,11 @@ SkiaCompositingLayer::AnimatedState SkiaCompositingLayer::animatedStateAt(Second
+ }
+ #endif
+ 
++static bool hasSlantedEdges(const SkCanvas& canvas, const SkMatrix& matrix, const SkRect& rect)
++{
++    return SkiaUtilities::hasSlantedEdges(SkMatrix::Concat(canvas.getLocalToDeviceAs3x3(), matrix), rect);
++}
++
+ void SkiaCompositingLayer::clipRect(SkCanvas& canvas, const FloatRoundedRect& rect, const TransformationMatrix& transform)
+ {
+     if (transform.isIdentity()) {
+@@ -998,7 +1003,8 @@ void SkiaCompositingLayer::paintContents(SkCanvas& canvas, PaintContext& context
+     SkM44 transform(combinedTransform(context));
+ 
+     const auto ctm = transform.asM33();
+-    bool enableAntialias = !ctm.preservesAxisAlignment() && !ctm.preservesRightAngles();
++    // Under a perspective also edges parallel to the pixels are antialiased
++    const bool enableAntialias = ctm.hasPerspective() || hasSlantedEdges(canvas, ctm, SkRect(paintedLayerRect()));
+ 
+     auto shouldBlend = [&]() -> bool {
+         if (m_contentsOpaque)
+@@ -1026,9 +1032,10 @@ void SkiaCompositingLayer::paintContents(SkCanvas& canvas, PaintContext& context
+     // FIXME: a color filter forces source-over conservatively -- it may turn opaque contents
+     // translucent, and kSrc would then write those pixels without blending. We could inspect the
+     // filter and still use kSrc when it provably keeps the contents opaque.
++    // Antialiased edges blend, and opaque images are drawn without blending inside of them anyway.
+     bool forcedSrcBlendMode = false;
+     auto batchBlendMode = context.blendMode;
+-    if (!batchBlendMode && !context.colorFilter && !shouldBlend() && context.opacity == 1) {
++    if (!batchBlendMode && !context.colorFilter && !shouldBlend() && context.opacity == 1 && !enableAntialias) {
+         batchBlendMode = SkBlendMode::kSrc;
+         forcedSrcBlendMode = true;
+     }
+diff --git a/Source/WebCore/platform/graphics/skia/SkiaCompositingLayerImageSetBatch.cpp b/Source/WebCore/platform/graphics/skia/SkiaCompositingLayerImageSetBatch.cpp
+index 266bdd0..22e4574 100644
+--- a/Source/WebCore/platform/graphics/skia/SkiaCompositingLayerImageSetBatch.cpp
++++ b/Source/WebCore/platform/graphics/skia/SkiaCompositingLayerImageSetBatch.cpp
+@@ -100,7 +100,9 @@ void SkiaCompositingLayerImageSetBatch::addImageSet(SkCanvas& canvas, SkiaBackin
+     }
+ 
+     // Planned once for the whole layer. appendImageSetEntries() then splits each tile by the rects that touch it.
+-    const auto layerDeviceRect = ctm.mapRect(SkRect(FloatRect { { }, backingStore.size() }));
++    auto layerDeviceRect = ctm.mapRect(SkRect(FloatRect { { }, backingStore.size() }));
++    if (enableAntialias)
++        layerDeviceRect.outset(1, 1);
+ 
+     SkMatrix inverse;
+     const auto plan = planRestrictedDraw(canvas, transform, ctm, layerDeviceRect, *damageRegion, inverse, [&](SkCanvas& canvas) {
+@@ -130,7 +132,9 @@ void SkiaCompositingLayerImageSetBatch::addImage(SkCanvas& canvas, const sk_sp<S
+         return;
+     }
+ 
+-    const auto deviceRect = ctm.mapRect(dstRectFull);
++    auto deviceRect = ctm.mapRect(dstRectFull);
++    if (enableAntialias)
++        deviceRect.outset(1, 1);
+ 
+     SkMatrix inverse;
+     const auto plan = planRestrictedDraw(canvas, transform, ctm, deviceRect, *damageRegion, inverse, [&](SkCanvas& canvas) {
+diff --git a/Source/WebCore/platform/graphics/skia/SkiaCompositingLayerOverlapRegions.cpp b/Source/WebCore/platform/graphics/skia/SkiaCompositingLayerOverlapRegions.cpp
+index d5afa36..884cb62 100644
+--- a/Source/WebCore/platform/graphics/skia/SkiaCompositingLayerOverlapRegions.cpp
++++ b/Source/WebCore/platform/graphics/skia/SkiaCompositingLayerOverlapRegions.cpp
+@@ -32,6 +32,7 @@
+ #include "FloatRect.h"
+ #include "LayoutRect.h"
+ #include "Polygon4D.h"
++#include "SkiaUtilities.h"
+ #include "TransformationMatrix.h"
+ #include <algorithm>
+ #include <array>
+@@ -90,7 +91,14 @@ IntRect projectedBoundingBox(const TransformationMatrix& transform, const FloatR
+     int minY = std::floor(std::clamp<double>(yMinMax.min, clipBounds.y(), clipBounds.maxY()));
+     int maxX = std::ceil(std::clamp<double>(xMinMax.max, clipBounds.x(), clipBounds.maxX()));
+     int maxY = std::ceil(std::clamp<double>(yMinMax.max, clipBounds.y(), clipBounds.maxY()));
+-    return { minX, minY, maxX - minX, maxY - minY };
++    IntRect box { minX, minY, maxX - minX, maxY - minY };
++
++    // Slanted edges are antialiased and reach half a pixel further, at the corners up to 0.71 pixels
++    if (SkiaUtilities::hasSlantedEdges(SkM44(transform).asM33(), SkRect(rect))) {
++        box.inflate(1);
++        box.intersect(clipBounds);
++    }
++    return box;
+ }
+ 
+ IntRect layerPlaneClipBounds(const TransformationMatrix& deviceToLayer, const FloatRect& deviceClip, const Function<bool(const IntRect&)>& fits)
+diff --git a/Source/WebCore/platform/graphics/skia/SkiaCompositingLayerOverlapRegions.h b/Source/WebCore/platform/graphics/skia/SkiaCompositingLayerOverlapRegions.h
+index 266fea4..f8a02cc 100644
+--- a/Source/WebCore/platform/graphics/skia/SkiaCompositingLayerOverlapRegions.h
++++ b/Source/WebCore/platform/graphics/skia/SkiaCompositingLayerOverlapRegions.h
+@@ -43,6 +43,7 @@ enum class ComputeOverlapRegionMode : uint8_t {
+     Mask
+ };
+ 
++// The pixels a rect touches when a layer draws it with this transform
+ IntRect projectedBoundingBox(const TransformationMatrix&, const FloatRect&, const IntRect& clipBounds);
+ IntRect layerPlaneClipBounds(const TransformationMatrix& deviceToLayer, const FloatRect& deviceClip, const Function<bool(const IntRect&)>& fits = nullptr);
+ 
+diff --git a/Source/WebCore/platform/graphics/skia/SkiaDamageRegion.h b/Source/WebCore/platform/graphics/skia/SkiaDamageRegion.h
+index f44d8fa..6002291 100644
+--- a/Source/WebCore/platform/graphics/skia/SkiaDamageRegion.h
++++ b/Source/WebCore/platform/graphics/skia/SkiaDamageRegion.h
+@@ -136,13 +136,16 @@ public:
+     }
+ 
+     template<typename DrawFunction>
+-    void restrictDraw(SkCanvas& canvas, const SkRect& srcRectFull, const SkRect& dstRectFull, NOESCAPE const DrawFunction& draw) const
++    void restrictDraw(SkCanvas& canvas, const SkRect& srcRectFull, const SkRect& dstRectFull, bool isAntialiased, NOESCAPE const DrawFunction& draw) const
+     {
+         ASSERT(!isEmpty());
+ 
+         const auto ctm = canvas.getLocalToDeviceAs3x3();
+         SkRect deviceRect;
+         ctm.mapRect(&deviceRect, dstRectFull);
++        // Only a draw that is never split is antialiased, its edges reach further
++        if (isAntialiased && !ctm.rectStaysRect())
++            deviceRect.outset(1, 1);
+ 
+         if (covers(deviceRect)) {
+             draw(srcRectFull, dstRectFull);
+@@ -194,7 +197,7 @@ inline void drawRectRestricted(SkCanvas& canvas, const SkiaDamageRegion* damageR
+         return;
+     }
+ 
+-    damageRegion->restrictDraw(canvas, rect, rect, [&](const SkRect&, const SkRect& dstSubRect) {
++    damageRegion->restrictDraw(canvas, rect, rect, paint.isAntiAlias(), [&](const SkRect&, const SkRect& dstSubRect) {
+         canvas.drawRect(dstSubRect, paint);
+     });
+ }
+@@ -206,7 +209,7 @@ inline void drawImageRectRestricted(SkCanvas& canvas, const SkiaDamageRegion* da
+         return;
+     }
+ 
+-    damageRegion->restrictDraw(canvas, srcRectFull, dstRectFull, [&](const SkRect& srcSubRect, const SkRect& dstSubRect) {
++    damageRegion->restrictDraw(canvas, srcRectFull, dstRectFull, paint && paint->isAntiAlias(), [&](const SkRect& srcSubRect, const SkRect& dstSubRect) {
+         canvas.drawImageRect(image, srcSubRect, dstSubRect, sampling, paint, SkCanvas::kFast_SrcRectConstraint);
+     });
+ }
+diff --git a/Source/WebCore/platform/graphics/skia/SkiaUtilities.h b/Source/WebCore/platform/graphics/skia/SkiaUtilities.h
+index 9153ccb..8cd1891 100644
+--- a/Source/WebCore/platform/graphics/skia/SkiaUtilities.h
++++ b/Source/WebCore/platform/graphics/skia/SkiaUtilities.h
+@@ -85,6 +85,26 @@ inline SkSamplingOptions samplingOptionsForImageDraw(const SkMatrix& deviceMatri
+     return samplingOptionsForMatrix(matrix);
+ }
+ 
++// Whether a rect drawn with the matrix has edges that are not parallel to those of the pixels. What the rounding of
++// a quarter turn leaves of the other direction does not count, nor does a perspective that only scales.
++inline bool hasSlantedEdges(const SkMatrix& deviceMatrix, const SkRect& rect)
++{
++    auto matrix = deviceMatrix;
++    matrix.normalizePerspective();
++    if (matrix.preservesAxisAlignment())
++        return false;
++    if (!matrix.preservesRightAngles())
++        return true;
++
++    SkPoint corners[4];
++    matrix.mapRectToQuad(corners, rect);
++    constexpr float tolerance = 0.01f;
++    auto isAlongPixels = [&](const SkPoint& a, const SkPoint& b) {
++        return std::abs(a.x() - b.x()) < tolerance || std::abs(a.y() - b.y()) < tolerance;
++    };
++    return !isAlongPixels(corners[0], corners[1]) || !isAlongPixels(corners[1], corners[2]);
++}
++
+ // Creates a GrBackendTexture from a BitmapTexture's GL texture.
+ GrBackendTexture createBackendTexture(const BitmapTexture&);
+ 
+diff --git a/Source/WebCore/platform/graphics/texmap/coordinated/CoordinatedBackingStoreProxy.cpp b/Source/WebCore/platform/graphics/texmap/coordinated/CoordinatedBackingStoreProxy.cpp
+index 9014005..925387c 100644
+--- a/Source/WebCore/platform/graphics/texmap/coordinated/CoordinatedBackingStoreProxy.cpp
++++ b/Source/WebCore/platform/graphics/texmap/coordinated/CoordinatedBackingStoreProxy.cpp
+@@ -252,7 +252,7 @@ OptionSet<CoordinatedBackingStoreProxy::UpdateResult> CoordinatedBackingStorePro
+     Vector<uint32_t> tilesToCreate;
+     Vector<uint32_t> tilesToRemove;
+     if (shouldCreateAndDestroyTiles)
+-        createOrDestroyTiles(unscaledVisibleRect, IntRect { { }, IntSize(unscaledSize) }, enclosingIntRect(unscaledViewportRect).size(), contentsScale, layer.maxTextureSize(), damage, tilesToCreate, tilesToRemove);
++        createOrDestroyTiles(unscaledVisibleRect, unscaledSize, enclosingIntRect(unscaledViewportRect).size(), contentsScale, layer.maxTextureSize(), damage, tilesToCreate, tilesToRemove);
+ 
+     if (m_animatedBackingStoreClient)
+         m_animatedBackingStoreClient->update(layer.owner(), unscaledViewportRect, m_coverRect, unscaledSize, contentsScale);
+@@ -367,13 +367,18 @@ void CoordinatedBackingStoreProxy::invalidateRegion(const Vector<IntRect, 1>& di
+     }
+ }
+ 
+-void CoordinatedBackingStoreProxy::createOrDestroyTiles(const IntRect& unscaledVisibleRect, const IntRect& unscaledContentsRect, const IntSize& unscaledViewportSize, float contentsScale, int maxTextureSize, Damage& damage, Vector<uint32_t>& tilesToCreate, Vector<uint32_t>& tilesToRemove)
++IntSize CoordinatedBackingStoreProxy::tileGridSize(const FloatSize& unscaledSize, float contentsScale)
++{
++    return expandedIntSize(FloatSize(flooredIntSize(unscaledSize)).scaled(contentsScale));
++}
++
++void CoordinatedBackingStoreProxy::createOrDestroyTiles(const IntRect& unscaledVisibleRect, const FloatSize& unscaledSize, const IntSize& unscaledViewportSize, float contentsScale, int maxTextureSize, Damage& damage, Vector<uint32_t>& tilesToCreate, Vector<uint32_t>& tilesToRemove)
+ {
+     float coverAreaMultiplier = MemoryPressureHandler::singleton().isUnderMemoryPressure() ? 1.0f : 2.0f;
+     bool contentsScaleChanged = m_contentsScale != contentsScale;
+     m_contentsScale = contentsScale;
+ 
+-    IntRect contentsRect = mapFromContents(unscaledContentsRect);
++    IntRect contentsRect { { }, tileGridSize(unscaledSize, contentsScale) };
+     IntRect visibleRect = mapFromContents(unscaledVisibleRect);
+ #if PLATFORM(WASM)
+     // Positions at another scale are no motion
+diff --git a/Source/WebCore/platform/graphics/texmap/coordinated/CoordinatedBackingStoreProxy.h b/Source/WebCore/platform/graphics/texmap/coordinated/CoordinatedBackingStoreProxy.h
+index 3beb0f9..b7b95d4 100644
+--- a/Source/WebCore/platform/graphics/texmap/coordinated/CoordinatedBackingStoreProxy.h
++++ b/Source/WebCore/platform/graphics/texmap/coordinated/CoordinatedBackingStoreProxy.h
+@@ -102,6 +102,9 @@ public:
+ 
+     void waitUntilPaintingComplete();
+ 
++    // How far the tiles of a layer reach, in device pixels
++    static IntSize tileGridSize(const FloatSize& unscaledSize, float contentsScale);
++
+ private:
+     struct Tile {
+         Tile() = default;
+@@ -154,7 +157,7 @@ private:
+     CoordinatedBackingStoreProxy() = default;
+ 
+     void invalidateRegion(const Vector<IntRect, 1>&);
+-    void createOrDestroyTiles(const IntRect& unscaledVisibleRect, const IntRect& unscaledContentsRect, const IntSize& unscaledViewportSize, float contentsScale, int maxTextureSize, Damage&, Vector<uint32_t>& tilesToCreate, Vector<uint32_t>& tilesToRemove);
++    void createOrDestroyTiles(const IntRect& unscaledVisibleRect, const FloatSize& unscaledSize, const IntSize& unscaledViewportSize, float contentsScale, int maxTextureSize, Damage&, Vector<uint32_t>& tilesToCreate, Vector<uint32_t>& tilesToRemove);
+     IntSize computeTileSize(const IntSize& viewportSize, int maxTextureSize) const;
+     std::pair<IntRect, IntRect> computeCoverAndKeepRect() const;
+ #if PLATFORM(WASM)

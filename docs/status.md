@@ -2450,9 +2450,12 @@ browser (Safari keeps Cmd+L, T and W for itself).
 - Without WebGL 2 a box whose `filter: url()` has a primitive with a subregion in percent (`feFlood` with
   `x`, `y`, `width` and `height`) is not painted, and `feFlood` is too dark there (2026-12-24, not new).
   With WebGL 2 both are right; SVG elements with such a filter are painted.
-- The edges of a layer turned by CSS are not smoothed (2026-12-24, seen in `damage-test`): the
-  compositor leaves antialiasing out for every rotation, as WebKit's `SkiaCompositingLayer` does. With
-  a software GPU such an edge in a damage tile can miss that of the whole view by a pixel (#880).
+- Edges of turned layers (#900, #901, 2026-12-25): contents of a composited layer that end exactly with a
+  turned `overflow: hidden`, scroller or CSS mask above them are smoothed twice there, which leaves the
+  edge a little faint. Two turned layers side by side show a faint line between them, as in Chromium.
+- A composited layer whose size is no whole number of CSS pixels misses up to one at its right and bottom
+  edge, turned or not (2026-12-25, not new): its tiles cover only whole ones. A box of 99.5 px is 198
+  instead of 199 device pixels wide at ratio 2, one of 120 px at 50 px 149 instead of 150 at 1.25.
 - A page that draws a video in its `seeked` event still gets the frame of before now and then in Safari
   (2026-12-25, iPhone 15: 3 of 12 seeks with the video overlay, none of 6 without; Safari itself none
   of 6; before #904 every time). 700 ms later the right one is drawn.

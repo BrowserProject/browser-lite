@@ -8,7 +8,8 @@
 // shown. The snapshots include the damage tiles over the view canvas (DamageTiles.h), which the
 // reference never uses. What turns comes to rest at a right angle on whole pixels: SwiftShader rounds
 // corners to 1/16 pixel, also where the edge of a tile cuts a box, so a slanted edge in a tile can
-// miss that of the whole view by a pixel (#880).
+// miss that of the whole view by a pixel (#880). A slanted box is compared once it is as white as
+// what lies under it (#900), or far from the change.
 //
 //   node tests/core/damage-test.mjs [engine-dir]
 import fs from 'node:fs';
@@ -306,6 +307,68 @@ const STEPS = [
     'turning boxes gone',
     ({ page }) =>
       evalPage(page, `document.querySelectorAll('.turning').forEach((box) => box.remove())`),
+  ],
+  [
+    'slanted box turned white',
+    // The corner of a turned box ends just before a damage tile (at 768 px), and its smoothed edge
+    // reaches a pixel into it (#900). The first change asks for the canvas of the tile before, the
+    // next ones are shown in tiles: white on white nothing of the edge may stay
+    async ({ page, result }) => {
+      await evalPage(
+        page,
+        `(async () => {
+          const add = (css) => {
+            const box = document.createElement('div');
+            box.style.cssText = 'position: absolute; ' + css;
+            document.body.append(box);
+            return box;
+          };
+          add('left: 680px; top: 360px; width: 120px; height: 120px; background: #fff');
+          const box = add('left: 719px; top: 400px; width: 40px; height: 40px; will-change: transform; transform: translate(0.666px, 0.5px) rotate(45deg)');
+          for (const color of ['#000', '#111', '#000', '#fff']) {
+            box.style.background = color;
+            await new Promise((resolve) => setTimeout(resolve, 500));
+          }
+          result('slanted', '1');
+        })()`,
+      );
+      await result('slanted');
+    },
+  ],
+  [
+    'box moves over the edge of a slanted clip',
+    // Another box ends a pixel outside of the same clip, 250 px away in other damage tiles. What a
+    // clip cuts off of it may not depend on the box that moves (#901), which is white on white.
+    // A change of the whole page before draws the view without tiles
+    async ({ page, result }) => {
+      await evalPage(
+        page,
+        `(async () => {
+          const wait = () => new Promise((resolve) => setTimeout(resolve, 500));
+          document.body.insertAdjacentHTML('beforeend', '<div class="slanted" style="position: absolute; left: 640px; top: 380px; width: 360px; height: 200px; background: #fff"></div><div class="slanted" style="position: absolute; left: 660px; top: 440px; width: 320px; height: 80px; overflow: hidden; will-change: transform; transform: rotate(-10deg)"><div style="position: absolute; left: 10px; bottom: -1px; width: 40px; height: 50px; background: #006; will-change: transform"></div><div id="crossing" style="position: absolute; left: 270px; bottom: 20px; width: 40px; height: 40px; background: #fff; will-change: transform"></div></div>');
+          await wait();
+          document.body.style.background = '#eef';
+          await wait();
+          document.body.style.background = '#fff';
+          await wait();
+          for (const y of [10, 21, 30, 50]) {
+            document.getElementById('crossing').style.transform = 'translateY(' + y + 'px)';
+            await wait();
+          }
+          result('crossed', '1');
+        })()`,
+      );
+      await result('crossed');
+    },
+  ],
+  [
+    'box over the edge of a slanted clip gone',
+    ({ page }) => evalPage(page, `document.getElementById('crossing').remove()`),
+  ],
+  [
+    'slanted clip gone',
+    ({ page }) =>
+      evalPage(page, `document.querySelectorAll('.slanted').forEach((box) => box.remove())`),
   ],
   [
     'filter moves',

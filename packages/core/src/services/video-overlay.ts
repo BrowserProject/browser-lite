@@ -14,6 +14,22 @@ export interface VideoPlacement {
 const HIDDEN = 'position:absolute;left:0;top:0;width:2px;height:2px';
 
 /**
+ * The box of the video as wide as the hole. A slanted hole has smoothed edges, which show the video
+ * in part: there it reaches a device pixel further, as its own edges are not smoothed.
+ */
+export function videoBox(
+  [a, b, c, d]: NonNullable<VideoPlacement['matrix']>,
+  [x, y, width, height]: NonNullable<VideoPlacement['rect']>,
+): [number, number, number, number] {
+  const area = Math.abs(a * d - b * c);
+  const alongPixels = (!b && !c) || (!a && !d);
+  if (alongPixels || !area) return [x, y, width, height];
+  const dx = Math.hypot(c, d) / area;
+  const dy = Math.hypot(a, b) / area;
+  return [x - dx, y - dy, width + 2 * dx, height + 2 * dy];
+}
+
+/**
  * Shows `video` behind the canvas of `view` at the hole the engine left transparent: page
  * content over the video stays in the canvas on top, clipping and rounded corners come from the
  * hole. The canvas is `position: relative`, so the video before it lies underneath.
@@ -33,7 +49,7 @@ export function placeVideo(
   // pixel (view.ts)
   const s = 1 / view.host.pixelRatio();
   const [a, b, c, d, e, f] = matrix;
-  const [x, y, width, height] = rect;
+  const [x, y, width, height] = videoBox(matrix, rect);
   const transform = [a * s, b * s, c * s, d * s, (a * x + c * y + e) * s, (b * x + d * y + f) * s];
   video.style.cssText = [
     'position:absolute',
