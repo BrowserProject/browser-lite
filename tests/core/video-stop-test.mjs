@@ -262,12 +262,13 @@ async function scenario(label, search, params) {
       console.log(log.map((line) => `     ${line}`).join('\n'));
     Object.assign(count, { wrong: 0, wrongDraws: 0, wrongTimes: 0, log: [] });
   };
-  for (let i = 0; i < ROUNDS; i++) await step('end', (key) => `end(${key})`, LAST);
+  // One frame less looks to the core like a last frame that lasts until the end, and a loaded
+  // Chromium may stop there by itself
+  for (let i = 0; i < ROUNDS; i++) await step('end', (key) => `end(${key})`, LAST - 1);
   report('the last frame after the end', FEW);
   if (stalls) {
     for (let i = 0; i < ROUNDS; i++) {
       const standstill = stall(page, 0.9);
-      // One frame less looks to the core like a last frame that lasts until the end
       await step('stalled end', (key) => `end(${key})`, LAST - 1);
       await standstill;
     }

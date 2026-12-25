@@ -172,12 +172,8 @@ await page.evaluate(() => {
 await page.goto(stack.app({ url: `${siteURL}three` }));
 await started();
 check('the interrupted start opens the requested address', await waitLoaded('three'));
-// The console message can arrive before the title change reaches the tab strip.
-await page
-  .locator('#tab-list .tab .title')
-  .filter({ hasText: /^three$/ })
-  .first()
-  .waitFor();
+// The console message can arrive before the title change reaches the tab strip
+await waitFor(async () => (await titles()).every((title) => !title.includes('/')), 30000, 200);
 const afterStart = await titles();
 check(
   'the requested page opens once in front of the saved tabs',
