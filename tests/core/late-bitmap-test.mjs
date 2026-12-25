@@ -198,10 +198,8 @@ const wrongViews = async (colorOf) => {
   }
   return wrong;
 };
-check(
-  'the small views show',
-  await waitFor(async () => !(await wrongViews(() => [1, 2, 3])).length, 30000),
-);
+const viewsShow = await waitFor(async () => !(await wrongViews(() => [1, 2, 3])).length, 30000);
+check('the small views show', viewsShow, (await wrongViews(() => [1, 2, 3])).join(' | '));
 for (const step of [2, 3, 4]) {
   await tab.evaluate(
     ([colors, step]) => {
