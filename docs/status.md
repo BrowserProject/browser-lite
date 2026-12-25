@@ -2421,10 +2421,14 @@ browser (Safari keeps Cmd+L, T and W for itself).
   comes after the first 64 functions (#876).
 - Without WebGL a view transition that is skipped while it animates leaves its half blended picture
   until something else repaints (2026-12-24, not new). Transitions that end by themselves are right.
-- Playwright's WebKit on Linux loses answers of `Atomics.waitAsync`, on which the threads of the engine
-  wait for each other: in a page without the engine 12 to 13 times in 30 s a worker stood still until a
-  message came (2026-12-25; Chromium never, an iPhone 15 with iOS 27.0 never in 1.5 million). A test there
-  that stands still for no reason is probably this.
+- WebKit loses answers of `Atomics.waitAsync`, on which the threads of the engine wait for each other
+  (2026-12-25, not new). The thread then stands still until a message or another timer of the browser
+  comes. Playwright's WebKit on Linux: 12 to 13 times in 30 s in a page without the engine, so a test
+  there that stands still for no reason is probably this. An iPhone 15 lost none of 1.5 million in such a
+  page, but in the engine a web worker of a page that starts many stood still for 49 s. With ten workers
+  that answer messages all the time an iPad 10 had 10 pauses of 2 to 4 s in 186 s, with Emscripten's own
+  mailbox (before #886) 17 of 2 to 5 s in 181 s. In a trial a sender also sent a message through the page
+  main thread to a thread at rest: no pause in 184 s. Its cost is not measured. Chromium never loses one.
 - In Playwright's WebKit without WebGL a view sometimes stops painting after about 30 s, a resize and a
   change right after it (7 of 20 rounds of a test, 2026-12-24). The page itself goes on. Cause open.
 - On an iPhone 15 the last write of the storage when a page is left runs into its limit of 500 ms
