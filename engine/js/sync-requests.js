@@ -5,6 +5,10 @@
 
 var blSendSync = (request) => request.send();
 
+// The browser's own setTimeout: for a call that may come during a request, and is no turn of the
+// event loop (thread-mailbox.js)
+var blBrowserTimeout = globalThis.setTimeout;
+
 // Inside a function: Chromium keeps its own timers, and so does the page main thread
 function blHoldTimers() {
   const held = new Map();

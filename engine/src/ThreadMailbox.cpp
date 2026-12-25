@@ -1,7 +1,7 @@
-// The marks of senders that found the mailbox of a thread closed, and a nested event loop's use of the
-// mailbox (engine/js/thread-mailbox.js). In Safari a mailbox is closed while its thread works, also in
-// a nested event loop. Elsewhere it is always open and a sender notifies the thread's pthread address,
-// where Emscripten waits (thread_mailbox.c).
+// The mailboxes of the threads in Safari (engine/js/thread-mailbox.js), and a nested event loop's use
+// of them. There a mailbox is closed while its thread works, also in a nested event loop. Elsewhere it
+// is always open and a sender notifies the thread's pthread address, where Emscripten waits
+// (thread_mailbox.c).
 #include "config.h"
 #include "ThreadMailbox.h"
 
@@ -18,16 +18,60 @@ EM_JS(void, bl_close_mailbox, (), { blTurnBegins(); });
 
 namespace BrowserLite {
 
-// Counters that nobody resets, as threads may share one: news for the other only make a thread check
-// its empty mailbox
-static std::array<std::atomic<int>, 256> s_marks;
+// thread-mailbox.js reads mark and state
+struct Mailbox {
+    std::atomic<int> mark; // Raised by every sender
+    std::atomic<int> state;
+    std::atomic<uintptr_t> thread;
+};
+
+// Senders find the mailbox of a thread here without a lock: from the place of its address on, before
+// the first one that nobody ever used. Far more than an engine has threads
+static constexpr uintptr_t neverUsed = 0;
+static constexpr uintptr_t unused = 1;
+static std::array<Mailbox, 1024> s_mailboxes;
+
+static Mailbox& mailboxAt(uintptr_t thread, size_t step)
+{
+    return s_mailboxes[(thread / 16 + step) % s_mailboxes.size()];
+}
+
+class OwnMailbox {
+public:
+    OwnMailbox()
+    {
+        auto self = reinterpret_cast<uintptr_t>(pthread_self());
+        for (size_t step = 0; step < s_mailboxes.size(); ++step) {
+            auto& mailbox = mailboxAt(self, step);
+            auto thread = mailbox.thread.load();
+            if (thread > unused || !mailbox.thread.compare_exchange_strong(thread, self))
+                continue;
+            m_mailbox = &mailbox;
+            // The thread has to look for what came before
+            ++mailbox.mark;
+            return;
+        }
+        RELEASE_ASSERT_NOT_REACHED();
+    }
+
+    // What comes afterwards goes with the thread, as in Emscripten (_emscripten_thread_mailbox_shutdown)
+    ~OwnMailbox() { m_mailbox->thread = unused; }
+
+    Mailbox* operator->() const { return m_mailbox; }
+    Mailbox* get() const { return m_mailbox; }
+
+private:
+    Mailbox* m_mailbox;
+};
+
+static OwnMailbox& ownMailbox()
+{
+    static thread_local OwnMailbox mailbox;
+    return mailbox;
+}
+
 // The mark at the last checkMail()
 static thread_local int s_seenMark;
-
-static int* markOf(pthread_t thread)
-{
-    return reinterpret_cast<int*>(&s_marks[reinterpret_cast<uintptr_t>(thread) / 16 % s_marks.size()]);
-}
 
 static bool closesMailboxes()
 {
@@ -42,21 +86,35 @@ void closeMailbox()
 
 void checkMail()
 {
-    s_seenMark = __atomic_load_n(markOf(pthread_self()), __ATOMIC_SEQ_CST);
+    if (closesMailboxes())
+        s_seenMark = ownMailbox()->mark;
     _emscripten_check_mailbox();
 }
 
 void waitForMail(double milliseconds)
 {
     auto self = pthread_self();
-    int* address = closesMailboxes() ? markOf(self) : reinterpret_cast<int*>(self);
+    int* address = closesMailboxes() ? reinterpret_cast<int*>(&ownMailbox()->mark) : reinterpret_cast<int*>(self);
     int expected = closesMailboxes() ? s_seenMark : static_cast<int>(reinterpret_cast<uintptr_t>(self));
     __builtin_wasm_memory_atomic_wait32(address, expected, static_cast<int64_t>(milliseconds * 1e6));
 }
 
-extern "C" EMSCRIPTEN_KEEPALIVE int* bl__mail_mark(uintptr_t thread)
+extern "C" EMSCRIPTEN_KEEPALIVE Mailbox* bl__own_mailbox()
 {
-    return markOf(reinterpret_cast<pthread_t>(thread));
+    return ownMailbox().get();
+}
+
+extern "C" EMSCRIPTEN_KEEPALIVE Mailbox* bl__mailbox(uintptr_t thread)
+{
+    for (size_t step = 0; step < s_mailboxes.size(); ++step) {
+        auto& mailbox = mailboxAt(thread, step);
+        auto owner = mailbox.thread.load();
+        if (owner == thread)
+            return &mailbox;
+        if (owner == neverUsed)
+            break;
+    }
+    return nullptr;
 }
 
 } // namespace BrowserLite

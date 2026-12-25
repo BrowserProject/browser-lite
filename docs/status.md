@@ -2424,14 +2424,14 @@ browser (Safari keeps Cmd+L, T and W for itself).
 - Many blurs in one `filter` of a layer still take long without a real GPU, as each makes the area larger:
   64 `drop-shadow()` blurred by 1 px about 5 s with SwiftShader, by 20 px 98 s (2026-12-24). The compositor leaves out what
   comes after the first 64 functions (#876).
-- WebKit loses answers of `Atomics.waitAsync`, on which the threads of the engine wait for each other
-  (2026-12-25, not new). The thread then stands still until a message or another timer of the browser
-  comes. Playwright's WebKit on Linux: 12 to 13 times in 30 s in a page without the engine, so a test
-  there that stands still for no reason is probably this. An iPhone 15 lost none of 1.5 million in such a
-  page, but in the engine a web worker of a page that starts many stood still for 49 s. With ten workers
-  that answer messages all the time an iPad 10 had 10 pauses of 2 to 4 s in 186 s, with Emscripten's own
-  mailbox (before #886) 17 of 2 to 5 s in 181 s. In a trial a sender also sent a message through the page
-  main thread to a thread at rest: no pause in 184 s. Its cost is not measured. Chromium never loses one.
+- In Playwright's WebKit on Linux the browser's process grows by 130 to 350 MB in a second while ten workers
+  of a page answer messages all the time, so the tab ends after 10 to 22 s in a container of 4 GB
+  (2026-12-25, not new). Chromium stays at 1 GB in the same page, Firefox at 1.4 GB, and an iPad 10 and
+  an iPhone 15 went on for more than 5 minutes in each run. Cause open.
+- A page that starts and ends about 15 workers in a second ends its tab in Safari after 1 to 3 minutes
+  (2026-12-25, also before #911): on an iPad 10 Safari reloaded it once after 95 s, and in 4 more runs
+  there and one on an iPhone 15 the device stopped answering. Probably the memory of the process; not
+  examined.
 - While a view transition animates, its picture is not the specified one (2026-12-25, not new). With WebGL
   the old and the new state seem to be laid over each other instead of added (`mix-blend-mode:
   plus-lighter`): half way from red to green the page shows 25 % red and 75 % green, in a frame also the
