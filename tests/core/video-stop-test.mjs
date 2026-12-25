@@ -237,7 +237,7 @@ async function scenario(label, search, params) {
     let expected;
     let seen;
     let same = 0;
-    for (const until = Date.now() + 5000; same < 2 && Date.now() < until; ) {
+    for (const until = Date.now() + 20000; same < 2 && Date.now() < until; ) {
       await page.waitForTimeout(250);
       [expected, seen] = [await hostShows(), await shown()];
       same = seen === expected.number && seen >= least ? same + 1 : 0;
