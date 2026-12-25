@@ -57,7 +57,10 @@ public:
 
     // Messages from the host (Exports.cpp)
     void hostEvent(const String& json);
-    void hostFrame(uint8_t* pixels, int width, int height);
+    // stop: the host's number of the last stop (paused, ended, seek finished) before it was taken
+    void hostFrame(uint8_t* pixels, int width, int height, int stop);
+    // Answer to a "read" command, on any thread; pixels null without a frame
+    static void hostReadDone(int request, uint8_t* pixels, int width, int height, int stop);
     // Overlay: the host showed a frame of its <video> (requestVideoFrameCallback data)
     void hostFramePresented(double mediaTime);
     // Overlay: the compositor cannot punch the hole straight into the view (effects, offscreen
@@ -153,6 +156,7 @@ private:
     bool supportsAcceleratedRendering() const final { return !!m_overlay; }
     PlatformLayer* platformLayer() const final { return m_overlay.get(); }
     void paint(WebCore::GraphicsContext&, const WebCore::FloatRect&) final;
+    void paintCurrentFrameInContext(WebCore::GraphicsContext&, const WebCore::FloatRect&) final;
     RefPtr<WebCore::NativeImage> nativeImageForCurrentTime() final;
     // new VideoFrame(video) (WebCodecs)
     RefPtr<WebCore::VideoFrame> videoFrameForCurrentTime() final;
@@ -177,6 +181,9 @@ private:
     // A reader of frames (canvas, WebGL, VideoFrame) in overlay mode: the host copies frames
     // until 2 s after the last read
     void framesWanted();
+    void readStoppedFrame();
+    void frameOutdated();
+    void setFrame(uint8_t* pixels, int width, int height, int stop);
     void seekHost(const MediaTime&);
     void setNetworkState(WebCore::MediaPlayer::NetworkState);
 
@@ -224,6 +231,12 @@ private:
 
     // Immutable: recordings for the tile threads hold the image themselves
     RefPtr<WebCore::NativeImage> m_frame;
+    // The host's number of the last stop (paused, ended, seek finished) at its last state, -1 while a
+    // new one is on its way, and the one m_frame was taken at
+    int m_stop { -1 };
+    int m_frameStop { 0 };
+    // m_frame may be older than what the host shows: the next reader waits for that frame
+    bool m_readsFrame { true };
     unsigned m_presentedFrames { 0 };
     unsigned m_lastMetadataFrame { 0 };
     MonotonicTime m_frameArrival;

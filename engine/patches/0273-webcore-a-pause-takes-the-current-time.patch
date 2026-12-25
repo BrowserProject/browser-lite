@@ -1,0 +1,17 @@
+diff --git a/Source/WebCore/html/HTMLMediaElement.cpp b/Source/WebCore/html/HTMLMediaElement.cpp
+index 15f18a361..4fe9bbb8f 100644
+--- a/Source/WebCore/html/HTMLMediaElement.cpp
++++ b/Source/WebCore/html/HTMLMediaElement.cpp
+@@ -4736,6 +4736,12 @@ void HTMLMediaElement::pauseInternal()
+     setAutoplayEventPlaybackState(AutoplayEventPlaybackState::None);
+ 
+     if (!m_paused && !m_pausedInternal) {
++#if PLATFORM(WASM)
++        // browser-lite: "Set the official playback position to the current playback position". A paused
++        // element keeps it, and the last one read can be from the last timeupdate, up to 250 ms ago.
++        invalidateOfficialPlaybackPosition();
++        currentMediaTime();
++#endif
+         setPaused(true);
+         scheduleTimeupdateEvent(false);
+         scheduleEvent(eventNames().pauseEvent);

@@ -1089,8 +1089,18 @@ The host reads a copied frame off its main thread: it takes a `VideoFrame` of it
 module worker (`frame-reader-worker.ts`) draws it at the size on screen and reads the pixels, the
 main thread only copies them into engine memory (`frame-reader.ts`, #608). Presentation
 callbacks avoid reading the same picture on every display refresh. A resize can force a
-copy, and a stalled callback falls back to the media clock after 250 ms (#740). Sound
-comes straight from the host element. A hidden page pauses media that never played with sound like
+copy, and a stalled callback falls back to the media clock after 250 ms (#740). The host can show
+the last frames of a stop (paused, ended, seek finished) after its event, so a frame presented
+while nothing plays is copied too, and each stop copies once more after 200 ms. When no frame got to the
+screen for a while before the stop, Chromium's `<video>` itself keeps an earlier one, in both modes:
+where the last presented frame lies too far behind the time, the core seeks the host's element to
+where it stands and keeps the events of that seek from the engine (`stopped-video.ts`, #903). The
+engine counts the time itself between two reports of the host, but only the host ends a playback: at
+the duration WebCore would pause a host that is still a few frames behind (#905). Every stop has a
+number that goes with the states and the copied frames. A page that reads a video whose newest copy is
+not of its last stop, or that starts to read one, makes the engine thread wait for the current frame
+(`readStoppedFrame`, command `read`, answer `bl_media_read`), at most 1 s and once per stop (#904).
+Sound comes straight from the host element. A hidden page pauses media that never played with sound like
 Chrome: video without an audio track (#170) and media muted ever since it started (#555, Chrome's
 "was always muted"); media that played unmuted keeps playing. The host reports whether its element
 has an audio track: `audioTracks` (Safari), `mozHasAudio` (Firefox),

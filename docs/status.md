@@ -568,7 +568,9 @@ Real devices on BrowserStack, demo builds of the working tree:
   the host's main thread spent most of its time reading frames back and keys in the address bar
   waited a median of 40 to 134 ms (up to 0.4 s), now 5 to 8 ms. Under SwiftShader the copies come
   at about half the rate in that case, since they now share the GPU process with the host's own
-  frames; the copy is still as large as the video on screen, not as the reader needs (open). A video in fullscreen shows its whole picture like
+  frames; the copy is still as large as the video on screen, not as the reader needs (open). A video
+  that ended or paused shows the frame of that time (#903), and `drawImage(video)` in its `seeked` or
+  `ended` event draws it (#904). A video in fullscreen shows its whole picture like
   the native players of phones, also with the page's `object-fit: cover` (#474; m.youtube.com
   fullscreens its `<video>` for the iPhone it sees and showed only a slice of the frame). The media
   controls show their icons (play, pause, skip, mute, fullscreen) and their exit button leaves
@@ -2440,9 +2442,14 @@ browser (Safari keeps Cmd+L, T and W for itself).
 - The edges of a layer turned by CSS are not smoothed (2026-12-24, seen in `damage-test`): the
   compositor leaves antialiasing out for every rotation, as WebKit's `SkiaCompositingLayer` does. With
   a software GPU such an edge in a damage tile can miss that of the whole view by a pixel (#880).
-- Without the video overlay a video that ended can keep an earlier frame than its last one (2026-12-24,
-  seldom on a loaded machine, `damage-test` "last video frame shown", with and without damage
-  tracking). No repaint brings the last frame. The cause is open.
+- A page that draws a video in its `seeked` event still gets the frame of before now and then in Safari
+  (2026-12-25, iPhone 15: 3 of 12 seeks with the video overlay, none of 6 without; Safari itself none
+  of 6; before #904 every time). 700 ms later the right one is drawn.
+- Firefox moves the time of a paused video now and then more than 200 ms after the pause (2026-12-25, 1 of
+  160 pauses by 1 ms, once by 45 ms on a loaded machine); `currentTime` of the page then stays behind.
+- Firefox's `<video>` sometimes sends no `ended` when it is resumed within about 0.1 s of its end
+  (2026-12-25, also without the engine). A looping video of a page then stays at its last frame until
+  it is played again; Firefox's own `loop` goes on.
 - Playwright's WebKit on Linux paints on the CPU here, and there an animation that stops can stay at a
   frame before its last until the next change (2026-12-24, after 5 of 8 stops on a loaded machine, once
   with "no rendering update for 2 s"). Chromium and Firefox without WebGL do not. The cause is open.

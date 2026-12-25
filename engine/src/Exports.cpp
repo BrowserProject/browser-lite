@@ -654,14 +654,20 @@ EMSCRIPTEN_KEEPALIVE void bl_media_event(int playerId, char* json)
     });
 }
 
-EMSCRIPTEN_KEEPALIVE void bl_media_frame(int playerId, uint8_t* pixels, int width, int height)
+EMSCRIPTEN_KEEPALIVE void bl_media_frame(int playerId, uint8_t* pixels, int width, int height, int stop)
 {
     runOnEngineThread([=] {
         if (auto* player = MediaPlayerPrivateWasm::fromId(playerId))
-            player->hostFrame(pixels, width, height);
+            player->hostFrame(pixels, width, height, stop);
         else
             free(pixels);
     });
+}
+
+// The frame the engine thread waits for (MediaPlayerPrivateWasm::readStoppedFrame)
+EMSCRIPTEN_KEEPALIVE void bl_media_read(int request, uint8_t* pixels, int width, int height, int stop)
+{
+    MediaPlayerPrivateWasm::hostReadDone(request, pixels, width, height, stop);
 }
 
 // Overlay (#232): the host <video> showed a frame

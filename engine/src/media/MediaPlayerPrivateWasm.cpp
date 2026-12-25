@@ -26,10 +26,13 @@
 #include <WebCore/MediaPlayer.h>
 #include <WebCore/NativeImage.h>
 #include <WebCore/SharedBuffer.h>
+#include <atomic>
+#include <climits>
 #include <cstdlib>
 #include <emscripten/emscripten.h>
 #include <emscripten/proxying.h>
 #include <emscripten/threading.h>
+#include <memory>
 #include <skia/core/SkData.h>
 #include <skia/core/SkImage.h>
 #include <skia/core/SkPixmap.h>
@@ -108,6 +111,44 @@ int MediaPlayerPrivateWasm::hostPlayerId(HTMLMediaElement& element)
         }
     }
     return 0;
+}
+
+// A read of the host's current frame the engine thread waits for (readStoppedFrame)
+struct HostRead {
+    std::atomic<uint32_t> done { 0 };
+    uint8_t* pixels { nullptr };
+    int width { 0 };
+    int height { 0 };
+    int stop { 0 };
+
+    ~HostRead() { free(pixels); }
+};
+
+static Lock hostReadsLock;
+static HashMap<int, std::shared_ptr<HostRead>>& hostReads() WTF_REQUIRES_LOCK(hostReadsLock)
+{
+    static NeverDestroyed<HashMap<int, std::shared_ptr<HostRead>>> reads;
+    return reads;
+}
+
+void MediaPlayerPrivateWasm::hostReadDone(int request, uint8_t* pixels, int width, int height, int stop)
+{
+    std::shared_ptr<HostRead> read;
+    {
+        Locker locker { hostReadsLock };
+        read = hostReads().take(request);
+    }
+    // Nobody waits any more
+    if (!read) {
+        free(pixels);
+        return;
+    }
+    read->pixels = pixels;
+    read->width = width;
+    read->height = height;
+    read->stop = stop;
+    read->done.store(1);
+    emscripten_futex_wake(&read->done, INT_MAX);
 }
 
 static ASCIILiteral preloadName(MediaPlayer::Preload preload)
@@ -399,6 +440,7 @@ void MediaPlayerPrivateWasm::load(const String& urlString)
     double volume = player ? player->volume() : 1;
     // A new host <video>, without a frame and its counts at 0
     setHostHasFrame(false);
+    frameOutdated();
     startOverlay();
     m_hostQuality = std::nullopt;
     send("create"_s, makeString("{\"muted\":"_s, muted ? "true"_s : "false"_s, ",\"volume\":"_s, volume,
@@ -442,6 +484,7 @@ void MediaPlayerPrivateWasm::load(const URL& url, const LoadOptions&, MediaSourc
     // Create the host player first, the SourceBuffers come right after. A new host <video>,
     // without a frame and its counts at 0
     setHostHasFrame(false);
+    frameOutdated();
     startOverlay();
     m_hostQuality = std::nullopt;
     send("create"_s, makeString("{\"mse\":true,\"muted\":"_s, muted ? "true"_s : "false"_s, ",\"volume\":"_s, volume, ",\"rate\":"_s, m_rate,
@@ -614,6 +657,7 @@ void MediaPlayerPrivateWasm::pause()
     m_hostTimeStamp = MonotonicTime::now();
     m_paused = true;
     m_loopRestart = false;
+    frameOutdated();
     sendPlaying(false);
 }
 
@@ -629,8 +673,12 @@ MediaTime MediaPlayerPrivateWasm::currentTime() const
     // Count on ourselves between two messages from the host
     if (!m_paused && !m_seeking && !m_ended && m_readyState >= MediaPlayer::ReadyState::HaveFutureData)
         time += (MonotonicTime::now() - m_hostTimeStamp).seconds() * m_rate;
-    if (m_duration.isValid() && m_duration.isFinite())
-        time = std::min(time, m_duration.toDouble());
+    if (auto duration = this->duration(); duration.isValid() && duration.isFinite()) {
+        // Only the host ends the playback. At the duration WebCore takes it as ended and pauses the
+        // player: a host a few frames behind then stops before its last frame and never reports the end
+        double end = duration.toDouble();
+        time = m_ended ? end : std::min(time, m_paused || m_seeking ? end : end - 0.001);
+    }
     return MediaTime::createWithDouble(std::max(0.0, time));
 }
 
@@ -746,11 +794,19 @@ void MediaPlayerPrivateWasm::paint(GraphicsContext& context, const FloatRect& re
             VideoOverlay::paint(m_id, *context.platformContext(), rect);
         return;
     }
-    // Overlay: canvas.drawImage(video) and snapshots paint the video into a context
+    // Overlay: snapshots paint the video into a context
     framesWanted();
     if (!m_frame)
         return;
     context.drawNativeImage(*m_frame, rect, FloatRect { { }, m_frame->size() });
+}
+
+// canvas.drawImage(video) and createImageBitmap(video)
+void MediaPlayerPrivateWasm::paintCurrentFrameInContext(GraphicsContext& context, const FloatRect& rect)
+{
+    if (!context.paintingDisabled())
+        readStoppedFrame();
+    paint(context, rect);
 }
 
 RefPtr<NativeImage> MediaPlayerPrivateWasm::nativeImageForCurrentTime()
@@ -761,8 +817,52 @@ RefPtr<NativeImage> MediaPlayerPrivateWasm::nativeImageForCurrentTime()
         return frame ? frame->copyNativeImage() : nullptr;
     }
 #endif
+    readStoppedFrame();
     framesWanted();
     return m_frame;
+}
+
+// Frames are copied after they were shown. While the video plays the last copy is good enough, but a
+// page that draws a video in its seeked or ended event (thumbnails) means the frame of that stop, and
+// one that never drew it or not for a while means the one of now: the engine thread waits for it,
+// once per stop, like a browser reads the frame back.
+void MediaPlayerPrivateWasm::readStoppedFrame()
+{
+    if (!hasHostElement() || !m_readsFrame || m_seeking || m_readyState < MediaPlayer::ReadyState::HaveCurrentData || m_naturalSize.isEmpty())
+        return;
+    if (m_frame && m_hostCopiesFrames && !m_paused && !m_ended)
+        return;
+    m_readsFrame = false;
+
+    static int nextRequest = 1;
+    int request = nextRequest++;
+    auto read = std::make_shared<HostRead>();
+    {
+        Locker locker { hostReadsLock };
+        hostReads().add(request, read);
+    }
+    send("read"_s, makeString("{\"request\":"_s, request, '}'));
+    auto deadline = MonotonicTime::now() + 1_s;
+    while (!read->done.load()) {
+        auto left = deadline - MonotonicTime::now();
+        if (left <= 0_s) {
+            debugLog("Media %d: the host did not read its frame in time", m_id);
+            Locker locker { hostReadsLock };
+            hostReads().remove(request);
+            return;
+        }
+        emscripten_futex_wait(&read->done, 0, left.milliseconds());
+    }
+    if (read->pixels)
+        setFrame(std::exchange(read->pixels, nullptr), read->width, read->height, read->stop);
+}
+
+// The video stops or starts over: until the host tells the number of that stop, no frame is known to
+// belong to it
+void MediaPlayerPrivateWasm::frameOutdated()
+{
+    m_stop = -1;
+    m_readsFrame = true;
 }
 
 void MediaPlayerPrivateWasm::framesWanted()
@@ -839,6 +939,7 @@ void MediaPlayerPrivateWasm::hostFramePresented(double mediaTime)
 RefPtr<VideoFrame> MediaPlayerPrivateWasm::videoFrameForCurrentTime()
 {
     BL_IF_STREAM(return m_stream->currentFrame())
+    readStoppedFrame();
     framesWanted();
     SkPixmap pixmap;
     if (!m_frame || !m_frame->platformImage()->peekPixels(&pixmap))
@@ -854,18 +955,32 @@ DestinationColorSpace MediaPlayerPrivateWasm::colorSpace()
 // RGBA with alpha that is not premultiplied (transparent VP9 and HEVC videos).
 // The buffer (malloc) belongs to the frame from now on, the host never writes
 // into it again. It is freed only when the last recording of the tiles lets go
-// of the frame. The host sends the next frame only after "frame": never more
-// than one on its way.
-void MediaPlayerPrivateWasm::hostFrame(uint8_t* pixels, int width, int height)
+// of the frame.
+void MediaPlayerPrivateWasm::setFrame(uint8_t* pixels, int width, int height, int stop)
 {
     size_t rowBytes = static_cast<size_t>(width) * 4;
     auto info = SkImageInfo::Make(width, height, kRGBA_8888_SkColorType, kUnpremul_SkAlphaType);
     m_frame = NativeImage::create(SkImages::RasterFromData(info, SkData::MakeFromMalloc(pixels, rowBytes * height), rowBytes));
+    m_frameStop = stop;
+}
+
+// The host sends the next frame only after "frame": never more than one on its way.
+void MediaPlayerPrivateWasm::hostFrame(uint8_t* pixels, int width, int height, int stop)
+{
     send("frame"_s);
+    // It was on its way while readStoppedFrame got a later one
+    if (stop < m_frameStop) {
+        free(pixels);
+        return;
+    }
+    setFrame(pixels, width, height, stop);
+    if (stop == m_stop)
+        m_readsFrame = false;
     // Overlay: frames only for their readers, the host shows the video itself
     if (hasOverlay()) {
         if (m_hostCopiesFrames && MonotonicTime::now() > m_framesWantedUntil) {
             m_hostCopiesFrames = false;
+            m_readsFrame = true;
             send("frames"_s, "{\"copy\":false}"_s);
         }
         return;
@@ -939,8 +1054,13 @@ void MediaPlayerPrivateWasm::hostEvent(const String& json)
     auto time = object->getDouble("time"_s).value_or(m_hostTime);
     // Seek (not just normal progress): WebCore has to know
     bool jumped = std::abs(time - currentTime().toDouble()) > 0.5;
-    m_hostTime = time;
+    bool moved = std::exchange(m_hostTime, time) != time;
     m_hostTimeStamp = MonotonicTime::now();
+
+    if (auto stop = object->getInteger("stop"_s); stop && *stop != m_stop) {
+        m_stop = *stop;
+        m_readsFrame = m_frameStop != m_stop;
+    }
 
     if (type == "seeked"_s) {
         m_seeking = false;
@@ -1031,7 +1151,9 @@ void MediaPlayerPrivateWasm::hostEvent(const String& json)
         setNetworkState(m_readyState >= MediaPlayer::ReadyState::HaveEnoughData && !loading ? MediaPlayer::NetworkState::Idle : MediaPlayer::NetworkState::Loading);
     }
 
-    if (endedNow || (jumped && type != "seeked"_s))
+    // The host paused a moment before or after the page counted: its frame belongs to that time
+    bool pausedLater = current && m_paused && !m_seeking && moved;
+    if (endedNow || ((pausedLater || jumped) && type != "seeked"_s))
         player->timeChanged();
 }
 

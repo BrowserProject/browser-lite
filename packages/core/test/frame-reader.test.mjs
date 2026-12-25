@@ -109,6 +109,7 @@ function playerHost(t) {
     videoHeight: 1,
     readyState: 4,
     paused: false,
+    buffered: [],
     requestVideoFrameCallback(fn) {
       presented = fn;
     },
@@ -119,20 +120,30 @@ function playerHost(t) {
   });
   replace(t, 'devicePixelRatio', 1);
   const pixels = Uint8Array.of(42, 0, 0, 255);
+  // The stop numbers of the copied frames and the answers to reads of the engine
+  const stops = [];
+  const answers = [];
   const host = {
     ctx: {
       signal: new AbortController().signal,
+      text: () => 0,
       module: {
         _malloc: () => 1,
         blHeap: () => new Uint8Array(5),
-        _bl_media_frame() {
+        _bl_media_event() {},
+        _bl_media_frame(_id, _pixels, _width, _height, stop) {
+          stops.push(stop);
           player.command('frame', {}, null);
+        },
+        _bl_media_read(...answer) {
+          answers.push(answer);
         },
       },
     },
     unlock: { take: () => video },
     container: { append() {} },
     mediaUrl: () => '',
+    stops: 0,
     frames: { read: async () => pixels },
   };
   const player = new Player(host, 1, {});
@@ -145,7 +156,7 @@ function playerHost(t) {
     fn?.(now);
     await Promise.resolve();
   }
-  return { player, host, video, refresh };
+  return { player, host, video, refresh, stops, answers };
 }
 
 test('video: copy each presented frame once on a faster display and force a resize', async (t) => {
@@ -174,4 +185,37 @@ test('video: a slow unreadable frame does not stall the pump', async (t) => {
   await Promise.resolve();
   await refresh();
   assert.equal(player.frames, 1);
+});
+
+test('video: a frame the host shows after the end is copied', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { player, video, refresh, stops } = playerHost(t);
+  replace(t, 'HTMLMediaElement', { HAVE_METADATA: 1, NETWORK_IDLE: 1, NETWORK_LOADING: 2 });
+  await refresh(true);
+  video.paused = true;
+  video.dispatchEvent(new Event('pause'));
+  video.dispatchEvent(new Event('ended'));
+  await refresh();
+  const atEnd = player.frames;
+  for (let i = 0; i < 10; i++) await refresh();
+  assert.equal(player.frames, atEnd, 'a stopped video is not copied again');
+  await refresh(true);
+  assert.equal(player.frames, atEnd + 1);
+  assert.ok(stops.at(-1) > stops[0], 'the frame belongs to the last stop');
+  // Firefox changes the picture of a stopped video without a callback
+  t.mock.timers.tick(200);
+  await refresh();
+  assert.equal(player.frames, atEnd + 2);
+});
+
+test('video: the engine reads the frame of a stopped video', async (t) => {
+  const { player, video, answers } = playerHost(t);
+  player.command('read', { request: 7 }, null);
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.deepEqual(answers.pop().slice(0, 4), [7, 1, 1, 1]);
+  video.readyState = 1;
+  player.command('read', { request: 8 }, null);
+  await Promise.resolve();
+  assert.deepEqual(answers.pop().slice(0, 2), [8, 0], 'without a frame the engine goes on at once');
 });

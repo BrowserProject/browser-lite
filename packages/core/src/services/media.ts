@@ -5,6 +5,7 @@ import { FrameQuality } from './media-quality.js';
 import { MediaUnlock } from './media-unlock.js';
 import { installPictureInPicture } from './pip.js';
 import { Service, type ServiceContext } from './service.js';
+import { StoppedVideo } from './stopped-video.js';
 import { placeVideo, unplaceVideo, type VideoPlacement } from './video-overlay.js';
 
 const STATE_EVENTS = [
@@ -19,6 +20,7 @@ const STATE_EVENTS = [
   'waiting',
   'seeking',
   'ended',
+  'seeked',
   'progress',
   'resize',
   'stalled',
@@ -68,6 +70,8 @@ export interface MediaHost {
   readonly players: Map<number, Player>;
   readonly unlock: MediaUnlock;
   readonly frames: FrameReader;
+  /** Stops of all players so far, so that also a new <video> of a player has higher numbers. */
+  stops: number;
   mediaUrl(player: number): string;
   view(id: number): ViewImpl | undefined;
 }
@@ -99,6 +103,9 @@ export class Player {
   private placement: VideoPlacement | null = null;
   private destroyed = false;
   private readonly quality = new FrameQuality();
+  private readonly stopped: StoppedVideo;
+  /** Number of the last stop (paused, ended, seek finished): the engine tells late frames by it. */
+  private stop: number;
   /** Number of the last play or pause of the engine, sent back with every state (stale ones). */
   private playCommand = 0;
 
@@ -107,22 +114,33 @@ export class Player {
     readonly id: number,
     options: PlayerOptions,
   ) {
+    this.stop = ++host.stops;
     this.hidden = !!options.hidden;
     this.overlay = !!options.overlay;
     this.copyFrames = !this.overlay;
     const video = host.unlock.take();
     this.video = video;
+    this.stopped = new StoppedVideo(video, () => {
+      this.newFrame = true;
+      this.schedulePump();
+      // Firefox moves the time by some ms after the last event of a pause
+      this.sendState('timeupdate');
+    });
     video.playsInline = true;
     video.preload = (options.preload || 'auto') as HTMLVideoElement['preload'];
     video.muted = !!options.muted;
     video.volume = Math.min(1, Math.max(0, options.volume ?? 1));
     video.playbackRate = options.rate || 1;
+    // A stopped video shows the frame of its time from now on: before the state goes to the engine
+    for (const type of ['pause', 'ended', 'seeked'])
+      video.addEventListener(type, () => {
+        this.stop = ++host.stops;
+        if (type === 'seeked') this.forceFrame = true;
+        else this.newFrame = true;
+        this.schedulePump();
+        this.stopped.stopped();
+      });
     for (const type of STATE_EVENTS) video.addEventListener(type, () => this.sendState(type));
-    video.addEventListener('seeked', () => {
-      this.forceFrame = true;
-      this.schedulePump();
-      this.sendState('seeked');
-    });
     video.addEventListener('loadeddata', () => {
       this.forceFrame = true;
       this.schedulePump();
@@ -160,7 +178,10 @@ export class Player {
       this.presentedAt = now;
       this.newFrame = true;
       this.quality.presented(metadata.presentedFrames);
+      this.stopped.presented(metadata.mediaTime);
       if (this.overlay) ctx.module._bl_media_presented(this.id, metadata.mediaTime);
+      // The last frames before a stop can come after it, when no pump runs any more
+      if (this.copyFrames) this.schedulePump();
       video.requestVideoFrameCallback(presented);
     };
     video.requestVideoFrameCallback(presented);
@@ -192,7 +213,9 @@ export class Player {
     return waitsForPlay ? HTMLMediaElement.HAVE_ENOUGH_DATA : video.readyState;
   }
 
-  private sendState(type: string): void {
+  private sendState(event: string): void {
+    const type = this.stopped.report(event);
+    if (!type) return;
     const video = this.video;
     const buffered: number[] = [];
     for (let i = 0; i < video.buffered.length; i++)
@@ -209,6 +232,7 @@ export class Player {
       hasAudio: hasAudioTrack(video),
       paused: video.paused,
       command: this.playCommand,
+      stop: this.stop,
       ended: video.ended,
       readyState: this.readyState(),
       loading: video.networkState === HTMLMediaElement.NETWORK_LOADING,
@@ -352,6 +376,7 @@ export class Player {
         video.pause();
         break;
       case 'seek':
+        this.stopped.pageSeeks();
         video.currentTime = data.time as number;
         // Without data Chrome keeps the time but sends no seeked
         if (video.readyState === 0) this.send({ type: 'seeked', time: data.time });
@@ -376,6 +401,9 @@ export class Player {
         this.copyFrames = !this.overlay || !!data.copy;
         this.forceFrame = true;
         this.schedulePump();
+        break;
+      case 'read':
+        this.answerRead(data.request as number);
         break;
       case 'overlay':
         this.overlay = false;
@@ -459,21 +487,42 @@ export class Player {
   // asks for the next one.
   private copyFrame(): void {
     const [width, height] = this.frameSize();
+    const stop = this.stop;
     this.frameInFlight = true;
     this.host.frames.read(this.id, this.video, width, height).then((pixels) => {
       const { ctx } = this.host;
       if (this.destroyed || ctx.signal.aborted) return;
-      const ptr = pixels ? ctx.module._malloc(pixels.length) : 0;
-      if (!pixels || !ptr) {
+      const ptr = this.toEngine(pixels);
+      if (!ptr) {
         this.frameInFlight = false;
         // The read can outlast the next animation frame. There is no engine reply to wake us.
-        if (this.forceFrame || !this.video.paused) this.schedulePump();
+        if (this.forceFrame || this.newFrame || !this.video.paused) this.schedulePump();
         return;
       }
-      ctx.module.blHeap().set(pixels, ptr);
       this.frames++;
-      ctx.module._bl_media_frame(this.id, ptr, width, height);
+      ctx.module._bl_media_frame(this.id, ptr, width, height, stop);
     });
+  }
+
+  /** Pixels in engine memory (malloc), 0 without any. */
+  private toEngine(pixels: Uint8Array | null): number {
+    const { module } = this.host.ctx;
+    const ptr = pixels ? module._malloc(pixels.length) : 0;
+    if (pixels && ptr) module.blHeap().set(pixels, ptr);
+    return ptr;
+  }
+
+  // The engine thread waits for this frame: the page reads a video that stopped
+  private async answerRead(request: number): Promise<void> {
+    const { ctx, frames } = this.host;
+    const [width, height] = this.frameSize();
+    const stop = this.stop;
+    const readable = this.video.readyState >= 2 && width > 0;
+    const pixels = readable ? await frames.read(this.id, this.video, width, height) : null;
+    if (ctx.signal.aborted) return;
+    const ptr = this.toEngine(pixels);
+    if (ptr) this.frames++;
+    ctx.module._bl_media_read(request, ptr, width, height, stop);
   }
 
   /** The view whose frame has a hole for this video. */
@@ -482,15 +531,16 @@ export class Player {
   }
 
   /** The engine's player is gone: nothing plays any more, the last picture stays where it is. */
-  stop(): void {
+  end(): void {
     this.destroyed = true;
     cancelAnimationFrame(this.raf);
+    this.stopped.close();
     this.host.frames.release(this.id);
     this.video.pause();
   }
 
   destroy(): void {
-    if (!this.destroyed) this.stop();
+    if (!this.destroyed) this.end();
     const video = this.video;
     if (this.mediaSource) URL.revokeObjectURL(video.src);
     video.removeAttribute('src');
@@ -572,6 +622,7 @@ export class MediaService extends Service {
       players,
       unlock,
       frames,
+      stops: 0,
       mediaUrl: (player) =>
         new URL(`bl-media/${instance}/${player}/${Date.now().toString(36)}`, scope).href,
       view: (id) => views.get(id),
@@ -634,7 +685,7 @@ export class MediaService extends Service {
         players.delete(id);
         if (!player.placedIn?.visibleNow) player.destroy();
         else {
-          player.stop();
+          player.end();
           leaving.set(id, player);
         }
         return;
