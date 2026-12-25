@@ -2,7 +2,9 @@
 // readPixels and as bitmaps of the host browser. The same pictures on both: orientation, alpha,
 // premultipliedAlpha, antialiasing, preserveDrawingBuffer, canvases of different and changing sizes on
 // the shared host context, the GL state of the page between frames, reads of the canvas, captureStream,
-// a hidden view, a lost WebGL and a lost compositor. Without the option WebGL on the CPU reads.
+// a hidden view, a lost WebGL and a lost compositor. Without the option WebGL on the CPU reads. A bitmap
+// always has the size of its frame, also with several canvases, another view and the page after it.
+// Without WebGL (Playwright's WebKit) there is nothing to check.
 //
 //   node tests/core/webgl-frames-test.mjs [engine-dir]
 import {
@@ -189,7 +191,19 @@ async function run(version) {
   for (let i = 0; i < 5; i++) await frame();
   result('done', 1);
 }
-run(Number(location.search.slice(1))).catch((error) => result('done', String(error.stack).replace(/\\s+/g, '_')));
+// One canvas that shows its corners in every frame
+function single(version, width, height) {
+  const gl = canvas(version, 0, 0, width, height);
+  const loop = () => {
+    corners(gl);
+    requestAnimationFrame(loop);
+  };
+  loop();
+  result('done', width + 'x' + height);
+}
+const [version, width, height] = location.search.slice(1).split(',').map(Number);
+if (width) single(version, width, height);
+else run(version).catch((error) => result('done', String(error.stack).replace(/\\s+/g, '_')));
 </script>`;
 
 const { url: siteURL } = await serve((_req, res) => {
@@ -198,16 +212,40 @@ const { url: siteURL } = await serve((_req, res) => {
 const stack = await startStack({ token: 'webgl-frames-token-0123456789' });
 const browser = await launch({ args: SWIFTSHADER });
 
-// How the engine's workers moved frames: bitmaps put into a texture and pixels read back, of frames
-// larger than a pixel. The first call installs the counters.
+const probe = await browser.newPage();
+// In a worker, like the engine
+const hasWebGL = await probe.evaluate(() => {
+  const source = `postMessage(typeof OffscreenCanvas === 'function' && !!new OffscreenCanvas(1, 1).getContext('webgl2'))`;
+  const worker = new Worker(URL.createObjectURL(new Blob([source])));
+  return new Promise((resolve) => {
+    worker.onmessage = ({ data }) => resolve(data);
+  });
+});
+await probe.close();
+if (!hasWebGL) {
+  console.log(`skip webgl-frames (no WebGL in the workers of ${BROWSER})`);
+  await browser.close();
+  finish();
+}
+// Only Chromium's bitmaps of a WebGL canvas stay on the GPU
+const HAS_BITMAPS = BROWSER === 'chromium';
+
+// How the engine's workers moved frames: bitmaps put into a texture, pixels read back (of frames
+// larger than a pixel) and parts of a larger bitmap put into a texture, which leaves the GPU. The
+// first call installs the counters.
 function countFrames() {
-  if (typeof WebGL2RenderingContext === 'undefined') return [0, 0];
+  if (typeof WebGL2RenderingContext === 'undefined') return [0, 0, 0];
   if (!self.blFrameCounts) {
-    self.blFrameCounts = [0, 0];
+    self.blFrameCounts = [0, 0, 0];
     for (const { prototype } of [WebGLRenderingContext, WebGL2RenderingContext]) {
       const { texSubImage2D, readPixels } = prototype;
       prototype.texSubImage2D = function (...args) {
-        if (args.at(-1) instanceof ImageBitmap) self.blFrameCounts[0]++;
+        const bitmap = args.at(-1);
+        if (bitmap instanceof ImageBitmap) {
+          self.blFrameCounts[0]++;
+          if (args.length > 7 && (args[4] !== bitmap.width || args[5] !== bitmap.height))
+            self.blFrameCounts[2]++;
+        }
         return texSubImage2D.apply(this, args);
       };
       prototype.readPixels = function (...args) {
@@ -224,12 +262,12 @@ async function frameCounts(page) {
       .workers()
       .map((worker) =>
         Promise.race([
-          worker.evaluate(countFrames).catch(() => [0, 0]),
-          new Promise((resolve) => setTimeout(() => resolve([0, 0]), 3000)),
+          worker.evaluate(countFrames).catch(() => [0, 0, 0]),
+          new Promise((resolve) => setTimeout(() => resolve([0, 0, 0]), 3000)),
         ]),
       ),
   );
-  return counts.reduce((sum, count) => [sum[0] + count[0], sum[1] + count[1]], [0, 0]);
+  return counts.reduce((sum, count) => sum.map((value, i) => value + count[i]), [0, 0, 0]);
 }
 
 const isNear = (a, b) => a.every((value, i) => Math.abs(value - b[i]) <= 3);
@@ -323,13 +361,15 @@ async function testWay(way, version) {
 
   await frameCounts(page);
   await page.waitForTimeout(1500);
-  const [bitmaps, reads] = await frameCounts(page);
-  const asBitmaps = way === 'bitmap' && BROWSER !== 'webkit';
+  const [bitmaps, reads, parts] = await frameCounts(page);
+  // Three animated canvases of different sizes share the canvas behind them, whose size one of them has
+  const asBitmaps = way === 'bitmap' && HAS_BITMAPS;
   check(
-    `${name}: frames come ${asBitmaps ? 'as bitmaps' : 'through readPixels'}`,
-    asBitmaps ? bitmaps > 0 && !reads : reads > 0 && !bitmaps,
+    `${name}: frames come ${asBitmaps ? 'as bitmaps or, of other sizes,' : ''} through readPixels`,
+    reads > 0 && bitmaps > 0 === asBitmaps,
     `${bitmaps} bitmaps, ${reads} reads`,
   );
+  check(`${name}: no part of a larger bitmap`, !parts, `${parts} parts`);
 
   if (way) {
     // Firefox draws WebGL on the CPU here and takes over 1 GB more for the second view
@@ -353,6 +393,45 @@ async function testWay(way, version) {
   await context.close();
 }
 
+// Single canvases: every frame is a bitmap once the canvas behind them has its size, also with
+// another view that holds a larger one and in the page after it
+async function testSizes(version) {
+  const context = await browser.newContext({ viewport: { width: 800, height: 500 } });
+  const page = await context.newPage();
+  const results = collect(page);
+  const address = (width, height) => `${siteURL}?${version},${width},${height}`;
+  const onlyBitmaps = async (what, width, height) => {
+    const wrong = await wrongPoints(page, cornerPoints(0, 0, width, height));
+    let counts = [];
+    for (const end = Date.now() + 20000; Date.now() < end; ) {
+      const before = await frameCounts(page);
+      await page.waitForTimeout(1000);
+      counts = (await frameCounts(page)).map((count, i) => count - before[i]);
+      if (counts[0] && !counts[1]) break;
+    }
+    check(
+      `WebGL ${version}, ${what}: only whole bitmaps`,
+      !wrong.length && counts[0] > 0 && !counts[1] && !counts[2],
+      `${counts[0]} bitmaps, ${counts[1]} reads, ${counts[2]} parts ${wrong.join('; ')}`,
+    );
+  };
+  await openHost(page, stack.app({ url: address(120, 90), env: 'BL_WEBGL_FRAMES=bitmap' }));
+  await results.wait('done');
+  await onlyBitmaps('one canvas', 120, 90);
+  results.delete('done');
+  await page.evaluate((url) => window.blTest.open(url), address(400, 300));
+  await results.wait('done');
+  await onlyBitmaps('a larger one in another view', 400, 300);
+  await selectView(page, 0);
+  await onlyBitmaps('the first view again', 120, 90);
+  results.delete('done');
+  await page.evaluate((url) => window.blTest.load(url), address(90, 200));
+  await results.wait('done');
+  await onlyBitmaps('the page after it', 90, 200);
+  await context.close();
+}
+
 for (const way of ['read', 'bitmap', '']) for (const version of [1, 2]) await testWay(way, version);
+if (HAS_BITMAPS) for (const version of [1, 2]) await testSizes(version);
 await browser.close();
 finish();

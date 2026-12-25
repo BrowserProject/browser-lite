@@ -78,7 +78,7 @@ docker run --rm --network host --ipc=host -e BL_BROWSER=webkit -v "$PWD:$PWD" -w
   mcr.microsoft.com/playwright:v1.63.0-noble node tests/run.mjs core --engine=<dir>
 ```
 
-There WebKit has no WebGL, OPFS, `MediaRecorder` or fake camera and Playwright does not route
+There WebKit has no WebGL in workers (`core/webgl-frames-test.mjs` says so and ends), OPFS, `MediaRecorder` or fake camera and Playwright does not route
 requests of workers, so the tests of those fail; it finds Safari's differences in the rest.
 
 Checks that need a Chromium-only API (CDP, V8 tracing) print `skip <name> (skipped in firefox)`

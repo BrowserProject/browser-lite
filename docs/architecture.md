@@ -534,10 +534,15 @@ next one into another. As the contents of a layer it goes to the compositor in o
 - through `readPixels` into engine memory and an upload in the compositor. The engine thread waits
   until the GPU has drawn the frame.
 
-The first six frames go both ways in turn, the others the way that held the engine thread shorter.
-WebKit hosts always read (they copy a bitmap late, see `Module.blTakeFrame`), and so do hosts that run
-WebGL on the CPU. `BL_WEBGL_FRAMES` (`read`, `bitmap`) sets the way for tests. Without a layer, and for
-`captureStream`, the pixels are read when something asks for them. A lost context reports
+Bitmaps only in Chromium with a GPU: Firefox reads the canvas back for one, WebKit copies it late
+(`Module.blShowFrame`), and on the CPU every copy costs what the wait saves. A bitmap always has the
+size of its frame, as Chromium uploads a part of one through the CPU (18 to 50 ms on a phone). All
+canvases of a thread share the one behind them, and a new size of that costs more than reading. So it
+keeps the size of one frame, frames of other sizes are read, and only after 30 of those without one of
+its own it takes a new size (`angleShimSendFrame`): canvases of several sizes, another tab or the page
+before never make a frame cost more than `readPixels`. `BL_WEBGL_FRAMES` (`read`, `bitmap`) sets the
+way for tests. Without a layer, and for `captureStream`, the pixels are read when something asks for
+them. A lost context reports
 `webglcontextlost` at its next `clear` or draw, never synchronously from `makeContextCurrent`
 (WebGL often holds `objectGraphLock` there, #157).
 `WEBGL_debug_renderer_info` gives WebKit's fixed "Apple Inc." and "Apple GPU" like WebKitGTK and

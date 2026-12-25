@@ -1,5 +1,5 @@
 diff --git a/Source/WebCore/PlatformWasm.cmake b/Source/WebCore/PlatformWasm.cmake
-index 3cb997ee2..ecd414fbc 100644
+index 3cb997ee2..e40237735 100644
 --- a/Source/WebCore/PlatformWasm.cmake
 +++ b/Source/WebCore/PlatformWasm.cmake
 @@ -61,6 +61,7 @@ list(APPEND WebCore_SOURCES
@@ -14,7 +14,7 @@ index 3cb997ee2..ecd414fbc 100644
  
  list(APPEND WebCore_PRIVATE_FRAMEWORK_HEADERS
      platform/wasm/WasmPlatform.h
-+    platform/wasm/WebGLFrameWay.h
++    platform/wasm/WebGLFrames.h
      platform/wasm/angle/ANGLEShimWasm.h
  )
  
@@ -53,7 +53,7 @@ index 0b66dc1af..7cb4e8899 100644
  #endif
 diff --git a/Source/WebCore/platform/wasm/CoordinatedPlatformLayerBufferWebGL.cpp b/Source/WebCore/platform/wasm/CoordinatedPlatformLayerBufferWebGL.cpp
 new file mode 100644
-index 000000000..b710a4fc6
+index 000000000..3f956451a
 --- /dev/null
 +++ b/Source/WebCore/platform/wasm/CoordinatedPlatformLayerBufferWebGL.cpp
 @@ -0,0 +1,124 @@
@@ -92,19 +92,19 @@ index 000000000..b710a4fc6
 +#include "GraphicsContextGLAttributes.h"
 +#include "PixelBuffer.h"
 +#include "TextureMapper.h"
-+#include "WebGLFrameWay.h"
++#include "WebGLFrames.h"
 +#include <emscripten/emscripten.h>
 +
-+// Into the texture of the compositor's GL context, which is current. Its size is that of the frame,
-+// which is at the top left of the bitmap.
-+EM_JS(int, blUploadFrame, (int frame, int texture, int width, int height), {
++// Into the texture of the compositor's GL context, which is current. All of the bitmap: Chromium
++// uploads a part of one through the CPU, which took 18 to 50 ms on a phone (#920).
++EM_JS(int, blUploadFrame, (int frame, int texture), {
 +    var bitmap = Module.blFrames.take(frame);
 +    if (!bitmap)
 +        return 0;
 +    var gl = GLctx;
 +    var bound = gl.getParameter(0x8069);
 +    gl.bindTexture(0x0DE1, GL.textures[texture]);
-+    gl.texSubImage2D(0x0DE1, 0, 0, 0, width, height, 0x1908, 0x1401, bitmap);
++    gl.texSubImage2D(0x0DE1, 0, 0, 0, 0x1908, 0x1401, bitmap);
 +    gl.bindTexture(0x0DE1, bound);
 +    bitmap.close();
 +    return 1;
@@ -161,7 +161,7 @@ index 000000000..b710a4fc6
 +    auto texture = BitmapTexturePool::singleton().acquireTexture(m_size, textureFlags);
 +    if (auto pixels = std::exchange(m_pixels, nullptr))
 +        texture->updateContents(pixels->bytes().data(), IntRect { { }, m_size }, { }, m_size.width() * 4, PixelFormat::RGBA8);
-+    else if (!blUploadFrame(std::exchange(m_frame, 0), texture->id(), m_size.width(), m_size.height()))
++    else if (!blUploadFrame(std::exchange(m_frame, 0), texture->id()))
 +        return false;
 +    m_texture = CoordinatedPlatformLayerBufferRGB::create(WTF::move(texture), m_flags, nullptr);
 +    return true;
@@ -250,10 +250,10 @@ index 000000000..50e1b4bbe
 +
 +#endif // ENABLE(WEBGL) && USE(COORDINATED_GRAPHICS)
 diff --git a/Source/WebCore/platform/wasm/GraphicsContextGLWasm.cpp b/Source/WebCore/platform/wasm/GraphicsContextGLWasm.cpp
-index 1f69d296a..95f47a0d6 100644
+index 1f69d296a..ea9eeeee4 100644
 --- a/Source/WebCore/platform/wasm/GraphicsContextGLWasm.cpp
 +++ b/Source/WebCore/platform/wasm/GraphicsContextGLWasm.cpp
-@@ -30,17 +30,18 @@
+@@ -30,17 +30,16 @@
  
  #include "ANGLEHeaders.h"
  #include "ANGLEShimWasm.h"
@@ -262,8 +262,6 @@ index 1f69d296a..95f47a0d6 100644
 +#include "PixelBufferConversion.h"
 +#include "TypedArrayPixelBuffer.h"
 +#include "VideoFrame.h"
-+#include <array>
-+#include <wtf/MonotonicTime.h>
  #include <wtf/TZoneMallocInlines.h>
  
  #if USE(COORDINATED_GRAPHICS)
@@ -275,11 +273,11 @@ index 1f69d296a..95f47a0d6 100644
 -#include <skia/core/SkCanvas.h>
 -#include <skia/core/SkSurface.h>
 -WTF_IGNORE_WARNINGS_IN_THIRD_PARTY_CODE_END
-+#include "WebGLFrameWay.h"
++#include "WebGLFrames.h"
  #endif
  
  namespace WebCore {
-@@ -117,7 +118,14 @@ GraphicsContextGLWasm::GraphicsContextGLWasm(GraphicsContextGLAttributes&& attri
+@@ -117,7 +116,14 @@ GraphicsContextGLWasm::GraphicsContextGLWasm(GraphicsContextGLAttributes&& attri
  {
  }
  
@@ -295,7 +293,7 @@ index 1f69d296a..95f47a0d6 100644
  
  bool GraphicsContextGLWasm::platformInitializeContext()
  {
-@@ -145,37 +153,110 @@ bool GraphicsContextGLWasm::reshapeDrawingBuffer()
+@@ -145,37 +151,76 @@ bool GraphicsContextGLWasm::reshapeDrawingBuffer()
      ScopedRestoreTextureBinding restoreBinding(TEXTURE_BINDING_2D, TEXTURE_2D);
      GL_BindTexture(GL_TEXTURE_2D, m_texture);
      GL_TexImage2D(GL_TEXTURE_2D, 0, colorFormat, size.width(), size.height(), 0, colorFormat, GL_UNSIGNED_BYTE, nullptr);
@@ -346,49 +344,15 @@ index 1f69d296a..95f47a0d6 100644
 +
 +#if USE(COORDINATED_GRAPHICS)
 +
-+// A bitmap of the host browser stays on the GPU, readPixels waits until the GPU has drawn the frame.
-+// But a browser may read its WebGL canvas back for a bitmap too, so the first frames go both ways in
-+// turn and the ones after them the way that held this thread shorter. WebGL that runs on the CPU
-+// shows more frames with readPixels, there every copy on the GPU costs what the wait saves (#221).
-+class FrameWay {
-+public:
-+    bool isBitmap() const
-+    {
-+        return m_frames < tries * 2 ? m_frames % 2 : m_shortest[1] < m_shortest[0];
-+    }
-+
-+    void took(bool bitmap, Seconds duration)
-+    {
-+        if (m_frames >= tries * 2)
-+            return;
-+        ++m_frames;
-+        m_shortest[bitmap] = std::min(m_shortest[bitmap], duration);
-+    }
-+
-+private:
-+    static constexpr unsigned tries = 3;
-+    unsigned m_frames { 0 };
-+    std::array<Seconds, 2> m_shortest { Seconds::infinity(), Seconds::infinity() };
-+};
-+
 +std::unique_ptr<CoordinatedPlatformLayerBuffer> GraphicsContextGLWasm::frameForLayer()
 +{
-+    // The main thread of the page only (bl_webgl_frames_can_be_sent)
-+    static FrameWay way;
-+    auto choice = bl_webgl_frame_way();
-+    bool canSend = choice != WebGLFrameWay::ReadPixels && bl_webgl_frames_can_be_sent()
-+        && (choice == WebGLFrameWay::Bitmap || !angleShimIsSoftware(m_handle));
-+    bool asBitmap = canSend && (choice == WebGLFrameWay::Bitmap || way.isBitmap());
-+    auto start = MonotonicTime::now();
-+    std::unique_ptr<CoordinatedPlatformLayerBuffer> buffer;
-+    if (asBitmap) {
++    if (bl_webgl_frames_can_be_sent(angleShimIsSoftware(m_handle))) {
 +        if (int frame = angleShimSendFrame(m_handle, m_displayFBO, m_frameTexture, m_displaySize.width(), m_displaySize.height()))
-+            buffer = CoordinatedPlatformLayerBufferWebGL::create(frame, m_displaySize, contextAttributes());
-+    } else if (RefPtr pixels = readCompositedResults())
-+        buffer = CoordinatedPlatformLayerBufferWebGL::create(pixels.releaseNonNull(), contextAttributes());
-+    if (canSend && buffer)
-+        way.took(asBitmap, MonotonicTime::now() - start);
-+    return buffer;
++            return CoordinatedPlatformLayerBufferWebGL::create(frame, m_displaySize, contextAttributes());
++    }
++    if (RefPtr pixels = readCompositedResults())
++        return CoordinatedPlatformLayerBufferWebGL::create(pixels.releaseNonNull(), contextAttributes());
++    return nullptr;
 +}
 +
 +#endif
@@ -429,7 +393,7 @@ index 1f69d296a..95f47a0d6 100644
      }
  #endif
  }
-@@ -193,9 +274,37 @@ RefPtr<GraphicsLayerContentsDisplayDelegate> GraphicsContextGLWasm::layerContent
+@@ -193,9 +238,37 @@ RefPtr<GraphicsLayerContentsDisplayDelegate> GraphicsContextGLWasm::layerContent
  
  RefPtr<PixelBuffer> GraphicsContextGLWasm::readCompositedResults()
  {
@@ -519,12 +483,12 @@ index 02ecf33ce..134dd4e61 100644
      RefPtr<GraphicsLayerContentsDisplayDelegateCoordinated> m_layerContentsDisplayDelegate;
  #endif
  };
-diff --git a/Source/WebCore/platform/wasm/WebGLFrameWay.h b/Source/WebCore/platform/wasm/WebGLFrameWay.h
+diff --git a/Source/WebCore/platform/wasm/WebGLFrames.h b/Source/WebCore/platform/wasm/WebGLFrames.h
 new file mode 100644
-index 000000000..314be1606
+index 000000000..9cced135a
 --- /dev/null
-+++ b/Source/WebCore/platform/wasm/WebGLFrameWay.h
-@@ -0,0 +1,38 @@
++++ b/Source/WebCore/platform/wasm/WebGLFrames.h
+@@ -0,0 +1,35 @@
 +/*
 + * Copyright (C) 2026 browser-lite contributors
 + *
@@ -552,41 +516,33 @@ index 000000000..314be1606
 +
 +#pragma once
 +
-+#include <cstdint>
-+
-+// How the finished frame of a WebGL canvas gets to the compositor, answered by the engine
++// Finished frames of WebGL canvases as bitmaps of the host browser, by the engine
 +// (engine/src/WebGLFrames.cpp).
-+enum class WebGLFrameWay : uint8_t { Measured, ReadPixels, Bitmap };
-+extern "C" WebGLFrameWay bl_webgl_frame_way();
-+// Whether frames can go as bitmaps of the host browser. Main thread only. The first call opens the
-+// way, until it is open the answer is no.
-+extern "C" bool bl_webgl_frames_can_be_sent();
++
++// Whether frames of WebGL that runs on the GPU or on the CPU (software) go to the compositor as
++// bitmaps. Main thread only. The first call opens the way, until it is open the answer is no.
++extern "C" bool bl_webgl_frames_can_be_sent(bool software);
 +// Any thread: the frame is no longer needed
 +extern "C" void bl_webgl_drop_frame(int frame);
 diff --git a/Source/WebCore/platform/wasm/angle/ANGLEShimWasm.cpp b/Source/WebCore/platform/wasm/angle/ANGLEShimWasm.cpp
-index d3ca4a422..8238727ac 100644
+index d3ca4a422..76886fc31 100644
 --- a/Source/WebCore/platform/wasm/angle/ANGLEShimWasm.cpp
 +++ b/Source/WebCore/platform/wasm/angle/ANGLEShimWasm.cpp
-@@ -84,6 +84,8 @@ struct HostContext {
+@@ -84,6 +84,13 @@ struct HostContext {
      int users { 0 };
      // Context whose state is currently in the host context
      int stateOwner { 0 };
 +    // Its GL runs on the CPU (a host browser without a usable GPU)
 +    bool software { false };
++    // Size of its canvas, of which every bitmap is (angleShimSendFrame)
++    int canvasWidth { 0 };
++    int canvasHeight { 0 };
++    // Frames of other sizes since the last bitmap
++    int otherFrames { 0 };
  };
  
  // A context of WebKit (virtual, shares the host context)
-@@ -104,6 +106,9 @@ struct ShimContext {
-     GLuint boundVertexArray { 0 };
-     GLuint defaultTransformFeedback { 0 };
-     GLuint boundTransformFeedback { 0 };
-+    // Size of its last frame sent as a bitmap (angleShimSendFrame)
-+    int frameWidth { 0 };
-+    int frameHeight { 0 };
- };
- 
- thread_local std::unordered_map<int, ShimContext>* contextMap;
-@@ -328,7 +333,14 @@ EM_JS(int, blCreateGLContext, (int webgl2), {
+@@ -328,7 +335,14 @@ EM_JS(int, blCreateGLContext, (int webgl2), {
              return { slots: Object.assign({}, initial), indexed: {}, cache: initialCache };
          },
          // The state that is in the host context right now
@@ -602,7 +558,7 @@ index d3ca4a422..8238727ac 100644
      };
      tracker.live = tracker.create();
      var raw = tracker.raw;
-@@ -371,13 +383,19 @@ EM_JS(int, blCreateGLContext, (int webgl2), {
+@@ -371,13 +385,19 @@ EM_JS(int, blCreateGLContext, (int webgl2), {
              set(name, [name].concat(Array.prototype.slice.call(arguments)));
          });
      });
@@ -625,31 +581,33 @@ index d3ca4a422..8238727ac 100644
          });
      });
      wrap(gl, "blendEquation", function (mode) {
-@@ -547,6 +565,80 @@ EM_JS(int, blCreateGLContext, (int webgl2), {
+@@ -547,6 +567,82 @@ EM_JS(int, blCreateGLContext, (int webgl2), {
      return handle;
  });
  
 +// Copies the frame of a page context (in the color attachment of `framebuffer`, in WebGL 1, which
 +// cannot copy between framebuffers, drawn from `texture`) into the canvas of the host context,
-+// upright at its top left, and hands it over as a bitmap. The state in the host context stays.
-+// Returns the number of the frame, 0 if there is none.
-+EM_JS(int, blSendFrame, (int framebuffer, int texture, int width, int height, int canvasWidth, int canvasHeight), {
++// upright, and hands it over as a bitmap. The state in the host context stays. Returns the number of
++// the frame, 0 if there is none.
++EM_JS(int, blSendFrame, (int framebuffer, int texture, int width, int height), {
 +    var gl = GLctx;
 +    var canvas = gl.canvas;
 +    if (gl.isContextLost())
 +        return 0;
-+    if (canvas.width !== canvasWidth || canvas.height !== canvasHeight) {
-+        canvas.width = canvasWidth;
-+        canvas.height = canvasHeight;
++    if (canvas.width !== width || canvas.height !== height) {
++        canvas.width = width;
++        canvas.height = height;
 +    }
++    // Smaller where the browser has no memory for this size
++    if (gl.drawingBufferWidth !== width || gl.drawingBufferHeight !== height)
++        return 0;
 +    var tracker = gl.blTracker;
 +    var raw = tracker.raw;
-+    var bottom = canvasHeight - height;
 +    if (gl.blitFramebuffer) {
 +        raw.disable(0x0C11);
 +        raw.bindFramebuffer(0x8CA8, GL.framebuffers[framebuffer]);
 +        raw.bindFramebuffer(0x8CA9, null);
-+        gl.blitFramebuffer(0, 0, width, height, 0, bottom, width, canvasHeight, 0x4000, 0x2600);
++        gl.blitFramebuffer(0, 0, width, height, 0, 0, width, height, 0x4000, 0x2600);
 +        tracker.reapply(["cap:" + 0x0C11, "bindFramebuffer:" + 0x8CA8, "bindFramebuffer:" + 0x8CA9]);
 +        return Module.blFrames.send(canvas.transferToImageBitmap());
 +    }
@@ -676,7 +634,7 @@ index d3ca4a422..8238727ac 100644
 +    }
 +    caps.forEach(raw.disable);
 +    raw.colorMask(true, true, true, true);
-+    raw.viewport(0, bottom, width, height);
++    raw.viewport(0, 0, width, height);
 +    raw.bindFramebuffer(0x8D40, null);
 +    raw.useProgram(copier.program);
 +    raw.bindVertexArray(copier.vertices);
@@ -706,7 +664,7 @@ index d3ca4a422..8238727ac 100644
  EM_JS(int, blIsContextLost, (int handle), {
      var context = GL.getContext(handle);
      return !context || context.GLctx.isContextLost() ? 1 : 0;
-@@ -623,15 +715,25 @@ EM_JS(void, blForgetState, (int key), {
+@@ -623,15 +719,25 @@ EM_JS(void, blForgetState, (int key), {
          delete GL.blStates[key];
  });
  
@@ -737,7 +695,7 @@ index d3ca4a422..8238727ac 100644
  }
  
  // A replaced host context lives until the last context on it is gone
-@@ -659,6 +761,7 @@ void deleteHostIfUnused(HostContext* host)
+@@ -659,6 +765,7 @@ void deleteHostIfUnused(HostContext* host)
              extension.loseContext();
          GL.deleteContext($0);
      }, host->handle);
@@ -745,7 +703,7 @@ index d3ca4a422..8238727ac 100644
      delete host;
  }
  
-@@ -676,6 +779,7 @@ HostContext* ensureHost(bool webgl2)
+@@ -676,6 +783,7 @@ HostContext* ensureHost(bool webgl2)
          if (!handle)
              return nullptr;
          host = new HostContext { handle };
@@ -753,7 +711,7 @@ index d3ca4a422..8238727ac 100644
      }
      return host;
  }
-@@ -696,6 +800,11 @@ void drainErrors(std::vector<GLenum>* into)
+@@ -696,6 +804,11 @@ void drainErrors(std::vector<GLenum>* into)
  
  namespace WebCore {
  
@@ -765,7 +723,7 @@ index d3ca4a422..8238727ac 100644
  void angleShimPrewarm()
  {
      // The first creation queries extensions synchronously from the GPU
-@@ -774,8 +883,8 @@ bool angleShimMakeCurrent(int id)
+@@ -774,8 +887,8 @@ bool angleShimMakeCurrent(int id)
          return true;
      }
      // The GPU rasterizer of the engine (engine/src/GpuRaster.cpp) also switches the
@@ -776,7 +734,7 @@ index d3ca4a422..8238727ac 100644
      if (current && current->id == id)
          return makeHostCurrent(*current->host);
      auto it = contexts().find(id);
-@@ -831,6 +940,31 @@ bool angleShimIsContextLost(int id)
+@@ -831,6 +944,32 @@ bool angleShimIsContextLost(int id)
      return blIsContextLost(it->second.host->handle);
  }
  
@@ -790,26 +748,27 @@ index d3ca4a422..8238727ac 100644
 +{
 +    if (!angleShimMakeCurrent(id) || !current)
 +        return 0;
-+    current->frameWidth = width;
-+    current->frameHeight = height;
-+    // One canvas for all contexts on the host context: a new size reallocates its drawing buffer,
-+    // which contexts of different sizes would do several times a frame
-+    int canvasWidth = width;
-+    int canvasHeight = height;
-+    for (auto& entry : contexts()) {
-+        if (entry.second.host != current->host)
-+            continue;
-+        canvasWidth = std::max(canvasWidth, entry.second.frameWidth);
-+        canvasHeight = std::max(canvasHeight, entry.second.frameHeight);
++    // A bitmap has the size of the canvas, which all contexts on the host context share, and a new
++    // size costs more than readPixels (on a Pixel 9 6 ms against 2 to 5). So the size of one frame
++    // stays, frames of other sizes are read, and only after many of them without one of the
++    // canvas's size it changes.
++    constexpr int framesUntilResize = 30;
++    auto& host = *current->host;
++    if (width != host.canvasWidth || height != host.canvasHeight) {
++        if (host.canvasWidth && ++host.otherFrames < framesUntilResize)
++            return 0;
++        host.canvasWidth = width;
++        host.canvasHeight = height;
 +    }
-+    return blSendFrame(framebuffer, texture, width, height, canvasWidth, canvasHeight);
++    host.otherFrames = 0;
++    return blSendFrame(framebuffer, texture, width, height);
 +}
 +
  void angleShimLoseHostContextsForTesting()
  {
      for (auto* host : hosts) {
 diff --git a/Source/WebCore/platform/wasm/angle/ANGLEShimWasm.h b/Source/WebCore/platform/wasm/angle/ANGLEShimWasm.h
-index 0db34e777..417860126 100644
+index 0db34e777..29cbbaef6 100644
 --- a/Source/WebCore/platform/wasm/angle/ANGLEShimWasm.h
 +++ b/Source/WebCore/platform/wasm/angle/ANGLEShimWasm.h
 @@ -36,10 +36,18 @@ namespace WebCore {
@@ -826,7 +785,7 @@ index 0db34e777..417860126 100644
 +bool angleShimIsSoftware(int handle);
 +// Sends the frame in the color attachment of the framebuffer, which is the texture, to the
 +// compositor as a bitmap of the host browser (engine/js/webgl-frames.js). Returns its number there,
-+// 0 if there is none. Only while bl_webgl_frames_can_be_sent().
++// 0 if the frame has to be read. Only while bl_webgl_frames_can_be_sent().
 +int angleShimSendFrame(int handle, unsigned framebuffer, unsigned texture, int width, int height);
  // Creates the host contexts in advance (at engine start, while the GPU is idle)
  void angleShimPrewarm();

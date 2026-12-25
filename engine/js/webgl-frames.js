@@ -2,9 +2,12 @@
 // thread to the compositor's (engine/src/WebGLFrames.h). They never touch the engine memory: in a
 // browser with a GPU a bitmap is only a reference to a texture there.
 //
-// blOpenFrameChannel, on the main thread, once both threads run: connects their workers.
+// blOpenFrameChannel, on the main thread, once both threads run: connects their workers. Only in
+// Chromium: Firefox reads a WebGL canvas back for a bitmap, and WebKit copies it late, when a newer
+// frame may be in it (blShowFrame in engine-pre.js).
 if (!ENVIRONMENT_IS_PTHREAD) {
   Module.blOpenFrameChannel = () => {
+    if (!/Chrom/.test(navigator.userAgent)) return;
     const { port1, port2 } = new MessageChannel();
     Module.blPresenterWorker()?.postMessage({ blFramesFrom: port2 }, [port2]);
     Module.blEngineWorker()?.postMessage({ blFramesTo: port1 }, [port1]);

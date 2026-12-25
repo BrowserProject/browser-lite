@@ -4,13 +4,11 @@
 #include "Compositor.h"
 #include "Engine.h"
 #include "EngineConfig.h"
-#include <WebCore/WebGLFrameWay.h>
+#include <WebCore/WebGLFrames.h>
 #include <emscripten/emscripten.h>
 
 EM_JS(int, bl_webgl_can_send, (), {
-    // WebKit copies the bitmap of a WebGL canvas late, a newer frame may be in it by then
-    // (blTakeFrame in engine-pre.js)
-    return !blWebKitHost && Module.blFrames && Module.blFrames.canSend() ? 1 : 0;
+    return Module.blFrames && Module.blFrames.canSend() ? 1 : 0;
 });
 
 EM_JS(int, bl_webgl_last_sent, (), {
@@ -41,21 +39,12 @@ bool arrived(int frame)
 
 using namespace BrowserLite;
 
-WebGLFrameWay bl_webgl_frame_way()
+bool bl_webgl_frames_can_be_sent(bool software)
 {
-    switch (engineConfig().webglFrames) {
-    case EngineConfig::WebGLFrames::Auto:
-        return WebGLFrameWay::Measured;
-    case EngineConfig::WebGLFrames::Read:
-        return WebGLFrameWay::ReadPixels;
-    case EngineConfig::WebGLFrames::Bitmap:
-        return WebGLFrameWay::Bitmap;
-    }
-    return WebGLFrameWay::Measured;
-}
-
-bool bl_webgl_frames_can_be_sent()
-{
+    auto way = engineConfig().webglFrames;
+    // On the CPU every copy of a frame costs what the wait in readPixels saves (#221)
+    if (way == EngineConfig::WebGLFrames::Read || (software && way == EngineConfig::WebGLFrames::Auto))
+        return false;
     if (!isEngineThread() || !Compositor::composites())
         return false;
     static bool opened;

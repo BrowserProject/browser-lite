@@ -48,16 +48,18 @@ Moto G71, Galaxy S25, Pixel 9, macOS Safari, Windows Firefox, Chrome and Edge. I
 
 ## WebGL on phones (2026-12-25)
 
-- WebGL frames no longer go through `readPixels` on a host with a GPU (#920), and a call into WebGL
+- WebGL frames no longer go through `readPixels` in Chromium with a GPU (#920), and a call into WebGL
   costs less (#921). Frames per second before and after, natively always 60 (BrowserStack, 8 s each):
 
   | | Pixel 9 | Moto G71 |
   |---|---|---|
   | webglsamples.org aquarium, 500 fish | 15 / 25 | 11 / 19 |
-  | three.js, 300 meshes with shadows | 15 / 26 | 7 / 11 |
+  | three.js, 300 meshes with shadows | 15 / 28 | 7 / 11 |
   | MapLibre map with vector tiles that moves | 13 / 24 | 7 / 10 |
-  | pixi.js game, 800 sprites | 30 / 53 | 25 / 41 |
-  | 2D canvas (control) | 24 / 25 | 24 / 24 |
+  | pixi.js game, 800 sprites | 30 / 54 | 22 / 42 |
+  | the same next to a tab with a larger canvas | 30 / 53 | 22 / 48 |
+  | three canvases of different sizes | 28 / 30 | 17 / 28 |
+  | 2D canvas (control) | 25 / 26 | 24 / 24 |
 
   The iPhone 15 keeps `readPixels` and its 52 to 60 frames per second.
 - Open: still less than half of native on the aquarium. What is left is the page's script: its animation
