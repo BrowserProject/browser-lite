@@ -30,6 +30,11 @@ Moto G71, Galaxy S25, Pixel 9, macOS Safari, Windows Firefox, Chrome and Edge. I
   letter, in every browser, also before the update. Safari painted one of 8 loads of
   Google's consent dialog from misplaced tiles. On the Moto the picture of a page being left once
   lost its lower part. 20min.ch still blocks the Moto for 3 to 4 s at a time while it loads.
+- Fixed since: the misplaced tiles in Safari. A tile showed its new picture before the page main thread
+  had given its canvas the new size, so a busy page showed it squeezed or stretched (#929). With a
+  test page 119 of 119 dialogs before and 0 of 116 after on the iPhone 15, 65 of 86 and 0 of 94 in
+  macOS Safari. Of the sites only one load each of aajtak.in and trivago.de on the iPhone was looked
+  at since; both dialogs were right.
 - Fixed since: in Chrome and Edge a YouTube page in a frame turned white. YouTube starts a view
   transition once its app is there, and after one a frame could miss every further change (#860).
   Windows Chrome stayed white in 6 of 35 loads of that page before and in 0 of 38 after, Chromium
@@ -504,7 +509,7 @@ Real devices on BrowserStack, demo builds of the working tree:
   Up, Down, Enter and Escape in the field (#403).
 - **Rendering**: GPU raster with Skia on WebGL 2, compositing and async scrolling on own threads
   (smooth scrolls a page starts, such as `scrollTo` with `behavior: 'smooth'`, run without input, #366),
-  no frame without a visible change (damage tracking, #220), a small change such as a spinner shown only in the damage tiles it touches (#454; on iPhone Safari 18 emptied tiles kept showing stale pieces of earlier frames and pages until #463, in Safari 26 tiles of one frame could show each other's pictures until #865), animations of only opacity and transform (pulsing placeholders and dots) run by the host browser itself without engine frames (#478, #518), the page left kept in view from the commit of the next page until that one paints (paint holding like Chrome and Safari, at most 4 s, #568; before, every navigation showed a white view until the new page's first paint, seconds on GitHub or behind a slow stylesheet), the first paint right after the first visible layout, before
+  no frame without a visible change (damage tracking, #220), a small change such as a spinner shown only in the damage tiles it touches (#454; on iPhone Safari 18 emptied tiles kept showing stale pieces of earlier frames and pages until #463, in Safari 26 tiles of one frame could show each other's pictures until #865, and squeezed ones while the host page was busy until #929), animations of only opacity and transform (pulsing placeholders and dots) run by the host browser itself without engine frames (#478, #518), the page left kept in view from the commit of the next page until that one paints (paint holding like Chrome and Safari, at most 4 s, #568; before, every navigation showed a white view until the new page's first paint, seconds on GitHub or behind a slow stylesheet), the first paint right after the first visible layout, before
   waiting scripts (#246), frames between the tasks of a busy page (#359: 40 tasks of 100 ms got
   33 to 36 frames instead of 7 or 8), GPU blur and shadow, CSS Paint
   Worklet, WebGL 1 and 2 with WebKit's fixed GPU names "Apple Inc." and "Apple GPU" (#667), recovery after GPU loss. WebGL also in dedicated, nested

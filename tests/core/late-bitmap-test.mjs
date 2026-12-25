@@ -7,11 +7,9 @@
 // with them: none may show another view or a tile.
 //
 //   node tests/core/late-bitmap-test.mjs [engine-dir]
-import fs from 'node:fs';
-import path from 'node:path';
 import {
   check,
-  engineDir,
+  engineForSafari,
   evalPage,
   finish,
   launch,
@@ -21,7 +19,6 @@ import {
   serve,
   shownPixel,
   startStack,
-  tempDir,
   timeLimit,
   waitFor,
 } from '../lib/index.mjs';
@@ -91,6 +88,7 @@ function copyLate() {
       }
       return this.copied;
     }
+    close() {}
   }
   OffscreenCanvas.prototype.transferToImageBitmap = function () {
     const image = transfer.call(this);
@@ -105,9 +103,23 @@ function copyLate() {
     image.close();
     return new LateBitmap(buffer);
   };
+  // A bitmap drawn into a 2D canvas is copied late too, unless a pixel of the canvas is read
+  const draws = new WeakMap();
+  const drawNow = (context) => {
+    for (const draw of draws.get(context) ?? []) draw();
+    draws.delete(context);
+  };
   OffscreenCanvasRenderingContext2D.prototype.drawImage = function (image, ...rest) {
     const late = image instanceof LateBitmap ? image : shown.get(image);
-    drawImage.call(this, late ? late.take() : image, ...rest);
+    if (!late) return drawImage.call(this, image, ...rest);
+    if (!draws.has(this)) draws.set(this, []);
+    draws.get(this).push(() => drawImage.call(this, late.take(), ...rest));
+    setTimeout(drawNow, 100, this);
+  };
+  const { getImageData } = OffscreenCanvasRenderingContext2D.prototype;
+  OffscreenCanvasRenderingContext2D.prototype.getImageData = function (...args) {
+    drawNow(this);
+    return getImageData.apply(this, args);
   };
   const show = ImageBitmapRenderingContext.prototype.transferFromImageBitmap;
   ImageBitmapRenderingContext.prototype.transferFromImageBitmap = function (image) {
@@ -124,21 +136,10 @@ function copyLate() {
 const { url } = await serve((_req, res) => {
   res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }).end(PAGE);
 });
-// The engine with both changes, for its workers and the page alike: threads ask the page main thread
-// for what only Safari needs. Not with page.route: Firefox then loads workers up to 30 s late
-const engine = tempDir('late-bitmap-engine');
-for (const name of fs.readdirSync(engineDir))
-  if (!name.startsWith('engine.js'))
-    fs.symlinkSync(path.join(engineDir, name), path.join(engine, name));
-const original = fs.readFileSync(path.join(engineDir, 'engine.js'), 'utf8');
-const forSafari = original.replace(/var blWebKitHost ?=/, '$&true||');
-check('the engine takes the host for Safari', forSafari !== original);
-fs.writeFileSync(path.join(engine, 'engine.js'), `(${copyLate})();\n${forSafari}`);
-
 const stack = await startStack({
   token: 'late-bitmap-token-0123456789ab',
   allowLocal: true,
-  engine,
+  engine: engineForSafari(copyLate),
 });
 const browser = await launch();
 const tab = await browser.newPage({ viewport: { width: 1280, height: 720 } });

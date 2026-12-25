@@ -36,8 +36,8 @@ EM_JS(void, bl_tile_clear, (int viewId, unsigned key), {
     key = key >>> 0;
     var target = Module.blCanvases && Module.blCanvases.get(viewId);
     var tile = target && target.tiles && target.tiles.canvases.get(key);
-    if (tile && tile.bitmapContext)
-        Module.blEmptyBitmap(tile.bitmapContext);
+    if (tile)
+        Module.blEmptyCanvas(tile);
 });
 
 // A region the compositor no longer uses (its canvas is empty): the host removes it

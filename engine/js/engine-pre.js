@@ -110,13 +110,17 @@ Module.blPutFrame = (context, pixels, width, height, x, y, w, h) => {
 // for the compositor. The Emscripten worker ignores messages without "cmd".
 if (ENVIRONMENT_IS_PTHREAD) {
   Module.blCanvases = new Map();
-  // Empties a canvas of a bitmaprenderer context and lets go of its last frame, with a transparent
+  // Empties a canvas and lets go of its last frame. One of a bitmaprenderer context gets a transparent
   // bitmap of the canvas's own size: after transferFromImageBitmap(null) Safari 18 reads the canvas
   // back empty but keeps showing its last frame on screen, and Samsung Internet replaces only the
   // pixels a new bitmap covers (damage tiles, DamageTiles.h).
   let blankCanvas = null;
-  Module.blEmptyBitmap = (context) => {
-    const { width, height } = context.canvas;
+  Module.blEmptyCanvas = ({ canvas, ctx, bitmapContext }) => {
+    const { width, height } = canvas;
+    if (ctx)
+      return ctx.clearRect(0, 0, width, height);
+    if (!bitmapContext)
+      return;
     if (!blankCanvas) {
       blankCanvas = new OffscreenCanvas(width, height);
       blankCanvas.getContext('2d');
@@ -125,46 +129,74 @@ if (ENVIRONMENT_IS_PTHREAD) {
       blankCanvas.height = height;
     }
     // A new transparent bitmap each time: the transfer takes it
-    context.transferFromImageBitmap(blankCanvas.transferToImageBitmap());
+    bitmapContext.transferFromImageBitmap(blankCanvas.transferToImageBitmap());
   };
-  // The finished frame of the WebGL canvas as a bitmap for the canvas `target`. WebKit copies it later
-  // than transferToImageBitmap() returns, from one of the three buffers the WebGL canvas draws into in
-  // turn, and by then the third next frame may be in it: a damage tile then showed the picture of
-  // another place and kept it. Reading a pixel makes the copy at once, but waits for the GPU, so a
-  // `whole` frame of a view is only read once the frame of another canvas goes into the same buffers:
-  // until then a late copy shows a newer frame of the same view. Another size gives new buffers.
+  // Shows the finished frame of the WebGL canvas: the `whole` frame of a view, or that of a damage
+  // tile or host layer. The bitmap goes into the canvas as it is, and the canvas takes its size.
+  // Not for tiles and layers in WebKit, which has two problems with that:
+  // - It shows a bitmap at once, but the page main thread has to lay the canvas out in its new size:
+  //   until then a frame of another size (tiles share one, GpuRaster.h) is squeezed or stretched. So
+  //   they keep their size, and the frame is drawn into them.
+  // - It copies a bitmap later than transferToImageBitmap() returns, from one of the three buffers the
+  //   WebGL canvas draws into in turn, and by then the third next frame may be in it: a damage tile
+  //   then showed the picture of another place and kept it. Reading a pixel makes the copy at once,
+  //   but waits for the GPU, so a whole frame is only read once the frame of another canvas goes into
+  //   the same buffers: until then a late copy shows a newer frame of the same view. Another size
+  //   gives new buffers.
+  const drawFrame = (target, image) => {
+    if (!target.ctx) {
+      target.ctx = target.canvas.getContext('2d');
+      target.ctx.globalCompositeOperation = 'copy';
+    }
+    target.ctx.drawImage(image, 0, 0);
+    target.ctx.getImageData(0, 0, 1, 1);
+    image.close();
+  };
   let reader = null;
-  const copyNow = (source) => {
+  let lastWhole = null;
+  const readLastWhole = (canvas, { width, height }) => {
+    if (!lastWhole || lastWhole === canvas || lastWhole.width !== width || lastWhole.height !== height)
+      return;
     reader ??= new OffscreenCanvas(1, 1).getContext('2d');
-    reader.drawImage(source, 0, 0);
+    reader.drawImage(lastWhole, 0, 0);
     reader.getImageData(0, 0, 1, 1);
   };
-  let lastWhole = null;
-  Module.blTakeFrame = (canvas, target, whole) => {
-    const image = canvas.transferToImageBitmap();
-    if (blWebKitHost) {
-      if (
-        lastWhole &&
-        lastWhole !== target &&
-        lastWhole.width === image.width &&
-        lastWhole.height === image.height
-      )
-        copyNow(lastWhole);
-      lastWhole = whole ? target : null;
-      if (!whole) copyNow(image);
+  // false: a view that paints on the CPU has another context
+  Module.blShowFrame = (target, whole) => {
+    const { canvas } = target;
+    const draws = blWebKitHost && !whole;
+    if (!draws) {
+      target.bitmapContext ??= canvas.getContext('bitmaprenderer');
+      if (!target.bitmapContext)
+        return false;
     }
-    return image;
+    const image = Module.blGpuCanvas.transferToImageBitmap();
+    if (blWebKitHost) {
+      readLastWhole(canvas, image);
+      lastWhole = whole ? canvas : null;
+    }
+    if (draws) {
+      drawFrame(target, image);
+      return true;
+    }
+    if (canvas.width !== image.width || canvas.height !== image.height) {
+      canvas.width = image.width;
+      canvas.height = image.height;
+    }
+    target.bitmapContext.transferFromImageBitmap(image);
+    return true;
   };
   // Lets go of a canvas that shows nothing of the engine any more: its last frame has 1x1 pixels. The
   // frame before stays in this worker and in the GPU process until the canvas is garbage collected,
   // and this mostly idle worker rarely collects (about 15 MB per closed view of 1000x700 pixels).
-  Module.blReleaseCanvas = ({ canvas, ctx, bitmapContext }) => {
-    canvas.width = 1;
-    canvas.height = 1;
-    if (ctx)
-      ctx.fillRect(0, 0, 1, 1);
-    else if (bitmapContext)
-      Module.blEmptyBitmap(bitmapContext);
+  Module.blReleaseCanvas = (target) => {
+    target.canvas.width = 1;
+    target.canvas.height = 1;
+    // Clearing an empty canvas may send no frame, and a colored one covers a tile until it is gone
+    if (target.ctx)
+      target.ctx.putImageData(new ImageData(1, 1), 0, 0);
+    else
+      Module.blEmptyCanvas(target);
   };
   // node (engine tests) has no self and no OffscreenCanvas
   if (typeof self !== 'undefined')

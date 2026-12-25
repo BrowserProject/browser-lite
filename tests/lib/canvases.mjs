@@ -8,15 +8,20 @@ export function trackWorkerCanvases(page) {
   page.on('worker', (worker) => {
     worker
       .evaluate(() => {
-        const proto = globalThis.ImageBitmapRenderingContext?.prototype;
-        if (!proto) return;
         const canvases = new Set();
         globalThis.blTestCanvases = canvases;
-        const transfer = proto.transferFromImageBitmap;
-        proto.transferFromImageBitmap = function (bitmap) {
-          canvases.add(this.canvas);
-          transfer.call(this, bitmap);
-        };
+        // Frames come as a bitmap, in WebKit those of tiles and host layers are drawn
+        for (const [context, method] of [
+          [globalThis.ImageBitmapRenderingContext, 'transferFromImageBitmap'],
+          [globalThis.OffscreenCanvasRenderingContext2D, 'drawImage'],
+        ]) {
+          if (!context) continue;
+          const show = context.prototype[method];
+          context.prototype[method] = function (...args) {
+            canvases.add(this.canvas);
+            return show.apply(this, args);
+          };
+        }
       })
       .catch(() => {});
   });

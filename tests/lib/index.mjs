@@ -36,6 +36,7 @@ export {
   traceCpu,
   waitFor,
 } from './results.mjs';
+export { engineForSafari } from './safari-engine.mjs';
 export { buildDemo, coreSite, demoSite } from './site.mjs';
 export { serveDemo, startStack } from './stack.mjs';
 export { evalPage, hostEvents, load, openHost, openView, selectView, waitEvent } from './host.mjs';

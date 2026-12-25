@@ -384,10 +384,13 @@ this frame or in the last whole one, is shown whole too, while videos elsewhere 
 the tiles alone (#550); other frames composite the whole view and empty the tiles (with a
 transparent bitmap of the tile's size: Safari 18 keeps showing the tile's last frame after
 `transferFromImageBitmap(null)`, and Samsung Internet what a smaller bitmap does not cover, #463, #764).
-WebKit hosts copy the bitmap of a WebGL canvas late, from one of three buffers used in turn, so the
-engine reads one pixel of the frame of a tile or host layer before it draws the next, else a tile
-shows the picture of a later one, and one of a view canvas once another canvas gets a frame of its
-size (`Module.blTakeFrame`, #865).
+WebKit hosts show a bitmap at once, but give the canvas its new size only when the page main thread
+lays it out: until then a frame of another size is squeezed or stretched. So there the canvases of
+tiles, regions and host layers keep their size and the frame is drawn into them
+(`Module.blShowFrame`, #929). They also copy the bitmap of a WebGL canvas late, from one of three
+buffers used in turn, so the engine reads one pixel of such a canvas before it draws the next frame,
+else a tile shows the picture of a later one, and one of a view canvas once another canvas gets a
+frame of its size (#865).
 A canvas the engine is done with (region, tile, host layer, view) shrinks to 1x1 pixels first, so it
 holds no buffer until the worker collects it (`Module.blReleaseCanvas`).
 A layer that only animates its opacity and transform (pulsing skeleton placeholders, Wikipedia's

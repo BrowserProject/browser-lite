@@ -50,7 +50,8 @@ bool present(int viewId, SkSurface&);
 // How big the framebuffer is for a frame of width x height. Exact: the view canvas and host layers
 // (HostLayers.h). SharedByTiles: damage tiles and regions (DamageTiles.h), several of other sizes
 // per frame, share one size, the bounding size of the tiles of the last 2 to 4 seconds; the frame
-// lies in its top left corner, which is what the host's tile canvases show (object-fit: none).
+// lies in its top left corner, which is what the host's tile canvases show (object-fit: none; in
+// WebKit hosts only that corner is drawn into them, Module.blShowFrame in engine-pre.js).
 // Each new size reallocates the drawing buffer of WebGL.
 enum class FrameSize : uint8_t { Exact, SharedByTiles };
 

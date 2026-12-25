@@ -100,8 +100,8 @@ EM_JS(int, bl_gpu_prepare, (int viewId, int width, int height), {
     return 1;
 });
 
-// The finished frame without a copy into the canvas of the view (kind 0), of one of its damage
-// tiles (1, DamageTiles.h) or of one of its host layers (2, HostLayers.h)
+// The finished frame into the canvas of the view (kind 0), of one of its damage tiles (1,
+// DamageTiles.h) or of one of its host layers (2, HostLayers.h), see engine-pre.js
 EM_JS(int, bl_gpu_transfer, (int viewId, int kind, unsigned key), {
     key = key >>> 0;
     var target = Module.blCanvases && Module.blCanvases.get(viewId);
@@ -111,18 +111,7 @@ EM_JS(int, bl_gpu_transfer, (int viewId, int kind, unsigned key), {
         target = target.layers && target.layers.canvases.get(key);
     if (!target)
         return 0;
-    if (!target.bitmapContext) {
-        target.bitmapContext = target.canvas.getContext("bitmaprenderer");
-        if (!target.bitmapContext)
-            return 0;
-    }
-    var image = Module.blTakeFrame(Module.blGpuCanvas, target.canvas, kind == 0);
-    if (target.canvas.width != image.width || target.canvas.height != image.height) {
-        target.canvas.width = image.width;
-        target.canvas.height = image.height;
-    }
-    target.bitmapContext.transferFromImageBitmap(image);
-    return 1;
+    return Module.blShowFrame(target, kind == 0) ? 1 : 0;
 });
 
 namespace WebCore {
