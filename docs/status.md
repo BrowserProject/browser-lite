@@ -45,7 +45,9 @@ Moto G71, Galaxy S25, Pixel 9, macOS Safari, Windows Firefox, Chrome and Edge. I
   are as long as before.
 - 20min.ch hides itself until a script or a timer of 2 s shows it. Both waited behind that step, so
   the view stayed white as long. Now it paints before (#871), locally after a median 1.3 instead of
-  2.9 s with 1.5 CPUs. In 2 of 9 such loads it still took over 4 s. Not checked on a phone.
+  2.9 s with 1.5 CPUs. In 2 of 9 such loads it still took over 4 s. On a Moto G71 (2026-12-25, one
+  engine each, five loads) the first load painted after 9.3 instead of 11.2 s, the next four after
+  2.6 to 3.0 instead of 6.4 to 8.0 s; the load event came as late as before (15 to 17 s).
 - Painting no longer waits for the decode of a large photo, and the first frame of a large animation
   stays for its time (#870).
 - Wikipedia, GitHub and BBC News paint and load as fast as before.
