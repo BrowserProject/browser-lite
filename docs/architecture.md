@@ -251,7 +251,7 @@ Emscripten pthreads need `SharedArrayBuffer`, hence cross-origin isolation
 | Engine thread (`main()`, `-sPROXY_TO_PTHREAD`) | WebCore and JSC for all views, the event loop (`EngineLoop.cpp`), every `bl_*` export |
 | Compositor | Composites layers with its own WebGL 2 context into the view canvases it owns (#98) |
 | Scrolling | WebCore's scrolling tree; wheel and swipe go there through the compositor (#101), a swipe without a DOM wheel event (#314), smooth scrolls of the page run on the compositor's ticks (#366) |
-| Tile painters, image decoder, curl, IndexedDB, Web Audio, page workers | Background work; 8 pooled workers plus 4 loaded in reserve (#242); a worker whose `engine.js` did not load is replaced, one at a time (#543) |
+| Tile painters, image decoder, curl, IndexedDB, Web Audio, page workers | Background work; 8 pooled workers plus 4 loaded in reserve (#242); a worker whose `engine.js` did not load is replaced, one at a time (#543), one that still loads it in Firefox when the engine ends stops right after (#890) |
 
 The browser lifetime signal cancels outstanding engine fetches and deferred timers. Chunks
 compiled after shutdown cannot reach the replacement engine (#729). Storage preparation

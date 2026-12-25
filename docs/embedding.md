@@ -417,7 +417,11 @@ before showing the browser and fall back gracefully.
 
 Differences in Firefox: no picture-in-picture (the pages do not see `requestPictureInPicture`),
 no month and week inputs (`@browser-lite/ui` shows the date picker for them), no Compression
-Dictionary Transport (engine updates come whole, as Brotli).
+Dictionary Transport (engine updates come whole, as Brotli). All tabs of your origin share one
+content process there, as for every cross-origin isolated page. When it ends, for example because
+memory runs out, all of them are gone; an engine with a small page adds about 0.4 GB to it. While
+DevTools are open Firefox keeps the engines a page ended, and before version 162 it could crash when
+a page was reloaded in the moment its engine loaded web workers (#890).
 
 ## Updating the engine
 

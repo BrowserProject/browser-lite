@@ -31,6 +31,26 @@ const BL_WORKER_LOAD_TRIES = 3;
 
 if (ENVIRONMENT_IS_PTHREAD && !ENVIRONMENT_IS_NODE) self.postMessage({ blWorkerRuns: true });
 
+// Firefox before 162 crashes with all tabs of the page when a worker is ended while its script
+// compiles and a debugger watches it (DevTools, Playwright; Mozilla's bug 2044428, #890). There a
+// worker that is ended before engine.js runs in it ends as soon as the script does.
+const blEndsLoadingWorkersLater =
+  typeof navigator !== 'undefined' &&
+  Number(navigator.userAgent.match(/Firefox\/(\d+)/)?.[1]) < 162;
+
+function blEndOnceRunning(worker) {
+  let ended = false;
+  const settled = () => {
+    delete worker.terminate;
+    if (ended) worker.terminate();
+  };
+  worker.terminate = () => {
+    ended = true;
+  };
+  worker.addEventListener('message', settled, { once: true });
+  worker.addEventListener('error', settled, { once: true });
+}
+
 function blWatchWorkerLoads() {
   const listeners = new AbortController();
   const signal = listeners.signal;
@@ -46,6 +66,7 @@ function blWatchWorkerLoads() {
   };
 
   const watch = (worker) => {
+    if (blEndsLoadingWorkersLater) blEndOnceRunning(worker);
     const place = { tries: 1, runs: false, requested: false, sent: null };
     place.failed = new Promise((resolve) => {
       place.fail = resolve;

@@ -66,8 +66,8 @@ engine main had in the night before (WebKit 2.54.1), on two busy machines (load 
 - Open, in Firefox with both engines: `background`, `frame-pause` (a frame stands still for 1.6 to
   2.9 s next to typing, with main's engine 0.7 to 4.0 s, limit 1 s), `heap-above-2gib`,
   `resize-frame` and `zoom` fail in most runs, Firefox ends in about every second run of
-  `download-stream`, and a page that starts a second engine crashes in about every fourth run
-  (`crash-actions`, `profile`, `ui`, see [below](#test-coverage)).
+  `download-stream`. A page that started a second engine crashed in about every fourth run
+  (`crash-actions`, `profile`, `ui`, #890).
 - Fixed since: `network` failed in Firefox because a relay gone for about half a second left the
   error page "No connection" there for good (#840). After a longer loss Firefox itself delays the
   next attempts: pages came back 7 s after a loss of 20 s, 19 s after one of a minute.
@@ -2338,13 +2338,21 @@ browser (Safari keeps Cmd+L, T and W for itself).
 
 ## Test coverage
 
-- `engine-release-test.mjs` sometimes ends with "Target crashed" in Firefox on a loaded machine
-  (2026-12-23), also with engines from before #800 and #801 (1 of 22 runs). Firefox itself reads a null
-  pointer in a worker thread, always at the same place in `libxul.so`, right after the engine ended.
-  Workers that only idle or compile WebAssembly at their end did not reproduce it. The demo's tests
-  that start a second engine in the same page end like that more often, whether at the same place was
-  not looked at: `crash-actions-test.mjs` in 17 of 71 runs, with the engine of 2.54.1 in 3 of 17,
-  `ui-test.mjs` in 11 of 16 and 2 of 8.
+- "Target crashed" in Firefox after the end of an engine was a bug of Firefox (fixed there in 162) that
+  needs a debugger on the page, which Playwright is; the end of an engine avoids it (#890). Open: a
+  page that is reloaded or left while its engine loads workers, there Firefox ends them itself: with
+  Playwright 1.63 it crashed in 4 of 6 runs of 20 such reloads. Playwright 1.66 has Firefox 162: the engine
+  from before #890 passed `worker-end-test.mjs` in 8 of 8 runs there and 60 such reloads.
+- Two engines in one content process, Firefox 155 and 162 without a debugger (2026-12-25, a small page,
+  4 GB container): no crash in 40 second tabs opened and closed next to a running engine, 40 starts
+  after a crash of the engine, 60 starts after its end and 40 reloads, each per version. Tabs kept open
+  add about 0.43 GB each, and the kernel ended the process, with all its tabs, at the seventh engine.
+  The tests in Firefox therefore need memory: `storage-test.mjs` ends at its second tab with 3 GB and
+  peaks at 3.2 to 3.8 GB with 4 GB, and `demo/ui-test.mjs` runs out of 4 GB near its end, with the
+  engines from before and after #890.
+- `storage-test.mjs` in Firefox: `clearStorage()` right after `destroy()` was refused once in 16 runs
+  (`NoModificationAllowedError`, 2026-12-25), also seen before #890. Not analysed; probably a file handle
+  of a worker that is just ending.
 - Safari on iPad 10 and iPhone 15 (BrowserStack, 2026-12-12): a first script sometimes
   failed with a RangeError before registering its click handler. The probe took cold frames for
   a full stack; frames of a known size do not depend on the tier (#749).
