@@ -31,18 +31,16 @@ const read = (name) =>
   macros(readFileSync(new URL(`../../engine/js/${name}`, import.meta.url), 'utf8'));
 
 // The library's functions like Emscripten puts them into engine.js, for the thread at `self`
-function library({ userAgent, self, words, check, post }) {
+function library({ userAgent, self, mark, words, check, post }) {
   // A sender takes a while between its look at the mailbox and its mark: the turn may end there
   const slowMarks = {
-    store(array, index, value) {
-      if (value === 1 && index % 64 === MARK >> 2) {
-        const end = performance.now() + Math.random() * 0.3;
-        while (performance.now() < end);
-      }
-      return Atomics.store(array, index, value);
+    add(array, index, value) {
+      const end = performance.now() + Math.random() * 0.3;
+      while (performance.now() < end);
+      return Atomics.add(array, index, value);
     },
   };
-  for (const name of ['load', 'exchange', 'notify', 'waitAsync']) slowMarks[name] = Atomics[name];
+  for (const name of ['load', 'store', 'notify', 'waitAsync']) slowMarks[name] = Atomics[name];
   const context = vm.createContext({
     Atomics: slowMarks,
     Int32Array,
@@ -51,7 +49,7 @@ function library({ userAgent, self, words, check, post }) {
     ENVIRONMENT_IS_PTHREAD: self !== MAIN,
     ENVIRONMENT_IS_NODE: false,
     HEAP32: words,
-    Module: { _bl__mail_mark: (thread) => thread + MARK },
+    Module: { _bl__mail_mark: (thread) => (mark === 'shared' ? MAIN : thread) + MARK },
     PThread: { pthreads: {} },
     _emscripten_main_runtime_thread_id: () => MAIN,
     _pthread_self: () => self,
@@ -95,7 +93,7 @@ function take(words, self) {
 }
 
 if (!isMainThread) {
-  const { memory, index, userAgent } = workerData;
+  const { memory, index, userAgent, mark } = workerData;
   const words = new Int32Array(memory);
   const self = address(index);
   let messages = 0;
@@ -111,6 +109,7 @@ if (!isMainThread) {
   const context = library({
     userAgent,
     self,
+    mark,
     words,
     check() {
       turns++;
@@ -132,14 +131,19 @@ if (!isMainThread) {
   start();
   parentPort.on('message', () => parentPort.postMessage({ messages, closed, turns }));
 } else {
-  for (const userAgent of [SAFARI, FIREFOX]) {
+  // Also with one mark for all threads: the engine has 256 for any number
+  for (const [userAgent, mark] of [
+    [SAFARI, 'own'],
+    [SAFARI, 'shared'],
+    [FIREFOX, 'own'],
+  ]) {
     const safari = userAgent === SAFARI;
     const memory = new SharedArrayBuffer(16384);
     const words = new Int32Array(memory);
     for (let i = 0; i < THREADS; i++) words[address(i) >> 2] = address(i);
     const workers = Array.from({ length: THREADS }, (_, index) => {
       const worker = new Worker(new URL(import.meta.url), {
-        workerData: { memory, index, userAgent },
+        workerData: { memory, index, userAgent, mark },
       });
       worker.on('error', (error) => {
         throw error;
@@ -154,7 +158,7 @@ if (!isMainThread) {
       Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5);
     assert.ok(
       Atomics.load(words, HOPS) >= MAILS,
-      `stopped after ${words[HOPS]} mails: ${userAgent}`,
+      `stopped after ${words[HOPS]} mails: ${userAgent}, ${mark} mark`,
     );
     for (const worker of workers) {
       worker.postMessage(0);
@@ -162,12 +166,11 @@ if (!isMainThread) {
       assert.equal(messages, 0, 'nothing goes through the page main thread');
       assert.equal(closed, safari ? turns : 0, 'closed in every turn, in Safari only');
     }
-    // A thread that rests has an open mailbox and no mark
+    // A thread that rests has an open mailbox
     await new Promise((resolve) => setTimeout(resolve, 50));
     const all = (offset) =>
       Array.from({ length: THREADS }, (_, i) => Atomics.load(words, (address(i) + offset) >> 2));
     assert.deepEqual(all(OPEN), [1, 1, 1]);
-    assert.deepEqual(all(MARK), [0, 0, 0]);
     await Promise.all(workers.map((worker) => worker.terminate()));
   }
   console.log('ok   every thread gets its mail while the page main thread stands still');

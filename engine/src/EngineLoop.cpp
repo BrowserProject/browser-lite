@@ -728,6 +728,7 @@ void runNestedEventLoop(const Function<bool()>& done, const Function<bool()>& on
     auto outerStep = EngineStep::enterNestedEventLoop();
     // Called from a timer: WebCore's timers may fire again
     WebCore::TimerBase::fireTimersInNestedEventLoop();
+    closeMailbox();
     while (!done()) {
         checkMail();
         bool urgentOnly = onlyUrgent && onlyUrgent();

@@ -3,6 +3,10 @@
 
 namespace BrowserLite {
 
+// Before a nested event loop, for a task that did not begin with blTurnBegins (thread-mailbox.js): the
+// loop waits where senders look when the mailbox is closed
+void closeMailbox();
+
 // Runs what other threads sent to this one
 void checkMail();
 
