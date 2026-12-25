@@ -2437,6 +2437,11 @@ browser (Safari keeps Cmd+L, T and W for itself).
   (2026-12-25, also before #911): on an iPad 10 Safari reloaded it once after 95 s, and in 4 more runs
   there and one on an iPhone 15 the device stopped answering. Probably the memory of the process; not
   examined.
+- A turned layer that moves can leave a few pixels behind at the edge of a damage tile (2026-12-25, not
+  new): one dark line of about 10 pixels in 192 random changes. Cause open.
+- In Safari a view that changes its size while the host page is busy can show its picture squeezed or
+  stretched for that moment (from reading, 2026-12-25, not new): its canvas takes the size of each frame, which
+  Safari sets later than the picture (#929 cured it for the damage tiles, whose canvases keep their size).
 - While a view transition animates, its picture is not the specified one (2026-12-25, not new). With WebGL
   the old and the new state seem to be laid over each other instead of added (`mix-blend-mode:
   plus-lighter`): half way from red to green the page shows 25 % red and 75 % green, in a frame also the

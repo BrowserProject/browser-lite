@@ -6,7 +6,8 @@
 // that keeps coming at one place gets a region instead, a canvas of its own fitted to it, which
 // the engine drops again when it no longer needs it. A canvas may get a frame larger than itself
 // (the compositor draws all tiles in one size, engine/src/GpuRaster.h): it shows the top left
-// corner. In WebKit hosts it keeps its own size (Module.blShowFrame in engine/js/engine-pre.js). The same layer holds the canvases of the host layers above them (view-host-layers.ts).
+// corner. In WebKit hosts it keeps its own size (Module.blShowFrame in engine/js/engine-pre.js).
+// The same layer holds the canvases of the host layers above them (view-host-layers.ts).
 
 import { type HostLayerRequest, HostLayers } from './view-host-layers.js';
 
