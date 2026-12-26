@@ -2147,6 +2147,8 @@ browser (Safari keeps Cmd+L, T and W for itself).
   letters stand 0.12 em further along the line than in Chromium and 0.06 em beside its place, all
   alike: WebKit's Skia port draws them from the baseline of horizontal text instead of the vertical
   origin of the font.
+- Vertical text in SVG keeps the punctuation of horizontal text, so commas, full stops and brackets
+  stand in the wrong corner (#949 cured it for HTML).
 - An upload whose server answers 4xx or 5xx before it has everything stops after about 130 KB and
   ends only when the server gives the stream up (a minute with Node), without the upload's `load`
   event; Chromium sends the rest. curl stops sending there unless `CURLOPT_KEEP_SENDING_ON_ERROR`
