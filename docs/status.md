@@ -2498,7 +2498,7 @@ browser (Safari keeps Cmd+L, T and W for itself).
   sizes of masks, glyphs and filters has none any more. Other code has and may go wrong unseen: Skia's
   loops over pixels (blurs in `SkMaskBlurFilter.cpp` and `SkBlurEngine.cpp`, smoothed clips in
   `SkAAClip.cpp`, copies of glyphs, scaled images, the raster pipeline), where a lost half is mostly a
-  wrong color, the corners of what the GPU draws (`GrQuadUtils.cpp`, tessellation), and vectors in WebKit
+  wrong color, operations on paths (`src/pathops`), the corners of what the GPU draws (`GrQuadUtils.cpp`, tessellation), and vectors in WebKit
   itself (FreeType's outlines, WebCore's rects, the search in strings).
   It also never ended a wait of 1 ns now and then (#919); other waits with a time limit are not known to
   hang.
