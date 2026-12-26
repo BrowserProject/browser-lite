@@ -2274,6 +2274,9 @@ browser (Safari keeps Cmd+L, T and W for itself).
 - Pinch zoom: `visualViewport` events only at the end of the gesture; two fingers wait for the
   page's touchstart answers even without blocking listeners (the zoom catches up with the kept
   movement, #505), where Chrome zooms at once.
+- When content above the view grows in the last moment of a smooth scroll to the top, the page can end by
+  that much below the top (13 px in 1 of 6 cases of `core/scroll-anchoring-test.mjs`): the adjustment
+  arrives after the scroll has ended.
 - A script that scrolls the page to an absolute place while the user scrolls overwrites the wheel steps
   it did not know yet, as in WebKit. Chromium adds them. A page that calls `scrollTo(0, scrollY)` all the
   time lost 100 to 500 of 2000 px in 3 of 16 loads (2026-12-26).

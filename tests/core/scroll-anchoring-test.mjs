@@ -113,8 +113,9 @@ const INPUTS = {
   smooth: () => read(`scroller.scrollBy({ top: 3000, behavior: 'smooth' })`),
   top: () => read(`scroller.scrollTo({ top: 0, behavior: 'smooth' })`),
 };
-// Where the page is after a scroll by a script, from its start: growth does not count
-const PLACE = { smooth: 3000, top: -30000 };
+// Where a scroll by a script ends, from its start. What grows after it moves the page along again, and
+// at the top the last row that grew before the end can come after it
+const PLACE = { smooth: [3000, 3000 + 40 * 13], top: [-30000, -30000 + 13] };
 
 // A fling ends when it is slower than 60 px/s, about 15 px before its curve does
 const TOLERANCE = { wheel: 0, keys: 3, fling: 15, smooth: 3, top: 0 };
@@ -155,9 +156,12 @@ async function scroll(input, where, how, round) {
 for (const where of ['page', 'box'])
   for (const input of Object.keys(INPUTS)) {
     const { distance: expected } = await scroll(input, where, 'none', 0);
+    const [least, most] = PLACE[input] ?? [expected, expected];
+    const isPlace = (distance) =>
+      distance >= least - TOLERANCE[input] && distance <= most + TOLERANCE[input];
     check(
       `${where}, ${input}: scrolls`,
-      PLACE[input] ? Math.abs(expected - PLACE[input]) <= TOLERANCE[input] : expected > 300,
+      Math.abs(expected) > 300 && isPlace(expected),
       `${expected} px`,
     );
     for (const how of ['late', 'scroll', 'busy']) {
@@ -165,9 +169,9 @@ for (const where of ['page', 'box'])
       for (let round = 0; round < ROUNDS; round++)
         runs.push(await scroll(input, where, how, round));
       check(
-        `${where}, ${input}, ${how}: ends where it does without growth`,
-        runs.every(({ distance }) => Math.abs(distance - expected) <= TOLERANCE[input]),
-        `${runs.map(({ distance }) => distance).join(', ')} of ${expected} px`,
+        `${where}, ${input}, ${how}: ends in its place`,
+        runs.every(({ distance }) => isPlace(distance)),
+        `${runs.map(({ distance }) => distance).join(', ')} of ${least} to ${most} px`,
       );
       check(
         `${where}, ${input}, ${how}: the picture shows the layout`,
