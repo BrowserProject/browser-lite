@@ -51,6 +51,24 @@ export function outside([x, y]: [number, number], width: number, height: number)
 // MouseEvent.buttons bit of each MouseEvent.button (left, middle, right, back, forward)
 const BUTTON_BITS: Record<number, number> = { 0: 1, 1: 4, 2: 2, 3: 8, 4: 16 };
 
+/**
+ * The moves a pointermove of the host stands for, oldest first, when it joined several (browsers
+ * send one per frame, a pen or finger moves more often); the last one is the event itself. Empty
+ * for a single move. offset: from the point of the event; age: ms before it.
+ */
+export function joinedMoves(
+  e: PointerEvent,
+): { move: PointerEvent; offsetX: number; offsetY: number; age: number }[] {
+  const moves = e.getCoalescedEvents?.() ?? [];
+  if (moves.length < 2) return [];
+  return [...moves.slice(0, -1), e].map((move) => ({
+    move,
+    offsetX: move.clientX - e.clientX,
+    offsetY: move.clientY - e.clientY,
+    age: Math.max(0, e.timeStamp - move.timeStamp),
+  }));
+}
+
 interface Pinch {
   x: number;
   y: number;
@@ -217,15 +235,27 @@ export function attachPointerInput(view: ViewImpl, signal: AbortSignal): void {
       return;
     }
     // Over the embedding page the page's drag left the view
-    const [mx, my] = dragOut.move(e) ? outsideView([x, y]) : [x, y];
+    const left = dragOut.move(e);
+    const [mx, my] = left ? outsideView([x, y]) : [x, y];
+    const [movementX, movementY] = [e.movementX || 0, e.movementY || 0];
+    // What the movements of the joined moves leave over belongs to the last one
+    let [restX, restY] = [movementX, movementY];
+    const moves = (left ? [] : joinedMoves(e)).map(({ move, offsetX, offsetY, age }) => {
+      const last = move === e;
+      const [dx, dy] = last ? [restX, restY] : [move.movementX || 0, move.movementY || 0];
+      restX -= dx;
+      restY -= dy;
+      return { x: x + offsetX, y: y + offsetY, movementX: dx, movementY: dy, age };
+    });
     module._bl_mouse_move(
       view.id,
       mx,
       my,
-      e.movementX || 0,
-      e.movementY || 0,
+      movementX,
+      movementY,
       e.buttons,
       modifierBits(e),
+      moves.length ? view.host.text(JSON.stringify(moves)) : 0,
     );
   });
   // The mouse left the view (to the UI around it or an overlay above it): a move just outside
@@ -237,7 +267,7 @@ export function attachPointerInput(view: ViewImpl, signal: AbortSignal): void {
   on('pointerleave', (e) => {
     if (e.pointerType === 'touch' || captured) return;
     const [x, y] = outsideView(view.position(e));
-    module._bl_mouse_move(view.id, x, y, 0, 0, e.buttons, modifierBits(e));
+    module._bl_mouse_move(view.id, x, y, 0, 0, e.buttons, modifierBits(e), 0);
   });
   on(
     'contextmenu',

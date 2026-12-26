@@ -5,7 +5,7 @@ if (typeof Module === 'undefined')
   var Module = {};
 
 // abiVersion of engine/abi.json: the host refuses an engine of another contract
-Module.blAbiVersion = 59;
+Module.blAbiVersion = 60;
 
 // The host is WebKit: Safari, on iPhone and iPad every browser
 var blWebKitHost =

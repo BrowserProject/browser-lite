@@ -1,0 +1,37 @@
+diff --git a/Source/WebCore/page/PointerCaptureController.cpp b/Source/WebCore/page/PointerCaptureController.cpp
+index 30f9d501c..eb26dd8cd 100644
+--- a/Source/WebCore/page/PointerCaptureController.cpp
++++ b/Source/WebCore/page/PointerCaptureController.cpp
+@@ -261,9 +261,22 @@ void PointerCaptureController::dispatchEventForTouchAtIndex(EventTarget& target,
+ 
+     RELEASE_ASSERT(is<Element>(target));
+ 
++#if PLATFORM(WASM)
++    // browser-lite: a finger that rests while another one moves has no pointermove
++    auto state = platformTouchEvent.touchPoints().at(index).state();
++    if (state == PlatformTouchPoint::State::TouchStationary)
++        return;
++#endif
++
+     auto mapToPointerEvents = [&](const Vector<PlatformTouchEvent>& events) -> Vector<Ref<PointerEvent>> {
++#if PLATFORM(WASM)
++        // browser-lite: the coalesced events have the same touch points as the event itself (WebView::touchEvent)
++        if (state != PlatformTouchPoint::State::TouchMoved)
++            return { };
++#else
+         if (index)
+             return { PointerEvent::create(platformTouchEvent, { }, { }, Event::CanBubble::No, Event::IsCancelable::No, index, isPrimary, view, touchDelta) };
++#endif
+ 
+         return WTF::map(events, [&](const auto& event) {
+             return PointerEvent::create(event, { }, { }, Event::CanBubble::No, Event::IsCancelable::No, index, isPrimary, view, touchDelta);
+MM Source/JavaScriptCore/interpreter/Interpreter.cpp
+ M Source/WebCore/Modules/fetch/FetchBodySource.cpp
+AM Source/WebCore/PlatformWasm.cmake
+MM Source/WebCore/page/PointerCaptureController.cpp
+MM Source/WebCore/platform/ScrollbarsController.cpp
+ M Source/WebCore/platform/network/curl/CurlStream.cpp
+ M Source/WebCore/platform/network/curl/CurlStream.h
+ M Source/WebCore/platform/network/curl/CurlStreamScheduler.cpp
+ M Source/WebCore/platform/network/curl/CurlStreamScheduler.h
+AD Source/WebCore/platform/wasm/ScrollbarsControllerWasm.cpp

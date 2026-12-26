@@ -636,7 +636,8 @@ out in each image's load listener. The events of a page in the back/forward cach
 comes back or goes for good (patch 0230, #821). Hidden
 views wait while the user works in a visible one (#364, see Threads). Waiting mouse moves coalesce (#350)
 into one move whose `PointerEvent.getCoalescedEvents()` lists them all, each with its own position,
-movement and time; every other trusted pointermove lists itself (#492).
+movement and time; every other trusted pointermove, also of a finger, lists the moves the host browser
+had joined in its event (`joinedMoves` in `input.ts`), or itself (#492, #983).
 Mouse events carry the host's pressed buttons (`MouseEvent.buttons`, which also gives
 `PointerEvent.pressure`); a further button pressed or released while one is held (a host
 `pointermove` with a `button`) becomes a mousedown or mouseup (#370).

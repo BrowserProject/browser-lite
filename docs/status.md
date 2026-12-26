@@ -492,7 +492,9 @@ Real devices on BrowserStack, demo builds of the working tree:
   mouseout and mouseleave on the first move after back or forward to a cached page (#398),
   taps under the overlay scrollbars at the right edge on phones (#413), no hover and mouseover from a
   scroll after a tap (#426), no link address bubble after a tap (#515), `PointerEvent.getCoalescedEvents()` with every host move a pointermove
-  stands for (#492; before, empty for every trusted move). WebCore's own pointermove after a
+  stands for (#492; before, empty for every trusted move), of a mouse, a pen or a finger, with the
+  points the host browser had joined (#983; before, empty for fingers, so a stroke in tldraw was a
+  dot). A pen is a mouse for the pages. WebCore's own pointermove after a
   scroll still has an empty list, as in upstream WebKit.
   Input runs before the engine's queued work (#347), waiting mouse moves coalesce (#350), the
   parser yields after 50 ms (#349): on 20min.ch locally the 90th percentile of input latency
