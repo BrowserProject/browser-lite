@@ -49,19 +49,31 @@ Moto G71, Galaxy S25, Pixel 9, macOS Safari, Windows Firefox, Chrome and Edge. I
 ## Page loads on phones (2026-12-26)
 
 Recorded copies of pages, answered by a server behind the same relay and tunnel, as a first visit; the
-numbers are in decisions 931 to 933, 953 and 954.
+numbers are in decisions 931 to 933, 953, 954 and 966 to 969.
 
 - V8's code cache works: on a later start the Moto makes the first view in 0.1 instead of 0.9 to 1.6 s, and
   a page opened with it paints after a third of the time.
-- Open: a first start. On the Moto about 3 s pass from the view to the commit of a page that the
-  network answers in 0.3 s: the first view, curl, the cookies and the page extensions run code for the
-  first time.
+- Open: a first start. On the Moto 2.4 to 3 s pass from the view to the commit of a page that the
+  network answers in 0.3 s. The engine thread works all that time: about 0.8 to 1.3 s for the first view
+  (style of the empty document, its layers), 0.4 to 0.8 s for its frames, 0.3 s for the WebGL contexts,
+  0.6 s for the page extensions. Nothing there waits for the network, and an earlier commit alone
+  brings the first paint hardly forward (#967). Not worth it either: the WebGL contexts later (#968),
+  a start with fewer workers (#969).
+- V8 writes its code cache anew for each MB of code it has optimized, up to 29 MB each time (Chromium on
+  a desktop). One engine keeps it (12 later starts on the Moto over 8 sites). But phones that load two
+  engines in turn lose it now and then, the next start is then as slow as a first one. So comparisons
+  of two engines there need a first round that does not count, and leave out later starts whose page
+  commits after more than 1 s.
 - Open: a page opened with the start gains nothing from the warm-up (#932), which leaves about 12 MB more
   in the engine memory until the next collections.
 - Open: the gap to native, load events of 0.4 to 2.9 s on the Pixel. In a warm engine the profile of a
   load is flat: parsing scripts and making bytecode 15 to 45 %, running them 10 to 50 %, style 5 to 35 %,
-  parsing style sheets 5 to 20 %. JavaScriptCore could check scripts for syntax on another thread like V8,
-  not tried.
+  parsing style sheets 5 to 20 %. Checking the syntax of scripts on another thread gained nothing on
+  phones (#966). The larger part is on the first call of each function, when it is parsed again and
+  gets its bytecode: 0.9 to 1.6 s per page on the Moto, 0.26 to 0.46 s on the Pixel (3 sites with much
+  script, up to the last one, some of it after the load event). Only keeping bytecode between loads
+  would save that; a cache of it brought nothing on GitHub's runners (#215) and was never measured on a
+  phone.
 - Open: with the warm-up on and `engine.compositing: false` the view often paints on the CPU after the
   start (5 of 6 runs of `core/compositing-test.mjs`): its first frame seems to come before the WebGL
   context. The suites run without the warm-up, so CI does not show it.
