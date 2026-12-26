@@ -90,6 +90,10 @@ isolation.
 | `lazy/icu/` (ICU data beyond the linked core, 2564 files, loaded on first use) | about 17 MB | about 6 MB |
 | `lazy/fonts/` (Arimo, Tinos, Cousine, Noto Serif, Mono, italics, scripts, symbols, CJK and emoji slices, 694 files, loaded on first use) | about 29 MB | about 17 MB |
 
+A proxy or CDN in front of the server has to pass Brotli on, check it with the network tools of a browser. Behind a
+Cloudflare quick tunnel visitors got gzip (15 instead of 10 MB for `engine.wasm`), and the unpacked 50 MB
+when the server answered in Brotli or zstd with `no-transform`: 12 to 28 s instead of 2 s on an iPhone 15.
+
 A first visit transfers about 11 MB with Brotli before the engine starts and 6 MB more in the
 background; a page that needs code of a chunk before it arrived waits for that chunk (#238). Later visits come from the HTTP cache and Chrome's code cache (about 16 MB
 of compiled engine code from the second start on). `createBrowser` requests the three files at
