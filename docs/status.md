@@ -679,7 +679,8 @@ Real devices on BrowserStack, demo builds of the working tree:
   resolves with the active worker set like in Chrome, #483: before, the registration still showed
   only the installing worker and `ready.active.postMessage()` threw; service and shared workers
   fetch `blob:` URLs of their pages like in Chrome, #484: before, every such fetch failed with
-  "Load failed"), Cache API,
+  "Load failed"; a worker that passes requests on reaches other origins with CORS, #982: before,
+  gazzetta.it had no menu from the second visit on), Cache API,
   OPFS, IndexedDB with limit (#179), CryptoKeys in IndexedDB, `structuredClone` and
   `postMessage` like Chrome (#527: before, every one threw `DataCloneError`, so WhatsApp Web
   never showed its QR code and reported a database error), cookies (also of a host that is itself
@@ -2394,7 +2395,7 @@ browser (Safari keeps Cmd+L, T and W for itself).
   host page through its clear parts instead of the page content under it; only copied frames
   keep the alpha (#442). A fix would find the alpha in a decoded frame and refuse the overlay;
   no media API tells it. In Safari hosts VP8 and VP9 with alpha are opaque, as in Safari itself (#939).
-- Service workers: Push, Background Sync, Background Fetch. A worker stops as soon as the last
+- Service workers: Push, Background Sync, Background Fetch, a `fetch` event for `sendBeacon()`. A worker stops as soon as the last
   client of its origin is gone (WebKit's behaviour without its process termination delay, which
   Safari has at 10 s and Chrome keeps a worker 30 s idle), also with a request it just started or
   a message event it extends with `waitUntil()`: a worker that reports after

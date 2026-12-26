@@ -51,7 +51,8 @@ it (#103, #483). WebCore calls the Cache API's connection on the thread of the p
 that uses it (WebKit2's only sends messages), so the engine's runs a worker's call on the engine
 thread and settles its promise with a copy for the worker (#567). Like WebKit2's, the page a
 service worker or shared worker runs in has no sandbox, so its placeholder document, which the
-worker's loads are checked against, has the worker's origin (#484). The workers share the engine's process, so a service worker that does
+worker's loads are checked against, has the worker's origin (#484). A service worker gets the
+page's request without the headers the loader added for the network (#982). The workers share the engine's process, so a service worker that does
 not stop within WebKit's 10 s (blocked in the host, in WebAssembly or a RegExp, where termination
 cannot reach it) is given up instead of ending the process: its thread is left to run, the server
 counts the worker as ended and can start it again (patch 0111, #512); its events still pending end
