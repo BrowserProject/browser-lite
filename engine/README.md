@@ -94,6 +94,7 @@ ran before the messages of ports and workers posted before its deadline) comes a
   - `overdue-timers.js`, `thread-mailbox.js` (`--js-library`), `sync-requests.js`: what Safari's run loop
     of a worker needs after long tasks, for a wake-up by another thread and in synchronous requests
     (#886, #911, #748)
+  - `thread-garbage.js`: makes WebKit hosts collect the garbage of the threads (#942)
   - `workers.js`: loaded web workers for new threads, a reserve refilled in the background; a
     worker whose `engine.js` did not load is replaced, its thread moves to the replacement
   - `webgl-frames.js`: finished frames of WebGL canvases as bitmaps from the engine thread's worker to
@@ -193,7 +194,8 @@ ran before the messages of ports and workers posted before its deadline) comes a
     pages' loads and the user are quiet, #703), `InterfaceObjects.cpp` (the interface objects of a
     window read ahead in a realm of the engine's own in idle time, #709), `ThreadStop.cpp` (the
     threads leave their waits at the end of the engine, #770), `ThreadMailbox.cpp` (the states
-    of the threads' mailboxes in Safari, #886, #911),
+    of the threads' mailboxes in Safari, #886, #911), `ThreadGarbage.cpp` (a sleeping thread goes
+    on with its garbage collection in Safari, #942),
     `FontPrefetch.cpp`
     (the fonts and dictionaries the rendered text outside Latin-1 needs, fetched side by side), `FontArrival.cpp`
     (fonts the text went on without arrived: the text that may take them is laid out again),

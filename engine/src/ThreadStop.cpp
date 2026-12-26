@@ -11,6 +11,8 @@
 #include "config.h"
 #include "ThreadStop.h"
 
+#include "ThreadGarbage.h"
+
 #include <array>
 #include <atomic>
 #include <climits>
@@ -54,7 +56,7 @@ extern "C" int __wrap_emscripten_futex_wait(volatile void* address, uint32_t val
     if (emscripten_is_main_browser_thread())
         return __real_emscripten_futex_wait(address, value, milliseconds);
     auto* wait = listWait(address);
-    int result = s_stopping.load() ? 0 : __real_emscripten_futex_wait(address, value, milliseconds);
+    int result = s_stopping.load() ? 0 : waitForFutex(address, value, milliseconds);
     if (wait)
         wait->store(nullptr);
     endThreadIfStopping();

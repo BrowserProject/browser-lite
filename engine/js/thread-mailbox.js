@@ -67,8 +67,9 @@ addToLibrary({
       blMailbox.inTurn = false;
       if (performance.now() - start > BL_LONG_TURN_MS) blTimersDueNow();
       // The thread may have ended meanwhile, its memory is another one's then
-      if (_pthread_self() !== thread) return;
+      if (_pthread_self() !== thread) return blCountTurns(BL_TURNS_OF_AN_END);
       blMailbox.turns++;
+      blCountTurns(1);
       if (blMailbox.awaited === thread) {
         blWatchMailbox();
         Atomics.store(HEAP32, box + 1, BL_MAILBOX.WATCHED);

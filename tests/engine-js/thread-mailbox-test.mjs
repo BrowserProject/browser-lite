@@ -123,6 +123,7 @@ function library({ userAgent, self, words, check, post, browser }) {
     setTimeout: timeout,
     waitAsyncPolyfilled: false,
   });
+  vm.runInContext(read('thread-garbage.js'), context);
   vm.runInContext(read('overdue-timers.js').replaceAll('!ENVIRONMENT_IS_NODE', 'true'), context);
   context.addToLibrary = (functions) => {
     for (const [name, value] of Object.entries(functions)) {

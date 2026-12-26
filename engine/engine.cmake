@@ -84,6 +84,7 @@ add_executable(BrowserLiteEngine
     ${BL_ENGINE_SRC}/SpellingMenu.cpp
     ${BL_ENGINE_SRC}/Storage.cpp
     ${BL_ENGINE_SRC}/ThreadMailbox.cpp
+    ${BL_ENGINE_SRC}/ThreadGarbage.cpp
     ${BL_ENGINE_SRC}/ThreadStop.cpp
     ${BL_ENGINE_SRC}/TouchSelection.cpp
     ${BL_ENGINE_SRC}/UserContent.cpp
@@ -282,6 +283,8 @@ set(BL_PRE_JS
     # Synchronous requests of the engine threads
     overdue-timers.js
     sync-requests.js
+    # Garbage of the threads in Safari
+    thread-garbage.js
     # Deferred engine code of a split engine.wasm (tools/split-engine.mjs)
     deferred.js
     # Machine stacks that threads lend each other in Safari (engine/jit/LentStack.cpp)
