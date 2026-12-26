@@ -1,7 +1,7 @@
 // Compositing with layers (engine.compositing: true): colors of the tiles, CSS animation
 // (transform) without new painting, a fixed bar while scrolling, blur filter, shadows of the
 // contents of a filtered layer, a child that leaves its masked parent, the edges of an enlarged
-// mask and a WebGL canvas in a layer. Animation and scrolling go on while the JS of the page blocks (compositor and scroll
+// mask, a blended group with opacity and a WebGL canvas in a layer. Animation and scrolling go on while the JS of the page blocks (compositor and scroll
 // thread). After a GPU loss without layers, after the restore new views with layers.
 // Without the compositor (compositing: false) the engine worker paints on the GPU itself, and
 // there again after loss and restore. CSS filters: reuse, frame rate, comparison with the CPU.
@@ -55,6 +55,10 @@ const PAGE = `<!doctype html><title>Compositing test</title>
 <div style="position:absolute;top:420px;left:800px;filter:blur(2px)"><div style="width:60px;height:30px;box-shadow:0 50px 0 rgb(255,0,0)"></div></div>
 <div style="position:absolute;top:60px;left:700px;width:60px;height:60px;background:rgb(200,200,200);mask-image:linear-gradient(#000,#000)"><div style="width:60px;height:60px;background:rgb(255,0,0);will-change:transform;transform:translateY(40px)"></div></div>
 <div style="position:absolute;top:160px;left:700px;width:40px;height:40px;background:rgb(0,0,0);mask-image:linear-gradient(#000,#000);will-change:transform;transform:scale(3);transform-origin:0 0"></div>
+<div style="position:absolute;top:240px;left:200px;width:60px;height:60px;background:rgb(255,255,0)"></div>
+<div style="position:absolute;top:240px;left:200px;background:rgb(0,255,255);mix-blend-mode:multiply;opacity:0.5;will-change:transform"><div style="width:60px;height:60px;background:rgb(0,255,255);will-change:transform"></div></div>
+<div style="position:absolute;top:320px;left:200px;width:60px;height:60px;background:rgb(255,255,0)"></div>
+<div style="position:absolute;top:320px;left:200px;background:rgb(0,255,255);mix-blend-mode:multiply;opacity:0.5;backdrop-filter:invert(1);will-change:transform"><div style="width:60px;height:60px;background:rgb(0,255,255);will-change:transform"></div></div>
 <div id="late" style="position:absolute;top:1000px;left:20px;width:60px;height:60px;background:rgb(0,128,0)"></div>
 <div id="trap" style="position:absolute;top:1200px;left:20px;width:300px;height:200px;background:rgb(200,200,200)"></div>
 <div id="box" style="position:absolute;top:1200px;left:400px;width:200px;height:200px;overflow:auto"><div style="height:300px;background:rgb(255,0,255)"></div><div style="height:700px;background:rgb(0,255,255)"></div></div>
@@ -122,6 +126,20 @@ check(
   'compositing is on',
   logs.some((line) => /Compositor: own thread/.test(line)) &&
     !logs.some((line) => /compositing off/.test(line)),
+);
+
+const blended = await pixelAt(230, 270);
+check(
+  'a group with opacity blends with what is below it (mix-blend-mode)',
+  near(blended, [128, 255, 0]),
+  JSON.stringify(blended),
+);
+
+const blendedBackdrop = await pixelAt(230, 350);
+check(
+  'a group with opacity and a backdrop filter blends with the filtered backdrop, like in Chromium',
+  near(blendedBackdrop, [128, 128, 128]),
+  JSON.stringify(blendedBackdrop),
 );
 
 // The animation runs: the black box is sometimes left, sometimes further right. Left edge of

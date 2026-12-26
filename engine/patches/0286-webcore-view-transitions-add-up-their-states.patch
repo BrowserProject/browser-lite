@@ -1,0 +1,64 @@
+diff --git a/Source/WebCore/platform/graphics/skia/SkiaCompositingLayer.cpp b/Source/WebCore/platform/graphics/skia/SkiaCompositingLayer.cpp
+index 5ee21d9b5..4a998068b 100644
+--- a/Source/WebCore/platform/graphics/skia/SkiaCompositingLayer.cpp
++++ b/Source/WebCore/platform/graphics/skia/SkiaCompositingLayer.cpp
+@@ -2227,10 +2227,20 @@ void SkiaCompositingLayer::paintWithOpacity(SkCanvas& canvas, PaintContext& cont
+ 
+     SkPaint layerPaint;
+     layerPaint.setAlphaf(context.opacity);
++    // browser-lite: a group with opacity blends with what is below it as a whole. Blended within its own surface it
++    // would meet nothing there and be drawn over the rest (the cross fade of a view transition). With a backdrop filter it
++    // meets the filtered backdrop, which is within the group.
++    if (auto blendMode = context.blendMode ? context.blendMode : (m_backdrop.filter ? std::nullopt : m_blendMode))
++        layerPaint.setBlendMode(*blendMode);
++    SetForScope scopedOwnBlendMode(m_blendMode, m_backdrop.filter ? m_blendMode : std::nullopt);
++    SetForScope scopedShouldBlend(m_shouldBlend, m_blendMode || std::ranges::any_of(m_children, [](auto& child) {
++        return !!child->m_blendMode;
++    }));
+     for (const auto& rect : overlapRects) {
+         SkAutoCanvasRestore autoRestore(&canvas, true);
+         paintWithIntermediateSurface(canvas, context, rect, &layerPaint, [&](SkCanvas& canvas, PaintContext& context) {
+             SetForScope scopedOpacity(context.opacity, 1);
++            SetForScope scopedBlendMode(context.blendMode, std::nullopt);
+             paintWithReplica(canvas, context);
+         });
+     }
+diff --git a/Source/WebCore/rendering/RenderLayer.cpp b/Source/WebCore/rendering/RenderLayer.cpp
+index 1a159c5db..7118c8b5b 100644
+--- a/Source/WebCore/rendering/RenderLayer.cpp
++++ b/Source/WebCore/rendering/RenderLayer.cpp
+@@ -4138,6 +4138,10 @@ void RenderLayer::paintList(LayerList layerIterator, GraphicsContext& context, c
+                 continue;
+             if (childLayer->renderer().isViewTransitionPseudo())
+                 continue;
++        } else if (childLayer->renderer().capturedInViewTransition() && !compositor().hasAcceleratedCompositing()) {
++            // browser-lite: without compositing an element of a running view transition shows only in the pictures of its
++            // pseudo-elements, which its layers would move into
++            continue;
+         }
+         childLayer->paintLayer(context, paintingInfo, paintFlags);
+     }
+diff --git a/Source/WebCore/rendering/RenderViewTransitionCapture.cpp b/Source/WebCore/rendering/RenderViewTransitionCapture.cpp
+index 6ca0de6ba..1dafaae77 100644
+--- a/Source/WebCore/rendering/RenderViewTransitionCapture.cpp
++++ b/Source/WebCore/rendering/RenderViewTransitionCapture.cpp
+@@ -31,7 +31,9 @@
+ #include "PaintInfo.h"
+ #include "RenderBoxModelObjectInlines.h"
+ #include "RenderLayer.h"
++#include "RenderLayerCompositor.h"
+ #include "RenderObjectInlines.h"
++#include "RenderView.h"
+ #include "StyleContain.h"
+ #include "StyleObjectViewBox.h"
+ #include <wtf/TZoneMallocInlines.h>
+@@ -50,7 +52,8 @@ RenderViewTransitionCapture::~RenderViewTransitionCapture() = default;
+ 
+ bool RenderViewTransitionCapture::canUseExistingLayers() const
+ {
+-    return !hasNonVisibleOverflow() && style().objectViewBox().isNone();
++    // browser-lite: without compositing there are no layers, so the new state is painted from a picture as well
++    return !hasNonVisibleOverflow() && style().objectViewBox().isNone() && view().compositor().hasAcceleratedCompositing();
+ }
+ 
+ RefPtr<ImageBuffer> RenderViewTransitionCapture::image()

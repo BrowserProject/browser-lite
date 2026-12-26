@@ -2452,11 +2452,6 @@ browser (Safari keeps Cmd+L, T and W for itself).
 - In Safari a view that changes its size while the host page is busy can show its picture squeezed or
   stretched for that moment (from reading, 2026-12-25, not new): its canvas takes the size of each frame, which
   Safari sets later than the picture (#929 cured it for the damage tiles, whose canvases keep their size).
-- While a view transition animates, its picture is not the specified one (2026-12-25, not new). With WebGL
-  the old and the new state seem to be laid over each other instead of added (`mix-blend-mode:
-  plus-lighter`): half way from red to green the page shows 25 % red and 75 % green, in a frame also the
-  color of the page around it. Without WebGL a named box is half transparent then: its new state is
-  not painted, as `RenderViewTransitionCapture::canUseExistingLayers` counts on layers.
 - In Playwright's WebKit without WebGL a view sometimes stops painting after about 30 s, a resize and a
   change right after it (7 of 20 rounds of a test, 2026-12-24). The page itself goes on. Cause open.
 - On an iPhone 15 the last write of the storage when a page is left runs into its limit of 500 ms

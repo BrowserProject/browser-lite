@@ -3,6 +3,8 @@
 // its layers and also layers that came right before the transition; then the changed page shows.
 // Before, an area whose layers went turned empty at once, and a frame that changed meanwhile
 // never showed another change (a YouTube page in a frame stayed white while its video played on).
+// While the animations run the old and the new state add up (mix-blend-mode: plus-lighter), also
+// without WebGL, where the pseudo-elements are painted into the picture of the page.
 // Without WebGL the changes show as they come, but the engine goes on (it ended before), also when
 // the page gets or loses a scrollbar in a transition because the view changes its size, and after
 // the compositor lost its GPU.
@@ -254,6 +256,9 @@ const PLACES = [
   [400, 400],
 ];
 const CHANGED = [GREEN, GREEN, BLUE, GREEN];
+// Half red and half green added up; the box is the same before and after, so it stays opaque
+const BOTH = [112, 96, 0];
+const HALF_WAY = [BOTH, BLUE, BOTH, BOTH];
 const all = (color) => PLACES.map(() => color);
 // What a page (in a frame with `frame`) does, once its transition is half way with `half`; `hide`:
 // the view is hidden for a moment then. `colors`: what the places show afterwards. The promise
@@ -364,11 +369,11 @@ async function runEnded(label, params) {
     if (half) {
       await evaluateThere('start()');
       await results.wait('ready');
-      const both = await waitFor(async () => {
-        const [box, , , background] = await seen();
-        return !near(box, BLUE) && !near(background, RED) && !near(background, GREEN);
-      });
-      check(`${name}: shows both states`, both, JSON.stringify(await seen()));
+      check(
+        `${name}: shows half of each state`,
+        await shows(HALF_WAY),
+        JSON.stringify(await seen()),
+      );
     }
     if (script) await evaluateThere(script);
     if (hide) await setVisible(false);
