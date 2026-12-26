@@ -2,6 +2,8 @@
 const SETTLE_MS = 200;
 // How far the picture may lie behind a pause: Chromium shows a frame up to two refreshes late
 const PAUSE_SECONDS = 0.1;
+// Close enough to the end to be in the last frame, which can end where the video does
+const END_SECONDS = 0.001;
 
 /**
  * Brings the picture of a host `<video>` that paused or ended to the frame of its time (#903).
@@ -45,7 +47,7 @@ export class StoppedVideo {
       if (video.paused && !this.sought && this.isLate()) {
         this.sought = true;
         // The last frame can end where the video does (a seek there shows none) or start there
-        this.seeks = video.ended ? [currentTime - 0.001, currentTime] : [currentTime];
+        this.seeks = video.ended ? [currentTime - END_SECONDS, currentTime] : [currentTime];
         video.currentTime = this.seeks[0] as number;
       }
       this.settled();
@@ -73,11 +75,15 @@ export class StoppedVideo {
     clearTimeout(this.settling);
   }
 
-  // Not without a presented frame (a hidden host page shows none) and not in a live stream, which
-  // cannot seek to where it stands
+  // Not without a presented frame (a hidden host page shows none) and not where the video cannot seek
+  // to where it stands: a live stream, or a file whose server knows no ranges, where every seek of
+  // Chromium goes to the start (#937)
   private isLate(): boolean {
     const { video, shownTime, frameSeconds } = this;
     if (shownTime < 0 || video.seeking || !Number.isFinite(video.duration)) return false;
+    const { seekable } = video;
+    const seekableEnd = seekable.length ? seekable.end(seekable.length - 1) : 0;
+    if (seekableEnd < video.currentTime - END_SECONDS) return false;
     if (document.visibilityState !== 'visible') return false;
     const frame = 1.5 * (Number.isFinite(frameSeconds) ? frameSeconds : PAUSE_SECONDS);
     return video.currentTime - shownTime > (video.ended ? frame : Math.max(PAUSE_SECONDS, frame));

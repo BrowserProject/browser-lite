@@ -15,6 +15,7 @@ function setup(t, visibilityState = 'visible') {
     ended: false,
     seeking: false,
     duration: 2,
+    seekable: { length: 1, end: () => video.duration },
     time: 0,
     get currentTime() {
       return this.time;
@@ -76,6 +77,18 @@ test('stopped video: long frames, live streams and hidden pages stay as they are
   video.duration = 9;
   document.visibilityState = 'hidden';
   stop(9, true);
+  assert.equal(seeks.length, 0);
+});
+
+test('stopped video: a file that cannot seek keeps its picture', (t) => {
+  const { video, stopped, seeks, stop } = setup(t);
+  for (const time of [0, 0.04]) stopped.presented(time);
+  // Chromium with a server that knows no ranges
+  video.seekable = { length: 1, end: () => 0 };
+  stop(2, true);
+  stop(1);
+  video.seekable = { length: 0 };
+  stop(1);
   assert.equal(seeks.length, 0);
 });
 

@@ -3,7 +3,8 @@
 // painted into the page (BL_VIDEO_OVERLAY=0) and with the video overlay (#232), and the last one also
 // when no frame got to the screen for a while before the end (#903). In the ended and seeked events,
 // which always come, the page's canvas.drawImage(video) draws that frame (#904), and currentTime is
-// that of the frame, also after a pause (#905).
+// that of the frame, also after a pause (#905). A file whose server knows no ranges cannot seek: there
+// the frame of before stays, and the first one does not come back (#937).
 //
 // Every frame of the clip shows its number in 8 black and white fields. The expected number is the one
 // the host's own <video> shows, which plays the clip.
@@ -163,7 +164,7 @@ const video = document.getElementById('video');
 const readVideo = ${readVideo};
 const until = (type) => new Promise((resolve) => video.addEventListener(type, resolve, { once: true }));
 async function source() {
-  if (location.search !== '?mse') return '/clip.webm';
+  if (location.search !== '?mse') return '/clip.webm' + location.search;
   const media = new MediaSource();
   media.addEventListener('sourceopen', async () => {
     const buffer = media.addSourceBuffer('video/webm; codecs="vp8"');
@@ -202,6 +203,8 @@ const browser = await launch({ args: SWIFTSHADER });
 const CLIP = await countingClip(browser, 40);
 const { url: siteURL } = await serve((req, res) => {
   if (req.url === '/clip.webm') serveBytes(req, res, CLIP, 'video/webm');
+  else if (req.url === '/clip.webm?whole')
+    res.writeHead(200, { 'Content-Type': 'video/webm' }).end(CLIP);
   else res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }).end(PAGE);
 });
 const stack = await startStack();
@@ -262,6 +265,17 @@ async function scenario(label, search, params) {
       console.log(log.map((line) => `     ${line}`).join('\n'));
     Object.assign(count, { wrong: 0, wrongDraws: 0, wrongTimes: 0, log: [] });
   };
+  if (search === '?whole') {
+    // The standstill begins after 22 frames
+    for (let i = 0; i < ROUNDS; i++) {
+      const standstill = stall(page, 0.9);
+      await step('stalled end', (key) => `end(${key})`, 15);
+      await standstill;
+    }
+    report('no earlier frame after an end while no frame got to the screen');
+    await page.close();
+    return;
+  }
   // One frame less looks to the core like a last frame that lasts until the end, and a loaded
   // Chromium may stop there by itself
   for (let i = 0; i < ROUNDS; i++) await step('end', (key) => `end(${key})`, LAST - 1);
@@ -307,6 +321,7 @@ const only = process.env.VIDEO_ONLY;
 for (const [name, search] of [
   ['file', ''],
   ['Media Source', '?mse'],
+  ...(stalls ? [['file of a server without ranges', '?whole']] : []),
 ])
   for (const [how, params] of [
     ['frames painted into the page', { env: 'BL_VIDEO_OVERLAY=0' }],

@@ -32,6 +32,7 @@ import {
   screenshot,
   selectView,
   serve,
+  serveBytes,
   startStack,
   timeLimit,
 } from '../lib/index.mjs';
@@ -159,7 +160,8 @@ async function colorClip(browser) {
 const browser = await launch({ args: SWIFTSHADER });
 const CLIP = await colorClip(browser);
 const { url: siteURL } = await serve((req, res) => {
-  if (req.url === '/clip.webm') res.writeHead(200, { 'Content-Type': 'video/webm' }).end(CLIP);
+  // With ranges: without them the video cannot seek to its last frame when the host missed it (#937)
+  if (req.url === '/clip.webm') serveBytes(req, res, CLIP, 'video/webm');
   else if (req.url === '/other')
     res
       .writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' })

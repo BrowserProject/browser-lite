@@ -2507,6 +2507,8 @@ browser (Safari keeps Cmd+L, T and W for itself).
   of an earlier one for good, also without the engine (2026-12-25, iPad 10: 17 of 64 here, 11 of 36 and 4
   of 64 in Safari alone; iPhone 15: 8 of 32 here, 4 of 40 alone; the time is right). With Media Source and
   HLS it did not happen.
+- A video of a server without ranges can stay at a frame before its last in Chromium on a loaded machine,
+  as without the engine (#937).
 - On an iPhone `currentTime` in the `pause` event can be up to 0.2 s ahead of the frame (2026-12-25): iOS
   starts a playback that much later than the engine counts. The next report of the host corrects it.
 - Firefox moves the time of a paused video now and then more than 200 ms after the pause (2026-12-25, 1 of
