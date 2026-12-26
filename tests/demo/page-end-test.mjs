@@ -67,6 +67,9 @@ const titlesAre = async (window, expected) => {
   await waitFor(async () => (await titles(window)).join() === expected, 30000, 200);
   return (await titles(window)).join() === expected;
 };
+// The console message can arrive before the title change reaches the tab strip and the session
+const haveTitles = () =>
+  waitFor(async () => (await titles()).every((title) => !title.includes('/')), 30000, 200);
 const notice = () => page.evaluate(() => document.body.innerText);
 
 await page.goto(stack.app({ url: `${siteURL}one` }));
@@ -144,6 +147,7 @@ check(
 );
 await page.click('#tab-list .tab:first-child');
 check('the first tab loads', await waitLoaded('one'));
+await haveTitles();
 const { views, canvases } = await page.evaluate(() => ({
   views: window.blTest.browser.views.size,
   canvases: [...document.querySelectorAll('#pages canvas')].map((canvas) => ({
@@ -172,8 +176,7 @@ await page.evaluate(() => {
 await page.goto(stack.app({ url: `${siteURL}three` }));
 await started();
 check('the interrupted start opens the requested address', await waitLoaded('three'));
-// The console message can arrive before the title change reaches the tab strip
-await waitFor(async () => (await titles()).every((title) => !title.includes('/')), 30000, 200);
+await haveTitles();
 const afterStart = await titles();
 check(
   'the requested page opens once in front of the saved tabs',
