@@ -8,8 +8,8 @@ var blCompositorFrames = (() => {
   const shown = new Set();
   // The frames of views that wait for their tiles
   const waiting = new Map();
-  // Frames for the next task. Requests come from calls of other threads, which this one also takes while
-  // a frame waits for a lock: a frame made inside another one waited for that lock forever.
+  // Frames for the next task. Requests come with calls of other threads, which the thread runs one after
+  // the other in one task: a frame of its own shows without waiting for the rest of them.
   const next = [];
   let tasks = null;
   const soon = (run) => {

@@ -30,6 +30,7 @@
 
 #include "Engine.h"
 #include "EngineConfig.h"
+#include "QueuedCalls.h"
 #include "Storage.h"
 
 #include <algorithm>
@@ -1525,6 +1526,8 @@ bool flushMemoryVFSAndWait(Seconds timeout)
         emscripten_futex_wake(done.get(), INT_MAX);
     });
     auto deadline = MonotonicTime::now() + timeout;
+    // The storage thread may need the page main thread for what it does first
+    QueuedCallsWhileWaiting takeCalls;
     while (!done->load()) {
         auto left = deadline - MonotonicTime::now();
         if (left <= 0_s)

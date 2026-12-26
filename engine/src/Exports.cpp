@@ -19,6 +19,7 @@
 #include "HostClipboard.h"
 #include "HttpAuth.h"
 #include "Preconnect.h"
+#include "QueuedCalls.h"
 #include "LayerTreeHostWasm.h"
 #include "LazyFiles.h"
 #include "MediaFetch.h"
@@ -1013,6 +1014,8 @@ EMSCRIPTEN_KEEPALIVE void bl_sync_history(int waitMilliseconds)
     if (waitMilliseconds <= 0)
         return;
     auto deadline = MonotonicTime::now() + Seconds::fromMilliseconds(waitMilliseconds);
+    // The engine thread may need the caller for what it does first
+    QueuedCallsWhileWaiting takeCalls;
     while (!done->load()) {
         auto left = deadline - MonotonicTime::now();
         if (left <= 0_s)

@@ -7,14 +7,20 @@
 #include <wtf/FastMalloc.h>
 #include <wtf/TZoneMalloc.h>
 
+#include "../../engine/src/QueuedCalls.h"
+
+#include <atomic>
 #include <cstdio>
+#include <emscripten/proxying.h>
 #include <wtf/BitSet.h>
+#include <wtf/Lock.h>
 #include <wtf/MainThread.h>
 #include <wtf/MonotonicTime.h>
 #include <wtf/RedBlackTree.h>
 #include <wtf/RunLoop.h>
 #include <wtf/SIMDHelpers.h>
 #include <wtf/StdLibExtras.h>
+#include <wtf/Threading.h>
 #include <wtf/Vector.h>
 #include <wtf/text/ASCIIFastPath.h>
 #include <wtf/text/FastCharacterComparison.h>
@@ -221,6 +227,52 @@ void bitAndTextPathsAgreeWithPlainLoops()
         && compareCharacters(wideText, 'c', 'o', 'n', 't', 'e') && !compareCharacters(wideText, 'c', 'o', 'n', 'd', 'e'), "compareCharacters() is wrong");
 }
 
+// engine/src/QueuedCalls.cpp: a call another thread queued for this one runs inside none of its waits.
+// It may want a lock that this thread holds or waits for: with a call inside the wait the second part
+// ends in the assertion of ParkingLot against a wait inside a wait, as two fingers on a page did.
+void waitsRunNoQueuedCalls()
+{
+    static std::atomic<int> calls;
+    static WTF::Lock lock;
+    auto queueCallFor = [](pthread_t thread) {
+        emscripten_proxy_async(emscripten_proxy_get_system_queue(), thread, [](void*) {
+            WTF::Locker locker { lock };
+            ++calls;
+        }, nullptr);
+    };
+
+    {
+        WTF::Locker locker { lock };
+        queueCallFor(pthread_self());
+        WTF::sleep(1_ms);
+        WTF::Thread::yield();
+    }
+    report("no-queued-call-in-a-sleep", !calls, "a call ran in a sleep");
+
+    static std::atomic<bool> held;
+    auto holder = WTF::Thread::create("holder"_s, [caller = pthread_self(), queueCallFor] {
+        WTF::Locker locker { lock };
+        held = true;
+        for (int i = 0; i < 20; ++i) {
+            queueCallFor(caller);
+            WTF::sleep(1_ms);
+        }
+    });
+    while (!held)
+        WTF::Thread::yield();
+    {
+        WTF::Locker locker { lock };
+    }
+    holder->waitForCompletion();
+    report("no-queued-call-in-a-wait-for-a-lock", !calls, "a call ran in a wait for a lock");
+
+    {
+        BrowserLite::QueuedCallsWhileWaiting takeCalls;
+        WTF::sleep(1_ms);
+    }
+    report("queued-calls-in-a-wait-that-takes-them", calls == 21, "not every call ran");
+}
+
 } // namespace
 
 int main()
@@ -230,6 +282,7 @@ int main()
     timerRestartsAfterChildDestroyed();
     monotonicTimeIsFine();
     bitAndTextPathsAgreeWithPlainLoops();
+    waitsRunNoQueuedCalls();
     std::printf("%s\n", failures ? "WTF tests failed" : "WTF tests ok");
     return failures ? 1 : 0;
 }

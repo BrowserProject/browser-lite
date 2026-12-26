@@ -32,6 +32,8 @@ fragmented responses, stale writes, interrupted handshakes and silent connection
 there it fails without #800, so CI relies on `jsc/jit-stack-probe.mjs`: when the JIT probes the machine
 stack, in Safari and elsewhere.
 
+`queued-calls-test.mjs` counts events of the engine that come inside a call into it while fingers,
+wheel and changing layers make the threads wait for each other,
 `threads-stop-test.mjs` checks that every engine thread leaves its waits at the end of the
 engine, `engine-release-test.mjs` that nothing of it stays while a callback of it is still held or a
 deferred chunk is on its way, `engine-cache-test.mjs` that later starts download no engine file again

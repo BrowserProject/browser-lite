@@ -253,6 +253,11 @@ Emscripten pthreads need `SharedArrayBuffer`, hence cross-origin isolation
 | Scrolling | WebCore's scrolling tree; wheel and swipe go there through the compositor (#101), a swipe without a DOM wheel event (#314), smooth scrolls of the page run on the compositor's ticks (#366) |
 | Tile painters, image decoder, curl, IndexedDB, Web Audio, page workers | Background work; 8 pooled workers plus 4 loaded in reserve (#242); a worker whose `engine.js` did not load is replaced, one at a time (#543), one that still loads it in Firefox when the engine ends stops right after (#890) |
 
+Calls a thread sends another one run at the top of that thread's event loop, never inside one of its
+waits or sleeps, where Emscripten runs them too (`engine/src/QueuedCalls.cpp`, #956). The page main
+thread cannot sleep and spins for a lock of the engine: hold one it takes only for a moment, and never
+while waiting for that thread (a new thread, `MAIN_THREAD_EM_ASM`).
+
 The browser lifetime signal cancels outstanding engine fetches and deferred timers. Chunks
 compiled after shutdown cannot reach the replacement engine (#729). Storage preparation
 owns its lock until the profile hook settles and then either releases it on a failed start
@@ -1245,9 +1250,7 @@ with threads and a growing memory every `HEAP` access of Emscripten's glue looks
 memory's buffer, 4 % of the engine thread while hCaptcha's `hsw.js` ran (#637). When only numbers cross function
 boundaries and no function escapes, the last guest wrapper releases the instance's memory
 retains directly. Tables, linked functions and escaped references still need host finalization
-(#723). Page workers run from the host event loop so finalizers fire (#183); a worker thread that waits
-for a lock runs the calls queued for it, so a pump of its run loop that arrives then only asks
-for another one after the running pump (patch 0170, #635).
+(#723). Page workers run from the host event loop so finalizers fire (#183).
 Like the engine's polyfills (`callEngineFunction`), the API is evaluated with the source URL
 `browser-lite`, whose functions print as `[native code]` like JSC's builtins (patch 0169, #634).
 

@@ -77,6 +77,7 @@ add_executable(BrowserLiteEngine
     ${BL_ENGINE_SRC}/FontPrefetch.cpp
     ${BL_ENGINE_SRC}/MemoryVFS.cpp
     ${BL_ENGINE_SRC}/MemoryWatch.cpp
+    ${BL_ENGINE_SRC}/QueuedCalls.cpp
     ${BL_ENGINE_SRC}/Sockets.cpp
     ${BL_ENGINE_SRC}/SyncLoad.cpp
     ${BL_ENGINE_SRC}/Speech.cpp
@@ -270,6 +271,8 @@ target_link_options(BrowserLiteEngine PRIVATE
     "SHELL:-Wl,--wrap=sbrk"
     # Waits a stopping engine can end (engine/src/ThreadStop.cpp)
     "SHELL:-Wl,--wrap=emscripten_futex_wait"
+    # Calls queued for a thread never run inside its waits (engine/src/QueuedCalls.cpp)
+    "SHELL:-Wl,--wrap=emscripten_proxy_execute_queue"
 )
 
 # JS parts of the engine (--pre-js) in this order. If one changes, the engine
@@ -410,7 +413,7 @@ set_property(TARGET BrowserLiteEngine APPEND PROPERTY LINK_DEPENDS
 
 # Native tests of the WTF fixes in engine/patches (tests/engine/wtf-tests.cpp), run in
 # node by tests/engine/wtf-test.mjs: bin/wtf-tests.js and wtf-tests.wasm
-add_executable(BrowserLiteWTFTests ${BROWSER_LITE_ENGINE_DIR}/../tests/engine/wtf-tests.cpp)
+add_executable(BrowserLiteWTFTests ${BROWSER_LITE_ENGINE_DIR}/../tests/engine/wtf-tests.cpp ${BL_ENGINE_SRC}/QueuedCalls.cpp)
 set_target_properties(BrowserLiteWTFTests PROPERTIES OUTPUT_NAME wtf-tests)
 target_include_directories(BrowserLiteWTFTests PRIVATE
     ${WebCore_INCLUDE_DIRECTORIES}
@@ -429,6 +432,7 @@ target_link_options(BrowserLiteWTFTests PRIVATE
     "SHELL:-sMEMORY_GROWTH_GEOMETRIC_CAP=16MB"
     "SHELL:-sENVIRONMENT=node"
     "SHELL:--profiling-funcs"
+    "SHELL:-Wl,--wrap=emscripten_proxy_execute_queue"
 )
 # Built with the engine (tools/build-webcore.sh builds BrowserLiteEngine)
 add_dependencies(BrowserLiteEngine BrowserLiteWTFTests)

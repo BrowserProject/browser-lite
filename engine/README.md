@@ -195,7 +195,8 @@ ran before the messages of ports and workers posted before its deadline) comes a
     window read ahead in a realm of the engine's own in idle time, #709), `ThreadStop.cpp` (the
     threads leave their waits at the end of the engine, #770), `ThreadMailbox.cpp` (the states
     of the threads' mailboxes in Safari, #886, #911), `ThreadGarbage.cpp` (a sleeping thread goes
-    on with its garbage collection in Safari, #942),
+    on with its garbage collection in Safari, #942), `QueuedCalls.cpp` (calls queued for a
+    thread never run inside its waits, #956),
     `FontPrefetch.cpp`
     (the fonts and dictionaries the rendered text outside Latin-1 needs, fetched side by side), `FontArrival.cpp`
     (fonts the text went on without arrived: the text that may take them is laid out again),
