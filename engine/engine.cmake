@@ -328,14 +328,20 @@ set_property(TARGET BrowserLiteEngine APPEND PROPERTY LINK_DEPENDS ${BROWSER_LIT
 target_link_options(BrowserLiteEngine PRIVATE "SHELL:--js-library ${BROWSER_LITE_ENGINE_DIR}/js/thread-mailbox.js")
 set_property(TARGET BrowserLiteEngine APPEND PROPERTY LINK_DEPENDS ${BROWSER_LITE_ENGINE_DIR}/js/thread-mailbox.js)
 
+# wasm-opt inlines after the link, by default every function with a single caller. V8 compiles a
+# function whole, at its first call and again once it ran for a while: the functions of up to 345 KB
+# that came out kept all cores of a phone busy for the first pages (docs/build.md)
+set(BL_WASM_OPT_ARGS "--one-caller-inline-max-function-size=600")
+
 # GC roots in WASM locals: the engine only runs the GC on an empty stack
 # (engine/src/EngineLoop.cpp, patch 0012), so the pass is not needed. It makes
 # everything about 10x slower, but stays for comparison (needs
 # --profiling-funcs, see above).
 option(BROWSER_LITE_SPILL_POINTERS "Binaryen --spill-pointers for the conservative GC" OFF)
 if (BROWSER_LITE_SPILL_POINTERS)
-    target_link_options(BrowserLiteEngine PRIVATE "SHELL:-sBINARYEN_EXTRA_PASSES=--spill-pointers")
+    string(APPEND BL_WASM_OPT_ARGS ",--spill-pointers")
 endif ()
+target_link_options(BrowserLiteEngine PRIVATE "SHELL:-sBINARYEN_EXTRA_PASSES=${BL_WASM_OPT_ARGS}")
 
 # Runtime files (fontconfig configuration, fonts, CA certificates) as a data package.
 if (BROWSER_LITE_RUNTIME_DIR)

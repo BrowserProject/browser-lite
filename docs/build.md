@@ -114,6 +114,11 @@ node tests/engine/check-basic.mjs build/basic.ppm
 
 More suites: [tests/README.md](../tests/README.md).
 
+After the link Emscripten runs binaryen's `wasm-opt`, which also inlines functions. A function with a
+single caller goes into it only up to 600 bytes (`--one-caller-inline-max-function-size` in
+`engine.cmake`, by default without a limit, #931): otherwise functions of up to 345 KB come out, which
+V8 compiles whole although most calls run a small part of them.
+
 ### Split engine
 
 After the link `tools/split-engine.mjs` (binaryen's `wasm-split`, `wasm-merge`, `wasm-as` of the
