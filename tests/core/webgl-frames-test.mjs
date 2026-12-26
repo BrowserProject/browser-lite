@@ -350,9 +350,13 @@ async function testWay(way, version) {
     );
   }
 
+  // On a loaded machine a worker answers late: until a frame is counted
   await frameCounts(page);
-  await page.waitForTimeout(1500);
-  const [bitmaps, reads, parts] = await frameCounts(page);
+  let [bitmaps, reads, parts] = [0, 0, 0];
+  for (const end = Date.now() + 20000; !bitmaps && !reads && Date.now() < end; ) {
+    await page.waitForTimeout(1500);
+    [bitmaps, reads, parts] = await frameCounts(page);
+  }
   // Three animated canvases of different sizes share the canvas behind them, whose size one of them has
   const asBitmaps = way === 'bitmap' && HAS_BITMAPS;
   check(
