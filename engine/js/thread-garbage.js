@@ -13,6 +13,8 @@
 //   what its page's worker took of the browser.
 // - blStepCollection, called while a thread sleeps (engine/src/ThreadGarbage.cpp), reports next to
 //   nothing: WebKit takes the next step of an open collection when a thread allocates.
+// - blCollectEngine, called on the page main thread after the end of the engine (engine-pre.js), has
+//   the engine itself collected: its memory and code, about 500 MB.
 const BL_TURNS_PER_REPORT = 16;
 const BL_TURNS_OF_AN_END = 4096;
 // WebKit before Safari 27 fills what a buffer grows by with zeros: each thread keeps this much memory
@@ -44,4 +46,21 @@ function blCountTurns(count) {
 
 function blStepCollection() {
   blReportAllocated(BL_SMALLEST_REPORT_BYTES);
+}
+
+// WebKit collects what has lived for long only when it needs room. Nothing allocates on the page main
+// thread after the end of the engine, least of all in the back-forward cache, where the engine stayed
+// until the page went. A process has room for a few WebAssembly memories that are checked by the
+// hardware (8, on iPhone and iPad 3), and WebKit makes a full collection when one more finds none.
+// They take addresses, no memory, and the next collection frees them.
+const BL_CHECKED_MEMORIES = 8;
+
+function blCollectEngine() {
+  const memories = [];
+  try {
+    while (memories.length <= BL_CHECKED_MEMORIES)
+      memories.push(new WebAssembly.Memory({ initial: 1 }));
+  } catch {
+    // Not even a small one: WebKit has collected before it says so
+  }
 }

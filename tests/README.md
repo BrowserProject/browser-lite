@@ -42,7 +42,7 @@ values in the log: one.
 `queued-calls-test.mjs` counts events of the engine that come inside a call into it while fingers,
 wheel and changing layers make the threads wait for each other,
 `threads-stop-test.mjs` checks that every engine thread leaves its waits at the end of the
-engine, `engine-release-test.mjs` that nothing of it stays while a callback of it is still held or a
+engine, `engine-release-test.mjs` that nothing of it stays, in WebKit without asking for a collection, while a callback of it is still held or a
 deferred chunk is on its way, `warm-up-test.mjs` that the engine's warm-up makes no request, waits for
 keys, takes no frame from a page opened with the start or during it and waits for chunks held back,
 `engine-cache-test.mjs` that later starts download no engine file again

@@ -2500,9 +2500,12 @@ browser (Safari keeps Cmd+L, T and W for itself).
   comes after the first 64 functions (#876).
 - A page that starts and ends many workers no longer grows (#941, #942, #943): 256 MB of engine memory after
   3000 workers in Chromium (before 920 MB after 1000), and an iPad 10 went on for 9017 of them (before Safari
-  reloaded the tab after 700 to 1538). Open: such a page in a tab that already had an engine, opened again on
-  the same origin, ends the tab after about 10 s on the iPad, also before these changes (3 of 3 runs with them,
-  1 of 1 without). Safari then loads it again, and it goes on. Probably the memory of both engines.
+  reloaded the tab after 700 to 1538). Open: now and then such a page (16 new workers a second) still ends
+  the tab when engines ran in it before (iPad 10, Safari 27, 2026-12-26). On the way back and forth
+  between two sites with the engine it ended on the fourth page, with a first version of #973 on the fourth
+  and on the fifth, and 1 of 11 reloads ended it. It is the page itself: in its first seconds no
+  worker has ended yet, so each new one takes a web worker of its own, and Safari gave up at 60 to 80 of them
+  with 460 to 890 MB of engine memory. Three reloads of a page without workers were fine.
 - A turned layer that moves can leave a few pixels behind at the edge of a damage tile (2026-12-25, not
   new): one dark line of about 10 pixels in 192 random changes. Cause open.
 - In Safari a view that changes its size while the host page is busy can show its picture squeezed or
