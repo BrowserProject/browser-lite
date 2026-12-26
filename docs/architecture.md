@@ -1118,7 +1118,8 @@ damage tile never shows a hole and keeps off the holes of the last whole frame (
 the host `<video>` before the view canvas (`position: relative`) with that transform, so page
 content over the video stays on top and clipping comes from the hole. Frames are copied only
 while the page reads them (`drawImage`, WebGL, `VideoFrame`), `requestVideoFrameCallback` gets
-the presented frames of the host (`bl_media_presented`). `getVideoPlaybackQuality()` reports the
+the presented frames of the host (`bl_media_presented`; in Safari those of a paused video come with
+its events, #938). `getVideoPlaybackQuality()` reports the
 frame counts of the host element, which decodes and shows every frame in both modes (sent with
 each state report); with copied frames a frame the host showed that never reached the engine
 counts as dropped as well (`media-quality.ts`), so adaptive players lower the quality when the

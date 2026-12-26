@@ -2503,10 +2503,12 @@ browser (Safari keeps Cmd+L, T and W for itself).
 - A page that draws a video in its `seeked` event gets the frame of before now and then in Safari on
   iPhone, as in Safari itself (2026-12-25, iPhone 15: 6 of 48 seeks here, 9 of 60 in Safari alone; 500 ms
   later the right one is drawn). Safari sends the event before its video output has the new frame.
-- After several seeks of a paused file within some ms, Safari on iPhone and iPad sometimes keeps the frame
-  of an earlier one for good, also without the engine (2026-12-25, iPad 10: 17 of 64 here, 11 of 36 and 4
-  of 64 in Safari alone; iPhone 15: 8 of 32 here, 4 of 40 alone; the time is right). With Media Source and
-  HLS it did not happen.
+- In Safari on a Mac the picture of a paused file can stand still for every later seek until it is played
+  again, with the right time (2026-12-26, BrowserStack, Safari 27): 49 of 60 quick seeks before #938, 41 of
+  60 after it, in other loads from the first seek on or never. Neither the frame callbacks, nor `VideoFrame`,
+  nor the view canvas over the video is the cause, and seeks to another frame and back do not help. The same
+  page without the engine did not show it that day (0 of 40, with a frame callback waiting single wrong
+  frames), the day before Safari alone did (32 of 32).
 - A video of a server without ranges can stay at a frame before its last in Chromium on a loaded machine,
   as without the engine (#937).
 - On an iPhone `currentTime` in the `pause` event can be up to 0.2 s ahead of the frame (2026-12-25): iOS

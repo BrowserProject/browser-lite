@@ -1,3 +1,4 @@
+import { webkitHost } from '../util.js';
 import type { ViewImpl } from '../view.js';
 import { FrameReader } from './frame-reader.js';
 import { mediaSourceClass } from './host-apis.js';
@@ -116,7 +117,7 @@ export class Player {
   /** The time of the last seek, while it waits for the host (`holdsSeek`). */
   private heldSeek: number | undefined;
   private holdTimer: ReturnType<typeof setTimeout> | undefined;
-  /** The element may play for a later player: what listens to it ends with this one. */
+  /** The element may play for a later player: what listens to it or its data ends with this one. */
   private readonly listening = new AbortController();
 
   constructor(
@@ -143,26 +144,24 @@ export class Player {
     video.volume = Math.min(1, Math.max(0, options.volume ?? 1));
     video.playbackRate = options.rate || 1;
     video.preservesPitch = true;
-    const listen = (type: string, listener: () => void) =>
-      video.addEventListener(type, listener, { signal: this.listening.signal });
-    listen('loadedmetadata', () => this.seekHeld());
-    listen('loadeddata', () => this.seekNow());
+    this.listen('loadedmetadata', () => this.seekHeld());
+    this.listen('loadeddata', () => this.seekNow());
     // A stopped video shows the frame of its time from now on: before the state goes to the engine
     for (const type of ['pause', 'ended', 'seeked'])
-      listen(type, () => {
+      this.listen(type, () => {
         this.stop = ++host.stops;
         if (type === 'seeked') this.forceFrame = true;
         else this.newFrame = true;
         this.schedulePump();
         this.stopped.stopped();
       });
-    for (const type of STATE_EVENTS) listen(type, () => this.sendState(type));
-    listen('loadeddata', () => {
+    for (const type of STATE_EVENTS) this.listen(type, () => this.sendState(type));
+    this.listen('loadeddata', () => {
       this.forceFrame = true;
       this.schedulePump();
     });
-    for (const type of ['playing', 'resize']) listen(type, () => this.schedulePump());
-    listen('error', () => {
+    for (const type of ['playing', 'resize']) this.listen(type, () => this.schedulePump());
+    this.listen('error', () => {
       this.send({ type: 'error', code: video.error?.code || 4 });
     });
     host.container.append(video);
@@ -172,7 +171,10 @@ export class Player {
     if (hostSource) {
       // MSE: own MediaSource, the engine sends the data (SourceBufferPrivateWasm)
       this.mediaSource = new hostSource.Source();
-      this.mediaSource.addEventListener('sourceopen', () => this.runQueue(), { once: true });
+      this.mediaSource.addEventListener('sourceopen', () => this.runQueue(), {
+        once: true,
+        signal: this.listening.signal,
+      });
       video.src = URL.createObjectURL(this.mediaSource);
     } else if (options.mse) {
       queueMicrotask(() => this.send({ type: 'error', code: 4 }));
@@ -183,24 +185,46 @@ export class Player {
     this.watchPresentedFrames();
   }
 
+  private listen(type: string, listener: () => void): void {
+    this.video.addEventListener(type, listener, { signal: this.listening.signal });
+  }
+
   // The frames the host shows: with the overlay for requestVideoFrameCallback of the page,
   // otherwise to find the ones never copied (getVideoPlaybackQuality)
   private watchPresentedFrames(): void {
     const video = this.video;
     if (typeof video.requestVideoFrameCallback !== 'function') return;
+    const { ctx } = this.host;
+    const webkit = webkitHost();
+    let request = 0;
+    const watch = () => {
+      request = video.requestVideoFrameCallback(presented);
+    };
     const presented = (now: number, metadata: VideoFrameCallbackMetadata) => {
-      const { ctx } = this.host;
       if (this.destroyed || ctx.signal.aborted) return;
       this.presentedAt = now;
       this.newFrame = true;
       this.quality.presented(metadata.presentedFrames);
-      this.stopped.presented(metadata.mediaTime);
+      // Safari shows the frame of a stop by itself, and its callbacks end there
+      if (!webkit) this.stopped.presented(metadata.mediaTime);
       if (this.overlay) ctx.module._bl_media_presented(this.id, metadata.mediaTime);
       // The last frames before a stop can come after it, when no pump runs any more
       if (this.copyFrames) this.schedulePump();
-      video.requestVideoFrameCallback(presented);
+      watch();
     };
-    video.requestVideoFrameCallback(presented);
+    if (!webkit) {
+      watch();
+      return;
+    }
+    // While a callback waits, Safari keeps the frame of an earlier seek of a paused video for good when
+    // seeks come quickly (#938). So none waits then, and the page hears of the frame with these events
+    this.listen('play', watch);
+    this.listen('pause', () => video.cancelVideoFrameCallback(request));
+    for (const type of ['loadeddata', 'seeked'])
+      this.listen(type, () => {
+        if (video.paused && this.overlay && !ctx.signal.aborted)
+          ctx.module._bl_media_presented(this.id, video.currentTime);
+      });
   }
 
   private place(placement: VideoPlacement): void {
@@ -360,7 +384,9 @@ export class Player {
       case 'sb-add':
         this.enqueue(() => {
           const added = source.addSourceBuffer(data.type as string);
-          added.addEventListener('updateend', () => this.runQueue());
+          added.addEventListener('updateend', () => this.runQueue(), {
+            signal: this.listening.signal,
+          });
           added.addEventListener('error', () => console.warn('[browser-lite] SourceBuffer error'));
           this.sourceBuffers.set(data.sb as number, added);
         });

@@ -63,6 +63,18 @@ class Video extends EventTarget {
   }
 }
 
+/** Keeps the frame callback that waits. */
+class Callbacks extends Video {
+  callback;
+  requestVideoFrameCallback(callback) {
+    this.callback = callback;
+    return 1;
+  }
+  cancelVideoFrameCallback() {
+    this.callback = undefined;
+  }
+}
+
 class Buffer extends EventTarget {
   updating = false;
   timestampOffset = 0;
@@ -122,7 +134,7 @@ function setup(t, options, unlock = new MediaUnlock()) {
   };
   const create = (options) => new Player(host, 1, options);
   const player = create(options);
-  return { player, video: player.video, source: sources[0], sent, create, unlock };
+  return { player, video: player.video, source: sources[0], sent, create, unlock, host };
 }
 
 test('media: a seek makes a file load that waits for play()', (t) => {
@@ -220,6 +232,9 @@ test('media: a seek of Media Source that waits gets to the host without the firs
   const gone = wait();
   gone.player.destroy();
   t.mock.timers.tick(5000);
+  // The next player has the element and its data, the old SourceBuffer still ends its append
+  gone.video.readyState = 4;
+  gone.appended([0, 6]);
   assert.deepEqual(gone.video.calls, ['load'], 'its player is gone');
 });
 
@@ -272,4 +287,29 @@ test('media: the seek of play() at the end is not repeated', (t) => {
   assert.equal(video.calls.length, 0);
   player.command('seek', { time: 1 }, null);
   assert.equal(video.calls.length, 1);
+});
+
+test('media: in Safari no frame callback waits while the video is paused', (t) => {
+  t.mock.getter(navigator, 'userAgent', () => 'AppleWebKit/605.1.15 Version/26.0 Safari/605.1.15');
+  const { create, host } = setup(t, {});
+  document.createElement = () => new Callbacks();
+  const presented = [];
+  host.ctx.module._bl_media_presented = (_id, time) => presented.push(time);
+  const { video } = create({ overlay: true });
+  const event = (type) => video.dispatchEvent(new Event(type));
+  event('loadeddata');
+  assert.equal(video.callback, undefined);
+  assert.deepEqual(presented, [0], 'the page still hears of the frame');
+  video.paused = false;
+  event('play');
+  video.callback(0, { mediaTime: 0.5, presentedFrames: 1 });
+  assert.ok(video.callback, 'the next frame');
+  event('seeked');
+  assert.deepEqual(presented, [0, 0.5]);
+  video.paused = true;
+  event('pause');
+  assert.equal(video.callback, undefined);
+  video.time = 3;
+  event('seeked');
+  assert.deepEqual(presented, [0, 0.5, 3]);
 });

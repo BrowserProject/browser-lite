@@ -56,3 +56,8 @@ export function appleMobileHost(): boolean {
     (/Mac/.test(navigator.platform ?? '') && navigator.maxTouchPoints > 1)
   );
 }
+
+/** The host is WebKit: Safari, on iPhone and iPad every browser. */
+export function webkitHost(): boolean {
+  return /AppleWebKit/.test(navigator.userAgent) && !/Chrom/.test(navigator.userAgent);
+}
