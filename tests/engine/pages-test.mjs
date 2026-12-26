@@ -141,6 +141,8 @@
 //                  renderer (patch 0282), also when the pseudo-element itself changes, moves or goes:
 //                  geometry and style of a fresh copy, animations and transitions start, go on and
 //                  end, none runs without a box
+//   new-root.html  a root element inserted after the old one was removed, at once or later, is
+//                  styled and laid out (patch 0287)
 //   cjk-fonts.html  Chinese, Japanese and Korean text takes the font of its language: the places of
 //                  full width punctuation and the shape of a Han character (patch 0284)
 //   hyphenation.html  hyphens: auto divides words of 17 languages where TeX does, once their
@@ -206,6 +208,7 @@ const CASES = [
   },
   { name: 'pseudo-animations', size: [400, 600], wait: 'PSEUDOANIM done' },
   { name: 'pseudo-renderers', size: [800, 600], wait: 'PSEUDORENDER done' },
+  { name: 'new-root', wait: 'NEWROOT done' },
   { name: 'cjk-fonts', wait: 'CJKFONTS done' },
   { name: 'hyphenation', size: [800, 600], wait: 'HYPHENATION done' },
   { name: 'task-order', wait: 'TASKORDER done' },

@@ -1,0 +1,17 @@
+diff --git a/Source/WebCore/dom/Document.cpp b/Source/WebCore/dom/Document.cpp
+index 5a37b4904..2c44f1863 100644
+--- a/Source/WebCore/dom/Document.cpp
++++ b/Source/WebCore/dom/Document.cpp
+@@ -1508,6 +1508,12 @@ void Document::childrenChanged(const ChildChange& change)
+         ? htmlDocumentElement->effectiveTextDirection() : TextDirection::LTR);
+     // The root style used for media query matching depends on the document element.
+     styleScope().clearResolver();
++    // browser-lite: when the new root was inserted it was not the document element yet, so its missing style
++    // scheduled no update (Node::updateAncestorsForStyleRecalc).
++    if (m_documentElement && m_documentElement->needsStyleRecalc()) {
++        setChildNeedsStyleRecalc();
++        scheduleStyleRecalc();
++    }
+ }
+ 
+ static ALWAYS_INLINE CustomElementNameValidationStatus validateCustomElementNameWithoutCheckingStandardElementNames(const AtomString&);

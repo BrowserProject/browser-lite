@@ -1,0 +1,28 @@
+<!doctype html>
+<title>New root element</title>
+<!-- A page removes its root element and inserts another one, at once or later: the new one is styled
+     and laid out without any other change, like in Chromium. Before patch 0287 it stayed without a
+     style, so the page showed nothing until its content changed again. -->
+<body style="margin: 0">
+<script>
+const results = [];
+const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+const page = (height) => {
+  const root = document.createElement('html');
+  root.innerHTML = `<body style="margin: 0"><div style="height: ${height}px">page</div></body>`;
+  return root;
+};
+addEventListener('load', async () => {
+  for (const [name, delay, height] of [['at once', 0, 100], ['later', 300, 200]]) {
+    document.documentElement.remove();
+    if (delay) await wait(delay);
+    document.append(page(height));
+    if (document.documentElement.offsetHeight !== height)
+      results.push(`${name}: ${document.documentElement.offsetHeight}px at once`);
+    await wait(100);
+    const shown = document.elementFromPoint(10, 10)?.localName;
+    if (shown !== 'div') results.push(`${name}: finds ${shown}`);
+  }
+  console.log(`NEWROOT done=${results.length ? results.join('/').replace(/\s+/g, '_') : 'ok'}`);
+});
+</script>
