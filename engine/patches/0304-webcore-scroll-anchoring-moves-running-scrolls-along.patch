@@ -1,0 +1,232 @@
+diff --git a/Source/WebCore/page/scrolling/ScrollingTreeScrollingNode.cpp b/Source/WebCore/page/scrolling/ScrollingTreeScrollingNode.cpp
+index d713829..b2455ac 100644
+--- a/Source/WebCore/page/scrolling/ScrollingTreeScrollingNode.cpp
++++ b/Source/WebCore/page/scrolling/ScrollingTreeScrollingNode.cpp
+@@ -458,7 +458,13 @@ void ScrollingTreeScrollingNode::handleScrollPositionRequest(const RequestedScro
+     if (!isScrollSnapInProgress())
+         shouldFireScrollEnd = ShouldFireScrollEnd::Yes;
+ 
++    auto oldPosition = currentScrollPosition();
+     scrollTo(destinationPosition, requestedScrollData.scrollType, requestedScrollData.clamping);
++
++    // browser-lite: a fling, a key or a smooth scroll goes on from there. Their next step was one from where the content
++    // was before, and took the adjustment of scroll anchoring back.
++    if (requestedScrollData.requestType == ScrollRequestType::ImplicitDeltaUpdate && m_delegate)
++        m_delegate->moveAnimatedScrollBy(currentScrollPosition() - oldPosition);
+ }
+ 
+ FloatPoint ScrollingTreeScrollingNode::adjustedScrollPosition(const FloatPoint& scrollPosition, ScrollClamping clamping) const
+diff --git a/Source/WebCore/page/scrolling/ScrollingTreeScrollingNodeDelegate.h b/Source/WebCore/page/scrolling/ScrollingTreeScrollingNodeDelegate.h
+index f8ec775..50a6c8a 100644
+--- a/Source/WebCore/page/scrolling/ScrollingTreeScrollingNodeDelegate.h
++++ b/Source/WebCore/page/scrolling/ScrollingTreeScrollingNodeDelegate.h
+@@ -49,6 +49,8 @@ public:
+ 
+     virtual void serviceScrollAnimation(MonotonicTime) = 0;
+ 
++    virtual void moveAnimatedScrollBy(FloatSize) { }
++
+     virtual void updateFromStateNode(const ScrollingStateScrollingNode&) { }
+     
+     virtual void handleWheelEventPhase(const PlatformWheelEventPhase) { }
+diff --git a/Source/WebCore/page/scrolling/ThreadedScrollingTreeScrollingNodeDelegate.cpp b/Source/WebCore/page/scrolling/ThreadedScrollingTreeScrollingNodeDelegate.cpp
+index 1493c3c..86e39ac 100644
+--- a/Source/WebCore/page/scrolling/ThreadedScrollingTreeScrollingNodeDelegate.cpp
++++ b/Source/WebCore/page/scrolling/ThreadedScrollingTreeScrollingNodeDelegate.cpp
+@@ -97,6 +97,11 @@ void ThreadedScrollingTreeScrollingNodeDelegate::serviceScrollAnimation(Monotoni
+     m_scrollController.animationCallback(currentTime);
+ }
+ 
++void ThreadedScrollingTreeScrollingNodeDelegate::moveAnimatedScrollBy(FloatSize delta)
++{
++    m_scrollController.moveAnimatedScrollBy(delta);
++}
++
+ std::unique_ptr<ScrollingEffectsControllerTimer> ThreadedScrollingTreeScrollingNodeDelegate::createTimer(Function<void()>&& function)
+ {
+     // This is only used for a scroll snap timer.
+diff --git a/Source/WebCore/page/scrolling/ThreadedScrollingTreeScrollingNodeDelegate.h b/Source/WebCore/page/scrolling/ThreadedScrollingTreeScrollingNodeDelegate.h
+index 67c2004..3a7b8ba 100644
+--- a/Source/WebCore/page/scrolling/ThreadedScrollingTreeScrollingNodeDelegate.h
++++ b/Source/WebCore/page/scrolling/ThreadedScrollingTreeScrollingNodeDelegate.h
+@@ -61,6 +61,7 @@ protected:
+     bool startAnimatedScrollToPosition(FloatPoint) override;
+     void stopAnimatedScroll(EnumSet<AnimatedScrollType>) override;
+     void serviceScrollAnimation(MonotonicTime) override;
++    void moveAnimatedScrollBy(FloatSize) override;
+ 
+     // ScrollingEffectsControllerClient.
+     std::unique_ptr<ScrollingEffectsControllerTimer> createTimer(Function<void()>&&) override;
+diff --git a/Source/WebCore/platform/ScrollAnimation.h b/Source/WebCore/platform/ScrollAnimation.h
+index 9838e72..0d1bd5a 100644
+--- a/Source/WebCore/platform/ScrollAnimation.h
++++ b/Source/WebCore/platform/ScrollAnimation.h
+@@ -81,6 +81,8 @@ public:
+     }
+     virtual bool isActive() const { return m_isActive; }
+     virtual void updateScrollExtents() { };
++    // browser-lite: scroll anchoring moved the scroller along with its content, what is left of the scroll stays the same
++    virtual void moveBy(FloatSize) { }
+     
+     FloatPoint currentOffset() const { return m_currentOffset; }
+     virtual std::optional<FloatPoint> destinationOffset() const { return std::nullopt; }
+diff --git a/Source/WebCore/platform/ScrollAnimationKeyboard.cpp b/Source/WebCore/platform/ScrollAnimationKeyboard.cpp
+index de4c43d..66d2f4f 100644
+--- a/Source/WebCore/platform/ScrollAnimationKeyboard.cpp
++++ b/Source/WebCore/platform/ScrollAnimationKeyboard.cpp
+@@ -106,6 +106,13 @@ void ScrollAnimationKeyboard::serviceAnimation(MonotonicTime currentTime)
+     animateScroll(currentTime);
+ }
+ 
++void ScrollAnimationKeyboard::moveBy(FloatSize delta)
++{
++    m_currentOffset += delta;
++    m_idealPosition += delta;
++    m_idealPositionForMinimumTravel += delta;
++}
++
+ bool ScrollAnimationKeyboard::startKeyboardScroll(const KeyboardScroll& scrollData)
+ {
+     m_timeAtLastFrame = MonotonicTime::now();
+diff --git a/Source/WebCore/platform/ScrollAnimationKeyboard.h b/Source/WebCore/platform/ScrollAnimationKeyboard.h
+index 7ab7040..01d6347 100644
+--- a/Source/WebCore/platform/ScrollAnimationKeyboard.h
++++ b/Source/WebCore/platform/ScrollAnimationKeyboard.h
+@@ -52,6 +52,7 @@ public:
+ 
+ private:
+     void serviceAnimation(MonotonicTime) final;
++    void moveBy(FloatSize) final;
+     bool retargetActiveAnimation(const FloatPoint&) final;
+ 
+     String debugDescription() const final;
+diff --git a/Source/WebCore/platform/ScrollAnimationKinetic.cpp b/Source/WebCore/platform/ScrollAnimationKinetic.cpp
+index dd2f058..ff9d6cd 100644
+--- a/Source/WebCore/platform/ScrollAnimationKinetic.cpp
++++ b/Source/WebCore/platform/ScrollAnimationKinetic.cpp
+@@ -103,7 +103,9 @@ bool ScrollAnimationKinetic::PerAxisData::animateScroll(Seconds elapsedTime)
+         m_offset = m_upper;
+     }
+ 
+-    if (std::abs(m_velocity) < 1 || (lastTime > 0_s && std::abs(m_offset - lastOffset) < 1)) {
++    // browser-lite: under a pixel in a 60th of a second, not since the last step. One may follow the other within a
++    // millisecond, for example when the page changes meanwhile, and a fast fling stood still.
++    if (std::abs(m_velocity) < 1 || (lastTime > 0_s && std::abs(m_offset - lastOffset) < 60 * (m_elapsedTime - lastTime).value())) {
+         m_offset = round(m_offset);
+         m_velocity = 0;
+     }
+@@ -111,6 +113,14 @@ bool ScrollAnimationKinetic::PerAxisData::animateScroll(Seconds elapsedTime)
+     return m_velocity;
+ }
+ 
++void ScrollAnimationKinetic::PerAxisData::moveBy(double delta, double lower, double upper)
++{
++    m_lower = lower;
++    m_upper = upper;
++    m_coef1 += delta;
++    m_offset += delta;
++}
++
+ ScrollAnimationKinetic::ScrollAnimationKinetic(ScrollAnimationClient& client)
+     : ScrollAnimation(Type::Kinetic, client)
+ {
+@@ -227,6 +237,19 @@ void ScrollAnimationKinetic::serviceAnimation(MonotonicTime currentTime)
+         didEnd();
+ }
+ 
++void ScrollAnimationKinetic::moveBy(FloatSize delta)
++{
++    auto extents = m_client.scrollExtentsForAnimation(*this);
++    auto lower = extents.minimumScrollOffset();
++    auto upper = extents.maximumScrollOffset();
++    if (m_horizontalData)
++        m_horizontalData->moveBy(delta.width(), lower.x(), upper.x());
++    if (m_verticalData)
++        m_verticalData->moveBy(delta.height(), lower.y(), upper.y());
++    m_currentOffset += delta;
++    m_initialOffset += delta;
++}
++
+ String ScrollAnimationKinetic::debugDescription() const
+ {
+     TextStream textStream;
+diff --git a/Source/WebCore/platform/ScrollAnimationKinetic.h b/Source/WebCore/platform/ScrollAnimationKinetic.h
+index 07bf9c3..f0133a5 100644
+--- a/Source/WebCore/platform/ScrollAnimationKinetic.h
++++ b/Source/WebCore/platform/ScrollAnimationKinetic.h
+@@ -46,6 +46,7 @@ private:
+         double velocity() { return m_velocity; }
+ 
+         bool animateScroll(Seconds timeDelta);
++        void moveBy(double delta, double lower, double upper);
+ 
+     private:
+         double m_lower { 0 };
+@@ -79,6 +80,7 @@ public:
+ 
+ private:
+     void serviceAnimation(MonotonicTime) final;
++    void moveBy(FloatSize) final;
+     String debugDescription() const final;
+ 
+     std::optional<PerAxisData> m_horizontalData;
+diff --git a/Source/WebCore/platform/ScrollAnimationSmooth.cpp b/Source/WebCore/platform/ScrollAnimationSmooth.cpp
+index 9f27c73..36ee4db 100644
+--- a/Source/WebCore/platform/ScrollAnimationSmooth.cpp
++++ b/Source/WebCore/platform/ScrollAnimationSmooth.cpp
+@@ -100,6 +100,14 @@ void ScrollAnimationSmooth::updateScrollExtents()
+     m_destinationOffset = m_destinationOffset.constrainedBetween(extents.minimumScrollOffset(), extents.maximumScrollOffset());
+ }
+ 
++// The place a script asked for stays, as in Chromium: a scroll to the top ends there
++void ScrollAnimationSmooth::moveBy(FloatSize delta)
++{
++    m_startOffset += delta;
++    m_currentOffset += delta;
++    updateScrollExtents();
++}
++
+ Seconds ScrollAnimationSmooth::durationFromDistance(const FloatSize& delta) const
+ {
+     float distance = euclidianDistance(delta);
+diff --git a/Source/WebCore/platform/ScrollAnimationSmooth.h b/Source/WebCore/platform/ScrollAnimationSmooth.h
+index a0f25d5..dac9003 100644
+--- a/Source/WebCore/platform/ScrollAnimationSmooth.h
++++ b/Source/WebCore/platform/ScrollAnimationSmooth.h
+@@ -49,6 +49,7 @@ public:
+ private:
+ 
+     void updateScrollExtents() final;
++    void moveBy(FloatSize) final;
+     void serviceAnimation(MonotonicTime) final;
+     String debugDescription() const final;
+ 
+diff --git a/Source/WebCore/platform/ScrollingEffectsController.cpp b/Source/WebCore/platform/ScrollingEffectsController.cpp
+index 6a7f739..8803ae0 100644
+--- a/Source/WebCore/platform/ScrollingEffectsController.cpp
++++ b/Source/WebCore/platform/ScrollingEffectsController.cpp
+@@ -231,6 +231,12 @@ void ScrollingEffectsController::stopKeyboardScrolling()
+     m_client.keyboardScrollingAnimator()->handleKeyUpEvent();
+ }
+ 
++void ScrollingEffectsController::moveAnimatedScrollBy(FloatSize delta)
++{
++    if (m_currentAnimation && m_currentAnimation->isActive())
++        m_currentAnimation->moveBy(delta);
++}
++
+ void ScrollingEffectsController::contentsSizeChanged()
+ {
+     if (m_currentAnimation)
+diff --git a/Source/WebCore/platform/ScrollingEffectsController.h b/Source/WebCore/platform/ScrollingEffectsController.h
+index e201a6e..6772ad3 100644
+--- a/Source/WebCore/platform/ScrollingEffectsController.h
++++ b/Source/WebCore/platform/ScrollingEffectsController.h
+@@ -157,6 +157,7 @@ public:
+     bool retargetAnimatedScrollBy(FloatSize);
+ 
+     void stopAnimatedScroll();
++    void moveAnimatedScrollBy(FloatSize);
+     void stopAnimatedNonRubberbandingScroll();
+ 
+     void stopKeyboardScrolling();

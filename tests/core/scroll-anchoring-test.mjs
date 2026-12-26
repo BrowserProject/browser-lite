@@ -1,9 +1,10 @@
 // The user scrolls while content above the view grows (late images, rows that grow as the page
 // scrolls, a busy page) and scroll anchoring moves the page along. As in Chromium 20 wheel steps of
 // 100 px move the content by 2000 px, whatever grew, and at rest a click hits what the picture shows:
-// the layout and the picture are at the same place. The same for a scrolling box and for keys.
+// the layout and the picture are at the same place. The same for a scrolling box, for keys and for
+// a fling. A smooth scroll by a script ends at the place it asked for, so one to the top at the top.
 // Before patch 0303 anchoring dropped the wheel steps the page had not taken yet, while the picture
-// kept them.
+// kept them. Before patch 0304 a running fling or smooth scroll took each adjustment back, or stopped.
 //
 //   node tests/core/scroll-anchoring-test.mjs [engine-dir]
 //   ANCHORING_ROUNDS: page loads per case (default 1)
@@ -94,9 +95,29 @@ const repeat = async (times, pause, step) => {
 const INPUTS = {
   wheel: () => repeat(20, 16, () => tab.mouse.wheel(0, 100)),
   keys: () => repeat(4, 120, () => tab.keyboard.press('PageDown')),
+  // A finger that lifts with a speed of 4000 px/s
+  fling: () =>
+    tab.evaluate(async () => {
+      const { browser, view } = window.blTest;
+      const touch = (phase, deltaY) =>
+        browser.module._bl_touch_scroll(view().id, 200, 250, 0, deltaY, phase);
+      const pause = () => new Promise((resolve) => setTimeout(resolve, 16));
+      touch(0, 0);
+      for (let i = 0; i < 6; i++) {
+        await pause();
+        touch(i ? 2 : 1, 50);
+      }
+      await pause();
+      touch(3, 4000);
+    }),
+  smooth: () => read(`scroller.scrollBy({ top: 3000, behavior: 'smooth' })`),
+  top: () => read(`scroller.scrollTo({ top: 0, behavior: 'smooth' })`),
 };
+// Where the page is after a scroll by a script, from its start: growth does not count
+const PLACE = { smooth: 3000, top: -30000 };
 
-const TOLERANCE = { wheel: 0, keys: 3 };
+// A fling ends when it is slower than 60 px/s, about 15 px before its curve does
+const TOLERANCE = { wheel: 0, keys: 3, fling: 15, smooth: 3, top: 0 };
 
 // The distance and whether the picture shows the layout, once both stay
 async function scroll(input, where, how, round) {
@@ -126,7 +147,7 @@ async function scroll(input, where, how, round) {
   const shown = [];
   for (const y of POINTS) shown.push(await shownPixel(tab, 200, y));
   return {
-    distance: layout?.[0],
+    distance: layout?.[0] + (PLACE[input] ? 13 * layout[1] : 0),
     same: shown.filter((pixel, i) => near(pixel, layout[2][i], 12)).length,
   };
 }
@@ -134,13 +155,17 @@ async function scroll(input, where, how, round) {
 for (const where of ['page', 'box'])
   for (const input of Object.keys(INPUTS)) {
     const { distance: expected } = await scroll(input, where, 'none', 0);
-    check(`${where}, ${input}: scrolls`, expected > 300, `${expected} px`);
+    check(
+      `${where}, ${input}: scrolls`,
+      PLACE[input] ? Math.abs(expected - PLACE[input]) <= TOLERANCE[input] : expected > 300,
+      `${expected} px`,
+    );
     for (const how of ['late', 'scroll', 'busy']) {
       const runs = [];
       for (let round = 0; round < ROUNDS; round++)
         runs.push(await scroll(input, where, how, round));
       check(
-        `${where}, ${input}, ${how}: the content moves as far as without growth`,
+        `${where}, ${input}, ${how}: ends where it does without growth`,
         runs.every(({ distance }) => Math.abs(distance - expected) <= TOLERANCE[input]),
         `${runs.map(({ distance }) => distance).join(', ')} of ${expected} px`,
       );
