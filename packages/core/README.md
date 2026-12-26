@@ -163,7 +163,8 @@ closes without asking; an open beforeunload question waits for its answer.
 
 `view.find(text)` answers with a `find` event per call, in the order of the calls. It carries
 the `text` it belongs to, so a find bar shows only the result of its current text, and counts at
-most 1000 matches, with `more` when the page has more.
+most 1000 matches, with `more` when the page has more. Matches in closed sections (`<details>`,
+`hidden="until-found"`) count; the match it shows opens its section first.
 
 The events are listed with their payloads in `BrowserEvents` and `ViewEvents` of
 [src/types.ts](src/types.ts) (a `Download` has `progress`, `done` and `error`). Some only report

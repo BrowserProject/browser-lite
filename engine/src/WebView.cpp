@@ -61,6 +61,7 @@
 #include <WebCore/ImageUtilities.h>
 #include <WebCore/NativeImage.h>
 #include <WebCore/HistoryController.h>
+#include <WebCore/FindRevealAlgorithms.h>
 #include <WebCore/FocusController.h>
 #include <WebCore/FrameInlines.h>
 #include <WebCore/FrameLoadRequest.h>
@@ -94,6 +95,7 @@
 #include <WebCore/PlatformTouchEvent.h>
 #include <WebCore/PlatformTouchPoint.h>
 #include <WebCore/WasmPlatform.h>
+#include <WebCore/Range.h>
 #include <WebCore/RemoteFrameGeometryTransformer.h>
 #include <WebCore/PointerCaptureController.h>
 #include <WebCore/PointerEvent.h>
@@ -2370,8 +2372,25 @@ void WebView::repaintMatches()
     }
 }
 
-// Find on the page (Ctrl+F): mark all matches, jump to the next one, report "match x of y" to
+// Find shows a match: the sections that hide it open first (closed <details>, hidden=until-found with
+// its beforematch event), then the page scrolls to it, as the HTML standard asks of a find command.
+// Handlers of the page run meanwhile and may change it, so the match is a live range until then.
+static SimpleRange showMatch(const SimpleRange& match)
+{
+    Ref liveMatch = createLiveRange(match);
+    revealClosedDetailsAndHiddenUntilFoundAncestors(match.startContainer());
+    auto range = makeSimpleRange(liveMatch);
+    if (RefPtr frame = range.startContainer().document().frame()) {
+        // The selection found no place in the section while it was closed
+        frame->selection().setSelection(VisibleSelection(range));
+        frame->selection().revealSelection();
+    }
+    return range;
+}
+
+// Find on the page (Ctrl+F): jump to the next match, mark all matches, report "match x of y" to
 // the host with the text it belongs to, so the host can drop the answer of an earlier search.
+// The jump comes first, as only text of open sections can be marked. Matches in closed ones count.
 // One pass lists and marks the matches; it looks for one more than the count reported, so the
 // host can say "more" (Safari's "1000+"). The search keeps the same limit on Enter, so the
 // cached result of WebKit's CachedMatchFinder serves the next and previous match.
@@ -2384,7 +2403,7 @@ void WebView::find(const String& text, bool backwards, bool again)
         return;
     }
     constexpr unsigned maxMatches = 1000;
-    FindOptions options { FindOption::CaseInsensitive, FindOption::WrapAround };
+    FindOptions options { FindOption::CaseInsensitive, FindOption::WrapAround, FindOption::DoNotRevealSelection };
     if (backwards)
         options.add(FindOption::Backwards);
     if (!again)
@@ -2393,14 +2412,16 @@ void WebView::find(const String& text, bool backwards, bool again)
         if (RefPtr localFrame = dynamicDowncast<LocalFrame>(*frame))
             localFrame->editor().setMarkedTextMatchesAreHighlighted(true);
     }
+    auto shown = m_page->findString(text, options).range;
+    if (shown)
+        shown = showMatch(*shown);
     auto matches = m_page->findTextMatches(text, { FindOption::CaseInsensitive }, maxMatches + 1, true);
     repaintMatches();
-    auto found = m_page->findString(text, options);
     size_t count = std::min<size_t>(matches.ranges.size(), maxMatches);
     unsigned index = 0;
-    if (found.range) {
+    if (shown) {
         for (size_t i = 0; i < count; i++) {
-            if (matches.ranges[i] == *found.range) {
+            if (matches.ranges[i] == *shown) {
                 index = i + 1;
                 break;
             }
