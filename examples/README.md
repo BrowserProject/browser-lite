@@ -37,7 +37,8 @@ folder (the `minimal` tsconfig does not extend the repository's); the package ve
 `package.json` are the ones of this repository. The packages are not on npm yet: put the tarballs
 of the matching release next to `package.json`, point the dependencies at them
 (`"@browser-lite/core": "file:./browser-lite-core-0.1.0.tgz"`, the same for the others), then
-run `npm install` ([README, Install](../README.md#install)). Inside this repository the examples
+run `npm install` ([README, Install](../README.md#install)), or `pnpm install` or `yarn`.
+`ENGINE_DIR` is then the unpacked engine archive of that release. Inside this repository the examples
 use the workspace packages instead.
 
 ## Test

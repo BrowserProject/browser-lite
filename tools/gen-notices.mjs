@@ -153,7 +153,7 @@ const bsd2Body = ownLicense.slice(
 out.push(
   `browser-lite engine ${version}: third party notices`,
   '',
-  'Files:    engine.js, engine.wasm, engine.data, lazy/',
+  'Files:    engine.js, engine.wasm, engine.deferred-<n>.wasm, engine.data, lazy/',
   `Version:  ${version}`,
   `Source:   ${repository}${commit ? ` (commit ${commit})` : ''}`,
   `Built of: WebKit ${pins.WEBKIT_TAG} (${pins.WEBKIT_COMMIT}), Emscripten ${pins.EMSDK_VERSION}`,
