@@ -80,6 +80,9 @@ public:
     // A rendering update waits for tiles: the last finished tile brings
     // the frame
     bool waitingForTiles WTF_GUARDED_BY_LOCK(lock) { false };
+    // Another painting engine paints its tiles again (LayerTreeHostWasm::watchPainting): not twice, so
+    // a drawing step that only takes long gets done
+    bool paintingRestarted WTF_GUARDED_BY_LOCK(lock) { false };
     bool notifyEngine WTF_GUARDED_BY_LOCK(lock) { false };
     // Answers (didComposite) sent and not yet taken by the engine thread
     std::atomic<unsigned> answersOnTheWay { 0 };
@@ -218,6 +221,9 @@ public:
 
 private:
     void updateRootLayer();
+    // While the compositor has a frame of ours: once it waits for tiles and their painting stands
+    // still, a new painting engine paints all tiles again (#918)
+    void watchPainting();
 
     // CoordinatedPlatformLayer::Client
     WebCore::SkiaPaintingEngine& paintingEngine() const override { return *m_paintingEngine; }
@@ -264,6 +270,9 @@ private:
     std::atomic<bool> m_compositionRequiredInScrollingThread { false };
     RunLoop::Timer m_releaseTilesTimer;
     bool m_tilesReleased { false };
+    RunLoop::Timer m_paintingWatch;
+    unsigned m_checksWithoutPainting { 0 };
+    unsigned m_checksUntilRestart { 5 };
 };
 
 } // namespace BrowserLite

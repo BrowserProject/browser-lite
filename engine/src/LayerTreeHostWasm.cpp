@@ -200,6 +200,7 @@ static bool compositeScene(CompositorScene& scene)
         // tiles are in the frame
         if (reasons.contains(CompositionReason::RenderingUpdate)) {
             firstPaint = std::exchange(scene.firstPaint, false);
+            scene.paintingRestarted = false;
         }
         repaintAll = std::exchange(scene.repaintAll, false);
         layersToRemove = std::exchange(scene.pendingLayersToRemove, { });
@@ -576,6 +577,7 @@ LayerTreeHostWasm::LayerTreeHostWasm(WebView& view)
     , m_scene(CompositorScene::create(view.id(), frameDamageMode(view.page().settings())))
     , m_damagePropagation(view.page().settings().propagateDamagingInformation())
     , m_releaseTilesTimer(RunLoop::mainSingleton(), "LayerTreeHostWasm::releaseTiles"_s, [this] { releaseTiles(); })
+    , m_paintingWatch(RunLoop::mainSingleton(), "LayerTreeHostWasm::watchPainting"_s, [this] { watchPainting(); })
 {
     m_scene->rootLayer->setDamagePropagationEnabled(m_damagePropagation);
     {
@@ -595,13 +597,15 @@ LayerTreeHostWasm::LayerTreeHostWasm(WebView& view)
     // The CPU paints tiles (PlatformDisplay has no GL context for background
     // threads), only DDL needs the proxy
     m_paintingEngine = SkiaPaintingEngine::create(nullptr);
+    if (auto delay = Seconds::fromMilliseconds(engineConfig().slowTileMs))
+        m_paintingEngine->delayNextTileForTesting(delay);
 }
 
 LayerTreeHostWasm::~LayerTreeHostWasm()
 {
     detachScene();
-    // The painting engine waits for its jobs, which reach us through their layers
-    m_paintingEngine = nullptr;
+    // From here on no painting job reaches us through its layer
+    SkiaPaintingEngine::retire(WTF::move(m_paintingEngine));
     // Layers can outlive us (detached ones too, held by jobs, buffer proxies or the compositor)
     m_clientLayers.forEach([](auto& layer) {
         layer.invalidateClient();
@@ -704,6 +708,12 @@ void LayerTreeHostWasm::setVisible(bool visible)
 // drops what no view drew since.
 void LayerTreeHostWasm::releaseTiles()
 {
+    // First, so that no frame takes over or shows a layer without its tiles
+    m_tilesReleased = true;
+    {
+        Locker locker { m_scene->lock };
+        m_scene->tilesReleased = true;
+    }
     Vector<Ref<CoordinatedPlatformLayer>> layers;
     {
         Locker locker { m_layersLock };
@@ -712,13 +722,6 @@ void LayerTreeHostWasm::releaseTiles()
     layers.removeAllMatching([](auto& layer) {
         return !layer->releaseTiles();
     });
-    if (layers.isEmpty())
-        return;
-    m_tilesReleased = true;
-    {
-        Locker locker { m_scene->lock };
-        m_scene->tilesReleased = true;
-    }
     Compositor::dispatch([layers = WTF::move(layers)] {
         Gpu::Scope scope;
         for (auto& layer : layers)
@@ -726,8 +729,8 @@ void LayerTreeHostWasm::releaseTiles()
         if (auto* context = scope ? Gpu::context() : nullptr)
             context->performDeferredCleanup(std::chrono::milliseconds(static_cast<long long>(releaseTilesDelay.milliseconds())));
     });
-    debugLog("View %d: hidden, tiles of %zu layers released", m_scene->viewId, layers.size());
-    // When shown, the frame that was due paints them again (WebView::setVisible)
+    debugLog("View %d: tiles of %zu layers released", m_scene->viewId, layers.size());
+    // Hidden, the frame that was due paints them again when shown (WebView::setVisible)
     if (m_view)
         m_view->scheduleRenderingUpdate();
 }
@@ -776,6 +779,45 @@ String LayerTreeHostWasm::stallState() const
         ", compositor phase "_s, static_cast<unsigned>(m_scene->framePhase.load()), " for "_s, static_cast<int>(MonotonicTime::now().secondsSinceEpoch().value() - m_scene->framePhaseSince.load()), " s, layer "_s,
         m_scene->flushingLayer.load(), " of "_s, m_scene->committedLayers.size(), " at step "_s,
         CoordinatedPlatformLayer::flushStepForDiagnostics().load(std::memory_order_relaxed));
+}
+
+// A tile whose painting never ends (Safari on macOS computed such edges, #917) would hold up the
+// frame, and so the view, for good. Counted in checks and not in time: a computer that slept or a
+// browser that stopped its workers makes one check late, not all of them.
+static constexpr Seconds paintingCheckInterval = 2_s;
+
+void LayerTreeHostWasm::watchPainting()
+{
+    // A long tile makes drawing steps, only one that is stuck in a step (or that takes that long for
+    // one) does not
+    bool painted = m_paintingEngine->paintedSinceLastAsked();
+    if (!m_waitingForCompositor) {
+        m_paintingWatch.stop();
+        return;
+    }
+    {
+        Locker locker { m_scene->lock };
+        if (painted || !m_scene->waitingForTiles || m_scene->paintingRestarted) {
+            m_checksWithoutPainting = 0;
+            return;
+        }
+        if (++m_checksWithoutPainting < m_checksUntilRestart)
+            return;
+        // The compositor waits, so no frame is taking over the layers, and from here on none does
+        // before the flush() that has the new tiles
+        m_scene->tilesReleased = true;
+        m_scene->waitingForTiles = false;
+        m_scene->paintingRestarted = true;
+    }
+    log("View %d: no tile painted for %.0f s (%u wait), painting them all again", m_scene->viewId,
+        (paintingCheckInterval * m_checksWithoutPainting).seconds(), m_scene->pendingTiles.load());
+    // The step may only take that long: the later frames of this view get more time
+    m_checksUntilRestart *= 4;
+    m_checksWithoutPainting = 0;
+    SkiaPaintingEngine::retire(std::exchange(m_paintingEngine, SkiaPaintingEngine::create(nullptr)));
+    // Nobody counts down the tiles of the retired engine
+    m_scene->pendingTiles = 0;
+    releaseTiles();
 }
 
 bool LayerTreeHostWasm::compositorIdleWhileWaiting() const
@@ -843,6 +885,10 @@ void LayerTreeHostWasm::flush(bool firstPaint)
     if (!std::exchange(m_compositionRequired, false) && !m_tilesReleased)
         return;
     m_waitingForCompositor = true;
+    if (!m_paintingWatch.isActive()) {
+        m_checksWithoutPainting = 0;
+        m_paintingWatch.startRepeating(paintingCheckInterval);
+    }
     RefPtr<CoordinatedPlatformLayer> scrollLayer;
     PinchViewport viewport;
     SkColor background = SK_ColorWHITE;

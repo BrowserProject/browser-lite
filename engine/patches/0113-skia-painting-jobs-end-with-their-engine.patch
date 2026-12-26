@@ -1,47 +1,123 @@
 diff --git a/Source/WebCore/platform/graphics/skia/SkiaPaintingEngine.cpp b/Source/WebCore/platform/graphics/skia/SkiaPaintingEngine.cpp
-index 5f82118968..8195c0508e 100644
+index 5f82118968..ed3e31781e 100644
 --- a/Source/WebCore/platform/graphics/skia/SkiaPaintingEngine.cpp
 +++ b/Source/WebCore/platform/graphics/skia/SkiaPaintingEngine.cpp
-@@ -84,7 +84,22 @@ SkiaPaintingEngine::SkiaPaintingEngine(sk_sp<GrContextThreadSafeProxy>&& threadS
-         m_paintingWorkerPool = WorkerPool::create("SkiaCPUWorker"_s, numberOfCPUThreads);
- }
+@@ -57,6 +57,7 @@ WTF_IGNORE_WARNINGS_IN_THIRD_PARTY_CODE_BEGIN
+ #include <skia/gpu/ganesh/SkImageGanesh.h>
+ #include <skia/gpu/ganesh/SkSurfaceGanesh.h>
+ WTF_IGNORE_WARNINGS_IN_THIRD_PARTY_CODE_END
++#include <wtf/MainThread.h>
+ #include <wtf/NumberOfCores.h>
+ #include <wtf/SystemTracing.h>
+ #include <wtf/text/StringToIntegerConversion.h>
+@@ -86,6 +87,56 @@ SkiaPaintingEngine::SkiaPaintingEngine(sk_sp<GrContextThreadSafeProxy>&& threadS
  
--SkiaPaintingEngine::~SkiaPaintingEngine() = default;
-+SkiaPaintingEngine::~SkiaPaintingEngine()
-+{
+ SkiaPaintingEngine::~SkiaPaintingEngine() = default;
+ 
 +#if PLATFORM(WASM)
-+    m_stopping = true;
++void SkiaPaintingEngine::retire(std::unique_ptr<SkiaPaintingEngine> engine)
++{
++    ASSERT(isMainThread());
 +    Deque<Function<void()>> queuedPrepaints;
 +    {
-+        Locker locker { m_jobsLock };
-+        queuedPrepaints = std::exchange(m_prepaintJobs, { });
-+        while (m_jobsInFlight)
-+            m_jobsCondition.wait(m_jobsLock);
++        Locker locker { engine->m_jobsLock };
++        engine->m_retired = true;
++        queuedPrepaints = std::exchange(engine->m_prepaintJobs, { });
++        if (engine->m_jobsInFlight) {
++            // The last job has it deleted, on this thread (postJob)
++            [[maybe_unused]] auto* pointer = engine.release();
++        }
 +    }
 +    // Their buffers are not shown anymore, only complete them for anyone still holding one
 +    while (!queuedPrepaints.isEmpty())
 +        queuedPrepaints.takeFirst()();
-+#endif
 +}
- 
++
++bool SkiaPaintingEngine::paintedSinceLastAsked()
++{
++    return m_painted.exchange(false);
++}
++
++void SkiaPaintingEngine::delayNextTileForTesting(Seconds delay)
++{
++    m_nextTileDelay = delay;
++}
++
++// Skia asks it before every drawing step of a tile
++class SkiaPaintingEngine::StepCallback final : public SkPicture::AbortCallback {
++public:
++    explicit StepCallback(SkiaPaintingEngine& engine)
++        : m_engine(engine)
++    {
++    }
++
++private:
++    bool abort() final
++    {
++        // Only written when it changes: all painting threads share it
++        if (!m_engine.m_painted.load(std::memory_order_relaxed))
++            m_engine.m_painted.store(true, std::memory_order_relaxed);
++        return m_engine.m_retired.load(std::memory_order_relaxed);
++    }
++
++    SkiaPaintingEngine& m_engine;
++};
++#endif
++
  std::unique_ptr<SkiaPaintingEngine> SkiaPaintingEngine::create(sk_sp<GrContextThreadSafeProxy>&& threadSafeGrContext)
  {
-@@ -290,8 +305,14 @@ Ref<CoordinatedTileBuffer> SkiaPaintingEngine::replay(const GraphicsLayerCoordin
+     return makeUnique<SkiaPaintingEngine>(WTF::move(threadSafeGrContext));
+@@ -243,13 +294,13 @@ Ref<SkiaRecordingResult> SkiaPaintingEngine::record(const GraphicsLayerCoordinat
+     return result;
+ }
+ 
+-static void paintTile(CoordinatedTileBuffer& buffer, const IntRect& tileRect, const IntRect& dirtyRect, const Ref<SkiaRecordingResult>& recording, const sk_sp<GrContextThreadSafeProxy>& threadSafeGrContext)
++static void paintTile(CoordinatedTileBuffer& buffer, const IntRect& tileRect, const IntRect& dirtyRect, const Ref<SkiaRecordingResult>& recording, const sk_sp<GrContextThreadSafeProxy>& threadSafeGrContext, SkPicture::AbortCallback* callback = nullptr)
+ {
+     auto* canvas = buffer.canvas();
+     if (!canvas)
+         return;
+ 
+-    auto replayPicture = [](const sk_sp<SkPicture>& picture, SkCanvas* canvas, const IntRect& recordRect, const IntRect& tileRect, const IntRect& dirtyRect, bool isDDLBuffer) {
++    auto replayPicture = [callback](const sk_sp<SkPicture>& picture, SkCanvas* canvas, const IntRect& recordRect, const IntRect& tileRect, const IntRect& dirtyRect, bool isDDLBuffer) {
+         canvas->save();
+         if (isDDLBuffer) {
+             canvas->clipRect(SkRect::MakeXYWH(dirtyRect.x() - tileRect.x(), dirtyRect.y() - tileRect.y(), dirtyRect.width(), dirtyRect.height()));
+@@ -259,7 +310,7 @@ static void paintTile(CoordinatedTileBuffer& buffer, const IntRect& tileRect, co
+             canvas->clipRect(SkRect::MakeXYWH(0, 0, dirtyRect.width(), dirtyRect.height()));
+             canvas->translate(recordRect.x() - dirtyRect.x(), recordRect.y() - dirtyRect.y());
+         }
+-        picture->playback(canvas);
++        picture->playback(canvas, callback);
+         canvas->restore();
+     };
+ 
+@@ -290,10 +341,24 @@ Ref<CoordinatedTileBuffer> SkiaPaintingEngine::replay(const GraphicsLayerCoordin
      auto buffer = createBuffer(renderingMode, bufferSize, recording->contentsOpaque());
      buffer->beginPainting();
  
 +#if PLATFORM(WASM)
-+    postJob([this, platformLayer = WTF::move(platformLayer), buffer = Ref { buffer }, tileRect, dirtyRect, recording = WTF::move(recording), threadSafeGrContext = WTF::move(threadSafeGrContext)]() mutable {
-+        if (!m_stopping)
-+            paintTile(buffer.get(), tileRect, dirtyRect, recording, threadSafeGrContext);
++    postJob([this, platformLayer = WTF::move(platformLayer), buffer = Ref { buffer }, tileRect, dirtyRect, recording = WTF::move(recording), threadSafeGrContext = WTF::move(threadSafeGrContext), delay = std::exchange(m_nextTileDelay, 0_s)]() mutable {
++        if (!m_retired) {
++            StepCallback callback(*this);
++            paintTile(buffer.get(), tileRect, dirtyRect, recording, threadSafeGrContext, &callback);
++        }
++        if (delay)
++            sleep(delay);
 +#else
      m_paintingWorkerPool->postTask([platformLayer = WTF::move(platformLayer), buffer = Ref { buffer }, tileRect, dirtyRect, recording = WTF::move(recording), threadSafeGrContext = WTF::move(threadSafeGrContext)]() mutable {
          paintTile(buffer.get(), tileRect, dirtyRect, recording, threadSafeGrContext);
 +#endif
          buffer->completePainting();
++#if PLATFORM(WASM)
++        tellLayer(platformLayer, &CoordinatedPlatformLayer::didPaintTile);
++#else
          platformLayer->didPaintTile();
++#endif
      });
-@@ -310,50 +331,60 @@ Ref<CoordinatedTileBuffer> SkiaPaintingEngine::prepaint(const GraphicsLayerCoord
+ 
+     return buffer;
+@@ -310,52 +375,80 @@ Ref<CoordinatedTileBuffer> SkiaPaintingEngine::prepaint(const GraphicsLayerCoord
      auto buffer = createBuffer(renderingMode, bufferSize, recording->contentsOpaque());
      buffer->beginPainting();
  
@@ -51,12 +127,17 @@ index 5f82118968..8195c0508e 100644
 +    auto job = [this, platformLayer = Ref { layer.coordinatedPlatformLayer() }, buffer = Ref { buffer }, tileRect, dirtyRect, recording = WTF::move(recording), threadSafeGrContext = WTF::move(threadSafeGrContext)]() mutable {
          // Only this job holds the buffer: the tile is gone or has newer contents
 -        bool wanted = !buffer->hasOneRef();
-+        bool wanted = !buffer->hasOneRef() && !m_stopping;
-         if (wanted)
-             paintTile(buffer.get(), tileRect, dirtyRect, recording, threadSafeGrContext);
+-        if (wanted)
+-            paintTile(buffer.get(), tileRect, dirtyRect, recording, threadSafeGrContext);
++        bool wanted = !buffer->hasOneRef() && !m_retired;
++        if (wanted) {
++            StepCallback callback(*this);
++            paintTile(buffer.get(), tileRect, dirtyRect, recording, threadSafeGrContext, &callback);
++        }
          buffer->completePainting();
          if (wanted)
-             platformLayer->didPrepaintTile();
+-            platformLayer->didPrepaintTile();
++            tellLayer(platformLayer, &CoordinatedPlatformLayer::didPrepaintTile);
 +    };
 +    {
 +        Locker locker { m_jobsLock };
@@ -119,26 +200,69 @@ index 5f82118968..8195c0508e 100644
 +        job();
 +        // What the job holds (layers, buffers) is released before the engine may go away
 +        job = nullptr;
-+        Locker locker { m_jobsLock };
-+        if (!--m_jobsInFlight)
-+            m_jobsCondition.notifyAll();
++        bool last;
++        {
++            Locker locker { m_jobsLock };
++            last = !--m_jobsInFlight && m_retired;
++        }
++        // On the main thread: the engine waits for the end of its threads, this one is one of them
++        if (last) {
++            callOnMainThread([this] {
++                delete this;
++            });
++        }
      });
  }
++
++void SkiaPaintingEngine::tellLayer(CoordinatedPlatformLayer& layer, void (CoordinatedPlatformLayer::*tell)())
++{
++    // Under the lock, so that no job is still in here once retire() is back
++    Locker locker { m_jobsLock };
++    if (!m_retired)
++        (layer.*tell)();
++}
  #endif
+ 
+ unsigned SkiaPaintingEngine::numberOfCPUPaintingThreads()
 diff --git a/Source/WebCore/platform/graphics/skia/SkiaPaintingEngine.h b/Source/WebCore/platform/graphics/skia/SkiaPaintingEngine.h
-index a0c2688df3..9a9fc6b7d0 100644
+index a0c2688df3..011a01314c 100644
 --- a/Source/WebCore/platform/graphics/skia/SkiaPaintingEngine.h
 +++ b/Source/WebCore/platform/graphics/skia/SkiaPaintingEngine.h
-@@ -34,6 +34,8 @@ WTF_IGNORE_WARNINGS_IN_THIRD_PARTY_CODE_END
+@@ -34,13 +34,16 @@ WTF_IGNORE_WARNINGS_IN_THIRD_PARTY_CODE_END
  #include <wtf/WorkQueue.h>
  #include <wtf/WorkerPool.h>
  #if PLATFORM(WASM)
 +#include <atomic>
-+#include <wtf/Condition.h>
  #include <wtf/Deque.h>
  #include <wtf/Lock.h>
++#include <wtf/Seconds.h>
  #endif
-@@ -90,28 +92,20 @@ private:
+ 
+ namespace WebCore {
+ 
+ class AtlasUploadCondition;
++class CoordinatedPlatformLayer;
+ class CoordinatedTileBuffer;
+ class GraphicsContext;
+ class GraphicsLayer;
+@@ -78,6 +81,16 @@ public:
+     // learns when it is done (CoordinatedPlatformLayer::didPrepaintTile). A tile nobody holds anymore
+     // when its turn comes (removed or painted again meanwhile) is not painted.
+     Ref<CoordinatedTileBuffer> prepaint(const GraphicsLayerCoordinated&, Ref<SkiaRecordingResult>&&, const IntRect& tileRect, const IntRect& dirtyRect);
++
++    // browser-lite: the end of an engine that may still paint. Its jobs reach the client of their
++    // layers, which may go away once this returns: from then on they tell no layer. Tiles not begun
++    // are not painted, begun ones end at their next drawing step, and the last job deletes the engine.
++    // So nobody waits for them, and only a tile that never ends keeps its engine with the threads.
++    static void retire(std::unique_ptr<SkiaPaintingEngine>);
++    // Whether a tile made a drawing step since the last call
++    bool paintedSinceLastAsked();
++    // The next tile of a rendering update takes this long more, without a drawing step
++    void delayNextTileForTesting(Seconds);
+ #endif
+ 
+ private:
+@@ -90,28 +103,23 @@ private:
      sk_sp<GrContextThreadSafeProxy> m_threadSafeGrContext;
      RefPtr<WorkerPool> m_paintingWorkerPool;
  #if PLATFORM(WASM)
@@ -148,12 +272,7 @@ index a0c2688df3..9a9fc6b7d0 100644
 -    public:
 -        static Ref<PrepaintQueue> create(Ref<WorkerPool>&& pool, unsigned maxRunning) { return adoptRef(*new PrepaintQueue(WTF::move(pool), maxRunning)); }
 -        void append(Function<void()>&&);
-+    // browser-lite: every job of this engine goes through here. The jobs reach the client of
-+    // their layers, which goes away with this engine: the destructor lets the started ones finish
-+    // (without painting) and drops the queued prepaints
-+    void postJob(Function<void()>&&);
-+    void runNextPrepaint();
- 
+-
 -    private:
 -        PrepaintQueue(Ref<WorkerPool>&& pool, unsigned maxRunning)
 -            : m_pool(WTF::move(pool))
@@ -161,7 +280,13 @@ index a0c2688df3..9a9fc6b7d0 100644
 -        {
 -        }
 -        void runNext();
--
++    class StepCallback;
++    // browser-lite: every job of this engine goes through here (retire)
++    void postJob(Function<void()>&&);
++    // How the jobs reach their layers, nothing once this engine is retired
++    void tellLayer(CoordinatedPlatformLayer&, void (CoordinatedPlatformLayer::*)());
++    void runNextPrepaint();
+ 
 -        const Ref<WorkerPool> m_pool;
 -        const unsigned m_maxRunning;
 -        Lock m_lock;
@@ -170,13 +295,15 @@ index a0c2688df3..9a9fc6b7d0 100644
 -    };
 -    RefPtr<PrepaintQueue> m_prepaintQueue;
 +    Lock m_jobsLock;
-+    Condition m_jobsCondition;
 +    unsigned m_jobsInFlight WTF_GUARDED_BY_LOCK(m_jobsLock) { 0 };
 +    // Prepainted tiles in order; each running prepaint takes one, then queues itself behind the
 +    // tasks posted meanwhile
 +    Deque<Function<void()>> m_prepaintJobs WTF_GUARDED_BY_LOCK(m_jobsLock);
 +    unsigned m_prepaintsRunning WTF_GUARDED_BY_LOCK(m_jobsLock) { 0 };
-+    std::atomic<bool> m_stopping { false };
++    // Changes under the lock
++    std::atomic<bool> m_retired { false };
++    std::atomic<bool> m_painted { false };
++    Seconds m_nextTileDelay;
  #endif
      RefPtr<WorkQueue> m_uploadWorkQueue;
      unsigned m_cachedImageFingerprint { 0 };

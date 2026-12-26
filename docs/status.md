@@ -757,7 +757,7 @@ Real devices on BrowserStack, demo builds of the working tree:
   engine (#514, patch 0113): their painting jobs ran after the view's layer tree host was freed
   and called into it ("table index is out of bounds", "function signature mismatch" or "null
   function" on a painting thread; 20 heavy sites opened and closed: 3 of 3 runs crashed, also the
-  soak runs of 2026-11-09). Now the view's painting engine waits for them before the host goes.
+  soak runs of 2026-11-09). Now they reach no host once its view closes (#918).
   2026-11-11 local: `close-while-painting-test.mjs` crashed in all 8 Chromium runs within 2 to 9
   views and in Firefox, after the change in none of 7 Chromium runs of 10 to 24 views and 4
   Firefox runs; two runs of the 20 sites at once closed all tabs without a crash.

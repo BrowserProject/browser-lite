@@ -134,6 +134,7 @@ void loadEngineConfig()
     config.forcedUpdates = config.debug && flag("BL_FORCED_UPDATES", false);
     if (config.testHooks) {
         config.opfsWriteDelayMs = number("BL_OPFS_WRITE_DELAY_MS", 0);
+        config.slowTileMs = number("BL_SLOW_TILE_MS", 0);
         config.serviceWorkerShortTimeout = flag("BL_SW_SHORT_TIMEOUT", false);
     }
     config.features = parseFeatures(getenv("BL_FEATURES"));

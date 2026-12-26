@@ -468,9 +468,12 @@ tiles) and each shows when it is done. While a layer's visible rect moves, the t
 within 1 s at its speed (at most 2.5 views ahead) are made at once, so a fling on a page whose
 scripts hold the engine thread for long stretches stays painted (patch 0097, #460).
 Each view's layer tree host has its own painting engine and tile threads, whose jobs tell the
-host through their layer when a tile is done. When a view closes, the engine goes first and waits
-for the jobs it started (they finish without painting, queued tiles ahead are not painted), then
-every layer that still names the host, attached or not, forgets it (patch 0113, #514).
+host through their layer when a tile is done. When a view closes, its engine is retired first: from
+then on its jobs tell no layer, tiles not begun are not painted, one that paints ends at its next
+drawing step, and the last job deletes the engine. Then every layer that still names the host, attached
+or not, forgets it (patch 0113, #514, #918). The same happens to an engine that stands still while a
+frame waits for its tiles, without a drawing step in five checks 2 s apart
+(`LayerTreeHostWasm::watchPainting`, #918): a new one paints all tiles of the view again.
 While the callback of a view transition (`document.startViewTransition`) changes a document, the view
 keeps showing it as it was before: its layers are not committed (patch 0245, #860), and those it
 removes stay with the compositor until the document renders again (`m_layersOfOldState`, patch 0246,
