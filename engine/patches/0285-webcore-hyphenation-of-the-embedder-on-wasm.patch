@@ -2,14 +2,14 @@ diff --git a/Source/WebCore/PlatformWasm.cmake b/Source/WebCore/PlatformWasm.cma
 index 3cb997ee2..4d678be9d 100644
 --- a/Source/WebCore/PlatformWasm.cmake
 +++ b/Source/WebCore/PlatformWasm.cmake
-@@ -81,6 +81,7 @@ list(APPEND WebCore_SOURCES
+@@ -82,6 +82,7 @@ list(APPEND WebCore_SOURCES
  )
  
  list(APPEND WebCore_PRIVATE_FRAMEWORK_HEADERS
 +    platform/text/Hyphenation.h
      platform/wasm/WasmPlatform.h
+     platform/wasm/WebGLFrames.h
      platform/wasm/angle/ANGLEShimWasm.h
- )
 diff --git a/Source/WebCore/platform/text/Hyphenation.cpp b/Source/WebCore/platform/text/Hyphenation.cpp
 index 30ed7b06c..6f05e100a 100644
 --- a/Source/WebCore/platform/text/Hyphenation.cpp
