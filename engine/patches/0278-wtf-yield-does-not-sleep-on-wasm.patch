@@ -1,0 +1,17 @@
+diff --git a/Source/WTF/wtf/posix/ThreadingPOSIX.cpp b/Source/WTF/wtf/posix/ThreadingPOSIX.cpp
+index fa2ab557d6..47bdf7275a 100644
+--- a/Source/WTF/wtf/posix/ThreadingPOSIX.cpp
++++ b/Source/WTF/wtf/posix/ThreadingPOSIX.cpp
+@@ -832,6 +832,12 @@ void Thread::yield()
+ #if OS(DARWIN)
+     constexpr mach_msg_timeout_t timeoutInMS = 1;
+     thread_switch(MACH_PORT_NULL, SWITCH_OPTION_DEPRESS, timeoutInMS);
++#elif OS(EMSCRIPTEN)
++    // WASM has nothing to yield with. The sleep below is an Atomics.wait of 1 ns, and in Safari 26.4 on
++    // macOS one of them now and then never ends. A pause of about 0.3 us instead
++    static std::atomic<unsigned> nothing;
++    for (unsigned i = 0; i < 100; ++i)
++        nothing.load();
+ #else
+     // A one nanosecond sleep costs a whole timer slack period, 50us by default on Linux (see PR_SET_TIMERSLACK)
+     struct timespec minimalSleep { 0, 1 };

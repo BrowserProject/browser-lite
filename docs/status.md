@@ -2500,6 +2500,8 @@ browser (Safari keeps Cmd+L, T and W for itself).
   `SkAAClip.cpp`, copies of glyphs, scaled images, the raster pipeline), where a lost half is mostly a
   wrong color, the corners of what the GPU draws (`GrQuadUtils.cpp`, tessellation), and vectors in WebKit
   itself (FreeType's outlines, WebCore's rects, the search in strings).
+  It also never ended a wait of 1 ns now and then (#919); other waits with a time limit are not known to
+  hang.
 - On an iPhone 15 the last write of the storage when a page is left runs into its limit of 500 ms
   (`storage.flush` in the core, 6 of 6 leaves, 2026-12-24, not new), so the newest database writes may
   be lost. Probably its thread needs deferred code while the page main thread waits for it.
@@ -2603,6 +2605,10 @@ browser (Safari keeps Cmd+L, T and W for itself).
   the artifact `e2e-core-screenshots-chromium`). Not seen in the 14 CI runs since the new touch
   fling and touch scrolling (#313, #314) up to 2026-10-31, which changed the scrolling it always
   followed, nor in 44 end-to-end jobs of 11 main runs up to 2026-11-02.
+  2026-12-25 again in `damage-test` in Chromium on a machine with a load of 30 and more: phase 3 for 5 s,
+  where nothing of ours waits, and phase 14 for 4 s, where the compositor does wait: for the end of the
+  painting of a tile it takes over (`waitUntilPaintingComplete`). Once the view went on, once it stayed
+  behind for the rest of the test.
 - The stall log of a view whose compositor never ran (in sweeps a popup of yahoo.com and new
   tabs the host gave no frames) printed the seconds of the monotonic clock as the phase's duration, about
   1.79e9 s; it now counts from the start of the view's scene (#402, `frames-busy-test`).

@@ -64,7 +64,7 @@ static void setFramePhase(CompositorScene& scene, uint8_t phase)
 
 // Phases 131 and 132 (stall diagnostics): another thread holds the lock of a layer before its
 // flush (131) or right after it (132, hasPendingBackingStoreTileUpdates takes the lock of a layer
-// that has no Skia target yet); logs its index after 1 s. Otherwise phase 13 waits inside the
+// that has no Skia target yet); logs its index if that took 1 s. Otherwise phase 13 waits inside the
 // flush (the step of patch 0062 tells where).
 static void waitForLayerLock(CompositorScene& scene, CoordinatedPlatformLayer& layer, size_t index, uint8_t phase = 131)
 {
@@ -72,14 +72,11 @@ static void waitForLayerLock(CompositorScene& scene, CoordinatedPlatformLayer& l
         return;
     setFramePhase(scene, phase);
     auto start = MonotonicTime::now();
-    bool logged = false;
-    while (layer.lock().isLocked()) {
-        if (!logged && MonotonicTime::now() - start > 1_s) {
-            logged = true;
-            log("Compositor: layer %zu (of %u, scrolling layer %d) is locked by another thread for 1 s (phase %u)", index,
-                scene.committedLayers.size(), scene.scrollLayer.get() == &layer ? 1 : 0, phase);
-        }
-        Thread::yield();
+    layer.lock().lock();
+    layer.lock().unlock();
+    if (auto waited = MonotonicTime::now() - start; waited > 1_s) {
+        log("Compositor: layer %zu (of %u, scrolling layer %d) was locked by another thread for %.1f s (phase %u)", index,
+            scene.committedLayers.size(), scene.scrollLayer.get() == &layer ? 1 : 0, waited.seconds(), phase);
     }
     setFramePhase(scene, 13);
 }
