@@ -1,5 +1,5 @@
-// Native tests of WTF fixes in engine/patches, built with the engine (target
-// BrowserLiteWTFTests in engine/engine.cmake) and run in node by wtf-test.mjs.
+// Native tests of WTF fixes in engine/patches (and of Skia, skia-tests.cpp), built with the engine
+// (target BrowserLiteWTFTests in engine/engine.cmake) and run in node by wtf-test.mjs.
 // Prints "ok <name>" or "FAIL <name>: <reason>" per test; a crash aborts the program.
 // Like Source/WTF/config.h: the WebCore config.h needs the JavaScriptCore headers
 #include "cmakeconfig.h"
@@ -28,6 +28,8 @@
 #include <wtf/text/StringHasher.h>
 #include <wtf/text/StringHasherInlines.h>
 #include <wtf/text/StringImpl.h>
+
+bool fillsStayInsideTheirPath(); // skia-tests.cpp
 
 namespace {
 
@@ -283,6 +285,7 @@ int main()
     monotonicTimeIsFine();
     bitAndTextPathsAgreeWithPlainLoops();
     waitsRunNoQueuedCalls();
+    report("fills-stay-inside-their-path", fillsStayInsideTheirPath(), "a point beside the bounds of a path is drawn");
     std::printf("%s\n", failures ? "WTF tests failed" : "WTF tests ok");
     return failures ? 1 : 0;
 }

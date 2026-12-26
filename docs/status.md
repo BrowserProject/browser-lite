@@ -2492,6 +2492,14 @@ browser (Safari keeps Cmd+L, T and W for itself).
   Safari sets later than the picture (#929 cured it for the damage tiles, whose canvases keep their size).
 - In Playwright's WebKit without WebGL a view sometimes stops painting after about 30 s, a resize and a
   change right after it (7 of 20 rounds of a test, 2026-12-24). The page itself goes on. Cause open.
+- Safari 26.4 on macOS now and then computes something else than the engine's WebAssembly says: it lost
+  the upper half of a constant vector (`i8x16.shuffle`) in the code of a curve, only in the engine
+  (2026-12-25, #917), WebKit on Linux never. The code of Skia that computes the points of paths and the
+  sizes of masks, glyphs and filters has none any more. Other code has and may go wrong unseen: Skia's
+  loops over pixels (blurs in `SkMaskBlurFilter.cpp` and `SkBlurEngine.cpp`, smoothed clips in
+  `SkAAClip.cpp`, copies of glyphs, scaled images, the raster pipeline), where a lost half is mostly a
+  wrong color, the corners of what the GPU draws (`GrQuadUtils.cpp`, tessellation), and vectors in WebKit
+  itself (FreeType's outlines, WebCore's rects, the search in strings).
 - On an iPhone 15 the last write of the storage when a page is left runs into its limit of 500 ms
   (`storage.flush` in the core, 6 of 6 leaves, 2026-12-24, not new), so the newest database writes may
   be lost. Probably its thread needs deferred code while the page main thread waits for it.

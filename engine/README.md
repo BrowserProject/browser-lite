@@ -69,7 +69,7 @@ ran before the messages of ports and workers posted before its deadline) comes a
   through `tools/icu-data.mjs`; its word break rules are Chrome's, `tools/icu-word-rules.cpp`).
   `BL_PRE_JS` is the only list of the `--pre-js` files. After the link `tools/stack-guards.mjs`
   guards the recursive functions (#815) and `tools/split-engine.mjs` splits `engine.wasm` (`BROWSER_LITE_SPLIT_ENGINE`, #238). Also
-  builds the native WTF tests (`tests/engine/wtf-tests.cpp`, `wtf-tests.js`).
+  builds the native tests of WTF and Skia (`tests/engine/wtf-tests.cpp` and `skia-tests.cpp`, `wtf-tests.js`).
 - `lazy-prefetch.txt`: files of `lazy/` the engine fetches in the background once it runs (data
   package, #240).
 - `lazy-idle.txt`: files of `lazy/` that load into memory in idle time once the first page loaded,
