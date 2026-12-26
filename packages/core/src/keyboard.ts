@@ -434,6 +434,14 @@ export function textEdit(from: string, to: string): { backspaces: number; insert
   return { backspaces, insert: to.slice(start) };
 }
 
+/** @internal The page's text around its caret (engine event "caret"). */
+export interface FieldText {
+  before: string;
+  /** The selected text and the text after it, only while the accessibility tree is on. */
+  selected?: string;
+  after?: string;
+}
+
 /**
  * Keyboard of a view: an invisible text field has the focus, not the canvas. Plain keys go
  * straight to the engine as keydown/keyup. Composed text (dead keys, IME for Chinese or
@@ -448,6 +456,9 @@ export function textEdit(from: string, to: string): { backspaces: number; insert
  * the page as Backspaces and inserted text. In an emptied field Gboard's Backspace changed
  * nothing, so it never reached the page. The field's traits are the page field's (`imeTraits`).
  *
+ * For assistive technology, which reads the field that has the focus, it holds the whole text of the
+ * page's field (`setContext` with `selected` and `after`) and its selection.
+ *
  * On Android the word before the caret can stay marked as a composition while plain keys (a hardware
  * keyboard) type beside it: their input events are no composition input, so the page gets the word as
  * entered text and then their change of the field.
@@ -458,8 +469,10 @@ export function createImeField(
 ): {
   field: HTMLTextAreaElement;
   forget: () => void;
-  setContext: (before: string) => void;
+  setContext: (text: FieldText) => void;
   setTraits: (traits: ImeTraits) => void;
+  /** Keys, the menu key and paste of another element go to the page as well. */
+  forward: (element: HTMLElement) => void;
 } {
   const ime = document.createElement('textarea');
   ime.setAttribute('data-bl-ime', '');
@@ -484,8 +497,11 @@ export function createImeField(
   // event finds no change), so it keeps capitals for words and characters and starts a
   // sentence with one, like in a native field
   const keyboardTypes = appleMobileHost();
-  // The page's text before its caret as the engine reported it last
-  let context = '';
+  // The page's text around its caret as the engine reported it last
+  let context: FieldText = { before: '' };
+  // What the field shows behind `entered` of it
+  let selected = '';
+  let after = '';
   // The field shows that text: the caret moved otherwise and the input method has not changed
   // the field since
   let following = true;
@@ -510,10 +526,53 @@ export function createImeField(
     type: K,
     listener: (event: HTMLElementEventMap[K]) => void,
   ) => ime.addEventListener(type, (event) => view.alive && listener(event), { signal });
-  const show = (text: string) => {
-    entered = text;
-    if (ime.value !== text) ime.value = text;
+  const forwarded: ((element: HTMLElement) => void)[] = [];
+  // Also of the elements that stand for the page's (accessibility.ts)
+  const onForwarded = <K extends keyof HTMLElementEventMap>(
+    type: K,
+    listener: (event: HTMLElementEventMap[K]) => void,
+  ) => {
+    on(type, listener);
+    forwarded.push((element) =>
+      element.addEventListener(type, (event) => view.alive && listener(event), { signal }),
+    );
   };
+  const withoutAfter = (text: string) =>
+    after && text.endsWith(after) ? text.slice(0, -after.length) : text;
+  // The page's selection in the whole text of its field. Without that text the caret stays at the
+  // end, where a new value puts it. Safari focuses a field whose selection a script sets
+  const select = () => {
+    if (context.after === undefined || document.activeElement !== ime) return;
+    const end = entered.length + selected.length;
+    if (ime.selectionStart !== entered.length || ime.selectionEnd !== end)
+      ime.setSelectionRange(entered.length, end);
+  };
+  on('focus', select);
+  const show = (text: FieldText) => {
+    entered = text.before;
+    selected = text.selected ?? '';
+    after = text.after ?? '';
+    const value = entered + selected + after;
+    if (ime.value !== value) ime.value = value;
+    select();
+  };
+  // Assistive technology (a braille display, the text cursor of a phone's screen reader) or the
+  // keyboard moved the caret or the selection in the field: the page's moves along
+  document.addEventListener(
+    'selectionchange',
+    () => {
+      if (context.after === undefined || composing || document.activeElement !== ime) return;
+      const text = entered + selected + after;
+      const { selectionStart: start, selectionEnd: end } = ime;
+      const [from, to] = [entered.length, entered.length + selected.length];
+      if (!view.alive || ime.value !== text || (start === from && end === to)) return;
+      entered = text.slice(0, start);
+      selected = text.slice(start, end);
+      after = text.slice(end);
+      view.moveSelection(start - from, end - to);
+    },
+    { signal },
+  );
   // The page's caret moved without the field (a key, a tap, another field): the field shows the
   // page's text before the caret, the last one known until the engine reports the new one
   const forget = (typing = false) => {
@@ -523,17 +582,20 @@ export function createImeField(
     else moved = true;
     show(context);
   };
-  const setContext = (before: string) => {
-    context = before;
+  const setContext = (text: FieldText) => {
+    context = text;
     if (!following || composing) return;
-    show(before);
+    show(text);
     if (!moved) return;
     moved = false;
     traits.refresh();
   };
   const sync = () => {
-    const { backspaces, insert } = textEdit(entered, ime.value);
-    entered = ime.value;
+    const text = withoutAfter(ime.value);
+    const { backspaces, insert } =
+      selected && text === entered ? { backspaces: 1, insert: '' } : textEdit(entered, text);
+    entered = text;
+    selected = '';
     if (!backspaces && !insert) return;
     following = false;
     traits.typed();
@@ -564,7 +626,7 @@ export function createImeField(
   };
 
   // Autofill and some on-screen keyboards send key events without a key: no key to forward
-  on('keydown', (e) => {
+  onForwarded('keydown', (e) => {
     if (typeof e.key !== 'string') return;
     menuKeySent = false;
     keysDown.set(keyId(e), false);
@@ -578,7 +640,8 @@ export function createImeField(
     menuKeySent = isMenuKey(e);
     // The keyboard's character enters the field: it no longer follows the page's text, whose
     // next "caret" may come before that input
-    const entersField = keyboardTypes && ime.inputMode !== 'none' && isCharacter(e);
+    const entersField =
+      keyboardTypes && ime.inputMode !== 'none' && isCharacter(e) && e.target === ime;
     if (entersField) {
       following = false;
       traits.typed();
@@ -592,13 +655,14 @@ export function createImeField(
     view.keys.run({ page: () => sendKey(view, 0, e), host: () => keyToHost('keydown', e) });
     if (entersField) {
       const { value, selectionStart, selectionEnd } = ime;
-      entered = value.slice(0, selectionStart) + e.key + value.slice(selectionEnd);
+      entered = withoutAfter(value.slice(0, selectionStart) + e.key + value.slice(selectionEnd));
+      selected = '';
       return;
     }
     // Browser shortcuts like Tab, Backspace and Space stay in the page
     if (e.key !== 'F5' && e.key !== 'F12') e.preventDefault();
   });
-  on('keyup', (e) => {
+  onForwarded('keyup', (e) => {
     if (typeof e.key !== 'string') return;
     // Without a keydown here (the focus moved while the key was down) it goes to the page like in Chrome
     const sent = keysDown.get(keyId(e)) ?? !isComposition(e);
@@ -611,7 +675,7 @@ export function createImeField(
   // Firefox on Linux turns the menu key and Shift+F10 into it without a keydown: the page gets the
   // menu key instead, like in Chrome, and the engine opens the menu. After a keydown the page got
   // already (Firefox on Windows sends it after the key) the menu is open.
-  on('contextmenu', (e) => {
+  onForwarded('contextmenu', (e) => {
     e.preventDefault();
     if (menuKeySent) {
       menuKeySent = false;
@@ -650,7 +714,7 @@ export function createImeField(
       enterPreview();
       sync();
     } else if (existingWord) {
-      if (input.data && ime.value === entered + input.data) {
+      if (input.data && withoutAfter(ime.value) === entered + input.data) {
         existingWord = false;
         preview(input.data);
       } else sync();
@@ -658,7 +722,7 @@ export function createImeField(
   });
   // Paste: text, HTML and files (for example a screenshot) like Chrome. Files go into the
   // engine file system like uploads; the page gets them in clipboardData.files.
-  on('paste', async (e) => {
+  onForwarded('paste', async (e) => {
     e.preventDefault();
     view.userInput(false);
     forget();
@@ -686,5 +750,13 @@ export function createImeField(
       host: () => editHostField(0, String(data.text)),
     });
   });
-  return { field: ime, forget: () => forget(), setContext, setTraits: traits.set };
+  return {
+    field: ime,
+    forget: () => forget(),
+    setContext,
+    setTraits: traits.set,
+    forward: (element) => {
+      for (const listen of forwarded) listen(element);
+    },
+  };
 }

@@ -1,3 +1,4 @@
+import { AccessibilityMirror, accessibilityButton } from './accessibility.js';
 import { HttpFallback, httpFallback, typedAddress } from './address.js';
 import type { Config } from './config.js';
 import type { ImageCopies } from './copy-image.js';
@@ -10,6 +11,7 @@ import { KeyQueue } from './key-queue.js';
 import {
   attachFieldArrows,
   createImeField,
+  type FieldText,
   focusOpensKeyboard,
   hasNextKey,
   type ImeTraits,
@@ -26,6 +28,7 @@ import type { Requests } from './requests.js';
 import type { Screen, ScreenPoint } from './screen.js';
 import { SelectionHandles } from './selection-handles.js';
 import type {
+  AccessibilityState,
   ClipboardWriteRequest,
   ContextMenuInfo,
   EditCommand,
@@ -70,6 +73,9 @@ export interface ViewHost {
   gesture(): void;
   focusView(view: ViewImpl): void;
   removeView(view: ViewImpl): void;
+  /** Whether assistive technology gets the pages, and the way to turn it on. */
+  readonly accessibility: AccessibilityState;
+  setAccessibility(state: AccessibilityState): void;
   /** Lets the views send their `history` events not sent yet, waiting up to the given time. */
   syncHistory(waitMilliseconds: number): void;
 }
@@ -121,10 +127,15 @@ export class ViewImpl implements View {
   private menuGeneration = 0;
   private readonly ime: HTMLTextAreaElement;
   private readonly forgetImeText: () => void;
-  private readonly setImeContext: (before: string) => void;
+  private readonly setImeContext: (text: FieldText) => void;
+  private readonly forwardInput: (element: HTMLElement) => void;
   private readonly setImeTraits: (traits: ImeTraits) => void;
   private readonly fieldArrows: { place: () => void; remove: () => void };
   private readonly selectionHandles: SelectionHandles;
+  /** The page for assistive technology, only while it is on. */
+  private mirror: AccessibilityMirror | null = null;
+  /** Turns it on (option `accessibility` 'auto'). */
+  private accessibilityButton: HTMLButtonElement | null = null;
   private imeModeTimer: ReturnType<typeof setTimeout> | undefined;
   private readonly events = new Emitter<ViewEvents>();
   private readonly pending = new PendingNavigation();
@@ -152,8 +163,6 @@ export class ViewImpl implements View {
   ) {
     this.canvas = document.createElement('canvas');
     this.canvas.setAttribute('data-bl-view', String(id));
-    this.canvas.setAttribute('role', 'img');
-    this.showLabel();
     // position:relative: video overlays (#232) lie before the canvas, underneath it
     this.canvas.style.cssText =
       'display:block;position:relative;outline:none;touch-action:none;' +
@@ -175,6 +184,7 @@ export class ViewImpl implements View {
     this.forgetImeText = ime.forget;
     this.setImeContext = ime.setContext;
     this.setImeTraits = ime.setTraits;
+    this.forwardInput = ime.forward;
     this.fieldArrows = attachFieldArrows(this, this.ime, this.lifetime.signal);
     const blurField = () => this.call((m) => m._bl_blur_field(this.id));
     onKeyboardDone(this.ime, this.lifetime.signal, () =>
@@ -185,9 +195,11 @@ export class ViewImpl implements View {
     this.resizeObserver = new ResizeObserver(() => this.measure());
 
     this.visible = options.visible !== false;
+    this.updateAccessibility();
     if (options.container) this.place(options.container);
     const { width, height } = this.measureNow() ?? host.defaultSize();
     this.size = { width, height };
+    this.placeAccessibility();
     const { module } = host;
     if (fromEngine) {
       this.engineVisible = true;
@@ -209,9 +221,67 @@ export class ViewImpl implements View {
     else if (options.url) this.load(options.url);
   }
 
-  /** Assistive technology sees no more of the page than this name of its picture. */
+  /**
+   * @internal The state of the browser changed: with 'on' the elements of the mirror stand for the
+   * page, else it is a picture with a name, with 'auto' behind the button that turns it on.
+   */
+  updateAccessibility(): void {
+    const state = this.host.accessibility;
+    const { focused } = this;
+    this.mirror?.remove();
+    this.mirror = null;
+    this.accessibilityButton?.remove();
+    this.accessibilityButton = null;
+    if (state === 'on') {
+      this.mirror = new AccessibilityMirror(this.canvas, {
+        id: this.id,
+        field: this.ime,
+        isFocused: () => this.focused,
+        act: (node, action, x = 0, y = 0) =>
+          this.call((m) => m._bl_accessibility_action(this.id, node, this.host.text(action), x, y)),
+        contextMenu: (x, y) => {
+          this.userInput(false);
+          this.requestContextMenu(x, y, false);
+        },
+        forwardInput: this.forwardInput,
+        userInput: () => {
+          this.host.focusView(this);
+          this.userInput(false);
+        },
+      });
+    } else if (state === 'auto') {
+      this.accessibilityButton = accessibilityButton(this.host.config.accessibilityLabel, () => {
+        this.host.setAccessibility('on');
+        this.focus();
+      });
+    }
+    this.placeAccessibility();
+    this.showLabel();
+    if (focused && this.alive) this.focus();
+  }
+
+  /** @internal Moves the ends of the selection in the page's field by UTF-16 code units. */
+  moveSelection(start: number, end: number): void {
+    this.mirror?.moveSelection(start, end);
+  }
+
+  private placeAccessibility(): void {
+    this.mirror?.place(this.size.width, this.size.height);
+    if (this.accessibilityButton && this.container) this.canvas.before(this.accessibilityButton);
+  }
+
+  /** The canvas for assistive technology: a named picture while the page itself is not there. */
   private showLabel(): void {
-    this.canvas.setAttribute('aria-label', this.host.config.viewLabel(this.title));
+    const { canvas } = this;
+    if (this.mirror) {
+      canvas.setAttribute('aria-hidden', 'true');
+      canvas.removeAttribute('role');
+      canvas.removeAttribute('aria-label');
+      return;
+    }
+    canvas.removeAttribute('aria-hidden');
+    canvas.setAttribute('role', 'img');
+    canvas.setAttribute('aria-label', this.host.config.viewLabel(this.title));
   }
 
   /** @internal True while calls into the engine are allowed. */
@@ -291,7 +361,9 @@ export class ViewImpl implements View {
     this.ime.remove();
     this.fieldArrows.remove();
     this.selectionHandles.place();
+    this.accessibilityButton?.remove();
     this.container = null;
+    this.placeAccessibility();
     this.updateVisibility();
   }
 
@@ -303,6 +375,7 @@ export class ViewImpl implements View {
     this.canvas.style.display = this.visible ? 'block' : 'none';
     this.tiles?.place();
     this.selectionHandles.place();
+    this.placeAccessibility();
   }
 
   /** @internal Container while attached (fullscreen). */
@@ -347,6 +420,7 @@ export class ViewImpl implements View {
     if (!size || !this.alive) return;
     if (!force && size.width === this.size.width && size.height === this.size.height) return;
     this.size = size;
+    this.placeAccessibility();
     this.host.module._bl_resize(this.id, size.width, size.height, this.host.pixelRatio());
   }
 
@@ -465,6 +539,7 @@ export class ViewImpl implements View {
     this.canvas.style.display = visible ? 'block' : 'none';
     this.tiles?.place();
     this.selectionHandles.place();
+    this.placeAccessibility();
     this.updateVisibility();
     if (visible) this.measure();
   }
@@ -485,13 +560,15 @@ export class ViewImpl implements View {
   }
 
   get focused(): boolean {
-    return this.alive && document.activeElement === this.ime;
+    const { activeElement } = document;
+    return this.alive && (activeElement === this.ime || !!this.mirror?.contains(activeElement));
   }
 
   focus(): void {
     if (!this.alive) return;
     this.host.focusView(this);
-    this.ime.focus({ preventScroll: true });
+    if (this.mirror) this.mirror.moveFocus();
+    else this.ime.focus({ preventScroll: true });
   }
 
   /** @internal Engine focus flag of the page (one focused view at a time). */
@@ -648,6 +725,8 @@ export class ViewImpl implements View {
     this.canvas.remove();
     this.tiles?.remove();
     this.ime.remove();
+    this.mirror?.remove();
+    this.accessibilityButton?.remove();
     this.container = null;
     this.resolveClosing?.(true);
     this.resolveClosing = null;
@@ -870,7 +949,15 @@ export class ViewImpl implements View {
           height: Number(data.height) || 0,
         };
         this.placeIme();
-        this.setImeContext(String(data.before ?? ''));
+        this.setImeContext({
+          before: String(data.before ?? ''),
+          ...(data.after === undefined
+            ? {}
+            : { selected: String(data.selected ?? ''), after: String(data.after) }),
+        });
+        return;
+      case 'accessibility':
+        this.mirror?.update(data);
         return;
       case 'text-input': {
         // The on-screen keyboard follows the focused field of the page, none without one. A page

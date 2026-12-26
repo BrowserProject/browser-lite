@@ -1,0 +1,111 @@
+diff --git a/Source/WebCore/PlatformWasm.cmake b/Source/WebCore/PlatformWasm.cmake
+index 0ebb17012..a079e8f72 100644
+--- a/Source/WebCore/PlatformWasm.cmake
++++ b/Source/WebCore/PlatformWasm.cmake
+@@ -26,8 +26,8 @@ list(APPEND WebCore_PRIVATE_INCLUDE_DIRECTORIES
+ )
+ 
+ list(APPEND WebCore_SOURCES
+-    # Accessibility: like PlayStation/Haiku (notifications through the ChromeClient)
+-    accessibility/playstation/AXObjectCachePlayStation.cpp
++    # Accessibility: notifications go to the ChromeClient, the rest like PlayStation
++    accessibility/wasm/AXObjectCacheWasm.cpp
+     accessibility/playstation/AccessibilityObjectPlayStation.cpp
+ 
+     # These libwpe files do not need libwpe at all, they are enabled for us
+diff --git a/Source/WebCore/accessibility/wasm/AXObjectCacheWasm.cpp b/Source/WebCore/accessibility/wasm/AXObjectCacheWasm.cpp
+new file mode 100644
+index 000000000..56f3ac4b0
+--- /dev/null
++++ b/Source/WebCore/accessibility/wasm/AXObjectCacheWasm.cpp
+@@ -0,0 +1,77 @@
++/*
++ * Copyright (C) 2026 browser-lite contributors.
++ *
++ * Redistribution and use in source and binary forms, with or without
++ * modification, are permitted provided that the following conditions
++ * are met:
++ * 1. Redistributions of source code must retain the above copyright
++ *    notice, this list of conditions and the following disclaimer.
++ * 2. Redistributions in binary form must reproduce the above copyright
++ *    notice, this list of conditions and the following disclaimer in the
++ *    documentation and/or other materials provided with the distribution.
++ *
++ * THIS SOFTWARE IS PROVIDED ``AS IS'' AND ANY EXPRESS OR IMPLIED WARRANTIES,
++ * INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND
++ * FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED.
++ */
++
++// The host mirrors the tree as a whole (engine/src/AccessibilityTree.h): every notification only
++// tells the ChromeClient that something changed
++
++#include "config.h"
++#include "AXObjectCache.h"
++
++#include "AXNotifications.h"
++#include "AccessibilityObject.h"
++#include "Chrome.h"
++#include "ChromeClient.h"
++#include "DocumentPage.h"
++#include "Page.h"
++#include "RenderView.h"
++
++namespace WebCore {
++
++// Without a wrapper an object counts as detached; nothing uses it, so all share one
++void AXObjectCache::attachWrapper(AccessibilityObject& object)
++{
++    static NeverDestroyed<Ref<AccessibilityObjectWrapper>> wrapper = adoptRef(*new AccessibilityObjectWrapper);
++    object.setWrapper(wrapper->ptr());
++}
++
++void AXObjectCache::detachWrapper(AXCoreObject*, AccessibilityDetachmentType)
++{
++}
++
++void AXObjectCache::postPlatformNotification(AccessibilityObject& object, AXNotification notification)
++{
++    if (RefPtr page = this->page())
++        page->chrome().client().postAccessibilityNotification(object, notification);
++}
++
++void AXObjectCache::nodeTextChangePlatformNotification(AccessibilityObject* object, AXTextChange, unsigned, const String&)
++{
++    if (object)
++        postPlatformNotification(*object, AXNotification::TextChanged);
++}
++
++void AXObjectCache::frameLoadingEventPlatformNotification(RenderView* renderView, AXLoadingEvent)
++{
++    if (RefPtr object = get(renderView))
++        postPlatformNotification(*object, AXNotification::LoadComplete);
++}
++
++void AXObjectCache::handleScrolledToAnchor(const Node&)
++{
++}
++
++void AXObjectCache::platformHandleFocusedUIElementChanged(AccessibilityObject*, AccessibilityObject* newFocus)
++{
++    if (newFocus)
++        postPlatformNotification(*newFocus, AXNotification::FocusedUIElementChanged);
++}
++
++void AXObjectCache::platformPerformDeferredCacheUpdate()
++{
++}
++
++} // namespace WebCore
+diff --git a/Source/WebCore/accessibility/AccessibilityRenderObject.cpp b/Source/WebCore/accessibility/AccessibilityRenderObject.cpp
+index 0e33132de..c50d5220e 100644
+--- a/Source/WebCore/accessibility/AccessibilityRenderObject.cpp
++++ b/Source/WebCore/accessibility/AccessibilityRenderObject.cpp
+@@ -582,7 +582,7 @@ String AccessibilityRenderObject::stringValue() const
+ #endif
+ 
+     if (CheckedPtr renderListMarker = dynamicDowncast<RenderListMarker>(m_renderer.get())) {
+-#if USE(ATSPI)
++#if USE(ATSPI) || PLATFORM(WASM)
+         return renderListMarker->textWithSuffix();
+ #else
+         return renderListMarker->textWithoutSuffix();

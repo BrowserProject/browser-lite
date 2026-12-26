@@ -1,6 +1,7 @@
 #include "config.h"
 #include "EditorClient.h"
 
+#include "AccessibilityTree.h"
 #include "Host.h"
 #include "HostClipboard.h"
 #include "Spelling.h"
@@ -19,6 +20,7 @@
 #include <WebCore/ContainerNodeInlines.h>
 #include <WebCore/DocumentInlines.h>
 #include <WebCore/DocumentPage.h>
+#include <WebCore/Editing.h>
 #include <WebCore/Editor.h>
 #include <WebCore/ElementAncestorIteratorInlines.h>
 #include <WebCore/EventNames.h>
@@ -33,6 +35,7 @@
 #include <WebCore/Node.h>
 #include <WebCore/NodeInlines.h>
 #include <WebCore/PlatformKeyboardEvent.h>
+#include <WebCore/PositionInlines.h>
 #include <WebCore/RenderObjectInlines.h>
 #include <WebCore/SecurityOrigin.h>
 #include <WebCore/TextChecking.h>
@@ -209,6 +212,42 @@ static String textBeforeCaret(const VisibleSelection& selection)
     return text.substring(start);
 }
 
+// For the host's assistive technology (AccessibilityTree.h): the field around the selection, before
+// it, selected and after it, of a password only the lengths
+struct FieldText {
+    String before;
+    String selected;
+    String after;
+};
+
+static FieldText fieldText(const VisibleSelection& selection)
+{
+    constexpr unsigned maxLength = 5000;
+    FieldText text;
+    if (RefPtr control = enclosingTextFormControl(selection.start())) {
+        String value = control->value();
+        if (RefPtr input = dynamicDowncast<HTMLInputElement>(*control); input && input->isPasswordField())
+            value = AccessibilityTree::maskedText(value);
+        unsigned start = std::min(control->selectionStart(), value.length());
+        unsigned end = std::clamp(control->selectionEnd(), start, value.length());
+        text = { value.left(start), value.substring(start, end - start), value.substring(end) };
+    } else if (RefPtr root = highestEditableRoot(selection.start())) {
+        auto textOf = [](const VisiblePosition& start, const VisiblePosition& end) {
+            auto range = makeSimpleRange(start, end);
+            return range ? plainTextReplacingNoBreakSpace(*range) : String();
+        };
+        text = { textOf(firstPositionInNode(*root), selection.visibleStart()), textOf(selection.visibleStart(), selection.visibleEnd()),
+            textOf(selection.visibleEnd(), lastPositionInNode(*root)) };
+    }
+    if (text.before.length() > maxLength) {
+        unsigned start = text.before.length() - maxLength;
+        text.before = text.before.substring(U16_IS_TRAIL(text.before[start]) ? start + 1 : start);
+    }
+    text.selected = text.selected.left(maxLength);
+    text.after = text.after.left(maxLength);
+    return text;
+}
+
 void focusNextField(Page& page)
 {
     RefPtr field = dynamicDowncast<HTMLInputElement>(focusedTextInput(page));
@@ -305,13 +344,19 @@ void EditorClient::respondToChangedSelection(LocalFrame* frame)
         return;
     // End of the selection or caret, in view coordinates (CSS pixels)
     auto caret = frame->view()->contentsToRootView(frame->selection().absoluteCaretBounds());
-    auto before = textBeforeCaret(selection);
-    if (caret.isEmpty() || (caret == m_caret && before == m_textBeforeCaret))
+    if (caret.isEmpty())
         return;
-    m_caret = caret;
-    m_textBeforeCaret = before;
-    notifyHost(m_viewId, "caret", makeString("{\"x\":"_s, caret.x(), ",\"y\":"_s, caret.y(), ",\"height\":"_s, caret.height(),
-        ",\"before\":\""_s, jsonEscape(before), "\"}"_s));
+    String text;
+    if (AccessibilityTree::isEnabled()) {
+        auto field = fieldText(selection);
+        text = makeString(",\"before\":\""_s, jsonEscape(field.before), "\",\"selected\":\""_s, jsonEscape(field.selected), "\",\"after\":\""_s, jsonEscape(field.after), "\"}"_s);
+    } else
+        text = makeString(",\"before\":\""_s, jsonEscape(textBeforeCaret(selection)), "\"}"_s);
+    auto payload = makeString("{\"x\":"_s, caret.x(), ",\"y\":"_s, caret.y(), ",\"height\":"_s, caret.height(), text);
+    if (payload == m_caret)
+        return;
+    m_caret = payload;
+    notifyHost(m_viewId, "caret", payload);
 }
 
 void EditorClient::registerUndoStep(UndoStep& step)

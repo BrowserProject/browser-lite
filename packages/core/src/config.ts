@@ -5,6 +5,7 @@ import { MemoryPermissionStore } from './permissions.js';
 import { defaultServices } from './services/index.js';
 import { Service } from './services/service.js';
 import type {
+  AccessibilityState,
   BrowserOptions,
   ColorScheme,
   PermissionDecision,
@@ -94,11 +95,12 @@ export interface Config {
   env: Record<string, string>;
   onProgress: BrowserOptions['onProgress'];
   viewLabel: (title: string) => string;
+  accessibility: AccessibilityState;
+  accessibilityLabel: string;
   debug: boolean;
 }
 
-const defaultViewLabel = (title: string) =>
-  `${title || 'Web page'} (page content is not available to screen readers)`;
+const defaultViewLabel = (title: string) => `${title || 'Web page'} (screen reader support is off)`;
 
 function invalid(message: string): never {
   throw new BrowserLiteError('invalid-options', message);
@@ -187,6 +189,13 @@ export function colorScheme(value: unknown): ColorScheme {
   if (value === undefined) return 'system';
   if (value !== 'light' && value !== 'dark' && value !== 'system')
     invalid("colorScheme must be 'light', 'dark' or 'system'");
+  return value;
+}
+
+export function accessibilityState(value: unknown): AccessibilityState {
+  if (value === undefined) return 'auto';
+  if (value !== 'off' && value !== 'auto' && value !== 'on')
+    invalid("accessibility must be 'off', 'auto' or 'on'");
   return value;
 }
 
@@ -354,6 +363,10 @@ export function resolveConfig(options: BrowserOptions, pageUrl: string): Config 
     env: env(engine.env),
     onProgress: options.onProgress,
     viewLabel: options.viewLabel ?? defaultViewLabel,
+    accessibility: accessibilityState(options.accessibility),
+    accessibilityLabel:
+      optionalString(options.accessibilityLabel, 'accessibilityLabel') ??
+      'Turn on screen reader support',
     debug: optionalBoolean(options.debug, 'debug') ?? false,
   };
 }

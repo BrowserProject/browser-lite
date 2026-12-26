@@ -60,7 +60,7 @@ test('engine folder must be same-origin and gets a trailing slash', () => {
 
 test('the label of a view names its page and can be replaced', () => {
   const { viewLabel } = resolveConfig(base, PAGE);
-  assert.match(viewLabel('News'), /^News \(.*screen readers\)$/);
+  assert.match(viewLabel('News'), /^News \(.*screen reader.*\)$/);
   assert.match(viewLabel(''), /^Web page \(/);
   const german = (title) => `Seite ${title}`;
   assert.equal(resolveConfig({ ...base, viewLabel: german }, PAGE).viewLabel('News'), 'Seite News');
@@ -87,6 +87,8 @@ test('invalid options', () => {
     { ...base, permissions: {} },
     { ...base, onProgress: 'bar' },
     { ...base, viewLabel: 'Page' },
+    { ...base, accessibility: true },
+    { ...base, accessibilityLabel: 1 },
   ];
   for (const options of bad)
     assert.equal(

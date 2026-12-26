@@ -1,5 +1,6 @@
 import { trackClipboardWrite, writeHostClipboard } from './clipboard.js';
 import {
+  accessibilityState,
   type Config,
   colorScheme,
   engineEnv,
@@ -38,6 +39,7 @@ import { registerServiceWorker } from './service-worker.js';
 import { holdStorageLock, keepCommits, leftCommits, namespaceDirectory } from './storage.js';
 import { checkSupport } from './support.js';
 import type {
+  AccessibilityState,
   Browser,
   BrowserEvents,
   BrowserOptions,
@@ -182,6 +184,7 @@ class BrowserImpl implements Browser, ViewHost {
   private readonly network: Online;
   private readonly warnings: [WarningCode, string][] = [];
   private nextViewId = 1;
+  accessibility: AccessibilityState;
   private focused: ViewImpl | null = null;
   private releaseLock: (() => void) | null = null;
   private extensions: ExtensionLink | null = null;
@@ -190,6 +193,7 @@ class BrowserImpl implements Browser, ViewHost {
 
   constructor(readonly config: Config) {
     this.storage = new StorageImpl(this);
+    this.accessibility = config.accessibility;
     this.module = this.createModule();
     this.watchdog = new Watchdog(this.module, (hung) =>
       this.events.emit(hung ? 'unresponsive' : 'responsive', {}),
@@ -420,6 +424,7 @@ class BrowserImpl implements Browser, ViewHost {
         (value === 'grant' || value === 'deny')
       )
         module._bl_set_permission(this.text(kind), this.text(origin), value === 'grant' ? 1 : 2);
+    if (this.accessibility === 'on') module._bl_set_accessibility(1);
     this.screen.start(signal);
     for (const service of config.services) service.start(this.services.context);
     this.watchdog.start();
@@ -745,6 +750,16 @@ class BrowserImpl implements Browser, ViewHost {
   setColorScheme(scheme: ColorScheme): void {
     this.screen.colorScheme = colorScheme(scheme);
     if (this.ready) this.screen.send();
+  }
+
+  setAccessibility(state: AccessibilityState): void {
+    const next = accessibilityState(state);
+    if (next === this.accessibility) return;
+    const turned = (next === 'on') !== (this.accessibility === 'on');
+    this.accessibility = next;
+    if (turned && this.ready) this.module._bl_set_accessibility(next === 'on' ? 1 : 0);
+    for (const view of this.views.values()) view.updateAccessibility();
+    this.events.emit('accessibility', { state: next });
   }
 
   setMaxPixelRatio(limit: number | null): void {

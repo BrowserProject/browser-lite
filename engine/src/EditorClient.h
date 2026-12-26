@@ -136,8 +136,8 @@ private:
     bool m_inUndoRedo { false };
 
     int m_viewId;
-    WebCore::IntRect m_caret;
-    String m_textBeforeCaret;
+    // The last event caret
+    String m_caret;
     String m_textInput;
 };
 

@@ -305,12 +305,33 @@ delegate the matching `allow=` features.
 
 ## Accessibility
 
-The pages are pixels in a canvas: screen readers and other assistive technology cannot read or
-operate their content. Zoom, find in page, the keyboard and the host's `prefers-*` settings work.
-The accessibility tree of the engine is planned as an engine feature. Until then a view is
-an image (role `img`) named after the title of its page and this limit; `viewLabel` of
-`createBrowser` replaces the text, for example in another language. Offer a way to open the
-address in the host browser, and do not make the view the only way to content people need.
+The pages are pixels in a canvas. For screen readers and other assistive technology a view can
+mirror the engine's accessibility tree as invisible elements over its canvas, with the roles,
+names, states, languages and places of the page's elements; what the user does with them (press,
+focus, type, scroll, change a slider) happens in the page
+([architecture](architecture.md#accessibility)). The option `accessibility` of `createBrowser`,
+`browser.setAccessibility()` while it runs:
+
+| Value | A view is |
+|---|---|
+| `'auto'` (default) | a picture named after the title of its page, behind a visually hidden button "Turn on screen reader support" that only assistive technology sees. A browser does not tell a page whether a screen reader runs, so the user of one turns it on; the others pay nothing for it |
+| `'on'` | the page |
+| `'off'` | the picture, without the button |
+
+The button turns it on for all views. Listen to `browser.on('accessibility', ({ state }) => ...)`,
+keep the choice and start with `accessibility: 'on'` the next time; a switch in your settings
+helps those who look for one. `accessibilityLabel` replaces the text of the button and `viewLabel`
+the name of the picture, for example in another language.
+
+- The elements lie in the view's container as `div`s with ARIA attributes, text of a page is only
+  ever text there. They take no pointer except on touch devices, where the finger of a user who
+  explores the screen has to find them; touches still go to the page.
+- Your own UI around the view stays yours to label, also the lists and dialogs you show for a page
+  (`selectPopup`, `dialog` and the other handlers); those of `@browser-lite/ui` have roles and names.
+- Limits: [status.md](status.md) "Open: features", "Accessibility". Do not make the view the only
+  way to content people need, and offer a way to open the address in the host browser.
+
+Zoom, find in page, the keyboard and the host's `prefers-*` settings work without it.
 
 ## Extensions
 

@@ -2,6 +2,7 @@
 // buffer and input events.
 #pragma once
 
+#include "AccessibilityTree.h"
 #include "ErrorPage.h"
 #include "PinchZoom.h"
 #include "ScrollingWasm.h"
@@ -272,6 +273,9 @@ public:
     PinchViewport pinchViewport() const;
     // The scale of the page that is there now
     void resetPinchZoom();
+    // The tree of the page for the host (AccessibilityTree.h), null while it is off
+    AccessibilityTree* accessibilityTree() const { return m_accessibilityTree.get(); }
+    void accessibilityChanged();
     void find(const String&, bool backwards, bool again);
     void stopFind();
 
@@ -363,6 +367,7 @@ private:
 
     int m_id;
     TouchSelection m_touchSelection { m_id };
+    std::unique_ptr<AccessibilityTree> m_accessibilityTree;
     unsigned m_dialogBlocks { 0 };
     Deque<Function<void(WebView&)>> m_heldCommands;
     void runHeldCommands();

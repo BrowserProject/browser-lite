@@ -202,6 +202,14 @@ Real devices on BrowserStack, demo builds of the working tree:
 
 ## What works
 
+- Screen readers and other assistive technology get the pages once their user turned the support on
+  (#960 to #965): headings, landmarks, links, lists, tables, fields, widgets, dialogs, live regions
+  and frames, with the focus, the caret, presses and scrolling in both directions. Compared with the
+  same page in Chromium, Firefox and WebKit by `core/accessibility-test.mjs`. On Chrome for Windows,
+  Safari on macOS, an iPhone 15 and a Galaxy S25 (2026-12-26) the elements are there in their order,
+  Tab moves the focus, bringing an element into view scrolls the page, and a real finger clicks once
+  and opens the keyboard of a field.
+  Not yet heard with a screen reader ([open](#open-features)).
 - Shown wrong before, found by comparing 91 sites with Chromium: Pyodide 314 starts (#776, #810),
   arrows and mathematical symbols have glyphs (#777), focus rings follow rounded corners (#778),
   pages hide the clear button of a search field (#779), a slow web font counts as loading (#780),
@@ -2435,10 +2443,17 @@ browser (Safari keeps Cmd+L, T and W for itself).
   inserts nothing unless the page does it in `drop` (#534).
 - Devices and identity: passkeys (WebAuthn has no authenticator, #298), password credentials,
   Payment Request, Web MIDI/USB/HID/Serial, WebXR.
+- Accessibility (#960): checked by the elements, axe-core and the browsers' own trees, not yet with a
+  person and NVDA, JAWS, VoiceOver or TalkBack. Known gaps: text next to a link or a bold word is an
+  element of its own, so a screen reader that goes line by line stops at each; on hosts with a mouse
+  the elements take no pointer, so reading what is under it finds the canvas; an element that a
+  scroll box inside the page hides comes into view with a press or the focus, not while reading;
+  `Element.ariaNotify()`, spelling errors, text selected outside fields and the addresses of links
+  are not passed on; of a page with more than 5000 nodes only the part around the view is there.
 - Extensions: no blocking or observing of requests (an engine export for WebCore's content
   extensions or a URL filter; for privacy, not speed: refusing the 3500 hosts of an ad server list
   at the relay changed the load times of CNN, weather.com, Spiegel, NZZ, Yahoo and 20min by no
-  more than their spread, 2026-11-01), no accessibility tree (an engine export), scripts not in workers,
+  more than their spread, 2026-11-01), scripts not in workers,
   in already open documents or in `about:blank` frames.
 - Core API: console messages of shared workers reach no event.
 - Forms: Down in an `<input list>` without an open list does not open it (Chrome does; WebKit

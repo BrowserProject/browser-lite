@@ -375,6 +375,8 @@ void WebView::runHeldCommands()
     while (!m_dialogBlocks && !m_heldCommands.isEmpty())
         m_heldCommands.takeFirst()(*this);
     updateWaitForUser();
+    if (m_accessibilityTree)
+        m_accessibilityTree->changed();
     // A frame wanted while blocked
     if (!m_dialogBlocks && m_frameRequested && m_visible)
         requestFrameFromHost(m_id);
@@ -490,6 +492,7 @@ WebView::WebView(int id, IntSize size, float deviceScaleFactor)
     }
 
     createSurface();
+    accessibilityChanged();
     setFocused(true);
     addDamage(IntRect { { }, m_size });
     debugLog("View %d: done", id);
@@ -864,6 +867,8 @@ void WebView::renderingUpdateEnded(MonotonicTime start)
 {
     m_renderingUpdatedAt = MonotonicTime::now();
     m_renderingUpdateTime = m_renderingUpdatedAt - start;
+    if (m_accessibilityTree)
+        m_accessibilityTree->changed();
     if (m_firstPaint == FirstPaint::WaitingForLayout && engineConfig().firstPaintEarly && pageHidesItself(mainFrame()))
         s_viewHidingItself = m_id;
     else if (s_viewHidingItself == m_id)
@@ -2261,6 +2266,8 @@ void WebView::setVisible(bool visible)
     m_frameDueSinceShown = visible && m_frameRequested;
     updateActivityState();
     updateWaitForUser();
+    if (m_accessibilityTree)
+        m_accessibilityTree->changed();
     if (m_layerTreeHost)
         m_layerTreeHost->setVisible(visible);
     if (!m_frameDueSinceShown)
@@ -2346,6 +2353,11 @@ void WebView::focusInitial(bool forward)
     }
     focus->setFocusedFrame(mainFrame());
     focus->setInitialFocus(forward ? FocusDirection::Forward : FocusDirection::Backward, nullptr);
+}
+
+void WebView::accessibilityChanged()
+{
+    m_accessibilityTree = AccessibilityTree::isEnabled() ? makeUnique<AccessibilityTree>(*this) : nullptr;
 }
 
 // Zoom like Ctrl +/- in Chrome (page including images, new layout)

@@ -603,6 +603,12 @@ void ChromeClient::triggerRenderingUpdate()
     m_view->scheduleRenderingUpdate();
 }
 
+void ChromeClient::postAccessibilityNotification(AccessibilityObject&, AXNotification)
+{
+    if (auto* tree = m_view->accessibilityTree())
+        tree->changed();
+}
+
 GraphicsLayerFactory* ChromeClient::graphicsLayerFactory() const
 {
     return m_view->graphicsLayerFactory();
