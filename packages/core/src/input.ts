@@ -150,12 +150,21 @@ export function attachPointerInput(view: ViewImpl, signal: AbortSignal): void {
   // Click count (double/triple click selects word/paragraph, dblclick) counted here:
   // PointerEvent.detail is always 0 in Chrome
   let lastDown = { time: 0, x: 0, y: 0, button: -1, count: 0 };
+  // Whether the view has the pointer, from the press to the release
+  let captured = false;
+  on('lostpointercapture', () => {
+    captured = false;
+  });
+  on('pointercancel', () => {
+    captured = false;
+  });
   on(
     'pointerdown',
     (e) => {
       view.userInput();
       endPinch();
       canvas.setPointerCapture(e.pointerId);
+      captured = true;
       const [x, y] = view.position(e);
       const repeated =
         e.button === lastDown.button &&
@@ -177,6 +186,7 @@ export function attachPointerInput(view: ViewImpl, signal: AbortSignal): void {
   );
   on('pointerup', (e) => {
     endPinch();
+    captured = false;
     const dropped = dragOut.release(e);
     if (dropped) {
       const data = view.host.text(JSON.stringify(dropped));
@@ -222,9 +232,10 @@ export function attachPointerInput(view: ViewImpl, signal: AbortSignal): void {
   // the view, so the page gets mouseout and mouseleave and loses :hover and the hovered link
   // like in Chrome (WebKitGTK does the same). The leave point can lie inside the view (an
   // overlay) or on its edge. Fingers leave the screen, not the view: the tapped element keeps
-  // :hover.
+  // :hover. While a button is held the pointer is the view's: Firefox sends leaves also then when a
+  // canvas comes above the view, before the capture begins, and the page took them for a drag (#958).
   on('pointerleave', (e) => {
-    if (e.pointerType === 'touch') return;
+    if (e.pointerType === 'touch' || captured) return;
     const [x, y] = outsideView(view.position(e));
     module._bl_mouse_move(view.id, x, y, 0, 0, e.buttons, modifierBits(e));
   });

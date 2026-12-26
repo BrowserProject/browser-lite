@@ -826,6 +826,31 @@ check(
 );
 await host(() => document.getElementById('test-toolbar').remove());
 
+// 5e2b) Firefox says that the pointer left the view when a tile of the view comes above it between
+// press and release: still a click on the link, no drag of it
+await page.mouse.move(...(await at(40, 352)));
+await waitFor(async () => (await lastHover())?.endsWith('/target'), 10000);
+await evalPage(
+  page,
+  `hoverlink.addEventListener('click', (e) => { e.preventDefault(); console.log('RESULT leftclick=1'); }, { once: true })`,
+);
+await page.mouse.down();
+await host(() => {
+  const canvas = document.querySelector('canvas');
+  const { left, top } = canvas.getBoundingClientRect();
+  for (const buttons of [1, 0])
+    canvas.dispatchEvent(
+      new PointerEvent('pointerleave', {
+        pointerType: 'mouse',
+        buttons,
+        clientX: left + 40,
+        clientY: top + 352,
+      }),
+    );
+});
+await page.mouse.up();
+check('a leave while a button is held: the click stays', (await result('leftclick')) === '1');
+
 // 5e3) The mouse stays still and the element under it changes (a cookie dialog appears over the
 // link, the link goes away): the link address follows like after a move, like in Chrome
 await page.mouse.move(...(await at(40, 352)));
