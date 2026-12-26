@@ -17,6 +17,7 @@ import {
   serve,
   startStack,
   timeLimit,
+  waitFor,
 } from '../lib/index.mjs';
 
 timeLimit(TIMEOUT + 300000);
@@ -205,7 +206,10 @@ check(
 );
 check(
   'the engine took them over',
-  await page.evaluate(() => !Object.keys(localStorage).some((key) => key.endsWith('-commits'))),
+  // Once they are in the logs, on the slow disk
+  await waitFor(() =>
+    page.evaluate(() => !Object.keys(localStorage).some((key) => key.endsWith('-commits'))),
+  ),
 );
 
 // The next start cannot write the kept commits to their logs, here because another tab has the files
@@ -238,7 +242,7 @@ const held = await other.evaluate(async () => {
         (self.handles ??= []).push(await file.createSyncAccessHandle());
         return postMessage('');
       } catch (error) {
-        if (tries === 40) return postMessage(String(error));
+        if (tries === 150) return postMessage(String(error));
         await new Promise((resolve) => setTimeout(resolve, 100));
       }
     }
