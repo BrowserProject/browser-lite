@@ -95,8 +95,8 @@ ran before the messages of ports and workers posted before its deadline) comes a
     of a worker needs after long tasks, for a wake-up by another thread and in synchronous requests
     (#886, #911, #748)
   - `thread-garbage.js`: makes WebKit hosts collect the garbage of the threads (#942)
-  - `workers.js`: loaded web workers for new threads, a reserve refilled in the background; a
-    worker whose `engine.js` did not load is replaced, its thread moves to the replacement
+  - `workers.js`: loaded web workers for new threads, a reserve refilled in the background, those
+    beyond it end when no thread needs them (#943); a worker whose `engine.js` did not load is replaced, its thread moves to the replacement
   - `webgl-frames.js`: finished frames of WebGL canvases as bitmaps from the engine thread's worker to
     the compositor's (#920)
   - `compositor-frames.js`: when the compositor makes its next frame (#922)

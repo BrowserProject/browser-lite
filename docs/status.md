@@ -2473,14 +2473,11 @@ browser (Safari keeps Cmd+L, T and W for itself).
 - Many blurs in one `filter` of a layer still take long without a real GPU, as each makes the area larger:
   64 `drop-shadow()` blurred by 1 px about 5 s with SwiftShader, by 20 px 98 s (2026-12-24). The compositor leaves out what
   comes after the first 64 functions (#876).
-- In Playwright's WebKit on Linux the browser's process grows by 130 to 350 MB in a second while ten workers
-  of a page answer messages all the time, so the tab ends after 10 to 22 s in a container of 4 GB
-  (2026-12-25, not new). Chromium stays at 1 GB in the same page, Firefox at 1.4 GB, and an iPad 10 and
-  an iPhone 15 went on for more than 5 minutes in each run. Cause open.
-- A page that starts and ends about 15 workers in a second ends its tab in Safari after 1 to 3 minutes
-  (2026-12-25, also before #911): on an iPad 10 Safari reloaded it once after 95 s, and in 4 more runs
-  there and one on an iPhone 15 the device stopped answering. Probably the memory of the process; not
-  examined.
+- A page that starts and ends many workers no longer grows (#941, #942, #943): 256 MB of engine memory after
+  3000 workers in Chromium (before 920 MB after 1000), and an iPad 10 went on for 9017 of them (before Safari
+  reloaded the tab after 700 to 1538). Open: such a page in a tab that already had an engine, opened again on
+  the same origin, ends the tab after about 10 s on the iPad, also before these changes (3 of 3 runs with them,
+  1 of 1 without). Safari then loads it again, and it goes on. Probably the memory of both engines.
 - A turned layer that moves can leave a few pixels behind at the edge of a damage tile (2026-12-25, not
   new): one dark line of about 10 pixels in 192 random changes. Cause open.
 - In Safari a view that changes its size while the host page is busy can show its picture squeezed or

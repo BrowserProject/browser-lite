@@ -1,6 +1,7 @@
-// Which web workers stay for the next thread (engine/js/workers.js): all but those whose thread lent
-// its machine stack (lent-stacks.js), of which only the reserve stays. A thread without a loaded
-// worker waits 60 to 180 ms for a new one. And when a worker ends that still loads engine.js.
+// Which web workers stay for the next thread (engine/js/workers.js): all for a while, then the
+// reserve and as many as were needed. Of those whose thread lent its machine stack (lent-stacks.js)
+// only the reserve stays. A thread without a loaded worker waits 60 to 180 ms for a new one. And when
+// a worker ends that still loads engine.js.
 //   node tests/engine-js/workers-test.mjs
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -20,6 +21,8 @@ class FakeWorker {
 
 function pool(size) {
   const ended = [];
+  const timers = new Map();
+  let lastTimer = 0;
   const PThread = {
     unusedWorkers: Array.from({ length: size }, () => new FakeWorker()),
     pthreads: {},
@@ -38,13 +41,22 @@ function pool(size) {
     Module: {},
     PThread,
     performance,
-    setTimeout: () => 1,
-    clearTimeout() {},
+    setTimeout(call) {
+      timers.set(++lastTimer, call);
+      return lastTimer;
+    },
+    clearTimeout: (timer) => timers.delete(timer),
     terminateWorker: (worker) => ended.push(worker),
   });
   vm.runInContext(source, context);
   vm.runInContext('blKeepWorkers(2)', context);
-  return { PThread, ended };
+  const runTimers = () => {
+    const calls = [...timers.values()];
+    timers.clear();
+    for (const call of calls) call();
+  };
+  runTimers();
+  return { PThread, ended, timers, runTimers };
 }
 
 // Threads of the start that end leave their workers to the next ones
@@ -55,6 +67,32 @@ function pool(size) {
   for (const worker of threads) PThread.returnWorkerToPool(worker);
   assert.equal(PThread.unusedWorkers.length, 8);
   assert.equal(ended.length, 0);
+}
+
+// Those that no thread needed for a while end, but not below the reserve
+{
+  const { PThread, ended, timers, runTimers } = pool(2);
+  const start = (count) => Array.from({ length: count }, () => PThread.getNewWorker());
+  const end = (threads) => threads.forEach((worker) => PThread.returnWorkerToPool(worker));
+  end(start(10));
+  assert.equal(PThread.unusedWorkers.length, 10);
+  // The timer was set when the third came back
+  runTimers();
+  assert.deepEqual([PThread.unusedWorkers.length, ended.length], [9, 1]);
+  // Four threads at a time from now on
+  for (let round = 0; round < 3; round++) end(start(4));
+  runTimers();
+  assert.deepEqual([PThread.unusedWorkers.length, ended.length], [6, 4]);
+  // None any more
+  runTimers();
+  assert.deepEqual([PThread.unusedWorkers.length, ended.length], [2, 8]);
+  // An idle page has no timer
+  runTimers();
+  assert.equal(timers.size, 0);
+  // Nor an engine that ended
+  end(start(10));
+  PThread.terminateAllThreads();
+  assert.equal(timers.size, 0);
 }
 
 // Those that lent stacks end, but not below the reserve

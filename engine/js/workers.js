@@ -9,7 +9,12 @@
 // thread took one. Not during the first seconds: loading workers then competed with the start
 // and the first page for the CPU (a small page painted 0.3 s later on 2 cores); the pool covers
 // the threads of the start, a page needs more only later.
+//
+// The worker of a thread that ended waits for the next thread, so a page that starts workers all the
+// time goes on with the same ones. Those beyond the reserve that no thread needed for a while end:
+// one takes 20 to 35 MB of the browser's memory.
 const BL_RESERVE_DELAY_MS = 3000;
+const BL_SURPLUS_MS = 30000;
 const BL_SLOW_WORKER_MS = 5000;
 
 // A worker whose script did not load gets an error event that is no ErrorEvent (the errors of a
@@ -218,6 +223,7 @@ function blKeepWorkers(count) {
   PThread.terminateAllThreads = () => {
     stopped = true;
     clearTimeout(refillTimer);
+    clearTimeout(surplusTimer);
     terminate();
   };
   const refill = () => {
@@ -232,12 +238,25 @@ function blKeepWorkers(count) {
       refill();
     }, Math.max(0, reserveFrom - performance.now()));
   };
-  // Up to eight threads lend stacks for a deep tree, for a moment: their workers, 25 MB each in
-  // Safari, end with them. All others wait for the next thread, which else waits for a new worker
+  // The fewest unused workers since the timer was set: so many no thread needed
+  let fewestUnused = 0;
+  let surplusTimer = 0;
+  const watchSurplus = () => {
+    if (stopped || surplusTimer || PThread.unusedWorkers.length <= count) return;
+    fewestUnused = PThread.unusedWorkers.length;
+    surplusTimer = setTimeout(() => {
+      surplusTimer = 0;
+      const surplus = Math.max(0, fewestUnused - count);
+      PThread.unusedWorkers.splice(0, surplus).forEach(terminateWorker);
+      watchSurplus();
+    }, BL_SURPLUS_MS);
+  };
+  // Up to eight threads lend stacks for a deep tree, for a moment: their workers end with them
   const giveBack = PThread.returnWorkerToPool;
   PThread.returnWorkerToPool = (worker) => {
     giveBack(worker);
-    if (!lenders.has(worker) || PThread.unusedWorkers.length <= count) return;
+    if (!lenders.has(worker)) return watchSurplus();
+    if (PThread.unusedWorkers.length <= count) return;
     PThread.unusedWorkers.splice(PThread.unusedWorkers.indexOf(worker), 1);
     terminateWorker(worker);
   };
@@ -247,6 +266,7 @@ function blKeepWorkers(count) {
     // Without a loaded one (-1) the newest
     const index = PThread.unusedWorkers.findIndex((worker) => loaded.has(worker));
     const [worker] = PThread.unusedWorkers.splice(index, 1);
+    fewestUnused = Math.min(fewestUnused, PThread.unusedWorkers.length);
     scheduleRefill();
     return worker;
   };
