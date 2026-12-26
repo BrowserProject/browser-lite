@@ -69,6 +69,7 @@ add_executable(BrowserLiteEngine
     ${BL_ENGINE_SRC}/HttpCacheIndex.cpp
     ${BL_ENGINE_SRC}/Hyphenation.cpp
     ${BL_ENGINE_SRC}/InterfaceObjects.cpp
+    ${BL_ENGINE_SRC}/WarmUp.cpp
     ${BL_ENGINE_SRC}/LazyFiles.cpp
     ${BL_ENGINE_SRC}/LazyIdleLoad.cpp
     ${BL_ENGINE_SRC}/CanvasTextFonts.cpp
@@ -362,6 +363,8 @@ if (BROWSER_LITE_RUNTIME_DIR)
         "SHELL:--preload-file ${WEBCORE_DIR}/Resources/textAreaResizeCorner@@2x.png@/usr/share/webkit/images/textAreaResizeCorner@@2x.png"
         # WebAssembly API for the pages, evaluated in JSC
         "SHELL:--preload-file ${BROWSER_LITE_ENGINE_DIR}/js/wasm-guest.js@/usr/share/browser-lite/wasm-guest.js"
+        # What the page of the warm-up runs (WarmUp.cpp)
+        "SHELL:--preload-file ${BROWSER_LITE_ENGINE_DIR}/js/warm-up.js@/usr/share/browser-lite/warm-up.js"
         # Files of lazy/ fetched in the background at the start (main.cpp) and into memory in idle
         # time (LazyIdleLoad.cpp)
         "SHELL:--preload-file ${BROWSER_LITE_ENGINE_DIR}/lazy-prefetch.txt@/usr/share/browser-lite/lazy-prefetch.txt"
@@ -408,6 +411,7 @@ endif ()
 # Data package: link again when the WebAssembly API changes
 set_property(TARGET BrowserLiteEngine APPEND PROPERTY LINK_DEPENDS
     ${BROWSER_LITE_ENGINE_DIR}/js/wasm-guest.js
+    ${BROWSER_LITE_ENGINE_DIR}/js/warm-up.js
     ${BROWSER_LITE_ENGINE_DIR}/lazy-prefetch.txt
     ${BROWSER_LITE_ENGINE_DIR}/lazy-idle.txt
 )

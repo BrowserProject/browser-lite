@@ -63,12 +63,12 @@ function servicesOption(text) {
 function engineOptions() {
   const flag = (name) => (params.has(name) ? params.get(name) !== '0' : undefined);
   const safepoint = params.get('safepointgc');
-  const env = Object.fromEntries(
-    (params.get('env') || '')
-      .split(',')
-      .filter((pair) => pair.includes('='))
-      .map((pair) => [pair.slice(0, pair.indexOf('=')), pair.slice(pair.indexOf('=') + 1)]),
-  );
+  // No warm-up next to what a test measures (tests/engine/warm-up-test.mjs, the demo tests have it)
+  const env = { BL_WARM_UP: '0' };
+  for (const pair of (params.get('env') || '').split(',')) {
+    const at = pair.indexOf('=');
+    if (at >= 0) env[pair.slice(0, at)] = pair.slice(at + 1);
+  }
   const options = {
     log: params.get('log') === '1' || undefined,
     gpu: flag('gpu'),
@@ -79,7 +79,7 @@ function engineOptions() {
     scriptTimeoutSeconds: params.has('scripttimeout')
       ? Number(params.get('scripttimeout'))
       : undefined,
-    env: Object.keys(env).length ? env : undefined,
+    env,
   };
   return Object.fromEntries(Object.entries(options).filter(([, value]) => value !== undefined));
 }

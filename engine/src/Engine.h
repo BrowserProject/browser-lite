@@ -39,6 +39,9 @@ bool urgentWorkWaiting();
 bool userWorkWaiting();
 // On the engine thread: nothing waits for it, and none of its timers is due within this time
 bool engineThreadIdleFor(WTF::Seconds);
+// On the engine thread: the chunks of a split engine are there, so no call into deferred code waits for
+// a request (main.cpp). Work the engine does ahead of need waits for it.
+bool deferredCodeArrived();
 // On the engine thread: runs `function` before the other waiting tasks of the engine thread,
 // right after the current one.
 void runNextOnEngineThread(Function<void()>&&);

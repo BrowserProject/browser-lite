@@ -49,6 +49,8 @@ export async function runEngine({
     locateFile: (file) => path.join(path.dirname(path.resolve(enginePath)), file),
     preRun: [
       (module) => {
+        // Not next to what a test looks at (warm-up-test.mjs turns it on)
+        module.ENV.BL_WARM_UP = '0';
         for (const [key, value] of Object.entries(process.env)) {
           if (key.startsWith('JSC_') || key.startsWith('BL_')) module.ENV[key] = value;
         }

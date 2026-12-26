@@ -180,6 +180,16 @@ static void applyPreferences(Settings& settings)
     settings.setGlobalPrivacyControlEnabled(preferences.contains(WebView::Preference::GlobalPrivacyControl));
 }
 
+void WebView::setDefaultFonts(Settings& settings)
+{
+    settings.setDefaultFontSize(16);
+    settings.setDefaultFixedFontSize(13);
+    settings.setStandardFontFamily("Noto Sans"_s);
+    settings.setSansSerifFontFamily("Noto Sans"_s);
+    settings.setSerifFontFamily("Noto Serif"_s);
+    settings.setFixedFontFamily("Noto Sans Mono"_s);
+}
+
 void WebView::enableWebFeatures(Settings& settings)
 {
     settings.setLocalStorageEnabled(true);
@@ -462,12 +472,7 @@ WebView::WebView(int id, IntSize size, float deviceScaleFactor)
     settings.setImageSubsamplingEnabled(config.imageSubsampling);
     enableWebFeatures(settings);
 
-    settings.setDefaultFontSize(16);
-    settings.setDefaultFixedFontSize(13);
-    settings.setStandardFontFamily("Noto Sans"_s);
-    settings.setSansSerifFontFamily("Noto Sans"_s);
-    settings.setSerifFontFamily("Noto Serif"_s);
-    settings.setFixedFontFamily("Noto Sans Mono"_s);
+    setDefaultFonts(settings);
     // Last, overrides ServiceWorkers::enableIn
     applyPreferences(settings);
 
@@ -651,6 +656,16 @@ String WebView::currentURL() const
     if (!frame || !frame->document())
         return { };
     return frame->document()->url().string();
+}
+
+bool WebView::isEmpty() const
+{
+    RefPtr frame = mainFrame();
+    RefPtr document = frame ? frame->document() : nullptr;
+    if (!document)
+        return true;
+    RefPtr body = document->bodyOrFrameset();
+    return (document->url().isEmpty() || document->url().protocolIsAbout()) && (!body || !body->firstChild());
 }
 
 String WebView::title() const

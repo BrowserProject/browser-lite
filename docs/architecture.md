@@ -1089,6 +1089,20 @@ which goes away afterwards; the compiled code stays for every realm. It works in
 while the engine thread has nothing else to do, once the chunks of a split engine are there, not
 with Save-Data or when memory is short.
 
+The host's browser compiles `engine.wasm` while it runs. V8 compiles a function at its first call on
+the calling thread, and once more, better, after it ran for a while: the first page after a start
+calls ten thousand functions for the first time and has some 2000 compiled again on all cores. On
+phones it took two to six times the time of a later page. So after the start a page of the engine's
+own runs what most pages do (`engine/src/WarmUp.cpp`, `engine/js/warm-up.js`, #932): style sheets,
+markup, layouts, scripts of a bundler, DOM and JSON work, in about 1000 small steps, 8 ms of them at a
+time. It has no view, no network and no storage, asks for no file of `lazy/`, and goes away afterwards.
+It runs only while every visible view is empty (a new tab, also while its first page has no answer
+yet), waits for the chunks of a split engine, for loads of hidden views and until the user was quiet
+for 0.5 s, and ends for good with the first page of a visible view. A page opened with the start gains
+nothing from it. It does not run with Save-Data or when memory is short, and `BL_WARM_UP=0` turns it
+off. What V8 compiles is also kept small: `wasm-opt` inlines only small functions
+([build.md](build.md#engine), #931).
+
 SQLite databases live in WASM memory (MemoryVFS, 64 KB blocks) and are written to disk as one file
 with the WAL folded in, about 1 s after a change and on page hide (#180), on a storage thread from a
 copy on write of the database, so the engine thread never waits for the OPFS (#446). A thread of its

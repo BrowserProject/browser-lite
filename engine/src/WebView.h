@@ -79,6 +79,8 @@ public:
     static OptionSet<Preference> preferences();
     // What pages may use: the same in every view, and in the realm of InterfaceObjects.cpp
     static void enableWebFeatures(WebCore::Settings&);
+    // Also for the page of the warm-up (WarmUp.cpp)
+    static void setDefaultFonts(WebCore::Settings&);
 
     int id() const { return m_id; }
     void exitFullscreen();
@@ -100,6 +102,9 @@ public:
     void reload(bool fromOrigin);
     void stop();
     String currentURL() const;
+    // No page yet: the document it starts with, or an address like about:blank without content (an
+    // empty tab)
+    bool isEmpty() const;
     String title() const;
 
     // Size in CSS pixels, deviceScaleFactor for HiDPI

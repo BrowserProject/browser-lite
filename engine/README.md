@@ -106,6 +106,7 @@ ran before the messages of ports and workers posted before its deadline) comes a
     A clear invalidates pending reads and writes. Range lookups read each part at most once.
   - `webcodecs-host.js`, `mediarecorder-host.js`: WebCodecs and MediaRecorder with the host's
     codecs (WebM muxer)
+  - `warm-up.js`: what the page of the warm-up runs, in JSC (data package, #932)
   - `wasm-rewrite.js`, `wasm-host.js`: WebAssembly of the pages in the browser's WASM engine;
     numeric modules release memory with the last guest wrapper when no reference escaped (#723).
     `wasm-guest.js` is the `WebAssembly` API for the pages and runs in JSC (data package)
@@ -192,7 +193,8 @@ ran before the messages of ports and workers posted before its deadline) comes a
     it), `CollationData.cpp` (ICU's collation data in memory once the first page loaded, #659),
     `LazyIdleLoad.cpp` (the files of `lazy-idle.txt` in memory one after the other while the
     pages' loads and the user are quiet, #703), `InterfaceObjects.cpp` (the interface objects of a
-    window read ahead in a realm of the engine's own in idle time, #709), `ThreadStop.cpp` (the
+    window read ahead in a realm of the engine's own in idle time, #709), `WarmUp.cpp` (a page of the
+    engine's own runs what most pages do before the first one is there, #932), `ThreadStop.cpp` (the
     threads leave their waits at the end of the engine, #770), `ThreadMailbox.cpp` (the states
     of the threads' mailboxes in Safari, #886, #911), `ThreadGarbage.cpp` (a sleeping thread goes
     on with its garbage collection in Safari, #942), `QueuedCalls.cpp` (calls queued for a

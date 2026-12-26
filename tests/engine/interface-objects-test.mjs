@@ -10,8 +10,8 @@
 // - It waits while the user works; with Save-Data and with BL_IDLE_INTERFACES=0 it does not run.
 //
 //   node tests/engine/interface-objects-test.mjs [engine-dir]
-import { fork } from 'node:child_process';
-import { enginePath as resolveEngine, runEngine } from './engine-node.mjs';
+import { enginePath as resolveEngine } from './engine-node.mjs';
+import { runChild as runChildProcess, runPage } from './page-process.mjs';
 
 const enginePath = resolveEngine(process.argv[2]);
 process.env.BL_DEBUG = '1';
@@ -50,89 +50,7 @@ window.walk = () => {
 
 const done = (line) => /\[interfaces\] done: (\d+) of (\d+) names read in (\d+) slices/.exec(line);
 
-// One engine, in a process of its own: loads PAGE and runs steps(tools)
-async function run(name, steps, { saveData = false } = {}) {
-  const lines = [];
-  let engine = null;
-  let loads = 0;
-  runEngine({
-    enginePath,
-    html: PAGE,
-    url: `https://${name}.interfaces.test/`,
-    width: 400,
-    height: 300,
-    onPrint: (text) => lines.push(text),
-    onPrintErr: (text) => lines.push(text),
-    onConsole: (message) => lines.push(`console ${message}`),
-    onLoad: (event) => {
-      engine = event.engine;
-      if (saveData) engine._bl_set_preferences(8);
-      loads++;
-    },
-  }).catch((error) => {
-    console.error(error);
-    process.exit(1);
-  });
-  const waitFor = async (find, what, ms = 60000) => {
-    const end = Date.now() + ms;
-    for (;;) {
-      const found = find();
-      if (found) return found;
-      if (Date.now() > end) throw new Error(`${name}: no ${what} within ${ms / 1000} s`);
-      await new Promise((resolve) => setTimeout(resolve, 20));
-    }
-  };
-  const load = async () => {
-    const before = loads;
-    if (engine)
-      engine._bl_load_html(
-        1,
-        engine.stringToNewUTF8(PAGE),
-        engine.stringToNewUTF8(`https://${name}.interfaces.test/`),
-      );
-    await waitFor(() => loads > before, 'load');
-  };
-  const evaluate = async (source) => {
-    const from = lines.length;
-    engine._bl_eval_script(1, engine.stringToNewUTF8(`console.log('ANSWER ' + ${source})`));
-    const line = await waitFor(
-      () => lines.slice(from).find((text) => /^console ANSWER /.test(text)),
-      'answer',
-    );
-    return line.slice('console ANSWER '.length);
-  };
-  await waitFor(() => loads, 'load');
-  return steps({
-    lines,
-    waitFor,
-    load,
-    evaluate,
-    key: () => {
-      for (const type of [0, 1])
-        engine._bl_key(
-          1,
-          type,
-          engine.stringToNewUTF8('Shift'),
-          engine.stringToNewUTF8('ShiftLeft'),
-          engine.stringToNewUTF8(''),
-          16,
-          0,
-          0,
-        );
-    },
-    // Live documents after a full GC
-    documents: async () => {
-      const from = lines.length;
-      engine._bl_memory_report(1);
-      const line = await waitFor(
-        () => lines.slice(from).find((text) => /\[memory\] malloc/.test(text)),
-        'memory report',
-      );
-      return Number(/documents (\d+)/.exec(line)[1]);
-    },
-    sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
-  });
-}
+const run = (name, steps, options) => runPage(name, { enginePath, html: PAGE, ...options }, steps);
 
 const RUNS = {
   // The reading, then the page's window, a second load and what is left of the realm
@@ -197,17 +115,7 @@ if (process.env.INTERFACES_RUN) {
   process.send(await RUNS[process.env.INTERFACES_RUN](), () => process.exit(0));
 } else {
   const runChild = (name, env = {}) =>
-    new Promise((resolve, reject) => {
-      const child = fork(import.meta.filename, [enginePath], {
-        env: { ...process.env, ...env, INTERFACES_RUN: name },
-        stdio: ['ignore', 'ignore', 'inherit', 'ipc'],
-        silent: true,
-      });
-      child.once('message', resolve);
-      child.once('exit', (code) =>
-        reject(new Error(`run ${name} ended with ${code} before its result`)),
-      );
-    });
+    runChildProcess(import.meta.filename, [enginePath], { ...env, INTERFACES_RUN: name });
   let failed = 0;
   const check = (name, ok, detail) => {
     console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}${detail ? ` (${detail})` : ''}`);

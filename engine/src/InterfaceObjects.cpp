@@ -37,14 +37,10 @@
 #include <WebCore/ScriptController.h>
 #include <WebCore/SecurityOriginData.h>
 #include <WebCore/Settings.h>
-#include <emscripten/emscripten.h>
 #include <pal/SessionID.h>
 #include <wtf/MonotonicTime.h>
 #include <wtf/NeverDestroyed.h>
 #include <wtf/RunLoop.h>
-
-// engine/js/deferred.js
-EM_JS(int, blJsDeferredArrived, (), { return blDeferredArrived() ? 1 : 0; });
 
 namespace BrowserLite {
 
@@ -93,13 +89,6 @@ static void finish(const char* why)
         if (RefPtr frame = page->localMainFrame())
             frame->loader().detachFromParent();
     }
-}
-
-// The chunks of a split engine are there, so no read asks for one
-static bool deferredCodeArrived()
-{
-    static bool arrived;
-    return arrived || (arrived = blJsDeferredArrived());
 }
 
 // A page like the views' for what a window exposes (settings, secure origin)

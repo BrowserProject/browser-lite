@@ -24,6 +24,7 @@
 #include "Storage.h"
 #include "Strategies.h"
 #include "VideoOverlay.h"
+#include "WarmUp.h"
 #include "WebCodecsWasm.h"
 #include "wasm/WasmBridge.h"
 
@@ -66,6 +67,14 @@ void prepareMachineStackProbes();
 // module.
 EM_JS(void, bl_load_deferred, (unsigned chunk), { blLoadDeferred(chunk); });
 [[gnu::used]] static void (*const s_loadDeferred)(unsigned) = bl_load_deferred;
+
+EM_JS(int, bl_js_deferred_arrived, (), { return blDeferredArrived() ? 1 : 0; });
+
+bool BrowserLite::deferredCodeArrived()
+{
+    static bool arrived;
+    return arrived || (arrived = bl_js_deferred_arrived());
+}
 
 // The files of lazy/ that many sites need soon (engine/lazy-prefetch.txt in the data package):
 // fetched into memory in the background, so a page does not wait a round trip for each
@@ -267,6 +276,7 @@ int main(int, char**)
     callOnMainThread(prewarmNetwork);
 
     prefetchCommonLazyFiles();
+    startWarmUp();
     log("Engine ready");
     MAIN_THREAD_ASYNC_EM_ASM({
         if (Module.onEngineReady)

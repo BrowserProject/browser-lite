@@ -93,6 +93,9 @@ struct EngineConfig {
     // BL_IDLE_INTERFACES: the interface objects of a window are read in a realm of the engine's own
     // in idle time once a page loaded (InterfaceObjects.cpp)
     bool idleInterfaceObjects { true };
+    // BL_WARM_UP: a page of the engine's own runs what most pages do until a visible view has one
+    // (WarmUp.cpp)
+    bool warmUp { true };
     // BL_HOST_REGEXP: regular expressions that backtrack a lot run in the host (HostRegExp.cpp):
     // "auto" (default) those measured expensive, "all" every one (tests), "off" none
     enum class HostRegExp : uint8_t { Off, Auto, All };
