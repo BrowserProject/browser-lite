@@ -4,7 +4,8 @@
      -webkit-small-control is 13.333px (16px less 2pt), a text field, button and select are as
      tall as in Chrome with the same font (Noto Sans: 24, 24 and 22 px), a checkbox and a radio
      13 px. check-form-controls.mjs reads the frame: the borders of the empty controls are dark
-     enough for WCAG's 3:1 non-text contrast on white (Chrome: #767676). -->
+     enough for WCAG's 3:1 non-text contrast on white (Chrome: #767676). A button with a border of
+     the page has Chrome's light grey ButtonFace as its background (patch 0301). -->
 <style>
   body { margin: 0; background: #fff; }
   .at { position: absolute; }
@@ -36,6 +37,14 @@ const expected = {
   e: { margin: '3px 3px 0px 5px' },
 };
 let bad = 0;
+for (const [scheme, want] of [['light', 'rgb(239, 239, 239)'], ['dark', 'rgb(107, 107, 107)']]) {
+  const button = document.createElement('button');
+  button.style.cssText = `position: absolute; top: 300px; border: 1px solid red; color-scheme: ${scheme}`;
+  document.body.append(button);
+  const got = getComputedStyle(button).backgroundColor;
+  console.log(`CONTROLS face-${scheme}=${got === want ? 'ok' : got}`);
+  if (got !== want) bad++;
+}
 for (const [id, want] of Object.entries(expected)) {
   const got = box(id);
   const wrong = Object.keys(want).filter((key) => got[key] !== want[key]);

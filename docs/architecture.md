@@ -677,7 +677,8 @@ checkboxes and radios are 13 px with Chrome's margins. With the same font (Noto 
 field, button and select are as tall as in Chrome (24, 24 and 22 px). The Adwaita theme draws the
 borders of text fields, buttons, selects, checkboxes and radios in Chrome's #767676 (dark
 #858585, `Adwaita.h`): Adwaita's black at alpha 50 came out as #cdcdcd on white, 1.6:1, below
-WCAG's 3:1 for non-text contrast.
+WCAG's 3:1 for non-text contrast. A button the page gives a border or radius has Chrome's
+`ButtonFace` as its background (patch 0301, #950).
 Words end where they end in Chrome on Linux (#572). The engine's ICU data has Chromium's word
 break rules: `tools/icu-word-rules.cpp`, built with the sysroot's ICU and run in node during the
 engine build, takes the rules ICU stores in its `word.brk`, makes a full stop between letters

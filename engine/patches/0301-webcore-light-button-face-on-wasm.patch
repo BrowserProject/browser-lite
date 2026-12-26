@@ -1,0 +1,19 @@
+diff --git a/Source/WebCore/rendering/adwaita/RenderThemeAdwaita.cpp b/Source/WebCore/rendering/adwaita/RenderThemeAdwaita.cpp
+index 5704dc3078..f263885124 100644
+--- a/Source/WebCore/rendering/adwaita/RenderThemeAdwaita.cpp
++++ b/Source/WebCore/rendering/adwaita/RenderThemeAdwaita.cpp
+@@ -326,6 +326,14 @@ Color RenderThemeAdwaita::systemColor(CSSValueID cssValueID, OptionSet<StyleColo
+     case CSSValueHighlighttext:
+         return { Color::white, Color::Flags::Semantic };
+ 
++#if PLATFORM(WASM)
++    // browser-lite: the light grey of Chromium and Safari on iOS, not the 192 of old systems
++    case CSSValueButtonface:
++        if (useDarkAppearance)
++            return { SRGBA<uint8_t> { 107, 107, 107 }, Color::Flags::Semantic };
++        return { SRGBA<uint8_t> { 239, 239, 239 }, Color::Flags::Semantic };
++#endif
++
+     default:
+         return RenderTheme::systemColor(cssValueID, options);
+     }

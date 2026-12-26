@@ -79,7 +79,8 @@
 //   form-controls.html  controls without author styles have Chrome's metrics (patch 0161): 13.333px
 //                  font, text field, button and select as tall as in Chrome with the same font,
 //                  13 px checkbox and radio; check-form-controls.mjs: their borders reach 3:1
-//                  contrast on white
+//                  contrast on white; a button with a border of the page has Chrome's ButtonFace as
+//                  its background, light and dark (patch 0301)
 //   tail-calls.html  a strict function's `return f()` replaces its frame, also in compiled code:
 //                  postMessage's source through Function.prototype.call and apply, Reflect.apply
 //                  and bound functions of another (also a removed) frame is still the page,
