@@ -78,6 +78,11 @@ async function keepsState(version, x, y) {
     'precision mediump float; uniform sampler2D s; uniform vec4 c; void main() { gl_FragColor = texture2D(s, vec2(0.5)) * c; }');
   gl.useProgram(p);
   gl.uniform1i(gl.getUniformLocation(p, 's'), 3);
+  // Bound once for all frames, in WebGL 1 with the extension
+  const arrays = version === 2 ? null : gl.getExtension('OES_vertex_array_object');
+  if (arrays) arrays.bindVertexArrayOES(arrays.createVertexArrayOES());
+  else gl.bindVertexArray(gl.createVertexArray());
+  const array = () => gl.getParameter(arrays ? arrays.VERTEX_ARRAY_BINDING_OES : gl.VERTEX_ARRAY_BINDING), bound = array();
   const buffer = gl.createBuffer();
   gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
   // Clockwise: gone if the state did not keep frontFace
@@ -113,6 +118,7 @@ async function keepsState(version, x, y) {
   const after = state(gl);
   const changed = NAMES.filter((name, i) => before[i] !== after[i]);
   if (version === 2 && gl.getParameter(gl.READ_FRAMEBUFFER_BINDING) !== extra) changed.push('READ_FRAMEBUFFER');
+  if (!bound || array() !== bound) changed.push('VERTEX_ARRAY');
   result('state', changed.join('+') || 'error' + gl.getError());
 }
 

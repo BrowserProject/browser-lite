@@ -5,7 +5,7 @@
      divided where TeX divides them (expected: the patterns and exceptions of hyph-utf8 in a plain
      implementation of Liang's algorithm), once the patterns of the language have loaded. Punctuation
      around a word, capitals and a region tag change nothing; a word in a language without patterns,
-     without hyphens: auto or without a language stays whole. -->
+     without hyphens: auto or without a language stays whole, an address too. -->
 <style>
   body { margin: 0; font: 10px monospace; }
   div { hyphens: auto; white-space: normal; }
@@ -98,6 +98,9 @@ addEventListener('load', async () => {
     ['hyphens: manual', breaks('en', 'internationalization', 'manual'), ''],
     ['no patterns', breaks('fi', 'internationalization'), ''],
     ['no language', breaks('', 'internationalization'), ''],
+    ['an address', breaks('en', 'https://www.example.com/internationalization'), ''],
+    ['a host name', breaks('en', 'www.internationalization.example.com'), ''],
+    ['a mail address', breaks('en', 'internationalization@example'), ''],
   ])
     if (String(found) !== wanted) results.push(`${name}: ${found}`);
   console.log(`HYPHENATION done=${results.length ? results.join('/').replace(/\s+/g, '_') : 'ok'}`);

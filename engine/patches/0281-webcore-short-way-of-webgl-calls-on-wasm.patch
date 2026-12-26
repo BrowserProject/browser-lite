@@ -437,13 +437,16 @@ index 76886fc318..71ee2ea8d5 100644
      var wrap = function (object, name, record) {
          var original = object && object[name];
          if (typeof original !== "function")
-@@ -372,19 +376,28 @@ EM_JS(int, blCreateGLContext, (int webgl2), {
+@@ -372,19 +376,31 @@ EM_JS(int, blCreateGLContext, (int webgl2), {
          raw[name] = function () {
              return original.apply(object, arguments);
          };
 -        object[name] = function () {
 -            record.apply(null, arguments);
 -            return original.apply(object, arguments);
++        // Emscripten adds the vertex arrays of WebGL 1 as own properties, which would hide the recorder
++        if (object === gl)
++            delete gl[name];
 +        // A record that returns true says that the context has this value already
 +        (object === gl ? setters : object)[name] = function () {
 +            if (record.apply(null, arguments) !== true)
@@ -471,7 +474,7 @@ index 76886fc318..71ee2ea8d5 100644
      // Made once: pages set them in every draw
      var capSlots = {};
      ["enable", "disable"].forEach(function (name) {
-@@ -397,6 +410,8 @@ EM_JS(int, blCreateGLContext, (int webgl2), {
+@@ -397,6 +413,8 @@ EM_JS(int, blCreateGLContext, (int webgl2), {
                  return;
              if (cap === BLEND && "blend" in tracker.live.indexed)
                  delete tracker.live.indexed.blend;
@@ -480,7 +483,7 @@ index 76886fc318..71ee2ea8d5 100644
              set(slot.key, slot.setter);
          });
      });
-@@ -453,9 +468,21 @@ EM_JS(int, blCreateGLContext, (int webgl2), {
+@@ -453,9 +471,21 @@ EM_JS(int, blCreateGLContext, (int webgl2), {
          if (name in pixelStore)
              set("pixelStorei:" + name, ["pixelStorei", name, value]);
      });
@@ -504,7 +507,7 @@ index 76886fc318..71ee2ea8d5 100644
      });
      // Also set the generic binding. The indexed transform feedback
      // bindings belong to the transform feedback object.
-@@ -482,10 +509,14 @@ EM_JS(int, blCreateGLContext, (int webgl2), {
+@@ -482,10 +512,14 @@ EM_JS(int, blCreateGLContext, (int webgl2), {
          }
      });
      wrap(gl, "bindTexture", function (target, texture) {
@@ -522,7 +525,7 @@ index 76886fc318..71ee2ea8d5 100644
      });
      wrap(gl, "bindSampler", function (unit, sampler) {
          set("sampler:" + unit, ["bindSampler", unit, sampler]);
-@@ -1249,6 +1280,29 @@ void GL_APIENTRY GL_ColorMaskiOES(GLuint index, GLboolean r, GLboolean g, GLbool
+@@ -1249,6 +1283,29 @@ void GL_APIENTRY GL_ColorMaskiOES(GLuint index, GLboolean r, GLboolean g, GLbool
      EM_ASM({ var e = GLctx.getExtension('OES_draw_buffers_indexed'); if (e) e.colorMaskiOES($0, !!$1, !!$2, !!$3, !!$4); }, index, r, g, b, a);
  }
  

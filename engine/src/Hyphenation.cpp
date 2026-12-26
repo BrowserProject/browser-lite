@@ -247,6 +247,19 @@ const Patterns* patternsFor(const AtomString& locale)
     return entry.patterns.get();
 }
 
+// An address: a hyphen that is not part of it would mislead (Chromium divides none either)
+bool isAddress(StringView string)
+{
+    if (string.contains('@') || string.contains("://"_s))
+        return true;
+    for (size_t dot = string.find('.'); dot != notFound; dot = string.find('.', dot + 1)) {
+        if (dot > 1 && dot + 2 < string.length() && u_isalpha(string[dot - 1]) && u_isalpha(string[dot - 2])
+            && u_isalpha(string[dot + 1]) && u_isalpha(string[dot + 2]))
+            return true;
+    }
+    return false;
+}
+
 bool isApostrophe(char16_t c)
 {
     return c == '\'' || c == 0x2019;
@@ -266,7 +279,7 @@ bool canHyphenate(const AtomString& localeIdentifier)
 size_t lastHyphenLocation(StringView string, size_t beforeIndex, const AtomString& localeIdentifier)
 {
     auto* patterns = BrowserLite::patternsFor(localeIdentifier);
-    if (!patterns)
+    if (!patterns || BrowserLite::isAddress(string))
         return 0;
     // The string may have spaces and punctuation around the word, or several words with a slash
     for (size_t end = string.length(); end;) {
