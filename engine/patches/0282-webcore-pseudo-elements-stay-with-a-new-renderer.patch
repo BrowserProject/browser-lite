@@ -1,0 +1,147 @@
+diff --git a/Source/WebCore/rendering/updating/RenderTreeUpdater.cpp b/Source/WebCore/rendering/updating/RenderTreeUpdater.cpp
+index e91ae2061..940eaa93c 100644
+--- a/Source/WebCore/rendering/updating/RenderTreeUpdater.cpp
++++ b/Source/WebCore/rendering/updating/RenderTreeUpdater.cpp
+@@ -143,9 +143,32 @@ void RenderTreeUpdater::commit(std::unique_ptr<Style::Update> styleUpdate)
+ 
+     m_builder.updateAfterDescendants(renderView());
+ 
++    removePseudoElementsWithoutBox();
++
+     m_styleUpdate = nullptr;
+ }
+ 
++// browser-lite: a pseudo-element kept for a new renderer that got none, as its element is not rendered or has no such
++// pseudo-element anymore, goes with its animations.
++void RenderTreeUpdater::removePseudoElementsWithoutBox()
++{
++    auto hasBox = [](const PseudoElement* pseudoElement) {
++        // An animation of display goes on without a renderer; the update stores the style then.
++        return !pseudoElement || pseudoElement->renderer() || pseudoElement->hasDisplayNone();
++    };
++    for (Ref host : std::exchange(m_hostsKeepingPseudoElements, { })) {
++        if (!hasBox(host->beforePseudoElement()))
++            host->clearBeforePseudoElement();
++        if (!hasBox(host->afterPseudoElement()))
++            host->clearAfterPseudoElement();
++        auto* renderer = host->renderer();
++        if (!is<RenderListItem>(renderer))
++            Styleable(host, Style::PseudoElementIdentifier { PseudoElementType::Marker }).cancelStyleOriginatedAnimations();
++        if (!renderer || !renderer->pseudoElementRenderer(PseudoElementType::Backdrop))
++            Styleable(host, Style::PseudoElementIdentifier { PseudoElementType::Backdrop }).cancelStyleOriginatedAnimations();
++    }
++}
++
+ void RenderTreeUpdater::updateRebuildRoots()
+ {
+     auto findNewRebuildRoot = [&](auto& root) -> RefPtr<Element> {
+@@ -444,7 +467,7 @@ void RenderTreeUpdater::updateElementRenderer(Element& element, const Style::Ele
+             return TeardownType::RendererUpdate;
+         }();
+ 
+-        tearDownRenderers(element, teardownType, m_builder);
++        tearDownRenderersInternal<TeardownScope::IncludingRoot>(element, teardownType, m_builder, &m_hostsKeepingPseudoElements);
+ 
+         renderingParent().didCreateOrDestroyChildRenderer = true;
+     }
+@@ -839,7 +862,7 @@ static std::optional<DidRepaintAndMarkContainingBlock> repaintAndMarkContainingB
+ }
+ 
+ template<RenderTreeUpdater::TeardownScope scope>
+-void RenderTreeUpdater::tearDownRenderersInternal(Element& root, TeardownType teardownType, RenderTreeBuilder& builder)
++void RenderTreeUpdater::tearDownRenderersInternal(Element& root, TeardownType teardownType, RenderTreeBuilder& builder, Vector<Ref<Element>>* hostsKeepingPseudoElements)
+ {
+     Vector<Element*, 30> teardownStack;
+ 
+@@ -892,17 +915,36 @@ void RenderTreeUpdater::tearDownRenderersInternal(Element& root, TeardownType te
+                 break;
+             }
+ 
+-            GeneratedContent::removeBeforePseudoElement(element.get(), builder);
+-            GeneratedContent::removeAfterPseudoElement(element.get(), builder);
++            // browser-lite: an element that only gets a new renderer keeps its pseudo-elements, whose animations go on as
++            // its own do. Ended here, those this very style update started never ran and the style kept their first values.
++            bool keepsPseudoElements = hostsKeepingPseudoElements && teardownType == TeardownType::RendererUpdate && !is<PseudoElement>(element.get());
++            if (keepsPseudoElements) {
++                auto tearDownPseudoElement = [&](RefPtr<PseudoElement>&& pseudoElement) {
++                    if (!pseudoElement)
++                        return false;
++                    tearDownRenderers(*pseudoElement, teardownType, builder);
++                    // The style of a pseudo-element with display: contents or none; the update takes it as new without.
++                    pseudoElement->clearDisplayContentsOrNoneStyle();
++                    return true;
++                };
++                bool hasBefore = tearDownPseudoElement(element->beforePseudoElement());
++                bool hasAfter = tearDownPseudoElement(element->afterPseudoElement());
++                bool hasBackdrop = element->renderer() && element->renderer()->pseudoElementRenderer(PseudoElementType::Backdrop);
++                if (hasBefore || hasAfter || hasBackdrop || is<RenderListItem>(element->renderer()))
++                    hostsKeepingPseudoElements->append(element);
++            } else {
++                GeneratedContent::removeBeforePseudoElement(element.get(), builder);
++                GeneratedContent::removeAfterPseudoElement(element.get(), builder);
++            }
+ 
+-            if (!is<PseudoElement>(element.get())) {
++            if (!keepsPseudoElements && !is<PseudoElement>(element.get())) {
+                 // ::before and ::after cannot have a ::marker pseudo-element addressable via
+                 // CSS selectors, and as such cannot possibly have animations on them. Additionally,
+                 // we cannot create a Styleable with a PseudoElement.
+-                if (auto* renderListItem = dynamicDowncast<RenderListItem>(element->renderer())) {
+-                    if (renderListItem->markerRenderer())
+-                        Styleable(element.get(), Style::PseudoElementIdentifier { PseudoElementType::Marker }).cancelStyleOriginatedAnimations();
+-                }
++                if (is<RenderListItem>(element->renderer()))
++                    Styleable(element.get(), Style::PseudoElementIdentifier { PseudoElementType::Marker }).cancelStyleOriginatedAnimations();
++                if (element->renderer() && element->renderer()->pseudoElementRenderer(PseudoElementType::Backdrop))
++                    Styleable(element.get(), Style::PseudoElementIdentifier { PseudoElementType::Backdrop }).cancelStyleOriginatedAnimations();
+             }
+ 
+             if (auto* renderer = element->renderer()) {
+diff --git a/Source/WebCore/rendering/updating/RenderTreeUpdater.h b/Source/WebCore/rendering/updating/RenderTreeUpdater.h
+index 3932f0190..36e423fa3 100644
+--- a/Source/WebCore/rendering/updating/RenderTreeUpdater.h
++++ b/Source/WebCore/rendering/updating/RenderTreeUpdater.h
+@@ -106,13 +106,14 @@ private:
+     static void tearDownRenderers(Element&, TeardownType, RenderTreeBuilder&);
+     static void tearDownDescendantRenderers(Element&, TeardownType, RenderTreeBuilder&);
+     enum class TeardownScope { IncludingRoot, DescendantsOnly };
+-    template<TeardownScope> static void tearDownRenderersInternal(Element&, TeardownType, RenderTreeBuilder&);
++    template<TeardownScope> static void tearDownRenderersInternal(Element&, TeardownType, RenderTreeBuilder&, Vector<Ref<Element>>* hostsKeepingPseudoElements = nullptr);
+     enum class NeedsRepaintAndLayout : bool { No, Yes };
+     static void tearDownTextRenderer(Text&, const ContainerNode* root, RenderTreeBuilder&, NeedsRepaintAndLayout = NeedsRepaintAndLayout::Yes);
+     static void tearDownLeftoverChildrenOfComposedTree(Element&, RenderTreeBuilder&);
+     static void tearDownLeftoverPaginationRenderersIfNeeded(Element&, RenderTreeBuilder&);
+ 
+     void updateRebuildRoots();
++    void removePseudoElementsWithoutBox();
+ 
+     RenderView& NODELETE renderView();
+ 
+@@ -120,6 +121,8 @@ private:
+     std::unique_ptr<Style::Update> m_styleUpdate;
+ 
+     Vector<Parent> m_parentStack;
++    // browser-lite: elements torn down for a new renderer in this commit, with their pseudo-elements still there
++    Vector<Ref<Element>> m_hostsKeepingPseudoElements;
+ 
+     const UniqueRef<GeneratedContent> m_generatedContent;
+     const UniqueRef<ViewTransition> m_viewTransition;
+diff --git a/Source/WebCore/style/StyleTreeResolver.cpp b/Source/WebCore/style/StyleTreeResolver.cpp
+index 129c33a2e..4b2333c2b 100644
+--- a/Source/WebCore/style/StyleTreeResolver.cpp
++++ b/Source/WebCore/style/StyleTreeResolver.cpp
+@@ -1051,7 +1051,13 @@ ElementUpdate TreeResolver::createAnimatedElementUpdate(ResolvedStyle&& resolved
+         return keyframeEffectStack->containsProperty(CSSPropertyDisplay);
+     }();
+ 
+-    SUPPRESS_UNCOUNTED_ARG if (!affectsRenderedSubtree(styleable.element, *newStyle) && !animationsAffectedDisplay) {
++    auto affectsRendering = [&] {
++        // browser-lite: a ::before or ::after without a box runs no animations, like an element.
++        if (styleable.pseudoElementIdentifier && (styleable.pseudoElementIdentifier->type == PseudoElementType::Before || styleable.pseudoElementIdentifier->type == PseudoElementType::After))
++            return pseudoElementRendererIsNeeded(*newStyle);
++        SUPPRESS_UNCOUNTED_ARG return affectsRenderedSubtree(styleable.element, *newStyle);
++    }();
++    if (!affectsRendering && !animationsAffectedDisplay) {
+         // If after updating animations we end up not rendering this element or its subtree
+         // and the update did not change the "display" value then we should cancel all
+         // style-originated animations while ensuring that the new ones are canceled silently,

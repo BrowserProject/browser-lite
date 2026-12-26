@@ -1,0 +1,243 @@
+<!doctype html>
+<title>Pseudo-elements of new renderers</title>
+<!-- ::before, ::after, ::marker and ::backdrop of elements that get a new renderer (patch 0282): after each
+     change of an element, its parent or an element in between, also together with a change of the
+     pseudo-element itself, the page has the geometry, the styles and the animations of a fresh copy. Before
+     WebKit ended the animations of the pseudo-elements in the update that had just started them. -->
+<style>
+  body { margin: 0; font: 16px/20px sans-serif; }
+  .case { position: relative; display: flow-root; width: 600px; }
+  ol { margin: 0; }
+  @keyframes pulse { from { outline-offset: 1px; } to { outline-offset: 2px; } }
+  @keyframes tint { from { color: rgb(1, 0, 0); } to { color: rgb(2, 0, 0); } }
+  @keyframes shown { from, to { opacity: 0.5; } }
+  @keyframes blink { from, to { display: none; } }
+
+  .block::before, .block::after { display: block; }
+  .inline-block::before, .inline-block::after { display: inline-block; }
+  .contents::before, .contents::after { display: contents; }
+  .placed::before, .placed::after { position: absolute; }
+  .none::before, .none::after { display: none; }
+  .blinks.t::before, .blinks.t::after { animation: blink 1000s infinite; }
+  .t::before { content: "abc"; }
+  .t::after { content: "defgh"; }
+  .to-contents.on::before, .to-contents.on::after { display: contents; }
+  .to-block.on::before, .to-block.on::after { display: block; }
+  .to-none.on::before, .to-none.on::after { display: none; }
+  .to-text.on::before, .to-text.on::after { content: "a longer text"; }
+  .to-nothing.on::before, .to-nothing.on::after { content: none; }
+  .t.pulses::before, .t.pulses::after { animation: pulse 1000s infinite; }
+  .starts.on .t::before, .starts.on .t::after { animation: pulse 1000s infinite; }
+
+  li.t::marker { color: rgb(0, 9, 0); }
+  .tints::marker, .tinted.on::marker { animation: tint 1000s infinite; }
+  dialog.t { position: fixed; }
+  .tints::backdrop, .tinted.on::backdrop { animation: pulse 1000s infinite; }
+
+  .faded::after { content: "x"; opacity: 0; }
+  .on .faded::after { opacity: 1; transition: opacity 0.05s; }
+  .on .once::before, .on .once::after { content: "x"; animation: shown 0.05s; }
+  .once::before, .once::after { content: "x"; }
+  .on .once::marker { animation: tint 0.05s; }
+  .once::marker { color: rgb(7, 7, 7); }
+</style>
+<div id="cases"></div>
+<script>
+const failures = [];
+const frame = () => new Promise((resolve) => requestAnimationFrame(() => resolve()));
+const cases = document.getElementById('cases');
+
+const isRendered = (element) => !element || (getComputedStyle(element).display !== 'none' && isRendered(element.parentElement));
+// What the boxes of a case look like
+function describe(root) {
+  const box = root.getBoundingClientRect();
+  const parts = [];
+  for (const element of [root, ...root.querySelectorAll('*')].filter(isRendered)) {
+    const { x, y, width, height } = element.getBoundingClientRect();
+    const visible = width || height;
+    parts.push(`${element.localName}:${[visible ? x - box.x : 0, visible ? y - box.y : 0, width, height].map((v) => Math.round(v * 10) / 10)}`);
+    for (const pseudo of pseudos(element)) {
+      const { display, content, color } = getComputedStyle(element, pseudo);
+      parts.push(`${pseudo}:${display},${content},${pseudo === '::marker' ? '' : color}`);
+    }
+  }
+  return parts.join(' ');
+}
+
+const pseudos = (element) => ['::before', '::after', ...(getComputedStyle(element).display === 'list-item' ? ['::marker'] : [])];
+// The running animations of each case
+const running = () => {
+  const names = Map.groupBy(document.getAnimations(), ({ effect }) => effect.target.closest('.case'));
+  for (const [root, animations] of names)
+    names.set(root, animations.map(({ animationName, effect }) => `${effect.target.localName}${effect.pseudoElement ?? ''}.${animationName}`).sort().join());
+  return names;
+};
+// The animations of all pseudo-elements that have a box
+const due = (root) => [...root.querySelectorAll('*')]
+  .filter(isRendered)
+  .flatMap((element) => pseudos(element).map((pseudo) => [element, pseudo, getComputedStyle(element, pseudo)]))
+  .filter(([, , { display, content, animationName }]) => animationName !== 'none' && content !== 'none' && display !== 'none')
+  .map(([{ localName }, pseudo, { animationName }]) => `${localName}${pseudo}.${animationName}`)
+  .sort().join();
+
+// Each case after its change must be like a copy that never was different. Cases run many at a time:
+// their changes are one style update
+const queue = [];
+const check = (name, html, change) => queue.push({ name, html, change });
+async function runQueue() {
+  cases.innerHTML = queue.map(({ html }) => `<div class="case">${html}</div>`).join('');
+  const roots = [...cases.children];
+  document.body.offsetHeight;
+  await frame();
+  queue.forEach(({ change }, i) => change(roots[i]));
+  const wrong = new Set();
+  const compare = (step) => {
+    const all = running();
+    queue.forEach(({ name }, i) => {
+      if (wrong.has(name)) return;
+      const root = roots[i];
+      const got = `${describe(root)} animations ${all.get(root) ?? ''}`;
+      const copy = root.cloneNode(true);
+      root.after(copy);
+      const expected = `${describe(copy)} animations ${due(root)}`;
+      copy.remove();
+      if (got === expected) return;
+      wrong.add(name);
+      failures.push(name);
+      console.log(`PSEUDORENDER ${name}, ${step}: ${got} <> ${expected}`);
+    });
+  };
+  compare('at once');
+  await frame();
+  // Again with a style of its own, which stale styles survive
+  for (const root of roots) root.style.color = 'rgb(0, 0, 200)';
+  compare('later');
+  queue.length = 0;
+}
+
+const HOSTS = { span: ['<span class="H">x</span>'], button: ['<button class="H">x</button>'], li: ['<ol><li class="H">x</li></ol>'], div: ['<div class="H">x</div>'] };
+const DISPLAYS = ['', 'block', 'inline-block', 'contents', 'placed', 'none'];
+const set = (selector, property, value) => (root) => { root.querySelector(selector).style[property] = value; };
+const CHANGES = {
+  'inline-block': set('.t', 'display', 'inline-block'),
+  block: set('.t', 'display', 'block'),
+  flex: set('.t', 'display', 'flex'),
+  'display: contents': set('.t', 'display', 'contents'),
+  'display: none': set('.t', 'display', 'none'),
+  absolute: set('.t', 'position', 'absolute'),
+  float: set('.t', 'float', 'right'),
+  'parent flex': set('.p', 'display', 'flex'),
+  'parent contents': set('.p', 'display', 'contents'),
+  'parent absolute': set('.p', 'position', 'absolute'),
+  'middle hidden': (root) => { set('.p', 'display', 'flex')(root); set('.m', 'display', 'none')(root); },
+  'middle contents': (root) => { set('.p', 'display', 'flex')(root); set('.m', 'display', 'contents')(root); },
+  'element hidden': (root) => { set('.p', 'display', 'flex')(root); set('.t', 'display', 'none')(root); },
+  moved: (root) => { root.querySelector('.q').append(root.querySelector('.t')); },
+  'moved, parent flex': (root) => { root.querySelector('.q').style.display = 'flex'; root.querySelector('.q').append(root.querySelector('.t')); },
+  'moved within, hidden': (root) => { set('.p', 'display', 'flex')(root); root.querySelector('.q').style.display = 'none'; root.querySelector('.q').append(root.querySelector('.t')); },
+  removed: (root) => { set('.p', 'display', 'flex')(root); root.querySelector('.t').remove(); },
+  'starts, parent flex': (root) => { set('.p', 'display', 'flex')(root); root.querySelector('.p').classList.add('on'); },
+};
+const TURNS = ['to-contents', 'to-block', 'to-none', 'to-text', 'to-nothing'];
+
+async function matrix() {
+  for (const [host, [html]] of Object.entries(HOSTS)) {
+    const wrap = (classes) => `<div class="p starts"><div class="m">${html.replace('H', `t ${classes}`)}<i>y</i></div></div><div class="q"></div>`;
+    for (const display of DISPLAYS) {
+      for (const [change, run] of Object.entries(CHANGES)) {
+        check(`${host} ${display || 'inline'} ${change}`, wrap(display), run);
+        check(`${host} ${display || 'inline'} pulsing ${change}`, wrap(`${display} pulses`), run);
+      }
+      // The pseudo-element itself changes in the same update
+      for (const turn of TURNS) {
+        for (const change of ['absolute', 'parent flex', 'middle hidden', 'inline-block']) {
+          check(`${host} ${display || 'inline'} ${turn} ${change}`, wrap(`${display} pulses ${turn}`), (root) => {
+            root.querySelector('.t').classList.add('on');
+            CHANGES[change](root);
+          });
+        }
+      }
+      await runQueue();
+    }
+  }
+}
+
+async function markers() {
+  const list = (classes) => `<ol class="p"><li class="m">z<ol><li class="t ${classes}">x</li></ol></li></ol>`;
+  const on = (run) => (root) => { root.querySelector('.t').classList.add('on'); run(root); };
+  for (const change of ['absolute', 'block', 'flex', 'float', 'display: none', 'parent flex', 'middle hidden']) {
+    check(`marker ${change}`, list('tints'), CHANGES[change]);
+    check(`marker starts ${change}`, list('tinted'), on(CHANGES[change]));
+  }
+  check('marker of a list item again', list('tints').replace('class="t', 'style="display: block" class="t'), set('.t', 'display', ''));
+  await runQueue();
+}
+
+// Dialogs are compared by their animations: a copy is not modal
+async function backdrops() {
+  const animations = () => document.getAnimations().filter(({ animationName }) => animationName === 'pulse').length;
+  for (const [name, change, expected] of [
+    ['flex', set('dialog', 'display', 'flex'), 1],
+    ['absolute', set('dialog', 'position', 'absolute'), 1],
+    ['hidden', set('dialog', 'display', 'none'), 0],
+    ['closed', (root) => root.querySelector('dialog').close(), 0],
+  ]) {
+    cases.innerHTML = '<div class="case"><dialog class="t tints">x</dialog></div>';
+    cases.querySelector('dialog').showModal();
+    document.body.offsetHeight;
+    await frame();
+    change(cases.firstChild);
+    document.body.offsetHeight;
+    await frame();
+    if (animations() !== expected) {
+      failures.push(`backdrop ${name}`);
+      console.log(`PSEUDORENDER backdrop ${name}: ${animations()}`);
+    }
+  }
+}
+
+// A running animation goes on with a new renderer, one that starts with it runs and ends
+async function continuity() {
+  cases.innerHTML = '<div class="case"><span class="t pulses">x</span></div>';
+  const span = cases.querySelector('span');
+  const before = document.getAnimations();
+  await frame();
+  span.style.position = 'absolute';
+  document.body.offsetHeight;
+  const after = document.getAnimations();
+  if (before.length !== 2 || after.length !== 2 || after.some((animation) => !before.includes(animation)))
+    failures.push(`running animations start again: ${before.length}, ${after.filter((animation) => before.includes(animation)).length}`);
+
+  // Without a box between, as its animation sets display: none
+  span.className = 't blinks';
+  await frame();
+  span.style.color = 'rgb(0, 0, 200)';
+  const hidden = document.getAnimations().length;
+  span.style.position = '';
+  if (document.getAnimations().length !== hidden) failures.push(`${hidden} animations of display, then ${document.getAnimations().length}`);
+
+  cases.innerHTML = '<ol class="case"><li><span class="once">x</span><span class="faded">x</span></li><li class="once">y</li></ol>';
+  const [root] = cases.children;
+  const started = [];
+  root.addEventListener('animationstart', ({ target, pseudoElement }) => started.push(target.localName + pseudoElement));
+  document.body.offsetHeight;
+  await frame();
+  root.classList.add('on');
+  root.style.position = 'absolute';
+  for (const element of root.querySelectorAll('.once, .faded')) element.style.position = 'absolute';
+  await new Promise((resolve) => setTimeout(resolve, 500));
+  const [span2, item] = root.querySelectorAll('.once');
+  const end = [getComputedStyle(span2, '::before').opacity, getComputedStyle(span2, '::after').opacity, getComputedStyle(root.querySelector('.faded'), '::after').opacity, getComputedStyle(item, '::marker').color].join(' ');
+  if (end !== '1 1 1 rgb(7, 7, 7)') failures.push(`animations that end leave ${end}`);
+  if (String(started.sort()) !== 'li::after,li::before,li::marker,span::after,span::before') failures.push(`started ${started}`);
+}
+
+addEventListener('load', async () => {
+  await matrix();
+  await markers();
+  await backdrops();
+  await continuity();
+  cases.innerHTML = '';
+  console.log(`PSEUDORENDER done=${failures.length ? failures.slice(0, 40).join('/').replace(/\s+/g, '_') : 'ok'}`);
+});
+</script>
