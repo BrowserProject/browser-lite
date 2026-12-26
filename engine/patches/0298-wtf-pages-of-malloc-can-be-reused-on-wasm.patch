@@ -1,0 +1,89 @@
+diff --git a/Source/WTF/wtf/posix/OSAllocatorPOSIX.cpp b/Source/WTF/wtf/posix/OSAllocatorPOSIX.cpp
+index bfbd5e6..ffc8a8c 100644
+--- a/Source/WTF/wtf/posix/OSAllocatorPOSIX.cpp
++++ b/Source/WTF/wtf/posix/OSAllocatorPOSIX.cpp
+@@ -27,7 +27,9 @@
+ #include <wtf/OSAllocator.h>
+ 
+ #include <errno.h>
++#include <limits>
+ #include <mutex>
++#include <stdlib.h>
+ #include <string.h>
+ #include <sys/mman.h>
+ #include <wtf/Assertions.h>
+@@ -68,6 +70,29 @@
+ 
+ namespace WTF {
+ 
++#if OS(EMSCRIPTEN)
++// browser-lite: pages are blocks of malloc. Emscripten's mmap() takes a page more for the alignment
++// and gives malloc back what is left around the block, so a freed block is too small for the next
++// one of its size: each JS stack of a new thread came from new memory, which never shrinks. Here
++// the block keeps the page, and a word in front of the pages leads to it.
++static void* tryAllocatePages(size_t bytes)
++{
++    if (bytes > std::numeric_limits<size_t>::max() - pageSize())
++        return nullptr;
++    auto block = reinterpret_cast<uintptr_t>(malloc(bytes + pageSize()));
++    if (!block)
++        return nullptr;
++    auto* pages = reinterpret_cast<uintptr_t*>(roundUpToMultipleOf(pageSize(), block + sizeof(uintptr_t)));
++    pages[-1] = block;
++    return memset(pages, 0, bytes);
++}
++
++static void freePages(void* pages)
++{
++    free(reinterpret_cast<void*>(static_cast<uintptr_t*>(pages)[-1]));
++}
++#endif
++
+ void* OSAllocator::tryReserveAndCommit(size_t bytes, Usage usage, void* address, bool writable, bool executable, bool jitCageEnabled, unsigned numGuardPagesToAddOnEachEnd)
+ {
+     return tryReserveAndCommitImpl(bytes, usage, address, writable, executable, jitCageEnabled, numGuardPagesToAddOnEachEnd, /* uncommitted */ false);
+@@ -75,6 +100,16 @@ void* OSAllocator::tryReserveAndCommit(size_t bytes, Usage usage, void* address,
+ 
+ void* OSAllocator::tryReserveAndCommitImpl(size_t bytes, Usage usage, void* address, bool writable, bool executable, bool jitCageEnabled, unsigned numGuardPagesToAddOnEachEnd, bool uncommitted)
+ {
++#if OS(EMSCRIPTEN)
++    // Everything is readable and writable, and nothing uses guard pages
++    UNUSED_PARAM(usage);
++    UNUSED_PARAM(address);
++    UNUSED_PARAM(writable);
++    UNUSED_PARAM(jitCageEnabled);
++    UNUSED_PARAM(uncommitted);
++    RELEASE_ASSERT(!executable && !numGuardPagesToAddOnEachEnd);
++    return tryAllocatePages(bytes);
++#else
+     // All POSIX reservations start out logically committed.
+     int protection = PROT_READ;
+     if (writable)
+@@ -131,6 +166,7 @@ WTF_ALLOW_UNSAFE_BUFFER_USAGE_END
+     // Since we're only interested in the starting address, we don't have to specify the actual end of the
+     // subspan to exclude the trailing guard pages.
+     return result.leakSpan().subspan(guardSize).data();
++#endif
+ }
+ 
+ void* OSAllocator::tryReserveUncommitted(size_t bytes, Usage usage, void* address, bool writable, bool executable, bool jitCageEnabled, unsigned numGuardPagesToAddOnEachEnd)
+@@ -287,6 +323,11 @@ void OSAllocator::hintMemoryNotNeededSoon(void* address, size_t bytes)
+ 
+ void OSAllocator::releaseDecommitted(void* address, size_t bytes, unsigned numberOfGuardPagesOnEachEnd = 0)
+ {
++#if OS(EMSCRIPTEN)
++    UNUSED_PARAM(bytes);
++    UNUSED_PARAM(numberOfGuardPagesOnEachEnd);
++    freePages(address);
++#else
+     void* base = address;
+     size_t size = bytes;
+     if (numberOfGuardPagesOnEachEnd) {
+@@ -298,6 +339,7 @@ WTF_ALLOW_UNSAFE_BUFFER_USAGE_END
+     int result = munmap(base, size);
+     if (result == -1)
+         CRASH();
++#endif
+ }
+ 
+ bool OSAllocator::tryProtect(void* address, size_t bytes, bool readable, bool writable)

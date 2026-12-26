@@ -372,7 +372,8 @@ RefPtr<Region> allocateRegion(VM& vm, uint32_t pages, const uint8_t* from = null
     if (pages > maxMemoryPages)
         return nullptr;
     size_t bytes = static_cast<size_t>(std::max<uint32_t>(pages, 1)) * pageSize;
-    auto* base = static_cast<uint8_t*>(aligned_alloc(pageSize, bytes));
+    // Not aligned to a page: the block of a memory that is gone then fits the next one of its size
+    auto* base = static_cast<uint8_t*>(malloc(bytes));
     if (!base)
         return nullptr;
     size_t copiedBytes = static_cast<size_t>(copied) * pageSize;

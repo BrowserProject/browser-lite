@@ -1,0 +1,24 @@
+diff --git a/Source/WebCore/bindings/js/WebCoreJSClientData.cpp b/Source/WebCore/bindings/js/WebCoreJSClientData.cpp
+--- a/Source/WebCore/bindings/js/WebCoreJSClientData.cpp
++++ b/Source/WebCore/bindings/js/WebCoreJSClientData.cpp
+@@ -127,6 +127,7 @@ JSVMClientData::JSVMClientData(VM& vm)
+     : m_builtinFunctions(vm)
+     , m_builtinNames(vm)
+     , m_heapData(JSHeapData::ensureHeapData(vm.heap))
++    , m_ownHeapData(Options::useGlobalGC() ? nullptr : m_heapData)
+     , CLIENT_ISO_SUBSPACE_INIT(m_domBuiltinConstructorSpace)
+     , CLIENT_ISO_SUBSPACE_INIT(m_domConstructorSpace)
+     , CLIENT_ISO_SUBSPACE_INIT(m_domNamespaceObjectSpace)
+diff --git a/Source/WebCore/bindings/js/WebCoreJSClientData.h b/Source/WebCore/bindings/js/WebCoreJSClientData.h
+--- a/Source/WebCore/bindings/js/WebCoreJSClientData.h
++++ b/Source/WebCore/bindings/js/WebCoreJSClientData.h
+@@ -218,6 +218,9 @@ private:
+     WebCoreBuiltinNames m_builtinNames;
+ 
+     JSHeapData* m_heapData;
++    // browser-lite: without the global GC each VM has its own, which nothing deleted: every worker
++    // that ended left it behind. It goes after the client subspaces below, which leave its lists.
++    const std::unique_ptr<JSHeapData> m_ownHeapData;
+     JSC::GCClient::IsoSubspace m_domBuiltinConstructorSpace;
+     JSC::GCClient::IsoSubspace m_domConstructorSpace;
+     JSC::GCClient::IsoSubspace m_domNamespaceObjectSpace;

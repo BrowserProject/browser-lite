@@ -1307,6 +1307,9 @@ a 3 GB resizable `ArrayBuffer`) never fails a growth before the host runs out, s
 made a heavy page's memory about 150 MB bigger than its malloc area, and WASM memory never
 shrinks. JS heap blocks are 16 KB on WASM like on other systems (patch 0183) and threads that run
 no JS get stacks of 1 MB instead of 4 MB (patch 0182).
+Blocks of several MB that come and go, the JS stack of each worker and the memories of the pages'
+WebAssembly, are not trimmed to a page boundary, else a freed one does not fit the next of its size
+(patch 0298, #941, `tests/core/many-workers-test.mjs`).
 From then on, or above the budget of 3 GB, it reports `memory-pressure` `{footprint, limit,
 level}` at every growth, and the host discards background views (#128, #171, #216). On iPhone
 and iPad a growth never fails, iOS ends the whole web content process instead, so the core sets
