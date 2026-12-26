@@ -19,6 +19,7 @@
 // leaving the host page: then no thread can load a chunk in Safari, and the page main thread nowhere
 // (#907). Every part runs in a time zone other than UTC, the one of test machines, one of them without a
 // name, and the phones in another language than English.
+// It also reads every name of its window, as bot checks do: RTCPeerConnection alone waited 0.1 s for a chunk.
 // --add runs only these two pages and the given urls and marks what ran as hot in the existing list.
 //
 //   node tools/hot-functions.mjs <engine-dir> [--seconds 25] [--out engine/hot-functions.txt] [--add] [url...]
@@ -240,6 +241,7 @@ async function serveLibraries() {
 <script src="script.js"></script>
 ${origins.flatMap((origin) => images.map((name) => `<img src="${origin}${name}">`)).join('')}
 <script>
+for (const name of Object.getOwnPropertyNames(window)) typeof window[name];
 fetch('upload', { method: 'POST', body: 'x'.repeat(200000) }).then((r) => r.text());
 const open = indexedDB.open('libraries', 1);
 open.onupgradeneeded = () => open.result.createObjectStore('values');

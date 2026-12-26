@@ -51,13 +51,14 @@ index 451c9c8c41..af84c016ab 100644
          const char* filename = get_string(font, FC_FILE, nullptr);
          if (nullptr == filename) {
 diff --git a/Source/WebCore/crypto/SubtleCrypto.cpp b/Source/WebCore/crypto/SubtleCrypto.cpp
-index 738678daef..540bdcd9dd 100644
+index 738678daefa..217d7fd463e 100644
 --- a/Source/WebCore/crypto/SubtleCrypto.cpp
 +++ b/Source/WebCore/crypto/SubtleCrypto.cpp
-@@ -76,14 +76,30 @@
+@@ -76,14 +76,33 @@
  #include <JavaScriptCore/JSObjectInlines.h>
  #include <JavaScriptCore/JSString.h>
  #include <JavaScriptCore/ObjectConstructor.h>
++#include <mutex>
 +#include <wtf/NeverDestroyed.h>
  #include <wtf/text/WTFString.h>
  
@@ -65,25 +66,46 @@ index 738678daef..540bdcd9dd 100644
  using namespace JSC;
  
 +#if OS(EMSCRIPTEN)
-+// WebAssembly: a new thread is started through the main thread of the page
-+// and blocks it for that long. Per window (every iframe asks for window.crypto) this
-+// cost up to 1 s during page load. All SubtleCrypto instances share one queue.
-+static Ref<WorkQueue> sharedCryptoWorkQueue()
++// WebAssembly: a new thread is started through the main thread of the page and blocks its caller for that
++// long, so all windows share one queue, and the first operation starts it: nearly every page reads
++// window.crypto, for random numbers mostly, and few use the rest.
++SubtleCrypto::SharedWorkQueue::operator WorkQueue&() const
 +{
-+    static NeverDestroyed<Ref<WorkQueue>> queue = WorkQueue::create("com.apple.WebKit.CryptoQueue"_s);
++    static LazyNeverDestroyed<Ref<WorkQueue>> queue;
++    static std::once_flag once;
++    std::call_once(once, [] {
++        queue.construct(WorkQueue::create("com.apple.WebKit.CryptoQueue"_s));
++    });
 +    return queue.get();
 +}
 +#endif
 +
  SubtleCrypto::SubtleCrypto(ScriptExecutionContext* context)
      : ContextDestructionObserver(context)
-+#if OS(EMSCRIPTEN)
-+    , m_workQueue(sharedCryptoWorkQueue())
-+#else
++#if !OS(EMSCRIPTEN)
      , m_workQueue(WorkQueue::create("com.apple.WebKit.CryptoQueue"_s))
 +#endif
  {
  }
+ 
+diff --git a/Source/WebCore/crypto/SubtleCrypto.h b/Source/WebCore/crypto/SubtleCrypto.h
+index 1b68cf0b526..2aaf5ee673f 100644
+--- a/Source/WebCore/crypto/SubtleCrypto.h
++++ b/Source/WebCore/crypto/SubtleCrypto.h
+@@ -83,7 +83,14 @@ private:
+     void addAuthenticatedEncryptionWarningIfNecessary(CryptoAlgorithmIdentifier);
+     inline friend RefPtr<DeferredPromise> getPromise(DeferredPromise*, WeakPtr<SubtleCrypto>);
+ 
++#if OS(EMSCRIPTEN)
++    struct SharedWorkQueue {
++        operator WorkQueue&() const;
++    };
++    SharedWorkQueue m_workQueue;
++#else
+     const Ref<WorkQueue> m_workQueue;
++#endif
+     HashMap<DeferredPromise*, Ref<DeferredPromise>> m_pendingPromises;
+ };
  
 diff --git a/Source/WebCore/platform/graphics/ImageFrameWorkQueue.cpp b/Source/WebCore/platform/graphics/ImageFrameWorkQueue.cpp
 index a000bb9b22..d6ca44c8a3 100644
