@@ -485,6 +485,14 @@ function renderBrowser(section: HTMLElement): void {
         'Underlines misspelled words in text fields (English)',
       ),
       row(
+        'Screen reader support',
+        toggle('setting-screen-reader', current.screenReader, (value) => {
+          saveSettings({ screenReader: value });
+          runtime.browser?.setAccessibility(value ? 'on' : 'auto');
+        }),
+        'Websites can be read and used with a screen reader; applies right away',
+      ),
+      row(
         'Rendering resolution',
         choice(
           'setting-resolution',

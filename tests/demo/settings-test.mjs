@@ -2,7 +2,8 @@
 // Esc), what lives only on this device, a second tab without the profile, what the pages see of
 // the device (always the host, also with its own language, time zone, dark and GPC), JavaScript and images off, session and session cookies after "Restart now" and after a
 // normal start without "Restore tabs on start", clearing the site data (cookies, OPFS,
-// IndexedDB, localStorage).
+// IndexedDB, localStorage), screen reader support by its hidden button and its switch, kept over a
+// restart.
 //
 //   node tests/demo/settings-test.mjs [engine-dir]
 import {
@@ -414,6 +415,35 @@ check(
   clearedA === 'none,none,none' && clearedB === 'none,none,none',
   `${clearedA} / ${clearedB}`,
 );
+
+// 10) Screen reader support: the hidden button of the page turns it on, the setting keeps it for the
+// next start and turns it off
+const readable = () =>
+  waitFor(() => page.locator('[data-bl-accessibility] [role=document]').count());
+const screenReader = async () => {
+  await openSettings('browser');
+  const on = await page.isChecked('#setting-screen-reader');
+  await page.keyboard.press('Escape');
+  return on;
+};
+check('screen reader support is off at first', !(await screenReader()));
+await page
+  .locator('[data-bl-accessibility-button]')
+  .first()
+  .evaluate((button) => button.click());
+check('its button makes the page readable', await readable());
+check('and sets the setting', await screenReader());
+await openSettings('browser');
+await restart();
+check('it stays on after a restart', await readable());
+await openSettings('browser');
+await page.uncheck('#setting-screen-reader');
+await page.keyboard.press('Escape');
+check(
+  'the switch turns it off',
+  await waitFor(async () => !(await page.locator('[data-bl-accessibility]').count())),
+);
+check('the button is back', (await page.locator('[data-bl-accessibility-button]').count()) > 0);
 
 await context.close();
 finish();

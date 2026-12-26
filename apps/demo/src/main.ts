@@ -57,7 +57,13 @@ import {
 } from './reload.js';
 import { profile, runtime } from './runtime.js';
 import { sessionToRestore } from './session.js';
-import { needsNewEngine, type StartSettings, updateStartSettings } from './settings.js';
+import {
+  needsNewEngine,
+  type StartSettings,
+  saveSettings,
+  settings,
+  updateStartSettings,
+} from './settings.js';
 import { openSettings } from './settings-page.js';
 import { shortcutTitle } from './shortcut-labels.js';
 import { installShortcuts } from './shortcuts.js';
@@ -334,6 +340,7 @@ function applyChanges(browser: Browser, running: StartSettings, next: StartSetti
   if (changed('userAgent')) browser.setUserAgent(options.userAgent);
   if (changed('languages')) browser.setLanguages(options.languages);
   if (changed('colorScheme')) browser.setColorScheme(options.colorScheme);
+  if (changed('accessibility')) browser.setAccessibility(options.accessibility);
   if (changed('preferences')) browser.setPreferences(options.preferences);
   if (changed('maxPixelRatio')) browser.setMaxPixelRatio(options.maxPixelRatio ?? null);
 }
@@ -386,6 +393,11 @@ async function start(restarted: boolean, keepSession = takeRestart()): Promise<v
   browser.on('memory-pressure', ({ level }) => {
     if (discardForMemory() || level !== 'critical') return;
     showNotice(backgroundPageLoaded() ? MEMORY_FULL : MEMORY_FULL_PAGE);
+  });
+  // The button of a view turned it on: also on the next start
+  browser.on('accessibility', ({ state }) => {
+    if (settings().screenReader !== (state === 'on'))
+      saveSettings({ screenReader: state === 'on' });
   });
   browser.on('crash', ({ reason }) => crashed(reason));
   browser.on('unresponsive', () => showHang());

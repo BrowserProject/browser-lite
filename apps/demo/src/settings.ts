@@ -40,6 +40,8 @@ export interface Settings {
   gpc: boolean;
   saveData: boolean;
   spellcheck: boolean;
+  /** Screen reader support is on; else the hidden button of the views offers it. */
+  screenReader: boolean;
   resolution: Resolution;
   dbLimit: number;
 }
@@ -67,6 +69,7 @@ const DEFAULTS: Settings = {
   gpc: false,
   saveData: false,
   spellcheck: true,
+  screenReader: false,
   resolution: 'balanced',
   dbLimit: DEFAULT_DB_LIMIT_KB,
 };
@@ -109,7 +112,13 @@ export interface StartSettings {
   options: Required<
     Pick<
       BrowserOptions,
-      'userAgent' | 'languages' | 'timeZone' | 'colorScheme' | 'preferences' | 'keepSessionCookies'
+      | 'userAgent'
+      | 'languages'
+      | 'timeZone'
+      | 'colorScheme'
+      | 'accessibility'
+      | 'preferences'
+      | 'keepSessionCookies'
     >
   > &
     Pick<BrowserOptions, 'maxPixelRatio'>;
@@ -142,6 +151,7 @@ export function updateStartSettings(restarted: boolean): StartSettings {
       languages: languages.length ? languages : hostLanguages(),
       timeZone: current.timeZone.trim() || hostTimeZone(),
       colorScheme: current.colorScheme,
+      accessibility: current.screenReader ? 'on' : 'auto',
       preferences: {
         javascript: current.javascript,
         images: current.images,
