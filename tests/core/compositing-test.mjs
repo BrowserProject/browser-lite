@@ -497,17 +497,14 @@ const rowDiff = (a, b) => {
   );
   return { max, mean: +(sum / count).toFixed(2) };
 };
-// Frames of the compositor per second (rAF in its worker, from the Chrome trace)
-async function compositorFps(target) {
-  await browser.startTracing(target, { categories: ['devtools.timeline'] });
+// Frames put on screen per second
+async function shownFps(target) {
+  const shown = () =>
+    target.evaluate(() => [window.blTest.framesShown(), performance.now() / 1000]);
+  const [frames, start] = await shown();
   await target.waitForTimeout(3000);
-  const trace = JSON.parse((await browser.stopTracing()).toString());
-  const frames = new Map();
-  for (const event of trace.traceEvents) {
-    if (event.name === 'FireAnimationFrame' && event.ph === 'X')
-      frames.set(event.tid, (frames.get(event.tid) || 0) + 1);
-  }
-  return Math.max(0, ...frames.values()) / 3;
+  const [framesThen, end] = await shown();
+  return (framesThen - frames) / (end - start);
 }
 
 const animated = await openFilterPage('', '1');
@@ -518,14 +515,11 @@ await animated.evaluate(() =>
 let changed = null;
 await waitFor(async () => near((changed = await pixelAt(750, 390, animated)), [0, 0, 255]), 10000);
 check('filtered layer shows new content', near(changed, [0, 0, 255]), JSON.stringify(changed));
-// The frame rate comes from the Chrome trace
-const filterFps = chromiumOnly('frame rate with blur and shadow')
-  ? await compositorFps(animated)
-  : null;
+const filterFps = chromiumOnly('frame rate with blur and shadow') ? await shownFps(animated) : null;
 await animated.close();
 if (filterFps !== null) {
   const plain = await openFilterPage('?nofilter', '1');
-  const plainFps = await compositorFps(plain);
+  const plainFps = await shownFps(plain);
   await plain.close();
   check(
     'frame rate with blur and shadow almost like without filters',
