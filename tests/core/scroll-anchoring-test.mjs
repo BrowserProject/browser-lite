@@ -24,6 +24,7 @@ import {
   startStack,
   timeLimit,
   waitFor,
+  workersHaveWebGL,
 } from '../lib/index.mjs';
 
 const ROUNDS = Number(process.env.ANCHORING_ROUNDS ?? 1);
@@ -153,8 +154,10 @@ async function scroll(input, where, how, round) {
   };
 }
 
+// Without WebGL there is no compositor, and growth ends a fling and a smooth scroll (docs/status.md)
+const inputs = (await workersHaveWebGL(browser)) ? Object.keys(INPUTS) : ['wheel', 'keys'];
 for (const where of ['page', 'box'])
-  for (const input of Object.keys(INPUTS)) {
+  for (const input of inputs) {
     const { distance: expected } = await scroll(input, where, 'none', 0);
     const [least, most] = PLACE[input] ?? [expected, expected];
     const isPlace = (distance) =>

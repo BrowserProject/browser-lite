@@ -2271,6 +2271,8 @@ browser (Safari keeps Cmd+L, T and W for itself).
 - Pinch zoom: `visualViewport` events only at the end of the gesture; two fingers wait for the
   page's touchstart answers even without blocking listeners (the zoom catches up with the kept
   movement, #505), where Chrome zooms at once.
+- Without WebGL a fling or a smooth scroll ends early when content above the view grows meanwhile (300 of
+  1285 px in Firefox, 2026-12-26, not new): only the scrolling tree of the compositor moves it along (#957).
 - When content above the view grows in the last moment of a smooth scroll to the top, the page can end by
   that much below the top (13 px in 1 of 6 cases of `core/scroll-anchoring-test.mjs`): the adjustment
   arrives after the scroll has ended.
