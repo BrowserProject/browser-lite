@@ -267,7 +267,9 @@ export class ViewImpl implements View {
 
   private placeAccessibility(): void {
     this.mirror?.place(this.size.width, this.size.height);
-    if (this.accessibilityButton && this.container) this.canvas.before(this.accessibilityButton);
+    if (!this.accessibilityButton || !this.container) return;
+    this.accessibilityButton.style.display = this.visible ? '' : 'none';
+    this.canvas.before(this.accessibilityButton);
   }
 
   /** The canvas for assistive technology: a named picture while the page itself is not there. */

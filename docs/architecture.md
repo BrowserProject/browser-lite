@@ -839,7 +839,7 @@ one node. A paragraph, link or cell with nothing but text is one node, and eleme
 attributes that name them or give them a state are not asked for any.
 
 A page with more than 5000 nodes comes with the part up to three view heights above and below the
-view; it moves along when the page scrolls.
+view (less where that still has more nodes); it moves along when the page scrolls.
 
 **Core** (`packages/core/src/accessibility.ts`). Each node is a `div` over the canvas with the
 attributes from fixed lists of roles, states and tokens; text and names of the page are only ever

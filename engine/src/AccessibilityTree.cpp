@@ -37,10 +37,11 @@ using namespace WebCore;
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(AccessibilityTree);
 
-// The most nodes the host gets. A page with more is mirrored around the part in view, from
-// windowHeights view heights above it to as many below, and follows it as it scrolls
+// The most nodes the host gets. A page with more is mirrored around the part in view, from three
+// view heights above it to as many below, and follows it as it scrolls; where even that has more
+// nodes, less far. In view itself the first ones count
 static constexpr size_t maximumNodes = 5000;
-static constexpr float windowHeights = 3;
+static constexpr float windowHeights[] = { 3, 1, 0 };
 // Deeper elements are left out: the walk is recursive
 static constexpr unsigned maximumDepth = 200;
 static constexpr unsigned maximumTextLength = 10000;
@@ -77,13 +78,14 @@ struct Node {
 // One walk over the tree
 class Walk {
 public:
-    Walk(IntSize viewSize, bool windowed)
-        : m_window(0, -windowHeights * viewSize.height(), viewSize.width(), (2 * windowHeights + 1) * viewSize.height())
-        , m_windowed(windowed)
+    // heights: view heights around the view, no value for the whole page
+    Walk(IntSize viewSize, std::optional<float> heights)
+        : m_heights(heights)
+        , m_window(0, -heights.value_or(0) * viewSize.height(), viewSize.width(), (2 * heights.value_or(0) + 1) * viewSize.height())
     {
     }
 
-    // The id of the root, 0 when the page has more nodes than the host gets
+    // The id of the root, 0 when that part has more nodes than the host gets
     uint64_t run(AccessibilityObject& root)
     {
         Vector<uint64_t> ids;
@@ -102,8 +104,8 @@ private:
     Vector<Node> m_nodes;
     HashSet<uint64_t> m_ids;
     Vector<AccessibilityTree::Document> m_documents;
+    const std::optional<float> m_heights;
     const FloatRect m_window;
-    const bool m_windowed;
     bool m_overflow { false };
 };
 
@@ -134,6 +136,13 @@ static void appendNumber(StringBuilder& json, ASCIILiteral name, double value)
 static void appendState(StringBuilder& json, ASCIILiteral name, AccessibilityButtonState state)
 {
     json.append(",\""_s, name, "\":\""_s, state == AccessibilityButtonState::On ? "true"_s : state == AccessibilityButtonState::Mixed ? "mixed"_s : "false"_s, '"');
+}
+
+static String languageOf(Document& document)
+{
+    RefPtr element = document.documentElement();
+    auto language = element ? element->attributeWithoutSynchronization(HTMLNames::langAttr) : nullAtom();
+    return language.isEmpty() ? document.contentLanguage() : language;
 }
 
 // Where the object is in its document. Not elementRect(), which unites the places of everything in an
@@ -491,21 +500,23 @@ void Walk::add(AccessibilityObject& object, IntPoint parentOrigin, IntPoint docu
             rect.setLocation(frameView->frameRect().location());
     } else
         rect = placeOf(object);
-    if (m_windowed && depth && !rect.isEmpty()) {
+    if (m_heights && depth && !rect.isEmpty()) {
         FloatRect inView = rect;
-        if (!isDocument)
+        if (isDocument)
+            inView.setLocation(documentOrigin);
+        else
             inView.moveBy(documentOrigin);
         if (inView.maxY() < m_window.y() || inView.y() > m_window.maxY())
             return;
     }
 
+    if (m_nodes.size() >= maximumNodes) {
+        m_overflow = m_heights != 0.f;
+        return;
+    }
     auto id = idOf(object);
     if (!m_ids.add(id).isNewEntry)
         return;
-    if (m_nodes.size() >= maximumNodes) {
-        m_overflow = !m_windowed;
-        return;
-    }
     siblings.append(id);
     size_t index = m_nodes.size();
     m_nodes.append({ });
@@ -516,7 +527,7 @@ void Walk::add(AccessibilityObject& object, IntPoint parentOrigin, IntPoint docu
     auto relative = rect.location() - parentOrigin;
     node.json.append("{\"id\":"_s, id, ",\"rect\":["_s, relative.width(), ',', relative.height(), ',', rect.width(), ',', rect.height(), ']');
     appendText(node.json, "role"_s, role);
-    appendText(node.json, "lang"_s, object.language());
+    appendText(node.json, "lang"_s, isDocument ? languageOf(*object.document()) : object.language());
     if (role == "text"_s) {
         node.isText = true;
         node.text = object.stringValue();
@@ -711,12 +722,15 @@ void AccessibilityTree::update()
 
     // A document that had too many nodes once is not tried again as a whole
     uint64_t documentID = idOf(*root);
-    std::optional<Walk> walk { std::in_place, m_view.size(), m_largeDocument == documentID };
-    uint64_t rootID = walk->run(*root);
-    if (!rootID) {
+    std::optional<Walk> walk;
+    uint64_t rootID = 0;
+    if (m_largeDocument != documentID)
+        rootID = walk.emplace(m_view.size(), std::nullopt).run(*root);
+    for (float heights : windowHeights) {
+        if (rootID)
+            break;
         m_largeDocument = documentID;
-        walk.emplace(m_view.size(), true);
-        rootID = walk->run(*root);
+        rootID = walk.emplace(m_view.size(), heights).run(*root);
     }
 
     HashMap<uint64_t, String> current;

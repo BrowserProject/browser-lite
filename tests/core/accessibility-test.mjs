@@ -17,6 +17,7 @@ import {
   launch,
   load,
   openHost,
+  openView,
   pageReader,
   root,
   serve,
@@ -28,7 +29,7 @@ import {
 timeLimit(TIMEOUT + 60000);
 
 const PAGE = readFileSync(path.join(root, 'tests', 'fixtures', 'accessibility.html'));
-const LONG = `<!doctype html><title>Long</title><h1>Long page</h1>${Array.from({ length: 20000 }, (_, i) => `<p>Paragraph ${i}</p>`).join('')}`;
+const LONG = `<!doctype html><title>Long</title><h1>Long page</h1>${Array.from({ length: 20000 }, (_, i) => (i === 10000 ? '<iframe srcdoc="<p>Framed words</p>"></iframe>' : `<p>Paragraph ${i}</p>`)).join('')}`;
 const { url } = await serve((req, res) =>
   res
     .writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' })
@@ -80,6 +81,16 @@ check(
     place.size <= 1,
   JSON.stringify(place),
 );
+await openView(tab, 'about:blank');
+const buttonsShown = await button.evaluateAll((buttons) =>
+  buttons.map((element) => getComputedStyle(element).display !== 'none').join(),
+);
+check('only that of the view in front', buttonsShown === 'false,true', buttonsShown);
+await tab.evaluate(() => {
+  const [, blank] = window.blTest.views();
+  window.blHost.select(0);
+  blank.close();
+});
 await button.evaluate((element) => element.click());
 await appears('the button turns the page on', mirror.getByRole('main'), 60000);
 check(
@@ -169,6 +180,7 @@ const facts = [
   ['a wide cell', by('cell', 'Sum'), 'aria-colspan', '2'],
   ['a placeholder', by('searchbox', 'Search'), 'aria-placeholder', 'What?'],
   ['a live region', mirror.getByText('Quiet', { exact: true }), 'aria-live', 'polite'],
+  ['the language of the page', by('document', 'Shop front'), 'lang', 'en'],
   ['a language', mirror.getByText('Guten Tag', { exact: true }), 'lang', 'de'],
   ['a button for a dialog', by('button', 'Open dialog'), 'aria-haspopup', 'dialog'],
 ];
@@ -438,9 +450,10 @@ check(
   (await paragraphs()) < 5000,
   await paragraphs(),
 );
-await page('scrollTo(0, document.body.scrollHeight / 2)');
+await page("document.querySelector('iframe').scrollIntoView({ block: 'end' })");
 const middle = await page('document.elementFromPoint(300, 300).textContent');
 await appears('the part in view, wherever the page is', mirror.getByText(middle, { exact: true }));
+await appears('also in a frame', mirror.getByText('Framed words', { exact: true }));
 
 await tab.evaluate(() => window.blTest.browser.setAccessibility('off'));
 check(
