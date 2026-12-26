@@ -1,0 +1,554 @@
+diff --git a/Source/WebCore/bindings/js/JSDOMPlainOperation.h b/Source/WebCore/bindings/js/JSDOMPlainOperation.h
+new file mode 100644
+index 0000000000..3213454139
+--- /dev/null
++++ b/Source/WebCore/bindings/js/JSDOMPlainOperation.h
+@@ -0,0 +1,123 @@
++/*
++ * Copyright (C) 2026 browser-lite contributors
++ *
++ * Redistribution and use in source and binary forms, with or without
++ * modification, are permitted provided that the following conditions
++ * are met:
++ * 1. Redistributions of source code must retain the above copyright
++ *    notice, this list of conditions and the following disclaimer.
++ * 2. Redistributions in binary form must reproduce the above copyright
++ *    notice, this list of conditions and the following disclaimer in the
++ *    documentation and/or other materials provided with the distribution.
++ *
++ * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
++ * AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
++ * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
++ * ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE
++ * LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
++ * CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
++ * SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
++ * INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
++ * CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
++ * ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF
++ * THE POSSIBILITY OF SUCH DAMAGE.
++ */
++
++#pragma once
++
++#include "IDLTypes.h"
++#include "JSDOMConvertBufferSource.h"
++#include "JSDOMConvertInterface.h"
++#include <JavaScriptCore/CallFrame.h>
++#include <JavaScriptCore/JSTypedArrays.h>
++#include <optional>
++#include <span>
++#include <tuple>
++#include <utility>
++
++// Operations with the attribute PlainArguments, which pages call thousands of times per frame
++// (WebGL): when every argument already has the type of its parameter, nothing can throw or run
++// script, so the call goes right to the implementation. Anything else takes the generated way.
++namespace WebCore {
++
++// The value of an argument of this IDL type, nullopt when it needs a conversion
++template<typename IDL> struct PlainArgument;
++
++template<> struct PlainArgument<IDLBoolean> {
++    static std::optional<bool> from(JSC::JSValue value) { return value.isBoolean() ? std::optional { value.asBoolean() } : std::nullopt; }
++};
++
++template<> struct PlainArgument<IDLLong> {
++    static std::optional<int32_t> from(JSC::JSValue value) { return value.isInt32() ? std::optional { value.asInt32() } : std::nullopt; }
++};
++
++template<> struct PlainArgument<IDLUnsignedLong> {
++    // Modulo 2^32 like ToUint32
++    static std::optional<uint32_t> from(JSC::JSValue value) { return value.isInt32() ? std::optional { static_cast<uint32_t>(value.asInt32()) } : std::nullopt; }
++};
++
++template<> struct PlainArgument<IDLLongLong> {
++    static std::optional<int64_t> from(JSC::JSValue value) { return value.isInt32() ? std::optional<int64_t> { value.asInt32() } : std::nullopt; }
++};
++
++template<> struct PlainArgument<IDLUnrestrictedFloat> {
++    static std::optional<float> from(JSC::JSValue value)
++    {
++        if (value.isInt32())
++            return static_cast<float>(value.asInt32());
++        if (!value.isDouble())
++            return std::nullopt;
++        // A double beyond the floats takes the generated way, which makes it infinite
++        double number = value.asDouble();
++        if (std::abs(number) > std::numeric_limits<float>::max())
++            return std::nullopt;
++        return static_cast<float>(number);
++    }
++};
++
++template<typename T> struct PlainArgument<IDLNullable<IDLInterface<T>>> {
++    using Wrapper = typename JSDOMWrapperConverterTraits<T>::WrapperClass;
++
++    static std::optional<T*> from(JSC::JSValue value)
++    {
++        if (value.isUndefinedOrNull())
++            return nullptr;
++        if (!value.isCell() || value.asCell()->classInfo() != Wrapper::info())
++            return std::nullopt;
++        return &static_cast<Wrapper*>(value.asCell())->wrapped();
++    }
++};
++
++// Float32Array or sequence: the elements of an array in place, without a wrapper of its buffer. No
++// script runs until the implementation returns, so they stay where they are.
++template<> struct PlainArgument<IDLUnion<IDLAllowSharedAdaptor<IDLFloat32Array>, IDLSequence<IDLUnrestrictedFloat>>> {
++    static std::optional<std::span<const float>> from(JSC::JSValue value)
++    {
++        if (!value.isCell() || value.asCell()->type() != JSC::Float32ArrayType)
++            return std::nullopt;
++        auto* array = static_cast<JSC::JSFloat32Array*>(value.asCell());
++        if (array->isDetached() || array->isResizableOrGrowableShared())
++            return std::nullopt;
++        return unsafeMakeSpan(array->typedVector(), array->length());
++    }
++};
++
++template<typename JSClass, typename... IDLs, typename Function>
++ALWAYS_INLINE bool callWithPlainArguments(JSC::CallFrame& callFrame, const Function& function)
++{
++    JSC::JSValue thisValue = callFrame.thisValue();
++    if (callFrame.argumentCount() != sizeof...(IDLs) || !thisValue.isCell() || thisValue.asCell()->classInfo() != JSClass::info()) [[unlikely]]
++        return false;
++    auto& implementation = static_cast<JSClass*>(thisValue.asCell())->wrapped();
++    if (implementation.hasActiveInspectorCanvasCallTracer()) [[unlikely]]
++        return false;
++    return [&]<size_t... index>(std::index_sequence<index...>) {
++        std::tuple arguments { PlainArgument<IDLs>::from(callFrame.uncheckedArgument(index))... };
++        if (!(std::get<index>(arguments).has_value() && ...)) [[unlikely]]
++            return false;
++        function(implementation, *std::get<index>(arguments)...);
++        return true;
++    }(std::index_sequence_for<IDLs...> { });
++}
++
++} // namespace WebCore
+diff --git a/Source/WebCore/bindings/scripts/CodeGeneratorJS.pm b/Source/WebCore/bindings/scripts/CodeGeneratorJS.pm
+index 4fb119a07f..1d72db3590 100644
+--- a/Source/WebCore/bindings/scripts/CodeGeneratorJS.pm
++++ b/Source/WebCore/bindings/scripts/CodeGeneratorJS.pm
+@@ -6384,6 +6384,15 @@ sub GenerateOperationTrampolineDefinition
+ 
+     push(@$outputArray, "JSC_DEFINE_HOST_FUNCTION(${functionName}, (JSGlobalObject* lexicalGlobalObject, CallFrame* callFrame))\n");
+     push(@$outputArray, "{\n");
++    # browser-lite: the operation, or the overload of it, that takes its arguments without conversion
++    my ($plainOperation) = grep { $_->extendedAttributes->{PlainArguments} } ($operation->{overloads} ? @{$operation->{overloads}} : ($operation));
++    if ($plainOperation) {
++        AddToImplIncludes("JSDOMPlainOperation.h", $plainOperation->extendedAttributes->{Conditional});
++        my @templateArguments = ($className, map { GetIDLType($interface, $_->type) } @{$plainOperation->arguments});
++        my $implementationName = $codeGenerator->OperationName($plainOperation);
++        push(@$outputArray, "    if (callWithPlainArguments<" . join(", ", @templateArguments) . ">(*callFrame, [](auto& impl, auto... arguments) { impl.${implementationName}(arguments...); })) [[likely]]\n");
++        push(@$outputArray, "        return JSValue::encode(jsUndefined());\n");
++    }
+     push(@$outputArray, "    return ${idlOperationType}<${className}>::${callFunctionName}<" . join(", ", @callFunctionTemplateArguments) . ">(*lexicalGlobalObject, *callFrame, \"" . $operation->name . "\");\n");
+     push(@$outputArray, "}\n\n");
+ }
+diff --git a/Source/WebCore/bindings/scripts/IDLAttributes.json b/Source/WebCore/bindings/scripts/IDLAttributes.json
+index 26f83b97b0..3bc8d3ae4f 100644
+--- a/Source/WebCore/bindings/scripts/IDLAttributes.json
++++ b/Source/WebCore/bindings/scripts/IDLAttributes.json
+@@ -460,6 +460,10 @@
+             "contextsAllowed": ["type"],
+             "values": ["*"]
+         },
++        "PlainArguments": {
++            "contextsAllowed": ["operation"],
++            "notes": "browser-lite: a call whose arguments all have the types of the parameters goes right to the implementation (JSDOMPlainOperation.h). For operations without a result that never throw."
++        },
+         "Plugin": {
+             "contextsAllowed": ["interface"],
+             "notes" : "Should only be used by elements that forward to Netscape plug-ins"
+diff --git a/Source/WebCore/html/canvas/WebGL2RenderingContext.idl b/Source/WebCore/html/canvas/WebGL2RenderingContext.idl
+index 63f2906bb0..05bde10a6b 100644
+--- a/Source/WebCore/html/canvas/WebGL2RenderingContext.idl
++++ b/Source/WebCore/html/canvas/WebGL2RenderingContext.idl
+@@ -407,9 +407,9 @@ typedef (ImageBitmap or ImageData or HTMLImageElement or HTMLCanvasElement
+     undefined vertexAttribIPointer(GLuint index, GLint size, GLenum type, GLsizei stride, GLintptr offset);
+ 
+     // Writing to the drawing buffer.
+-    undefined vertexAttribDivisor(GLuint index, GLuint divisor);
+-    undefined drawArraysInstanced(GLenum mode, GLint first, GLsizei count, GLsizei instanceCount);
+-    undefined drawElementsInstanced(GLenum mode, GLsizei count, GLenum type, GLintptr offset, GLsizei instanceCount);
++    [PlainArguments] undefined vertexAttribDivisor(GLuint index, GLuint divisor);
++    [PlainArguments] undefined drawArraysInstanced(GLenum mode, GLint first, GLsizei count, GLsizei instanceCount);
++    [PlainArguments] undefined drawElementsInstanced(GLenum mode, GLsizei count, GLenum type, GLintptr offset, GLsizei instanceCount);
+     undefined drawRangeElements(GLenum mode, GLuint start, GLuint end, GLsizei count, GLenum type, GLintptr offset);
+ 
+     // Multiple Render Targets.
+@@ -472,7 +472,7 @@ typedef (ImageBitmap or ImageData or HTMLImageElement or HTMLCanvasElement
+     WebGLVertexArrayObject createVertexArray();
+     undefined deleteVertexArray(WebGLVertexArrayObject? vertexArray);
+     GLboolean isVertexArray(WebGLVertexArrayObject? vertexArray);
+-    undefined bindVertexArray(WebGLVertexArrayObject? vertexArray);
++    [PlainArguments] undefined bindVertexArray(WebGLVertexArrayObject? vertexArray);
+ 
+     // WebGL2RenderingContext API.
+ 
+diff --git a/Source/WebCore/html/canvas/WebGLRenderingContextBase.cpp b/Source/WebCore/html/canvas/WebGLRenderingContextBase.cpp
+index 2216b3ef90..346e710d73 100644
+--- a/Source/WebCore/html/canvas/WebGLRenderingContextBase.cpp
++++ b/Source/WebCore/html/canvas/WebGLRenderingContextBase.cpp
+@@ -1690,6 +1690,11 @@ void WebGLRenderingContextBase::enableVertexAttribArray(GCGLuint index)
+         synthesizeGLError(GraphicsContextGL::INVALID_VALUE, "enableVertexAttribArray"_s, "index out of range"_s);
+         return;
+     }
++#if PLATFORM(WASM)
++    // browser-lite: nothing to do in the host's context either
++    if (m_boundVertexArrayObject->getVertexAttribState(index).enabled)
++        return;
++#endif
+     protect(m_boundVertexArrayObject)->setVertexAttribEnabled(index, true);
+     protect(graphicsContextGL())->enableVertexAttribArray(index);
+ }
+@@ -4325,6 +4330,10 @@ bool WebGLRenderingContextBase::validateUniformLocation(ASCIILiteral functionNam
+ {
+     if (!location)
+         return false;
++#if PLATFORM(WASM)
++    if (location->isOf(m_currentProgram.get())) [[likely]]
++        return true;
++#endif
+     RefPtr program = location->program();
+     if (!program) {
+         synthesizeGLError(GraphicsContextGL::INVALID_OPERATION, functionName, "invalidated location"_s);
+diff --git a/Source/WebCore/html/canvas/WebGLRenderingContextBase.h b/Source/WebCore/html/canvas/WebGLRenderingContextBase.h
+index 7ed3ef054c..903c0521e0 100644
+--- a/Source/WebCore/html/canvas/WebGLRenderingContextBase.h
++++ b/Source/WebCore/html/canvas/WebGLRenderingContextBase.h
+@@ -347,10 +347,24 @@ public:
+         {
+         }
+ 
++#if PLATFORM(WASM)
++        // browser-lite: the elements of a typed array that stay in place during the call
++        // (JSDOMPlainOperation.h)
++        TypedList(std::span<const DataType> elements)
++            : m_variant(Vector<DataType> { })
++            , m_elements(elements)
++        {
++        }
++#endif
++
+         std::span<const DataType> span() const LIFETIME_BOUND { return unsafeMakeSpan(data(), length()); }
+ 
+         const DataType* data() const LIFETIME_BOUND
+         {
++#if PLATFORM(WASM)
++            if (m_elements)
++                return m_elements->data();
++#endif
+             return WTF::switchOn(m_variant,
+                 [](const Ref<TypedArray>& typedArray) -> const DataType* { return typedArray->data(); },
+                 [](const Vector<DataType>& vector) -> const DataType* { return vector.span().data(); }
+@@ -359,6 +373,10 @@ public:
+ 
+         GCGLsizei length() const
+         {
++#if PLATFORM(WASM)
++            if (m_elements)
++                return m_elements->size();
++#endif
+             return WTF::switchOn(m_variant,
+                 [](const Ref<TypedArray>& typedArray) -> GCGLsizei { return typedArray->length(); },
+                 [](const Vector<DataType>& vector) -> GCGLsizei { return vector.size(); }
+@@ -367,6 +385,9 @@ public:
+ 
+     private:
+         VariantType m_variant;
++#if PLATFORM(WASM)
++        std::optional<std::span<const DataType>> m_elements;
++#endif
+     };
+ 
+     using Float32List = TypedList<Float32Array, float>;
+diff --git a/Source/WebCore/html/canvas/WebGLRenderingContextBase.idl b/Source/WebCore/html/canvas/WebGLRenderingContextBase.idl
+index 08a5b95b11..28c3d84edb 100644
+--- a/Source/WebCore/html/canvas/WebGLRenderingContextBase.idl
++++ b/Source/WebCore/html/canvas/WebGLRenderingContextBase.idl
+@@ -484,17 +484,17 @@ typedef (HTMLCanvasElement) WebGLCanvas;
+     [EnabledBySetting=CanvasColorSpaceEnabled] attribute PredefinedColorSpace drawingBufferColorSpace;
+ #endif
+ 
+-    undefined activeTexture(GLenum texture);
++    [PlainArguments] undefined activeTexture(GLenum texture);
+     undefined attachShader(WebGLProgram program, WebGLShader shader);
+     undefined bindAttribLocation(WebGLProgram program, GLuint index, DOMString name);
+-    undefined bindBuffer(GLenum target, WebGLBuffer? buffer);
+-    undefined bindFramebuffer(GLenum target, WebGLFramebuffer? framebuffer);
++    [PlainArguments] undefined bindBuffer(GLenum target, WebGLBuffer? buffer);
++    [PlainArguments] undefined bindFramebuffer(GLenum target, WebGLFramebuffer? framebuffer);
+     undefined bindRenderbuffer(GLenum target, WebGLRenderbuffer? renderbuffer);
+-    undefined bindTexture(GLenum target, WebGLTexture? texture);
++    [PlainArguments] undefined bindTexture(GLenum target, WebGLTexture? texture);
+     undefined blendColor(GLclampf red, GLclampf green, GLclampf blue, GLclampf alpha);
+     undefined blendEquation(GLenum mode);
+     undefined blendEquationSeparate(GLenum modeRGB, GLenum modeAlpha);
+-    undefined blendFunc(GLenum sfactor, GLenum dfactor);
++    [PlainArguments] undefined blendFunc(GLenum sfactor, GLenum dfactor);
+     undefined blendFuncSeparate(GLenum srcRGB, GLenum dstRGB, GLenum srcAlpha, GLenum dstAlpha);
+     undefined bufferData(GLenum target, AllowSharedBufferDataSource? data, GLenum usage);
+     undefined bufferData(GLenum target, GLsizeiptr size, GLenum usage);
+@@ -536,17 +536,17 @@ typedef (HTMLCanvasElement) WebGLCanvas;
+     undefined deleteShader(WebGLShader? shader);
+     undefined deleteTexture(WebGLTexture? texture);
+ 
+-    undefined depthFunc(GLenum func);
+-    undefined depthMask(GLboolean flag);
++    [PlainArguments] undefined depthFunc(GLenum func);
++    [PlainArguments] undefined depthMask(GLboolean flag);
+     undefined depthRange(GLclampf zNear, GLclampf zFar);
+     undefined detachShader(WebGLProgram program, WebGLShader shader);
+-    undefined disable(GLenum cap);
+-    undefined disableVertexAttribArray(GLuint index);
+-    undefined drawArrays(GLenum mode, GLint first, GLsizei count);
+-    undefined drawElements(GLenum mode, GLsizei count, GLenum type, GLintptr offset);
++    [PlainArguments] undefined disable(GLenum cap);
++    [PlainArguments] undefined disableVertexAttribArray(GLuint index);
++    [PlainArguments] undefined drawArrays(GLenum mode, GLint first, GLsizei count);
++    [PlainArguments] undefined drawElements(GLenum mode, GLsizei count, GLenum type, GLintptr offset);
+ 
+-    undefined enable(GLenum cap);
+-    undefined enableVertexAttribArray(GLuint index);
++    [PlainArguments] undefined enable(GLenum cap);
++    [PlainArguments] undefined enableVertexAttribArray(GLuint index);
+     undefined finish();
+     undefined flush();
+     undefined framebufferRenderbuffer(GLenum target, GLenum attachment, GLenum renderbuffertarget, WebGLRenderbuffer? renderbuffer);
+@@ -627,31 +627,31 @@ typedef (HTMLCanvasElement) WebGLCanvas;
+     undefined texParameterf(GLenum target, GLenum pname, GLfloat param);
+     undefined texParameteri(GLenum target, GLenum pname, GLint param);
+ 
+-    undefined uniform1f(WebGLUniformLocation? location, GLfloat x);
+-    undefined uniform2f(WebGLUniformLocation? location, GLfloat x, GLfloat y);
+-    undefined uniform3f(WebGLUniformLocation? location, GLfloat x, GLfloat y, GLfloat z);
+-    undefined uniform4f(WebGLUniformLocation? location, GLfloat x, GLfloat y, GLfloat z, GLfloat w);
++    [PlainArguments] undefined uniform1f(WebGLUniformLocation? location, GLfloat x);
++    [PlainArguments] undefined uniform2f(WebGLUniformLocation? location, GLfloat x, GLfloat y);
++    [PlainArguments] undefined uniform3f(WebGLUniformLocation? location, GLfloat x, GLfloat y, GLfloat z);
++    [PlainArguments] undefined uniform4f(WebGLUniformLocation? location, GLfloat x, GLfloat y, GLfloat z, GLfloat w);
+ 
+-    undefined uniform1i(WebGLUniformLocation? location, GLint x);
+-    undefined uniform2i(WebGLUniformLocation? location, GLint x, GLint y);
+-    undefined uniform3i(WebGLUniformLocation? location, GLint x, GLint y, GLint z);
+-    undefined uniform4i(WebGLUniformLocation? location, GLint x, GLint y, GLint z, GLint w);
++    [PlainArguments] undefined uniform1i(WebGLUniformLocation? location, GLint x);
++    [PlainArguments] undefined uniform2i(WebGLUniformLocation? location, GLint x, GLint y);
++    [PlainArguments] undefined uniform3i(WebGLUniformLocation? location, GLint x, GLint y, GLint z);
++    [PlainArguments] undefined uniform4i(WebGLUniformLocation? location, GLint x, GLint y, GLint z, GLint w);
+ 
+-    undefined uniform1fv(WebGLUniformLocation? location, Float32List v);
+-    undefined uniform2fv(WebGLUniformLocation? location, Float32List v);
+-    undefined uniform3fv(WebGLUniformLocation? location, Float32List v);
+-    undefined uniform4fv(WebGLUniformLocation? location, Float32List v);
++    [PlainArguments] undefined uniform1fv(WebGLUniformLocation? location, Float32List v);
++    [PlainArguments] undefined uniform2fv(WebGLUniformLocation? location, Float32List v);
++    [PlainArguments] undefined uniform3fv(WebGLUniformLocation? location, Float32List v);
++    [PlainArguments] undefined uniform4fv(WebGLUniformLocation? location, Float32List v);
+ 
+     undefined uniform1iv(WebGLUniformLocation? location, Int32List v);
+     undefined uniform2iv(WebGLUniformLocation? location, Int32List v);
+     undefined uniform3iv(WebGLUniformLocation? location, Int32List v);
+     undefined uniform4iv(WebGLUniformLocation? location, Int32List v);
+ 
+-    undefined uniformMatrix2fv(WebGLUniformLocation? location, GLboolean transpose, Float32List array);
+-    undefined uniformMatrix3fv(WebGLUniformLocation? location, GLboolean transpose, Float32List array);
+-    undefined uniformMatrix4fv(WebGLUniformLocation? location, GLboolean transpose, Float32List array);
++    [PlainArguments] undefined uniformMatrix2fv(WebGLUniformLocation? location, GLboolean transpose, Float32List array);
++    [PlainArguments] undefined uniformMatrix3fv(WebGLUniformLocation? location, GLboolean transpose, Float32List array);
++    [PlainArguments] undefined uniformMatrix4fv(WebGLUniformLocation? location, GLboolean transpose, Float32List array);
+ 
+-    undefined useProgram(WebGLProgram? program);
++    [PlainArguments] undefined useProgram(WebGLProgram? program);
+     undefined validateProgram(WebGLProgram program);
+ 
+     undefined vertexAttrib1f(GLuint index, GLfloat x);
+@@ -664,7 +664,7 @@ typedef (HTMLCanvasElement) WebGLCanvas;
+     undefined vertexAttrib3fv(GLuint index, Float32List values);
+     undefined vertexAttrib4fv(GLuint index, Float32List values);
+ 
+-    undefined vertexAttribPointer(GLuint indx, GLint size, GLenum type, GLboolean normalized, GLsizei stride, GLintptr offset);
++    [PlainArguments] undefined vertexAttribPointer(GLuint indx, GLint size, GLenum type, GLboolean normalized, GLsizei stride, GLintptr offset);
+ 
+     undefined viewport(GLint x, GLint y, GLsizei width, GLsizei height);
+ };
+diff --git a/Source/WebCore/html/canvas/WebGLUniformLocation.h b/Source/WebCore/html/canvas/WebGLUniformLocation.h
+index 0f2d833a2d..76049779f6 100644
+--- a/Source/WebCore/html/canvas/WebGLUniformLocation.h
++++ b/Source/WebCore/html/canvas/WebGLUniformLocation.h
+@@ -38,6 +38,10 @@ public:
+     static Ref<WebGLUniformLocation> create(WebGLProgram&, GCGLint location);
+     RefPtr<WebGLProgram> NODELETE program() const;
+     GCGLint NODELETE location() const;
++#if PLATFORM(WASM)
++    // browser-lite: program() == program without references, for every uniform a page sets
++    bool isOf(const WebGLProgram* program) const { return m_program.ptr() == program && m_program->getLinkCount() == m_linkCount; }
++#endif
+     std::optional<GCGLenum> NODELETE type() const;
+     void NODELETE setType(GCGLenum);
+ 
+diff --git a/Source/WebCore/platform/wasm/angle/ANGLEShimForwardWasm.cpp b/Source/WebCore/platform/wasm/angle/ANGLEShimForwardWasm.cpp
+index 5a6058f9f1..7a2edbd2c8 100644
+--- a/Source/WebCore/platform/wasm/angle/ANGLEShimForwardWasm.cpp
++++ b/Source/WebCore/platform/wasm/angle/ANGLEShimForwardWasm.cpp
+@@ -439,27 +439,19 @@ void GL_APIENTRY GL_TexSubImage2DRobustANGLE(GLenum target, GLint level, GLint x
+ void GL_APIENTRY GL_TexSubImage3DRobustANGLE(GLenum target, GLint level, GLint xoffset, GLint yoffset, GLint zoffset, GLsizei width, GLsizei height, GLsizei depth, GLenum format, GLenum type, GLsizei bufSize, const void *pixels) { (void)bufSize; glTexSubImage3D(target, level, xoffset, yoffset, zoffset, width, height, depth, format, type, pixels); }
+ void GL_APIENTRY GL_TransformFeedbackVaryings(GLuint program, GLsizei count, const GLchar *const*varyings, GLenum bufferMode) { glTransformFeedbackVaryings(program, count, varyings, bufferMode); }
+ void GL_APIENTRY GL_Uniform1f(GLint location, GLfloat v0) { glUniform1f(location, v0); }
+-void GL_APIENTRY GL_Uniform1fv(GLint location, GLsizei count, const GLfloat *value) { glUniform1fv(location, count, value); }
+ void GL_APIENTRY GL_Uniform1i(GLint location, GLint v0) { glUniform1i(location, v0); }
+-void GL_APIENTRY GL_Uniform1iv(GLint location, GLsizei count, const GLint *value) { glUniform1iv(location, count, value); }
+ void GL_APIENTRY GL_Uniform1ui(GLint location, GLuint v0) { glUniform1ui(location, v0); }
+ void GL_APIENTRY GL_Uniform1uiv(GLint location, GLsizei count, const GLuint *value) { glUniform1uiv(location, count, value); }
+ void GL_APIENTRY GL_Uniform2f(GLint location, GLfloat v0, GLfloat v1) { glUniform2f(location, v0, v1); }
+-void GL_APIENTRY GL_Uniform2fv(GLint location, GLsizei count, const GLfloat *value) { glUniform2fv(location, count, value); }
+ void GL_APIENTRY GL_Uniform2i(GLint location, GLint v0, GLint v1) { glUniform2i(location, v0, v1); }
+-void GL_APIENTRY GL_Uniform2iv(GLint location, GLsizei count, const GLint *value) { glUniform2iv(location, count, value); }
+ void GL_APIENTRY GL_Uniform2ui(GLint location, GLuint v0, GLuint v1) { glUniform2ui(location, v0, v1); }
+ void GL_APIENTRY GL_Uniform2uiv(GLint location, GLsizei count, const GLuint *value) { glUniform2uiv(location, count, value); }
+ void GL_APIENTRY GL_Uniform3f(GLint location, GLfloat v0, GLfloat v1, GLfloat v2) { glUniform3f(location, v0, v1, v2); }
+-void GL_APIENTRY GL_Uniform3fv(GLint location, GLsizei count, const GLfloat *value) { glUniform3fv(location, count, value); }
+ void GL_APIENTRY GL_Uniform3i(GLint location, GLint v0, GLint v1, GLint v2) { glUniform3i(location, v0, v1, v2); }
+-void GL_APIENTRY GL_Uniform3iv(GLint location, GLsizei count, const GLint *value) { glUniform3iv(location, count, value); }
+ void GL_APIENTRY GL_Uniform3ui(GLint location, GLuint v0, GLuint v1, GLuint v2) { glUniform3ui(location, v0, v1, v2); }
+ void GL_APIENTRY GL_Uniform3uiv(GLint location, GLsizei count, const GLuint *value) { glUniform3uiv(location, count, value); }
+ void GL_APIENTRY GL_Uniform4f(GLint location, GLfloat v0, GLfloat v1, GLfloat v2, GLfloat v3) { glUniform4f(location, v0, v1, v2, v3); }
+-void GL_APIENTRY GL_Uniform4fv(GLint location, GLsizei count, const GLfloat *value) { glUniform4fv(location, count, value); }
+ void GL_APIENTRY GL_Uniform4i(GLint location, GLint v0, GLint v1, GLint v2, GLint v3) { glUniform4i(location, v0, v1, v2, v3); }
+-void GL_APIENTRY GL_Uniform4iv(GLint location, GLsizei count, const GLint *value) { glUniform4iv(location, count, value); }
+ void GL_APIENTRY GL_Uniform4ui(GLint location, GLuint v0, GLuint v1, GLuint v2, GLuint v3) { glUniform4ui(location, v0, v1, v2, v3); }
+ void GL_APIENTRY GL_Uniform4uiv(GLint location, GLsizei count, const GLuint *value) { glUniform4uiv(location, count, value); }
+ void GL_APIENTRY GL_UniformBlockBinding(GLuint program, GLuint uniformBlockIndex, GLuint uniformBlockBinding) { glUniformBlockBinding(program, uniformBlockIndex, uniformBlockBinding); }
+diff --git a/Source/WebCore/platform/wasm/angle/ANGLEShimWasm.cpp b/Source/WebCore/platform/wasm/angle/ANGLEShimWasm.cpp
+index 76886fc318..71ee2ea8d5 100644
+--- a/Source/WebCore/platform/wasm/angle/ANGLEShimWasm.cpp
++++ b/Source/WebCore/platform/wasm/angle/ANGLEShimWasm.cpp
+@@ -365,6 +365,10 @@ EM_JS(int, blCreateGLContext, (int webgl2), {
+     var faces = function (face) {
+         return face === 0x0408 ? [FRONT, BACK] : [face];
+     };
++    // The recording setters are in a prototype between the context and WebGL's: as its own
++    // properties they made every call on the context a lookup in a dictionary
++    var setters = Object.create(Object.getPrototypeOf(gl));
++    Object.setPrototypeOf(gl, setters);
+     var wrap = function (object, name, record) {
+         var original = object && object[name];
+         if (typeof original !== "function")
+@@ -372,19 +376,28 @@ EM_JS(int, blCreateGLContext, (int webgl2), {
+         raw[name] = function () {
+             return original.apply(object, arguments);
+         };
+-        object[name] = function () {
+-            record.apply(null, arguments);
+-            return original.apply(object, arguments);
++        // A record that returns true says that the context has this value already
++        (object === gl ? setters : object)[name] = function () {
++            if (record.apply(null, arguments) !== true)
++                return original.apply(object, arguments);
+         };
+     };
+     // Setters whose arguments are the slot
+     ["blendColor", "clearColor", "clearDepth", "clearStencil", "cullFace", "depthFunc", "depthMask", "depthRange",
+-        "frontFace", "lineWidth", "polygonOffset", "sampleCoverage", "scissor", "viewport", "useProgram",
+-        "bindRenderbuffer", "activeTexture", "bindVertexArray", "bindTransformFeedback"].forEach(function (name) {
++        "frontFace", "lineWidth", "polygonOffset", "sampleCoverage", "scissor", "viewport",
++        "bindRenderbuffer", "bindTransformFeedback"].forEach(function (name) {
+         wrap(gl, name, function () {
+             set(name, [name].concat(Array.prototype.slice.call(arguments)));
+         });
+     });
++    // Pages call these for every object they draw
++    ["useProgram", "activeTexture", "bindVertexArray"].forEach(function (name) {
++        wrap(gl, name, function (value) {
++            if (tracker.live.slots[name][1] === value)
++                return true;
++            set(name, [name, value]);
++        });
++    });
+     // Made once: pages set them in every draw
+     var capSlots = {};
+     ["enable", "disable"].forEach(function (name) {
+@@ -397,6 +410,8 @@ EM_JS(int, blCreateGLContext, (int webgl2), {
+                 return;
+             if (cap === BLEND && "blend" in tracker.live.indexed)
+                 delete tracker.live.indexed.blend;
++            else if (tracker.live.slots[slot.key] === slot.setter)
++                return true;
+             set(slot.key, slot.setter);
+         });
+     });
+@@ -453,9 +468,21 @@ EM_JS(int, blCreateGLContext, (int webgl2), {
+         if (name in pixelStore)
+             set("pixelStorei:" + name, ["pixelStorei", name, value]);
+     });
++    // The keys of the bindings, made once
++    var bufferKeys = {};
++    for (var bufferTarget in bufferTargets)
++        bufferKeys[bufferTarget] = "bindBuffer:" + bufferTarget;
++    var textureKeys = {};
++    var textureUnits = gl.getParameter(0x8B4D);
++    for (var textureTarget in textureTargets) {
++        textureKeys[textureTarget] = [];
++        for (var unit = 0; unit < textureUnits; unit++)
++            textureKeys[textureTarget].push("tex:" + unit + ":" + textureTarget);
++    }
+     wrap(gl, "bindBuffer", function (target, buffer) {
+-        if (target in bufferTargets)
+-            set("bindBuffer:" + target, ["bindBuffer", target, buffer]);
++        var key = bufferKeys[target];
++        if (key)
++            set(key, ["bindBuffer", target, buffer]);
+     });
+     // Also set the generic binding. The indexed transform feedback
+     // bindings belong to the transform feedback object.
+@@ -482,10 +509,14 @@ EM_JS(int, blCreateGLContext, (int webgl2), {
+         }
+     });
+     wrap(gl, "bindTexture", function (target, texture) {
+-        if (!(target in textureTargets))
+-            return;
+         var unit = tracker.live.slots.activeTexture[1] - TEXTURE0;
+-        set("tex:" + unit + ":" + target, ["bindTextureUnit", unit, target, texture]);
++        var key = target in textureKeys && textureKeys[target][unit];
++        if (!key)
++            return;
++        var slot = tracker.live.slots[key];
++        if (slot && slot[3] === texture)
++            return true;
++        set(key, ["bindTextureUnit", unit, target, texture]);
+     });
+     wrap(gl, "bindSampler", function (unit, sampler) {
+         set("sampler:" + unit, ["bindSampler", unit, sampler]);
+@@ -1249,6 +1280,29 @@ void GL_APIENTRY GL_ColorMaskiOES(GLuint index, GLboolean r, GLboolean g, GLbool
+     EM_ASM({ var e = GLctx.getExtension('OES_draw_buffers_indexed'); if (e) e.colorMaskiOES($0, !!$1, !!$2, !!$3, !!$4); }, index, r, g, b, a);
+ }
+ 
++// ------------------------------------------------------------------ uniforms
++
++// One vector as its numbers: Emscripten copies an array element by element, and with a memory that
++// can grow it asks the memory for its buffer at every element (uniform3fv of a page took 3 times as
++// long as uniform3f)
++#define BL_UNIFORM_VECTOR(size, suffix, type, ...) \
++void GL_APIENTRY GL_Uniform##size##suffix##v(GLint location, GLsizei count, const type* v) \
++{ \
++    if (count == 1) \
++        glUniform##size##suffix(location, __VA_ARGS__); \
++    else \
++        glUniform##size##suffix##v(location, count, v); \
++}
++BL_UNIFORM_VECTOR(1, f, GLfloat, v[0])
++BL_UNIFORM_VECTOR(2, f, GLfloat, v[0], v[1])
++BL_UNIFORM_VECTOR(3, f, GLfloat, v[0], v[1], v[2])
++BL_UNIFORM_VECTOR(4, f, GLfloat, v[0], v[1], v[2], v[3])
++BL_UNIFORM_VECTOR(1, i, GLint, v[0])
++BL_UNIFORM_VECTOR(2, i, GLint, v[0], v[1])
++BL_UNIFORM_VECTOR(3, i, GLint, v[0], v[1], v[2])
++BL_UNIFORM_VECTOR(4, i, GLint, v[0], v[1], v[2], v[3])
++#undef BL_UNIFORM_VECTOR
++
+ // ------------------------------------------------------------------ EGL
+ // Only as much as WebKit needs outside of GraphicsContextGLWasm.
+ 

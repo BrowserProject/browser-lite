@@ -519,8 +519,15 @@ reads the state back: wrappers of the host context's setters record what each co
 slots of the other context and sets the initial value of every slot only the previous one had
 (texture units, constant vertex attributes, uniform buffer bindings, extension switches); it asks
 the host only for the pending errors (#115, #449). Each context has its own default VAO and
-transform feedback object, so no page sees another page's data. The shim remembers which GL context of
-the thread is current, so a call of the page goes to JS only once (`angleShimForgetCurrent`, #921).
+transform feedback object, so no page sees another page's data.
+
+A page calls WebGL thousands of times per frame, so the way of a call is short (#921). An operation with
+the IDL attribute `PlainArguments` whose arguments already have the types of its parameters goes from
+the binding right to the implementation, a `Float32Array` as its elements in place
+(`JSDOMPlainOperation.h`, patch 0281); every other call takes the generated conversions. The shim
+remembers which GL context of the thread is current (`angleShimForgetCurrent`), sets a uniform of one
+vector by its numbers, and leaves out a bind, `useProgram`, `enable` or `disable` of what the slots say is
+set already.
 
 A finished frame (`GraphicsContextGLWasm::prepareForDisplay`) keeps its texture while the page draws the
 next one into another. As the contents of a layer it goes to the compositor in one of two ways
