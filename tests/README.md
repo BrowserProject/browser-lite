@@ -57,6 +57,9 @@ The demo session suite checks unchanged snapshots, damaged history and quota pre
 Core package tests cover worker handoff and cancellation, video frame pacing, transfer
 failures and capture shutdown before a device opens.
 
+`early-answer-test.mjs` lets servers answer uploads with 4xx and 5xx before they have everything, read on,
+half close, close or reset, over HTTP/1.1 and HTTP/2.
+
 ## Run
 
 ```bash

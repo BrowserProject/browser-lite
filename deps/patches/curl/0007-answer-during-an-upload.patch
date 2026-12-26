@@ -1,0 +1,44 @@
+diff --git a/lib/http2.c b/lib/http2.c
+index 4949b77..397bdcf 100644
+--- a/lib/http2.c
++++ b/lib/http2.c
+@@ -1095,6 +1095,7 @@ static CURLcode on_stream_frame(struct Curl_cfilter *cf,
+ 
+   if(frame->hd.flags & NGHTTP2_FLAG_END_STREAM) {
+     if(!stream->closed && !stream->body_eos &&
++       !data->set.http_keep_sending_on_error &&
+        ((stream->status_code >= 400) || (stream->status_code < 200))) {
+       /* The server did not give us a positive response and we are not
+        * done uploading the request body. We need to stop doing that and
+diff --git a/lib/transfer.c b/lib/transfer.c
+index 5f4becd..1947ea8 100644
+--- a/lib/transfer.c
++++ b/lib/transfer.c
+@@ -297,7 +297,8 @@ static CURLcode sendrecv_dl(struct Curl_easy *data,
+   }
+ 
+   if(!CURL_REQ_WANT_RECV(data) && CURL_REQ_WANT_SEND(data) &&
+-     (conn->bits.close || safe_eos)) {
++     ((conn->bits.close && !data->set.http_keep_sending_on_error) ||
++      safe_eos)) {
+     /* When we have read the entire thing and the close bit is set, the server
+        may now close the connection. If there is now any kind of sending going
+        on from our side, we need to stop that immediately. */
+@@ -351,6 +352,17 @@ CURLcode Curl_sendrecv(struct Curl_easy *data)
+   /* If we still have writing to do, we check if we have a writable socket. */
+   if(Curl_req_want_send(data)) {
+     result = sendrecv_ul(data);
++    if((result == CURLE_SEND_ERROR) &&
++       data->set.http_keep_sending_on_error) {
++      /* The server is gone before it had the whole upload. Its response may
++       * be complete or wait to be read, it counts. Without one, receiving
++       * reports the lost connection. */
++      infof(data, "upload failed, stop send and read the response");
++      streamclose(data->conn);
++      result = Curl_req_abort_sending(data);
++      if(!result && CURL_REQ_WANT_RECV(data))
++        Curl_multi_mark_dirty(data);
++    }
+     if(result)
+       goto out;
+   }

@@ -2169,17 +2169,10 @@ browser (Safari keeps Cmd+L, T and W for itself).
   origin of the font.
 - Vertical text in SVG keeps the punctuation of horizontal text, so commas, full stops and brackets
   stand in the wrong corner (#949 cured it for HTML).
-- An upload whose server answers 4xx or 5xx before it has everything stops after about 130 KB and
-  ends only when the server gives the stream up (a minute with Node), without the upload's `load`
-  event; Chromium sends the rest. curl stops sending there unless `CURLOPT_KEEP_SENDING_ON_ERROR`
-  is set (2026-12-22, HTTP/2).
 - SameSite cookies (#785): a link the host opens in a new tab (Ctrl or middle click, context menu)
   loads like a typed address, so `Strict` cookies go along; Chrome leaves them out. It needs the
   page the link comes from in `createView` of the core. A restored session also counts every
   entry as the user's own navigation. Third-party cookies without the attribute are not blocked.
-- A POST on a kept connection that the server closes at that moment fails instead of going out again
-  on a new one like in Chrome (3 of 45 in a test that sends them right at Node's limit, also before
-  the update of 2026-12-22; GET requests are repeated). curl needs a way to rewind the body.
 - DataDome's slider on www.nytimes.com is passed but the next request is blocked, also with the
   WebKitGTK identity of #667 (2026-11-27, local, headed Chromium host 1280x800 under Xvfb, fresh
   profiles, the slider dragged once like a person: 3 of 3 runs blocked before and after #667;

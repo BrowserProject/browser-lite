@@ -825,7 +825,8 @@ resolves names and connects with Happy Eyeballs like a browser (RFC 8305, #415).
 becomes an errno and then a curl code (patch 0039), which picks the error page (#174, #175). Like other browsers, `CurlRequest` sends a request again on a new
 connection when the pooled connection it took (kept alive, HTTP/2, preconnected) dies before any
 response byte, at most twice, also with a body; one that fails on a new connection is final (patch
-0078, #397). `file:` addresses read the engine file system; one without a file
+0078, #397). A server may answer an upload before it has everything: the rest still goes out, and when
+the server is gone instead, its answer counts (patch 0330, #972). `file:` addresses read the engine file system; one without a file
 and an `about:` address WebCore does not load get the error page too, from the engine's own
 error codes (`LoadErrorCode` in `engine/src/LoaderStrategy.h`, #395), as does an address WebCore
 refuses before any request (restricted port, address of only zeros, `refusedReason`), which

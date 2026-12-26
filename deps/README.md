@@ -19,6 +19,8 @@ comes with WebKit.
   (0003), a Content-Encoding with a coding curl cannot decode leaves the body as it is, like in
   browsers (0004), as does a coded body that ends before its stream does (0005: curl 8.24 fails it).
   Each event tries the first waiting request of every host, not one of all (0006).
+  With `CURLOPT_KEEP_SENDING_ON_ERROR` an upload also goes on over HTTP/2 and next to `Connection:
+  close`, and when it cannot be sent any more the server's answer counts (0007).
 
 Output: `sysroot/` (headers, static libs, pkg-config), `sysroot/runtime/` (fonts,
 fontconfig, CA certificates), which becomes `engine.data` when the engine is linked, and
