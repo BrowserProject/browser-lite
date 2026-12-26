@@ -1,0 +1,30 @@
+diff --git a/Source/WebCore/dom/Document.cpp b/Source/WebCore/dom/Document.cpp
+index 2c44f1863f..38af33302d 100644
+--- a/Source/WebCore/dom/Document.cpp
++++ b/Source/WebCore/dom/Document.cpp
+@@ -6896,6 +6896,10 @@ bool Document::setFocusedElement(Element* newFocusedElement, const FocusOptions&
+             focusedElement->dispatchFocusEvent(oldFocusedElement.copyRef(), options);
+ 
+         if (m_focusedElement != focusedElement) {
++            // browser-lite: a date or time field gives its focus on to its first part
++            // (BaseDateAndTimeInputType::handleFocusEvent). For the page it stays on the field, whose focusin follows.
++            if (RefPtr shadowRoot = focusedElement->userAgentShadowRoot(); shadowRoot && shadowRoot->containsFocusedElement())
++                focusedElement->dispatchFocusInEventIfNeeded(oldFocusedElement.copyRef());
+             // handler shifted focus
+             return false;
+         }
+diff --git a/Source/WebCore/html/BaseDateAndTimeInputType.cpp b/Source/WebCore/html/BaseDateAndTimeInputType.cpp
+index a1c91bb15f..d0c853616f 100644
+--- a/Source/WebCore/html/BaseDateAndTimeInputType.cpp
++++ b/Source/WebCore/html/BaseDateAndTimeInputType.cpp
+@@ -537,7 +537,9 @@ void BaseDateAndTimeInputType::handleFocusEvent(Node* oldFocusedNode, FocusDirec
+     // If the element contains editable components, the element itself should not
+     // be focused. Instead, one of it's children should receive focus.
+ 
+-    if (direction == FocusDirection::Backward) {
++    // browser-lite: only from its own parts. A field without parts that take the focus (week) gets it from the
++    // element after it, was passed over and fired focus once it had lost it.
++    if (direction == FocusDirection::Backward && oldFocusedNode && oldFocusedNode->shadowHost() == element()) {
+         // If the element received focus when going backwards, advance the focus one more time
+         // so that this element no longer has focus. In this case, one of the children should
+         // not be focused as the element is losing focus entirely.

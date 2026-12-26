@@ -655,7 +655,8 @@ grey like Chrome and Firefox, not a part of the current date or time (patch 0144
 Chrome a part is only as wide as its text (with a value: its widest value, so it keeps its width
 while the user types), and the field's edit element keeps the room for every part's widest value
 or placeholder, so `11/20/2026` and `mm/dd/yyyy` show without gaps and the field keeps its width
-when it gets a value (patch 0156, #603).
+when it gets a value (patch 0156, #603). Its first part takes the focus for the field; the page sees
+the focus events of a plain field (patch 0300, #947).
 A `<select>` whose background or border the page sets loses its native look like in Chrome
 (WebKit's `RenderTheme::adjustStyle` turns it into a `menulist-button`): CSS paints its background,
 border and focus outline, and the Adwaita theme adds only the arrow inside the border in the
