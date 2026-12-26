@@ -1,0 +1,328 @@
+diff --git a/Source/WebCore/platform/network/curl/CurlStream.cpp b/Source/WebCore/platform/network/curl/CurlStream.cpp
+index e7708fd8b..0338ffa76 100644
+--- a/Source/WebCore/platform/network/curl/CurlStream.cpp
++++ b/Source/WebCore/platform/network/curl/CurlStream.cpp
+@@ -37,8 +37,9 @@ namespace WebCore {
+ 
+ WTF_MAKE_TZONE_ALLOCATED_IMPL(CurlStream);
+ 
+-CurlStream::CurlStream(CurlStreamScheduler& scheduler, CurlStreamID streamID, URL&& url, ServerTrustEvaluation serverTrustEvaluation, LocalhostAlias localhostAlias)
++CurlStream::CurlStream(CurlStreamScheduler& scheduler, CurlMultiHandle& multiHandle, CurlStreamID streamID, URL&& url, ServerTrustEvaluation serverTrustEvaluation, LocalhostAlias localhostAlias)
+     : m_scheduler(scheduler)
++    , m_multiHandle(multiHandle)
+     , m_streamID(streamID)
+ {
+     ASSERT(!isMainThread());
+@@ -53,12 +54,19 @@ CurlStream::CurlStream(CurlStreamScheduler& scheduler, CurlStreamID streamID, UR
+ 
+     m_curlHandle->enableConnectionOnly();
+ 
+-    auto errorCode = m_curlHandle->perform();
++    m_multiHandle.addHandle(m_curlHandle->handle());
++}
++
++void CurlStream::didConnect(CURLcode errorCode)
++{
+     if (errorCode != CURLE_OK) {
+         notifyFailure(errorCode);
+         return;
+     }
+ 
++    m_isOpen = true;
++    m_mayHaveBufferedData = true;
++
+     m_scheduler.callClientOnMainThread(m_streamID, [streamID = m_streamID](Client& client) {
+         client.didOpen(streamID);
+     });
+@@ -75,7 +83,9 @@ void CurlStream::destroyHandle()
+     if (!m_curlHandle)
+         return;
+ 
++    m_multiHandle.removeHandle(m_curlHandle->handle());
+     m_curlHandle = nullptr;
++    m_mayHaveBufferedData = false;
+ }
+ 
+ void CurlStream::send(UniqueArray<uint8_t>&& buffer, size_t length)
+@@ -88,70 +98,65 @@ void CurlStream::send(UniqueArray<uint8_t>&& buffer, size_t length)
+     m_sendBuffers.append(std::make_pair(WTF::move(buffer), length));
+ }
+ 
+-void CurlStream::appendMonitoringFd(fd_set& readfds, fd_set& writefds, fd_set& exceptfds, int& maxfd)
++std::optional<curl_waitfd> CurlStream::waitFd()
+ {
+     ASSERT(!isMainThread());
+ 
+-    if (!m_curlHandle)
+-        return;
++    if (!m_curlHandle || !m_isOpen)
++        return std::nullopt;
+ 
+     auto socket = m_curlHandle->getActiveSocket();
+     if (!socket.has_value()) {
+         notifyFailure(socket.error());
+-        return;
++        return std::nullopt;
+     }
+ 
+-    FD_SET(*socket, &readfds);
+-    FD_SET(*socket, &exceptfds);
+-
++    short events = CURL_WAIT_POLLIN;
+     if (m_sendBuffers.size())
+-        FD_SET(*socket, &writefds);
+-
+-    if (maxfd < static_cast<int>(*socket))
+-        maxfd = *socket;
++        events |= CURL_WAIT_POLLOUT;
++    return curl_waitfd { *socket, events, 0 };
+ }
+ 
+-void CurlStream::tryToTransfer(const fd_set& readfds, const fd_set& writefds, const fd_set& exceptfds)
++void CurlStream::tryToTransfer(short events)
+ {
+     ASSERT(!isMainThread());
+ 
+-    if (!m_curlHandle)
+-        return;
+-
+-    auto socket = m_curlHandle->getActiveSocket();
+-    if (!socket.has_value()) {
+-        notifyFailure(socket.error());
+-        return;
+-    }
+-
+-    if (FD_ISSET(*socket, &readfds) || FD_ISSET(*socket, &exceptfds))
++    if (m_mayHaveBufferedData || (events & CURL_WAIT_POLLIN))
+         tryToReceive();
+ 
+-    if (FD_ISSET(*socket, &writefds))
++    if (events & CURL_WAIT_POLLOUT)
+         tryToSend();
+ }
+ 
++// One piece per call, so that all streams take turns. The scheduler comes back at once while there may be more.
+ void CurlStream::tryToReceive()
+ {
+     if (!m_curlHandle)
+         return;
+ 
+-    Vector<uint8_t> receiveBuffer(kReceiveBufferSize);
++    std::array<uint8_t, kReceiveBufferSize> receiveBuffer;
+     size_t bytesReceived = 0;
+ 
+-    auto errorCode = m_curlHandle->receive(receiveBuffer.mutableSpan().data(), kReceiveBufferSize, bytesReceived);
++    auto errorCode = m_curlHandle->receive(receiveBuffer.data(), receiveBuffer.size(), bytesReceived);
++    if (errorCode == CURLE_AGAIN) {
++        m_mayHaveBufferedData = false;
++        if (m_sendError)
++            notifyFailure(*m_sendError);
++        return;
++    }
+     if (errorCode != CURLE_OK) {
+-        if (errorCode != CURLE_AGAIN)
+-            notifyFailure(errorCode);
++        notifyFailure(errorCode);
+         return;
+     }
+ 
++    m_mayHaveBufferedData = true;
++
+     // 0 bytes indicates a closed connection.
+     if (!bytesReceived)
+         destroyHandle();
+ 
+-    receiveBuffer.resize(bytesReceived);
+-    m_scheduler.callClientOnMainThread(m_streamID, [streamID = m_streamID, buffer = SharedBuffer::create(WTF::move(receiveBuffer))](Client& client) {
++    Ref buffer = SharedBuffer::create(std::span<const uint8_t> { receiveBuffer }.first(bytesReceived));
++    m_scheduler.callClientOnMainThread(m_streamID, [streamID = m_streamID, buffer = WTF::move(buffer)](Client& client) {
+         client.didReceiveData(streamID, buffer);
+     });
+ }
+@@ -165,9 +170,13 @@ void CurlStream::tryToSend()
+     size_t bytesSent = 0;
+ 
+     auto errorCode = m_curlHandle->send(buffer.get() + m_sendBufferOffset, length - m_sendBufferOffset, bytesSent);
++    if (errorCode == CURLE_AGAIN)
++        return;
+     if (errorCode != CURLE_OK) {
+-        if (errorCode != CURLE_AGAIN)
+-            notifyFailure(errorCode);
++        // What the peer sent before the connection broke comes first
++        m_sendBuffers.clear();
++        m_sendError = errorCode;
++        m_mayHaveBufferedData = true;
+         return;
+     }
+ 
+diff --git a/Source/WebCore/platform/network/curl/CurlStream.h b/Source/WebCore/platform/network/curl/CurlStream.h
+index af04c9f7a..1de078883 100644
+--- a/Source/WebCore/platform/network/curl/CurlStream.h
++++ b/Source/WebCore/platform/network/curl/CurlStream.h
+@@ -33,6 +33,7 @@
+ 
+ namespace WebCore {
+ 
++class CurlMultiHandle;
+ class CurlStreamScheduler;
+ class SharedBuffer;
+ class SocketStreamError;
+@@ -56,18 +57,23 @@ public:
+         virtual void didFail(CurlStreamID, CURLcode, CertificateInfo&&) = 0;
+     };
+ 
+-    static std::unique_ptr<CurlStream> create(CurlStreamScheduler& scheduler, CurlStreamID streamID, URL&& url, ServerTrustEvaluation serverTrustEvaluation, LocalhostAlias localhostAlias)
++    static std::unique_ptr<CurlStream> create(CurlStreamScheduler& scheduler, CurlMultiHandle& multiHandle, CurlStreamID streamID, URL&& url, ServerTrustEvaluation serverTrustEvaluation, LocalhostAlias localhostAlias)
+     {
+-        return makeUnique<CurlStream>(scheduler, streamID, WTF::move(url), serverTrustEvaluation, localhostAlias);
++        return makeUnique<CurlStream>(scheduler, multiHandle, streamID, WTF::move(url), serverTrustEvaluation, localhostAlias);
+     }
+ 
+-    CurlStream(CurlStreamScheduler&, CurlStreamID, URL&&, ServerTrustEvaluation, LocalhostAlias);
++    CurlStream(CurlStreamScheduler&, CurlMultiHandle&, CurlStreamID, URL&&, ServerTrustEvaluation, LocalhostAlias);
+     virtual ~CurlStream();
+ 
+     void send(UniqueArray<uint8_t>&&, size_t);
+ 
+-    void appendMonitoringFd(fd_set&, fd_set&, fd_set&, int&);
+-    void tryToTransfer(const fd_set&, const fd_set&, const fd_set&);
++    // browser-lite: the scheduler connects the streams with its multi handle and waits with curl_multi_poll()
++    CURL* handle() const { return m_curlHandle ? m_curlHandle->handle() : nullptr; }
++    void didConnect(CURLcode);
++    // The last read took something: curl and OpenSSL may hold more, which the socket does not show
++    bool mayHaveBufferedData() const { return m_mayHaveBufferedData; }
++    std::optional<curl_waitfd> waitFd();
++    void tryToTransfer(short events);
+ 
+ private:
+     void destroyHandle();
+@@ -80,12 +86,17 @@ private:
+     static const size_t kReceiveBufferSize = 16 * 1024;
+ 
+     CurlStreamScheduler& m_scheduler;
++    CurlMultiHandle& m_multiHandle;
+     CurlStreamID m_streamID;
+ 
+     std::unique_ptr<CurlHandle> m_curlHandle;
+ 
+     Vector<std::pair<UniqueArray<uint8_t>, size_t>> m_sendBuffers;
+     size_t m_sendBufferOffset { 0 };
++
++    bool m_isOpen { false };
++    bool m_mayHaveBufferedData { false };
++    std::optional<CURLcode> m_sendError;
+ };
+ 
+ } // namespace WebCore
+diff --git a/Source/WebCore/platform/network/curl/CurlStreamScheduler.cpp b/Source/WebCore/platform/network/curl/CurlStreamScheduler.cpp
+index 2bfaac5ae..33b50838f 100644
+--- a/Source/WebCore/platform/network/curl/CurlStreamScheduler.cpp
++++ b/Source/WebCore/platform/network/curl/CurlStreamScheduler.cpp
+@@ -56,7 +56,7 @@ CurlStreamID CurlStreamScheduler::createStream(const URL& url, CurlStream::Clien
+     m_clientList.add(streamID, &client);
+ 
+     callOnWorkerThread([this, streamID, url = url.isolatedCopy(), serverTrustEvaluation, localhostAlias]() mutable {
+-        m_streamList.add(streamID, CurlStream::create(*this, streamID, WTF::move(url), serverTrustEvaluation, localhostAlias));
++        m_streamList.add(streamID, CurlStream::create(*this, *m_multiHandle, streamID, WTF::move(url), serverTrustEvaluation, localhostAlias));
+     });
+ 
+     return streamID;
+@@ -92,6 +92,8 @@ void CurlStreamScheduler::callOnWorkerThread(Function<void()>&& task)
+     {
+         Locker locker { m_mutex };
+         m_taskQueue.append(WTF::move(task));
++        if (m_multiHandle)
++            m_multiHandle->wakeUp();
+     }
+ 
+     startThreadIfNeeded();
+@@ -137,6 +139,7 @@ void CurlStreamScheduler::stopThreadIfNoMoreJobRunning()
+         return;
+ 
+     m_runThread = false;
++    m_multiHandle = nullptr;
+ }
+ 
+ void CurlStreamScheduler::executeTasks()
+@@ -157,33 +160,46 @@ void CurlStreamScheduler::executeTasks()
+ void CurlStreamScheduler::workerThread()
+ {
+     ASSERT(!isMainThread());
+-    static const int selectTimeoutMS = 20;
+-    struct timeval timeout { 0, selectTimeoutMS * 1000};
++
++    {
++        Locker locker { m_mutex };
++        m_multiHandle = makeUnique<CurlMultiHandle>();
++    }
+ 
+     while (m_runThread) {
+         executeTasks();
+ 
+-        int rc = 0;
+-        fd_set readfds;
+-        fd_set writefds;
+-        fd_set exceptfds;
+-
+-        do {
+-            int maxfd = -1;
+-
+-            FD_ZERO(&readfds);
+-            FD_ZERO(&writefds);
+-            FD_ZERO(&exceptfds);
+-
+-            for (auto& stream : m_streamList.values())
+-                stream->appendMonitoringFd(readfds, writefds, exceptfds, maxfd);
+-
+-            if (maxfd >= 0)
+-                rc = ::select(maxfd + 1, &readfds, &writefds, &exceptfds, &timeout);
+-        } while (rc == -1 && errno == EINTR);
+-
+-        for (auto& stream : m_streamList.values())
+-            stream->tryToTransfer(readfds, writefds, exceptfds);
++        // browser-lite: waits for new tasks (wakeUp), for the streams that connect and for the sockets of the open ones,
++        // but not while a stream may have data that its socket does not show any more
++        Vector<curl_waitfd> waitFds;
++        Vector<CurlStream*> waitingStreams;
++        bool mayHaveBufferedData = false;
++        for (auto& stream : m_streamList.values()) {
++            if (auto waitFd = stream->waitFd()) {
++                waitFds.append(*waitFd);
++                waitingStreams.append(stream.get());
++                mayHaveBufferedData |= stream->mayHaveBufferedData();
++            }
++        }
++        if (m_streamList.size())
++            m_multiHandle->poll(waitFds, mayHaveBufferedData ? 0 : INT_MAX);
++
++        for (size_t i = 0; i < waitingStreams.size(); ++i)
++            waitingStreams[i]->tryToTransfer(waitFds[i].revents);
++
++        int activeCount = 0;
++        m_multiHandle->perform(activeCount);
++        int messagesInQueue = 0;
++        while (auto* message = m_multiHandle->readInfo(messagesInQueue)) {
++            auto handle = message->easy_handle;
++            auto result = message->data.result;
++            for (auto& stream : m_streamList.values()) {
++                if (stream->handle() == handle) {
++                    stream->didConnect(result);
++                    break;
++                }
++            }
++        }
+ 
+         stopThreadIfNoMoreJobRunning();
+     }
+diff --git a/Source/WebCore/platform/network/curl/CurlStreamScheduler.h b/Source/WebCore/platform/network/curl/CurlStreamScheduler.h
+index 4aa8f5e2a..d5451d4ab 100644
+--- a/Source/WebCore/platform/network/curl/CurlStreamScheduler.h
++++ b/Source/WebCore/platform/network/curl/CurlStreamScheduler.h
+@@ -62,6 +62,7 @@ private:
+     Lock m_mutex;
+     RefPtr<WTF::Thread> m_thread;
+     bool m_runThread { false };
++    std::unique_ptr<CurlMultiHandle> m_multiHandle;
+ 
+     CurlStreamID m_currentStreamID = 1;
+ 

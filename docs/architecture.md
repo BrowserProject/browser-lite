@@ -980,7 +980,13 @@ whole message is compressed with WebCore's zlib streams, with the client window 
 takeover the server asked for; a received message is decompressed after its last frame. Patch
 0123 fixes WebCore's parser of the `Sec-WebSocket-Extensions` answer (it never moved past a
 token, so every answer with the header failed the connection) and its inflater for a message that
-ends with a final block.
+ends with a final block. All sockets share one thread (`CurlStreamScheduler`, patch 0340, #980). It
+waits in one place, `curl_multi_poll()`, for new work of the engine thread, for the sockets that
+still connect and for data of the open ones, and only while the last read of each stream found
+nothing: OpenSSL reads up to four TLS records ahead, which the socket no longer shows. Each round
+reads one piece of 16 KB per stream, so a flood on one holds up no other. A failed send ends a stream
+only after what the server had sent. Nothing between a page and the relay can pause a server:
+while the engine thread is busy, what arrives waits in the engine's memory.
 
 The favicon of a page is loaded by the engine itself (`WebView::updateFavicon`, `loadIcon` in
 `LoaderStrategy.cpp`, `data:` and `blob:` icons without a request). Like Chrome the best
