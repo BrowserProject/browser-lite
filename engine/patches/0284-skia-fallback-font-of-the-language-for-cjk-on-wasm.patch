@@ -1,0 +1,114 @@
+diff --git a/Source/WebCore/platform/graphics/skia/SkiaSystemFallbackFontCache.cpp b/Source/WebCore/platform/graphics/skia/SkiaSystemFallbackFontCache.cpp
+index 38c4fc150..acdb3858e 100644
+--- a/Source/WebCore/platform/graphics/skia/SkiaSystemFallbackFontCache.cpp
++++ b/Source/WebCore/platform/graphics/skia/SkiaSystemFallbackFontCache.cpp
+@@ -37,6 +37,7 @@
+ #include <wtf/HashTraits.h>
+ #include <wtf/Hasher.h>
+ #include <wtf/text/CharacterProperties.h>
++#include <wtf/text/MakeString.h>
+ 
+ namespace WebCore {
+ 
+@@ -126,10 +127,10 @@ private:
+             if (!fontSet)
+                 return nullptr;
+ 
+-            return makeUnique<FontSet>(fontSet);
++            return makeUnique<FontSet>(fontSet, locale);
+         }
+ 
+-        FontSet(FcFontSet* fontSet)
++        FontSet(FcFontSet* fontSet, [[maybe_unused]] const String& locale)
+             : m_fontSet(fontSet)
+         {
+             for (int i = 0; i < m_fontSet->nfont; ++i) {
+@@ -166,6 +167,22 @@ private:
+             std::ranges::stable_partition(m_fallbackList, [](auto& font) {
+                 return !font.path.startsWith("/lazy/fonts/text/"_s);
+             });
++            // browser-lite: fontconfig knows no language of the slices of the Chinese, Japanese and Korean fonts, so
++            // the one for the language of the text comes first among them
++            Vector<Font*> places;
++            Vector<Font> cjkFonts;
++            for (auto& font : m_fallbackList) {
++                if (font.path.startsWith("/lazy/fonts/cjk/"_s)) {
++                    places.append(&font);
++                    cjkFonts.append(font);
++                }
++            }
++            auto prefix = makeString("/lazy/fonts/cjk/NotoSans"_s, WasmPlatform::cjkFontRegion(locale), '-');
++            std::ranges::stable_partition(cjkFonts, [&](auto& font) {
++                return font.path.startsWith(prefix);
++            });
++            for (size_t i = 0; i < places.size(); ++i)
++                *places[i] = WTF::move(cjkFonts[i]);
+ #endif
+         }
+ 
+diff --git a/Source/WebCore/platform/wasm/WasmPlatform.cpp b/Source/WebCore/platform/wasm/WasmPlatform.cpp
+index e9cc4a232..0d0eee4c3 100644
+--- a/Source/WebCore/platform/wasm/WasmPlatform.cpp
++++ b/Source/WebCore/platform/wasm/WasmPlatform.cpp
+@@ -27,6 +27,7 @@
+ #include "WasmPlatform.h"
+ 
+ #include <atomic>
++#include <wtf/Language.h>
+ #include <wtf/NeverDestroyed.h>
+ 
+ namespace WebCore::WasmPlatform {
+@@ -133,6 +134,37 @@ bool fontFileIsOnTheWay(const String& path)
+     return fontFileIsOnTheWayCallback && fontFileIsOnTheWayCallback(path.utf8().data());
+ }
+ 
++static ASCIILiteral cjkFontRegionOf(StringView language)
++{
++    auto isLanguage = [&](ASCIILiteral code) {
++        return language.startsWithIgnoringASCIICase(code) && (language.length() == code.length() || language[code.length()] == '-');
++    };
++    if (isLanguage("ja"_s))
++        return "JP"_s;
++    if (isLanguage("ko"_s))
++        return "KR"_s;
++    if (!isLanguage("zh"_s))
++        return { };
++    if (language.containsIgnoringASCIICase("-hans"_s))
++        return "SC"_s;
++    for (auto traditional : { "-hant"_s, "-tw"_s, "-hk"_s, "-mo"_s }) {
++        if (language.containsIgnoringASCIICase(traditional))
++            return "TC"_s;
++    }
++    return "SC"_s;
++}
++
++ASCIILiteral cjkFontRegion(StringView language)
++{
++    if (auto region = cjkFontRegionOf(language); !region.isNull())
++        return region;
++    for (auto& preferred : userPreferredLanguages()) {
++        if (auto region = cjkFontRegionOf(preferred); !region.isNull())
++            return region;
++    }
++    return "SC"_s;
++}
++
+ static ClipboardItems& clipboardStorage()
+ {
+     static NeverDestroyed<ClipboardItems> items;
+diff --git a/Source/WebCore/platform/wasm/WasmPlatform.h b/Source/WebCore/platform/wasm/WasmPlatform.h
+index fac41dffe..fce527985 100644
+--- a/Source/WebCore/platform/wasm/WasmPlatform.h
++++ b/Source/WebCore/platform/wasm/WasmPlatform.h
+@@ -120,6 +120,11 @@ unsigned failedFontReads();
+ WEBCORE_EXPORT void setFontFileIsOnTheWayCallback(bool (*)(const char* path));
+ bool fontFileIsOnTheWay(const String& path);
+ 
++// The Noto Sans family whose shapes Chinese, Japanese and Korean text in this language takes ("SC",
++// "TC", "JP" or "KR"): that of the first such language of the user for text in another one, else "SC"
++// like on Android. All four have the Han characters and their punctuation.
++WEBCORE_EXPORT ASCIILiteral cjkFontRegion(StringView language);
++
+ // Online state of the pages (navigator.onLine, online/offline): network of the
+ // host browser and connection to the relay. Online at the start.
+ WEBCORE_EXPORT void setOnLine(bool);

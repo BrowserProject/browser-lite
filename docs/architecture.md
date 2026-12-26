@@ -1024,7 +1024,8 @@ emoji) the elements with text outside the fonts of `engine.data` (#401), when a 
 shows with Noto Sans until then, every element with the new fonts of its style, like after a web
 font loaded (#811). Until then the space of a character whose fallback font is on the way stays
 blank, as a web font's does; boxes show characters that no font has and those whose font could not
-be loaded, for which the text is laid out again too (patch 0244, #852). Text drawn or measured into a 2D canvas has no second
+be loaded, for which the text is laid out again too (patch 0244, #852). Chinese, Japanese and Korean text takes the font of its language, else of the first of these
+languages of the user, else the one for simplified Chinese (patch 0284, #926). Text drawn or measured into a 2D canvas has no second
 layout, the page reads its widths and pixels back at once: it waits for these fonts like for
 local ones (patch 0171, `engine/src/CanvasTextFonts.cpp`, #637) and looks up again the fonts a
 layout went on without. After 8 s without any file it goes on too, and no other read waits until one

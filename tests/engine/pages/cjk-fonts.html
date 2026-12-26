@@ -1,0 +1,49 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>CJK fonts</title>
+<!-- Chinese, Japanese and Korean text takes the font of its language (patch 0284): the full width
+     colon stands at the left of its box in simplified Chinese and in the middle in Japanese and
+     traditional Chinese, the full stop at the bottom left in simplified Chinese and Japanese and in
+     the middle in traditional Chinese, and U+76F4 has another shape in simplified Chinese than in
+     Japanese. Before, all of it took the Japanese font. Text in another language takes the simplified
+     Chinese font when the user has none of these languages, like on Android. -->
+<div id="texts"></div>
+<script>
+const results = [];
+const SIZE = 60;
+// The middle of the ink of a character in its box, in percent, and its pixels
+function ink(lang, character) {
+  const canvas = document.createElement('canvas');
+  if (lang) canvas.lang = lang;
+  canvas.width = canvas.height = SIZE;
+  document.getElementById('texts').append(canvas);
+  const context = canvas.getContext('2d', { willReadFrequently: true });
+  context.font = `${SIZE}px sans-serif`;
+  context.fillText(character, 0, SIZE * 0.88);
+  const { data } = context.getImageData(0, 0, SIZE, SIZE);
+  let sum = 0, x = 0, y = 0, pixels = '';
+  for (let i = 0; i < SIZE * SIZE; i++) {
+    const alpha = data[i * 4 + 3];
+    sum += alpha;
+    x += alpha * (i % SIZE);
+    y += alpha * Math.floor(i / SIZE);
+    pixels += alpha > 127 ? '#' : '.';
+  }
+  return { x: (100 * x) / sum / SIZE, y: (100 * y) / sum / SIZE, pixels };
+}
+const isAt = (name, value, wanted) => {
+  if (!(Math.abs(value - wanted) < 12)) results.push(`${name} at ${Math.round(value)}% instead of ${wanted}%`);
+};
+for (const [lang, colon, stop] of [
+  ['zh-CN', 23, 23], ['zh', 23, 23], ['zh-Hans-SG', 23, 23], ['en', 23, 23], ['', 23, 23],
+  ['ja', 50, 23], ['zh-TW', 50, 50], ['zh-Hant', 50, 50], ['zh-HK', 50, 50],
+]) {
+  isAt(`${lang} colon`, ink(lang, '\uFF1A').x, colon);
+  isAt(`${lang} full stop`, ink(lang, '\u3002').x, stop);
+}
+const shape = (lang) => ink(lang, '\u76F4').pixels;
+if (shape('zh-CN') === shape('ja')) results.push('U+76F4 in zh-CN like in ja');
+if (shape('zh-CN') !== shape('en')) results.push('U+76F4 in en not like in zh-CN');
+if (shape('ja') !== shape('ja-JP')) results.push('U+76F4 in ja-JP not like in ja');
+console.log(`CJKFONTS done=${results.length ? results.join('/').replace(/\s+/g, '_') : 'ok'}`);
+</script>

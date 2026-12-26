@@ -21,6 +21,7 @@
 #include <WebCore/NodeTraversal.h>
 #include <WebCore/Page.h>
 #include <WebCore/Text.h>
+#include <WebCore/WasmPlatform.h>
 #include <algorithm>
 #include <fontconfig/fontconfig.h>
 #include <set>
@@ -84,18 +85,6 @@ const Fonts& fonts()
     return *fonts;
 }
 
-// The CJK family of the language: Han characters are in all four
-const char* cjkFamily(const String& language)
-{
-    if (language.startsWith("ja"_s))
-        return "Noto Sans JP";
-    if (language.startsWith("ko"_s))
-        return "Noto Sans KR";
-    if (language.startsWith("zh-TW"_s) || language.startsWith("zh-HK"_s) || language.startsWith("zh-Hant"_s))
-        return "Noto Sans TC";
-    return "Noto Sans SC";
-}
-
 // ICU's line breaking needs a dictionary for these scripts (lazy/icu, tools/icu-data.mjs)
 const char* breakDictionary(char32_t c)
 {
@@ -110,9 +99,11 @@ const char* breakDictionary(char32_t c)
     return nullptr;
 }
 
-bool isHan(char32_t c)
+// Han characters, kana and the punctuation of these scripts, which the fonts of several languages have
+bool isShapedByLanguage(char32_t c)
 {
-    return (c >= 0x3400 && c <= 0x9FFF) || (c >= 0xF900 && c <= 0xFAFF) || (c >= 0x20000 && c <= 0x3134F);
+    return (c >= 0x2E80 && c <= 0x9FFF) || (c >= 0xF900 && c <= 0xFAFF) || (c >= 0xFE30 && c <= 0xFE4F)
+        || (c >= 0xFF00 && c <= 0xFFEF) || (c >= 0x20000 && c <= 0x3134F);
 }
 
 void collect(Document& document, std::set<char32_t>& characters)
@@ -162,12 +153,13 @@ void prefetchFontsOfRenderedText(const char* path)
         std::set<char32_t> characters;
         collect(*document, characters);
         RefPtr root = document->documentElement();
-        const char* cjk = cjkFamily(root ? root->getAttribute(HTMLNames::langAttr).string() : String());
+        // The same font as the text takes (SkiaSystemFallbackFontCache, patch 0284)
+        auto cjk = std::string("Noto Sans ") + WasmPlatform::cjkFontRegion(root ? root->getAttribute(HTMLNames::langAttr).string() : String()).characters();
         for (char32_t c : characters) {
             if (const char* dictionary = breakDictionary(c))
                 add(dictionaries, std::string("lazy/icu/" U_ICUDATA_NAME "/brkitr/") + dictionary);
             for (auto& font : fonts().lazy) {
-                if (isHan(c) && font.family != cjk)
+                if (isShapedByLanguage(c) && font.family != cjk)
                     continue;
                 if (FcCharSetHasChar(font.charset, c)) {
                     add(fontFiles, font.path);
