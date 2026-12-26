@@ -652,6 +652,9 @@ click, `Intl.Segmenter` and `text-transform: capitalize` see the same words as i
 punctuation and symbols end a word and a run of them is one stop, so one Ctrl+Backspace on
 "hello world, " leaves "hello world". Ctrl+Left and Ctrl+Right go in the logical order of the
 block's direction like Chrome, not visually through the runs of bidi text.
+`hyphens: auto` divides words with TeX's patterns of the text's language (`Hyphenation.cpp`, patch
+0285, #925), 17 languages of 1 to 270 KB, which load the first time a text with it asks for them.
+Until then the text counts as one that cannot be divided; then it is laid out again.
 On a mobile device (`device.mobile`) the overlay scrollbars of the page and of scrolling boxes
 only show the position, like in mobile Chrome and Safari: they take no hit tests, so taps,
 touches and `elementFromPoint` reach the content under their 21 px. On a desktop, also one with
@@ -982,7 +985,7 @@ cache, CA list) in memory, and `/lazy`, files of `lazy/` next to the engine that
 use: `/lazy/icu`, the ICU data beyond the core linked into `engine.wasm` (`engine/icu-core.txt`,
 #228), `/lazy/fonts`, Arimo, Tinos and Cousine for Arial, Times and Courier (#781), Noto Serif,
 Mono, the italics, more scripts, symbols, mathematics, Chinese, Japanese, Korean and emoji (#229),
-and `/lazy/dictionaries`, the spell checker's (#624).
+and `/lazy/dictionaries`, the spell checker's (#624) and the hyphenation patterns (#925).
 `LazyFiles.cpp` lists them from an index (sizes, so `stat` needs no request) and fetches a file
 whole on its first read, so only pages that need a locale, collation, dictionary, charset converter
 or font download it. The page main thread fetches every file into engine memory; the read waits for

@@ -25,7 +25,8 @@ fontconfig, CA certificates), which becomes `engine.data` when the engine is lin
 `sysroot/lazy/fonts/` (recipe `lazyfonts`: fonts the engine loads on demand, cut with
 `tools/slice-fonts.py`) and `sysroot/lazy/dictionaries/` (recipe `dictionaries`: the Hunspell
 dictionaries of the `dict-*` lines, `<language>.aff` and `.dic` in UTF-8, en_US of SCOWL for
-now), which the engine build copies to `lazy/fonts/` and `lazy/dictionaries/`. Both are
+now, and the hyphenation patterns of the `hyph-*` lines, `hyphenation/<language>.txt`, made from
+TeX's files by `tools/hyphenation-patterns.py`), which the engine build copies to `lazy/fonts/` and `lazy/dictionaries/`. Both are
 gitignored. Hunspell (recipe `hunspell`) is compiled from its sources directly: the configure
 script of the release does not know Emscripten. Run inside the toolchain image, see [docs/build.md](../docs/build.md).
 

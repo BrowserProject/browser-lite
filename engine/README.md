@@ -130,6 +130,8 @@ ran before the messages of ports and workers posted before its deadline) comes a
     `Spelling.cpp` (spell checking like Chrome: Hunspell with the dictionary of the first
     language from `lazy/dictionaries`, loaded on a thread of its own when a field first needs it;
     a field's text is checked in pieces once it has the focus, typed words through WebCore),
+    `Hyphenation.cpp` (`hyphens: auto`: Liang's algorithm with the patterns of the text's language
+    from `lazy/dictionaries/hyphenation`, patch 0285),
     `SpellingMenu.cpp` (a right click selects a misspelled word; its corrections and Add to
     dictionary of the context menu),
     `TouchSelection.cpp` (the edges of a long press selection for the host's selection handles,

@@ -141,6 +141,8 @@
 //                  renderer (patch 0282), also when the pseudo-element itself changes, moves or goes:
 //                  geometry and style of a fresh copy, animations and transitions start, go on and
 //                  end, none runs without a box
+//   hyphenation.html  hyphens: auto divides words of 17 languages where TeX does, once their
+//                  patterns arrived, and none in other languages (patch 0285)
 //   task-order.html  a timer that came due during a long task runs after the messages posted before
 //                  its deadline (patch 0184), like in Chrome: to the window, also behind other
 //                  tasks of the event loop, of a MessagePort, a worker, a worker's MessagePort, a
@@ -202,6 +204,7 @@ const CASES = [
   },
   { name: 'pseudo-animations', size: [400, 600], wait: 'PSEUDOANIM done' },
   { name: 'pseudo-renderers', size: [800, 600], wait: 'PSEUDORENDER done' },
+  { name: 'hyphenation', size: [800, 600], wait: 'HYPHENATION done' },
   { name: 'task-order', wait: 'TASKORDER done' },
   { name: 'online-events', wait: 'ONLINE done' },
   { name: 'select-styles', size: [400, 220], check: 'check-select-styles.mjs' },

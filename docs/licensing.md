@@ -23,7 +23,10 @@ name): copied as they are, or cut into slices with
 fonttools that keep the copyright and license in their name table, as the OFL allows.
 `lazy/dictionaries/` holds the spell checker's Hunspell dictionary en_US of SCOWL (Kevin
 Atkinson and others, permissive notices like BSD and MIT, listed in the notices) as LibreOffice
-ships it.
+ships it. `lazy/dictionaries/hyphenation/` holds hyphenation patterns of hyph-utf8 for 17
+languages, those under MIT, BSD-3-Clause or a permission of the same kind, also in the notices (for a
+file under several licenses the permissive one; Czech, Russian, Swedish, Turkish and others are only
+under the GPL, LPPL or MPL and left out).
 
 Further licenses inside the engine, among others: OpenSSL (Apache-2.0), curl, nghttp2, zlib,
 brotli, zstd, libpng, libjpeg-turbo, libwebp, expat, libxml2, libxslt, SQLite (public domain),

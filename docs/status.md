@@ -2158,6 +2158,9 @@ browser (Safari keeps Cmd+L, T and W for itself).
   30 s the engine answered a ping in a median of 51, 565 and 419 ms instead of 51 ms every run).
   Hosts with a GPU are not affected. Not changed: telling pages the host's GPU contradicts the
   WebKit identity; an asynchronous readback (#496) would help.
+- `hyphens: auto` (#925) divides 17 languages; Czech, Russian, Swedish, Turkish, Catalan and
+  Hungarian are missing, as their patterns are only under the GPL, LPPL or MPL. WebKit divides no word in a
+  paragraph with `text-wrap: pretty` or `balance`, Chrome does (the consent dialog of commerzbank.de).
 - With the on-screen keyboard of Android a page gets smaller (`innerHeight` 442 instead of 714 px on a
   Moto G71), where Chrome makes only `visualViewport` smaller. The demo asks for it
   (`interactive-widget=resizes-content`), so the engine keeps the field in view (#444). Like Chrome

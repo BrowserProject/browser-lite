@@ -1,0 +1,105 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Hyphenation</title>
+<!-- hyphens: auto (engine/src/Hyphenation.cpp, patch 0285): words of every language with patterns are
+     divided where TeX divides them (expected: the patterns and exceptions of hyph-utf8 in a plain
+     implementation of Liang's algorithm), once the patterns of the language have loaded. Punctuation
+     around a word, capitals and a region tag change nothing; a word in a language without patterns,
+     without hyphens: auto or without a language stays whole. -->
+<style>
+  body { margin: 0; font: 10px monospace; }
+  div { hyphens: auto; white-space: normal; }
+</style>
+<body>
+<script>
+const WORDS = [
+  ['da', 'for-sik-rings-sel-skab'],
+  ['de', 'Ge-schwin-dig-keits-be-gren-zung'],
+  ['el', '\u03c0\u03b1-\u03c1\u03b1-\u03ba\u03bf-\u03bb\u03bf\u03c5-\u03b8\u03ae-\u03c3\u03b5\u03b9\u03c2'],
+  ['en-GB', 're-spons-ib-il-it-ies'],
+  ['en', 'in-ter-na-tion-al-iza-tion'],
+  ['es', 'de-sa-rro-ll\u00e1n-do-se'],
+  ['et', 'rah-vus-va-he-line'],
+  ['fr', 'ex-tra-or-di-nai-re-ment'],
+  ['hr', 'zra-ko-plov-s-tvo'],
+  ['it', 'pre-ci-pi-te-vo-lis-si-me-vol-men-te'],
+  ['nl', 'wa-ter-staats-in-ge-ni-eurs'],
+  ['nb', 'for-sik-rings-sel-skap'],
+  ['pl', 'nie-pod-le-g\u0142o-\u015bcio-wy'],
+  ['pt-BR', 'de-sen-vol-vi-mento'],
+  ['sk', 'naj-ne-ob-hos-po-da-ro-va-te\u013e-nej\u0161\u00ed'],
+  ['sl', 'od-go-vor-no-stjo'],
+  ['uk', '\u0432\u0456\u0434-\u043f\u043e-\u0432\u0456\u0434-\u0430\u043b\u044c-\u043d\u0456\u0441\u0442\u044c'],
+  ['de-AT', 'Rechts-schutz-ver-si-che-rung'],
+  ['en-US', '(IN-TER-NA-TION-AL-IZA-TION),'],
+];
+const results = [];
+const box = document.createElement('div');
+document.body.append(box);
+const probe = document.createElement('span');
+probe.textContent = '0'.repeat(100);
+box.append(probe);
+const advance = probe.getBoundingClientRect().width / 100;
+
+// Every place where the first line ends while the box gets wider letter by letter. WebKit divides no
+// word in a line of less than 1.25 em.
+function breaks(lang, text, hyphens = '') {
+  box.lang = lang;
+  box.style.hyphens = hyphens;
+  box.textContent = text;
+  const found = new Set();
+  const range = document.createRange();
+  for (let letters = 5; letters < text.length; letters++) {
+    box.style.width = `${letters * advance + 0.5}px`;
+    let end = 1;
+    for (; end < text.length; end++) {
+      range.setStart(box.firstChild, end);
+      range.setEnd(box.firstChild, end + 1);
+      const { top, width } = range.getBoundingClientRect();
+      if (width && top > box.getBoundingClientRect().top + 5) break;
+    }
+    if (end < text.length) found.add(end);
+  }
+  return [...found].sort((a, b) => a - b);
+}
+const expected = (divided) => {
+  const places = [];
+  let length = 0;
+  for (const part of divided.split('-').slice(0, -1)) places.push((length += part.length));
+  return places;
+};
+const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+addEventListener('load', async () => {
+  // The first layout of a language starts loading its patterns, then the text is laid out again
+  // without a change of the page
+  const first = document.createElement('p');
+  first.lang = 'de';
+  first.style.cssText = `hyphens: auto; width: ${10 * advance}px`;
+  first.textContent = 'Geschwindigkeitsbegrenzung';
+  document.body.append(first);
+  const single = first.offsetHeight;
+  for (let i = 0; i < 50 && first.offsetHeight === single; i++) await wait(100);
+  if (first.offsetHeight < 3 * single) results.push(`a box shown before the patterns came is ${first.offsetHeight}px high`);
+
+  for (const [lang, divided] of WORDS) {
+    const word = divided.replaceAll('-', '');
+    // A first line of 3 letters or less is too short
+    const wanted = expected(divided).filter((place) => place > 3);
+    let found = breaks(lang, word);
+    for (let i = 0; i < 50 && !found.length; i++) {
+      await wait(100);
+      found = breaks(lang, word);
+    }
+    if (String(found.filter((place) => place > 3)) !== String(wanted))
+      results.push(`${lang}: ${found} instead of ${wanted}`);
+  }
+  for (const [name, found, wanted] of [
+    ['hyphens: manual', breaks('en', 'internationalization', 'manual'), ''],
+    ['no patterns', breaks('fi', 'internationalization'), ''],
+    ['no language', breaks('', 'internationalization'), ''],
+  ])
+    if (String(found) !== wanted) results.push(`${name}: ${found}`);
+  console.log(`HYPHENATION done=${results.length ? results.join('/').replace(/\s+/g, '_') : 'ok'}`);
+});
+</script>
