@@ -308,11 +308,17 @@ private:
 
     MediaPlayer::SupportsType supportsTypeAndCodecs(const MediaEngineSupportParameters& parameters) const final
     {
-        if (!MediaPlayerPrivateWasm::takesType(parameters.platformType, parameters.type))
+        auto platformType = parameters.platformType;
+        // With an address WebCore asks for a load, a <source> for example: like in Chromium and Firefox the
+        // type then counts as in canPlayType, also at the address of a MediaSource. Without one it is
+        // MediaSource.isTypeSupported, which Chromium refuses for a container without codecs.
+        if (platformType == PlatformMediaDecodingType::MediaSource && !parameters.url.isEmpty())
+            platformType = PlatformMediaDecodingType::FileOrHLS;
+        if (!MediaPlayerPrivateWasm::takesType(platformType, parameters.type))
             return MediaPlayer::SupportsType::IsNotSupported;
-        if (parameters.platformType == PlatformMediaDecodingType::MediaStream)
+        if (platformType == PlatformMediaDecodingType::MediaStream)
             return MediaPlayer::SupportsType::IsSupported;
-        if (parameters.platformType == PlatformMediaDecodingType::MediaSource)
+        if (platformType == PlatformMediaDecodingType::MediaSource)
             return MediaPlayerPrivateWasm::supportsMediaSourceType(parameters.type) ? MediaPlayer::SupportsType::IsSupported : MediaPlayer::SupportsType::IsNotSupported;
         if (parameters.type.isEmpty())
             return MediaPlayer::SupportsType::MayBeSupported;

@@ -40,5 +40,14 @@ export {
 export { engineForSafari } from './safari-engine.mjs';
 export { buildDemo, coreSite, demoSite } from './site.mjs';
 export { serveDemo, startStack } from './stack.mjs';
-export { evalPage, hostEvents, load, openHost, openView, selectView, waitEvent } from './host.mjs';
+export {
+  evalPage,
+  hostEvents,
+  load,
+  openHost,
+  openView,
+  selectView,
+  waitEvent,
+  pageReader,
+} from './host.mjs';
 export { withWaitingMedia } from './waiting-media.mjs';

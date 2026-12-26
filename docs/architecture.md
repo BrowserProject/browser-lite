@@ -1106,7 +1106,8 @@ playlist or DASH manifest names would bypass the engine's network, so pages stre
 MSE like on Firefox, #549; one set as `src` anyway, known from `.m3u8` or from the response's
 `Content-Type` in `MediaFetch`, fails with `MEDIA_ERR_SRC_NOT_SUPPORTED` before the host sees
 it, #581); for the codecs it asks
-the host: `canPlayType` and `isTypeSupported` synchronously (common types answered ahead, #137),
+the host: `canPlayType` and `isTypeSupported` synchronously (common types answered ahead, #137; the
+`type` of a `<source>` counts as in `canPlayType`, also at the address of a MediaSource, #945),
 `navigator.mediaCapabilities.decodingInfo` of pages and workers asynchronously with the host's
 own `decodingInfo` on its main thread, so `supported`, `smooth` and `powerEfficient` are the
 host's (`MediaCapabilitiesWasm.cpp`, #503). With compositing the host shows its own `<video>`

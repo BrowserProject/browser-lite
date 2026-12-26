@@ -36,3 +36,30 @@ export async function waitEvent(page, match, ms = 30000) {
 /** Runs source in the page of the active view (debug eval). */
 export const evalPage = (page, source) =>
   page.evaluate((source) => window.blTest.eval(source), source);
+
+/**
+ * Returns a function that gives the value of an expression in the page of the active view (as JSON,
+ * through its console), undefined when the page does not answer within 10 s.
+ */
+export function pageReader(page) {
+  let reads = 0;
+  const waiting = new Map();
+  page.on('console', (message) => {
+    const [, id, value] = /READ (\d+)=(\S*);/.exec(message.text()) ?? [];
+    waiting.get(id)?.(JSON.parse(decodeURIComponent(value)));
+  });
+  return (expression) =>
+    new Promise((resolve) => {
+      const id = String(++reads);
+      const done = (value) => {
+        waiting.delete(id);
+        resolve(value);
+      };
+      waiting.set(id, done);
+      setTimeout(done, 10000);
+      evalPage(
+        page,
+        `console.log('READ ${id}=' + encodeURIComponent(JSON.stringify(${expression}) ?? 'null') + ';')`,
+      );
+    });
+}
