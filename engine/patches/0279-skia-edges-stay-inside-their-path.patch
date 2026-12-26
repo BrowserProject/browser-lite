@@ -39,7 +39,7 @@ index 0d1439b..116cd50 100644
  
  #
 diff --git a/Source/ThirdParty/skia/src/core/SkScan_AAAPath.cpp b/Source/ThirdParty/skia/src/core/SkScan_AAAPath.cpp
-index c08638b..ce9a9b9 100644
+index c08638b..1b6ce17 100644
 --- a/Source/ThirdParty/skia/src/core/SkScan_AAAPath.cpp
 +++ b/Source/ThirdParty/skia/src/core/SkScan_AAAPath.cpp
 @@ -1048,7 +1048,8 @@ static void aaa_walk_convex_edges(SkAnalyticEdge*  prevHead,
@@ -74,7 +74,7 @@ index c08638b..ce9a9b9 100644
                      SkASSERT((left & kSnapMask) >= leftBound && (rite & kSnapMask) <= riteBound &&
                               (nextLeft & kSnapMask) >= leftBound &&
                               (nextRite & kSnapMask) <= riteBound);
-@@ -1671,9 +1674,11 @@ static void aaa_fill_path(const SkPathRaw& path,
+@@ -1671,13 +1674,16 @@ static void aaa_fill_path(const SkPathRaw& path,
  
      SkFixed leftBound  = SkIntToFixed(rect.fLeft);
      SkFixed rightBound = SkIntToFixed(rect.fRight);
@@ -84,6 +84,13 @@ index c08638b..ce9a9b9 100644
          // Otherwise, the edge drift may access an invalid address inside the mask.
 +        // browser-lite: also for the runs, which are as wide as the path. A wrong edge (Safari 26.4
 +        // on macOS computes one now and then) wrote in front of them or left them without an end.
++        // Compared as int: a path may be wider than the 32767 a SkFixed holds, the clip is not
          SkIRect ir;
          path.bounds().roundOut(&ir);
-         leftBound  = std::max(leftBound, SkIntToFixed(ir.fLeft));
+-        leftBound  = std::max(leftBound, SkIntToFixed(ir.fLeft));
+-        rightBound = std::min(rightBound, SkIntToFixed(ir.fRight));
++        leftBound  = SkIntToFixed(std::max(rect.fLeft, ir.fLeft));
++        rightBound = SkIntToFixed(std::min(rect.fRight, ir.fRight));
+     }
+ 
+     if (!path.isInverseFillType() && path.isKnownToBeConvex() && count >= 2) {

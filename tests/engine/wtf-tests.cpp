@@ -29,7 +29,9 @@
 #include <wtf/text/StringHasherInlines.h>
 #include <wtf/text/StringImpl.h>
 
-bool fillsStayInsideTheirPath(); // skia-tests.cpp
+// skia-tests.cpp
+bool fillsStayInsideTheirPath();
+bool widePathsAreDrawn();
 
 namespace {
 
@@ -286,6 +288,7 @@ int main()
     bitAndTextPathsAgreeWithPlainLoops();
     waitsRunNoQueuedCalls();
     report("fills-stay-inside-their-path", fillsStayInsideTheirPath(), "a point beside the bounds of a path is drawn");
+    report("wide-paths-are-drawn", widePathsAreDrawn(), "a path wider than 32767 vanishes");
     std::printf("%s\n", failures ? "WTF tests failed" : "WTF tests ok");
     return failures ? 1 : 0;
 }

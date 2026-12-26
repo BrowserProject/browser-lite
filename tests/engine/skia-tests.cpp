@@ -25,6 +25,8 @@ public:
         return m_inside && (m_memory.empty() || (std::all_of(m_memory.begin(), m_memory.begin() + guard, isGuard) && std::all_of(m_memory.end() - guard, m_memory.end(), isGuard)));
     }
 
+    int area() const { return m_area; }
+
 private:
     static constexpr size_t guard = 4096;
     static bool isGuard(uint8_t byte) { return byte == 0xa5; }
@@ -36,6 +38,7 @@ private:
     }
     void add(int x, int y, int width, int height)
     {
+        m_area += width * height;
         if (width > 0 && height > 0)
             m_inside &= m_bounds.contains(SkIRect::MakeXYWH(x, y, width, height));
         else
@@ -64,6 +67,7 @@ private:
     SkIRect m_bounds;
     std::vector<uint8_t> m_memory;
     bool m_inside { true };
+    int m_area { 0 };
 };
 
 } // namespace
@@ -94,6 +98,27 @@ bool fillsStayInsideTheirPath()
         SkScan::AntiFillPath(path, SkRasterClip(SkIRect::MakeWH(400, 400)), &blitter);
         if (!blitter.isFine())
             return false;
+    }
+    return true;
+}
+
+// Patch 0279: the bounds of a path may be wider than SkFixed holds (32767), its fill inside the clip
+// must not vanish. false: a wide path is not drawn.
+bool widePathsAreDrawn()
+{
+    static constexpr SkPathVerb verbs[] = { SkPathVerb::kMove, SkPathVerb::kLine, SkPathVerb::kLine, SkPathVerb::kLine, SkPathVerb::kClose };
+    for (float width : { 1000.f, 32767.f, 40000.f, 100000.f }) {
+        for (auto convexity : { SkPathConvexity::kConvex_CW, SkPathConvexity::kConcave }) {
+            // Slanted, or it is drawn as a rectangle
+            SkPoint points[] = { { -width, 101 }, { width, 100 }, { width, 200 }, { -width, 201 } };
+            SkRect bounds = SkRect::MakeLTRB(-width, 100, width, 201);
+            SkPathRaw path { points, verbs, { }, bounds, SkPathFillType::kWinding, convexity, kLine_SkPathSegmentMask };
+            WatchingBlitter blitter(SkIRect::MakeWH(400, 400));
+            SkScan::AntiFillPath(path, SkRasterClip(SkIRect::MakeWH(400, 400)), &blitter);
+            // The 99 full rows at least
+            if (!blitter.isFine() || blitter.area() < 99 * 400)
+                return false;
+        }
     }
     return true;
 }
