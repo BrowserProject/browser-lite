@@ -612,7 +612,8 @@ fields right before and after the focused IME field catch them, and the core sen
 Tab into the page; past the page's first or last element the page keeps no focus and the
 host gets no `take-focus` (#423). An arrow that reaches a date, time or color field or a select
 opens its picker like Safari's keyboard (`bl_show_focused_picker` after the Tab), where the
-keyboard closes (#617). On the
+keyboard closes (#617). Done above that keyboard takes the focus from the IME field and then from
+the page's field (`onKeyboardDone`, `bl_blur_field`, #948). On the
 engine thread the host's calls run in their order before the engine's own waiting work, and
 input (like the compositor's answers, #359) is taken in between two of its tasks and before
 WebCore's timers (#365), makes WTF's

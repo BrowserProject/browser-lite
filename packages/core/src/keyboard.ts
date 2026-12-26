@@ -259,6 +259,41 @@ export function attachFieldArrows(
   return { place, remove };
 }
 
+/**
+ * @internal Done above the on-screen keyboard of iOS (on an iPad the key that hides it): calls
+ * `done` when the IME field lost the focus to nothing while the page wanted a keyboard. In Safari
+ * the page's field loses its focus then. Not for a touch of the host's own page, which the page's
+ * field keeps its focus through (a button of the app that inserts text into it), nor when the
+ * window is left, where the IME field stays the active element. Android's back key hides the keyboard
+ * and keeps the focus, as in Chrome.
+ */
+export function onKeyboardDone(
+  ime: HTMLTextAreaElement,
+  signal: AbortSignal,
+  done: () => void,
+): void {
+  if (!appleMobileHost()) return;
+  // iOS moves the focus with the mouse events after the finger lifted
+  const TOUCH_MS = 500;
+  let touched = -TOUCH_MS;
+  for (const type of ['pointerdown', 'pointerup'])
+    document.addEventListener(
+      type,
+      () => {
+        touched = performance.now();
+      },
+      { capture: true, signal },
+    );
+  ime.addEventListener(
+    'blur',
+    (e) => {
+      if (e.relatedTarget || document.activeElement === ime || ime.inputMode === 'none') return;
+      if (performance.now() - touched >= TOUCH_MS) done();
+    },
+    { signal },
+  );
+}
+
 function keyText(e: KeyLike): string {
   if (e.ctrlKey || e.metaKey) return '';
   if (e.key.length === 1) return e.key;

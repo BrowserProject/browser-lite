@@ -534,6 +534,11 @@ EMSCRIPTEN_KEEPALIVE void bl_focus_next_field(int id)
     withInput(id, [](WebView& view) { focusNextField(view.page()); });
 }
 
+EMSCRIPTEN_KEEPALIVE void bl_blur_field(int id)
+{
+    withInput(id, [](WebView& view) { blurTextInput(view.page()); });
+}
+
 EMSCRIPTEN_KEEPALIVE void bl_show_focused_picker(int id)
 {
     withInput(id, [id](WebView& view) { showPickerOfFocusedField(id, view.page(), FocusedPicker::Any); });

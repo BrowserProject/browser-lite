@@ -24,6 +24,9 @@ bool takesTextInput(WebCore::Page&);
 // focus moves to the next field of its form like in Chrome, nowhere without one
 void focusNextField(WebCore::Page&);
 
+// Done of the on-screen keyboard of iOS: the text field or editable element loses the focus
+void blurTextInput(WebCore::Page&);
+
 class EditorClient final : public WebCore::EditorClient {
     WTF_MAKE_TZONE_ALLOCATED(EditorClient);
 public:

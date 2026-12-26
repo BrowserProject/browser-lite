@@ -21,6 +21,7 @@ import {
   hostEvents,
   launch,
   openHost,
+  pageReader,
   recordClip,
   serve,
   serveBytes,
@@ -53,6 +54,9 @@ const PAGE = `<!doctype html><title>Safari paths</title>
 <video id="video" muted playsinline style="position:absolute;left:300px;top:20px;width:320px;height:240px"></video>
 <script>
 const result = (key, value) => console.log('RESULT ' + key + '=' + String(value).replace(/\\s/g, '_'));
+window.fieldEvents = [];
+for (const type of ['change', 'blur', 'focusout'])
+  document.addEventListener(type, (e) => fieldEvents.push(type + ':' + e.target.id), true);
 // Like Google's search box: focusing it opens an overlay with another field that takes the focus
 document.getElementById('jump').addEventListener('focus', (e) => setTimeout(() => { e.target.blur(); setTimeout(() => document.getElementById('overlay').focus(), 20); }, 10));
 document.getElementById('text').addEventListener('keydown', (e) => { if (e.key === 'Enter') location.href = '/next'; });
@@ -342,6 +346,51 @@ check(
   takeFocus.length === 1 && takeFocus[0].endsWith('take-focus:false'),
   JSON.stringify(takeFocus),
 );
+// Done above the iOS keyboard takes the focus from the IME field: like in Safari the page's field
+// loses it as well (change, blur). Before, it stayed focused and the next tap, on anything, opened
+// the keyboard until the page's focus had moved.
+const read = pageReader(page);
+const pageFocus = () =>
+  read("fieldEvents.splice(0).join() + ' ' + (document.activeElement.id || 'none')");
+const leaveIme = (touch) =>
+  page.evaluate((touch) => {
+    if (touch) document.body.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }));
+    document.querySelector('[data-bl-ime]').blur();
+  }, touch);
+await tapAndMode(85, 'decimal/go');
+await page.keyboard.type('7');
+await page.waitForTimeout(700);
+await pageFocus();
+await leaveIme(true);
+await page.waitForTimeout(700);
+let pageState = await pageFocus();
+check(
+  "Done (iOS): a touch of the host's page that takes the focus is no Done",
+  pageState === ' number' && (await imeMode()) === 'decimal/go',
+  pageState,
+);
+await tapAndMode(85, 'decimal/go');
+await page.waitForTimeout(700);
+await leaveIme(false);
+await waitFor(async () => (mode = await imeMode()) === 'none/', 10000);
+pageState = await pageFocus();
+check(
+  "Done (iOS): the page's field gets change and blur and loses the focus",
+  pageState === 'change:number,blur:number,focusout:number none' && mode === 'none/',
+  `${pageState} ${mode}`,
+);
+await imeFocus();
+await tapAndMode(235, 'none/');
+await page.waitForTimeout(500);
+focus = await imeFocus();
+check(
+  'Done (iOS): the next tap beside a field opens no keyboard',
+  focus.active && focus.focus.length === 1 && focus.focus[0] === 'none/',
+  JSON.stringify(focus),
+);
+mode = await tapAndMode(35, 'text/send');
+check('Done (iOS): a tap on a field opens it again', mode === 'text/send', mode);
+
 // An arrow that moves to a date field or a select opens its picker like Safari's keyboard: the
 // keyboard closes there and the field was left without a way to choose until a tap on it
 const pickers = () =>

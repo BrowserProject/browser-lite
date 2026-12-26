@@ -14,6 +14,7 @@ import {
   hasNextKey,
   type ImeTraits,
   imeTraitsOf,
+  onKeyboardDone,
   opensNextField,
   textInputOf,
   unhandledKey,
@@ -175,6 +176,10 @@ export class ViewImpl implements View {
     this.setImeContext = ime.setContext;
     this.setImeTraits = ime.setTraits;
     this.fieldArrows = attachFieldArrows(this, this.ime, this.lifetime.signal);
+    const blurField = () => this.call((m) => m._bl_blur_field(this.id));
+    onKeyboardDone(this.ime, this.lifetime.signal, () =>
+      this.keys.run({ page: blurField, host: blurField }),
+    );
     this.selectionHandles = new SelectionHandles(this, this.ime, this.lifetime.signal);
     attachPointerInput(this, this.lifetime.signal);
     this.resizeObserver = new ResizeObserver(() => this.measure());

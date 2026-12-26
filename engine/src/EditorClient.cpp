@@ -216,6 +216,12 @@ void focusNextField(Page& page)
         next->focus({ .direction = FocusDirection::Forward });
 }
 
+void blurTextInput(Page& page)
+{
+    if (RefPtr field = focusedTextInput(page))
+        field->blur();
+}
+
 bool takesTextInput(Page& page)
 {
     return !!focusedTextInput(page);
