@@ -1,6 +1,7 @@
 // Compares the frame of complex-text.html box by box with the same page in Chromium
 // (pages/complex-text.png): the marks, dots and vowel signs of a script lie where its font puts
-// them (patches 0240 and 0243). Emphasis marks stay in one line (patch 0242).
+// them (patches 0240 and 0243), vertical Japanese and Chinese text has the glyphs of its font for it
+// (patch 0302). Emphasis marks stay in one line (patch 0242).
 //   node tests/engine/check-complex-text.mjs <frame.ppm>   (run by pages-test.mjs)
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
@@ -61,18 +62,33 @@ const LINES = [
   'stroked text of a canvas',
 ];
 const VERTICAL = ['Arabic', 'Hebrew', 'Thai', 'Devanagari', 'vertical-lr', 'sideways-lr'];
+const UPRIGHT = [
+  'Japanese',
+  'Japanese with combining marks',
+  'simplified Chinese',
+  'traditional Chinese',
+];
+// Upright letters stand this far from their place in Chromium, all alike (docs/status.md): 2 px beside
+// it and 4 px further along the line at 30 px
+const UPRIGHT_OFFSET = [2, 4];
 const BOXES = [
   ...LINES.map((name, i) => [name, [(i % 2) * 400, Math.floor(i / 2) * 64, 400, 64], [0, 1]]),
   ...VERTICAL.map((name, i) => [`vertical: ${name}`, [i * 80, 704, 80, 320], [1, 0]]),
+  ...UPRIGHT.map((name, i) => [
+    `vertical: ${name}`,
+    [(VERTICAL.length + i) * 80, 704, 80, 320],
+    [1, 0],
+    UPRIGHT_OFFSET,
+  ]),
 ];
-for (const [name, box, [x, y]] of BOXES) {
+for (const [name, box, [x, y], [left, top] = [0, 0]] of BOXES) {
   // A line as a whole may lie up to 2 px off (one here, one in missing()): Chromium on Linux takes
   // a pixel from the ascent of some fonts, and the browsers round half a pixel differently
   const [{ extra, lost, shift }] = [0, 1, -1]
     .map((shift) => ({
       shift,
-      extra: missing(frame, reference, box, [shift * x, shift * y]),
-      lost: missing(reference, frame, box, [-shift * x, -shift * y]),
+      extra: missing(frame, reference, box, [left + shift * x, top + shift * y]),
+      lost: missing(reference, frame, box, [-left - shift * x, -top - shift * y]),
     }))
     .sort((a, b) => a.extra + a.lost - b.extra - b.lost);
   const percent = (part) => `${(100 * part).toFixed(1)} %`;

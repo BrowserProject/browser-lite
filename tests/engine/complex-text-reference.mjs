@@ -25,9 +25,20 @@ fonts.push(
   ),
 );
 
+// Chinese and Japanese fonts are in slices of a few characters: a family each, all behind the name
+const cjk = path.join(engine, 'lazy', 'fonts', 'cjk');
+const slices = new Map(['JP', 'SC', 'TC'].map((region) => [`'Noto Sans ${region}'`, []]));
+for (const file of readdirSync(cjk).sort()) {
+  const [, region, index] = /^NotoSans(JP|SC|TC)-Regular\.(\d+)\.otf$/.exec(file) ?? [];
+  if (!region) continue;
+  slices.get(`'Noto Sans ${region}'`).push(`'${region}${index}'`);
+  fonts.push(fontFace(`${region}${index}`, path.join(cjk, file)));
+}
+
 const folder = mkdtempSync(path.join(tmpdir(), 'complex-text-'));
 const file = path.join(folder, 'page.html');
-const page = readFileSync(path.join(here, 'pages', 'complex-text.html'), 'utf8');
+let page = readFileSync(path.join(here, 'pages', 'complex-text.html'), 'utf8');
+for (const [family, names] of slices) page = page.replace(family, names.join(', '));
 writeFileSync(file, page.replace('<style>', `<style>${fonts.join('\n')}`));
 
 // Gray antialiasing without hinting, like the engine
@@ -40,6 +51,7 @@ const done = new Promise((resolve) => {
 });
 await tab.goto(String(pathToFileURL(file)));
 await done;
+await tab.evaluate(() => document.fonts.ready);
 await tab.screenshot({ path: path.join(here, 'pages', 'complex-text.png') });
 await browser.close();
 rmSync(folder, { recursive: true });

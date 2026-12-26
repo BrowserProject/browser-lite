@@ -18,7 +18,8 @@
 //   complex-text.html  Arabic, Hebrew, Indic and Southeast Asian scripts, Latin letters with accents:
 //                  marks and dots lie where Chromium puts them with the same font files, also
 //                  justified, decorated, selected, in a canvas and in vertical text (patches 0240
-//                  and 0243), one emphasis mark per letter in one line (patch 0242):
+//                  and 0243); vertical Japanese and Chinese text has the glyphs its font has for it
+//                  (patch 0302); one emphasis mark per letter in one line (patch 0242):
 //                  check-complex-text.mjs, reference: complex-text-reference.mjs
 //   control-painting.html  focus rings follow border-radius (patch 0194), appearance: none hides
 //                  the clear button of a search field (patch 0195): check-control-painting.mjs

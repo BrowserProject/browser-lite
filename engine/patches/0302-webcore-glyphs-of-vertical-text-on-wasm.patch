@@ -1,0 +1,140 @@
+diff --git a/Source/WTF/wtf/PlatformEnable.h b/Source/WTF/wtf/PlatformEnable.h
+index 69c409837f..3831c2c488 100644
+--- a/Source/WTF/wtf/PlatformEnable.h
++++ b/Source/WTF/wtf/PlatformEnable.h
+@@ -469,6 +469,11 @@
+ #define ENABLE_OPENTYPE_MATH 0
+ #endif
+ 
++// browser-lite: like GTK/WPE (PlatformEnableGlib.h), the glyphs of a font for vertical text
++#if PLATFORM(WASM) && !defined(ENABLE_OPENTYPE_VERTICAL)
++#define ENABLE_OPENTYPE_VERTICAL 1
++#endif
++
+ #if !defined(ENABLE_OPENTYPE_VERTICAL)
+ #define ENABLE_OPENTYPE_VERTICAL 0
+ #endif
+diff --git a/Source/WebCore/PlatformWasm.cmake b/Source/WebCore/PlatformWasm.cmake
+index 977bbf0aaa..0ebb170127 100644
+--- a/Source/WebCore/PlatformWasm.cmake
++++ b/Source/WebCore/PlatformWasm.cmake
+@@ -48,6 +48,7 @@ list(APPEND WebCore_SOURCES
+     platform/graphics/egl/GLFence.cpp
+     platform/graphics/egl/GLFenceEGL.cpp
+     platform/graphics/egl/GLFenceGL.cpp
++    platform/graphics/opentype/OpenTypeVerticalData.cpp
+ 
+     platform/text/Hyphenation.cpp
+     platform/text/LocaleICU.cpp
+diff --git a/Source/WebCore/platform/graphics/harfbuzz/HbUniquePtr.h b/Source/WebCore/platform/graphics/harfbuzz/HbUniquePtr.h
+index 9ff82e12a2..5d214d3463 100644
+--- a/Source/WebCore/platform/graphics/harfbuzz/HbUniquePtr.h
++++ b/Source/WebCore/platform/graphics/harfbuzz/HbUniquePtr.h
+@@ -66,6 +66,13 @@ template<> struct HbPtrDeleter<hb_blob_t> {
+     }
+ };
+ 
++template<> struct HbPtrDeleter<hb_set_t> {
++    void operator()(hb_set_t* ptr) const
++    {
++        hb_set_destroy(ptr);
++    }
++};
++
+ } // namespace WebCore
+ 
+ using WebCore::HbUniquePtr;
+diff --git a/Source/WebCore/platform/graphics/opentype/OpenTypeVerticalData.cpp b/Source/WebCore/platform/graphics/opentype/OpenTypeVerticalData.cpp
+index 241a91bd65..99e090290b 100644
+--- a/Source/WebCore/platform/graphics/opentype/OpenTypeVerticalData.cpp
++++ b/Source/WebCore/platform/graphics/opentype/OpenTypeVerticalData.cpp
+@@ -33,6 +33,10 @@
+ #include "GlyphPage.h"
+ #include "OpenTypeTypes.h"
+ #include "SharedBuffer.h"
++#if PLATFORM(WASM)
++#include "HbUniquePtr.h"
++#include <hb-ot.h>
++#endif
+ #include <wtf/Compiler.h>
+ #include <wtf/RefPtr.h>
+ 
+@@ -490,10 +494,32 @@ void OpenTypeVerticalData::loadMetrics(const FontPlatformData& platformData)
+ 
+ void OpenTypeVerticalData::loadVerticalGlyphSubstitutions(const FontPlatformData& platformData)
+ {
++#if PLATFORM(WASM)
++    // browser-lite: HarfBuzz reads every form of the table. The reader above knows one of them: a constant distance
++    // between the glyphs, as in the slices of a font with few of them, and extension lookups gave no glyphs.
++    auto* hbFont = platformData.hbFont();
++    if (!hbFont)
++        return;
++    auto* face = hb_font_get_face(hbFont);
++    static constexpr hb_tag_t features[] = { HB_TAG('v', 'e', 'r', 't'), HB_TAG_NONE };
++    HbUniquePtr<hb_set_t> lookups(hb_set_create());
++    hb_ot_layout_collect_lookups(face, HB_OT_TAG_GSUB, nullptr, nullptr, features, lookups.get());
++    for (hb_codepoint_t lookup = HB_SET_VALUE_INVALID; hb_set_next(lookups.get(), &lookup);) {
++        HbUniquePtr<hb_set_t> glyphs(hb_set_create());
++        hb_ot_layout_lookup_collect_glyphs(face, HB_OT_TAG_GSUB, lookup, nullptr, glyphs.get(), nullptr, nullptr);
++        for (hb_codepoint_t glyph = HB_SET_VALUE_INVALID; hb_set_next(glyphs.get(), &glyph);) {
++            unsigned count = 1;
++            hb_codepoint_t verticalGlyph;
++            if (glyph && hb_ot_layout_lookup_get_glyph_alternates(face, lookup, glyph, 0, &count, &verticalGlyph) && count)
++                m_verticalGlyphMap.add(glyph, verticalGlyph);
++        }
++    }
++#else
+     auto buffer = platformData.openTypeTable(OpenType::GSUBTag);
+     auto* gsub = OpenType::validateTableSingle<OpenType::GSUBTable>(buffer);
+     if (gsub)
+         gsub->getVerticalGlyphSubstitutions(&m_verticalGlyphMap, *buffer.get());
++#endif
+ }
+ 
+ float OpenTypeVerticalData::advanceHeight(const Font* font, Glyph glyph) const
+diff --git a/Source/WebCore/platform/graphics/opentype/OpenTypeVerticalData.h b/Source/WebCore/platform/graphics/opentype/OpenTypeVerticalData.h
+index e98aebb50b..741401bd4e 100644
+--- a/Source/WebCore/platform/graphics/opentype/OpenTypeVerticalData.h
++++ b/Source/WebCore/platform/graphics/opentype/OpenTypeVerticalData.h
+@@ -45,6 +45,12 @@ public:
+     bool hasVerticalMetrics() const { return !m_advanceHeights.isEmpty(); }
+     float advanceHeight(const Font*, Glyph) const;
+     void getVerticalTranslationsForGlyphs(const Font*, const Glyph*, size_t, float* outXYArray) const;
++    // browser-lite: the glyph for vertical text, the same one if the font has none
++    Glyph verticalGlyph(Glyph glyph) const
++    {
++        auto verticalGlyph = glyph ? m_verticalGlyphMap.get(glyph) : 0;
++        return verticalGlyph ? verticalGlyph : glyph;
++    }
+     void substituteWithVerticalGlyphs(const Font*, GlyphPage*) const;
+ 
+ private:
+diff --git a/Source/WebCore/platform/graphics/skia/ComplexTextControllerSkia.cpp b/Source/WebCore/platform/graphics/skia/ComplexTextControllerSkia.cpp
+index f2f0734549..28e0fa537e 100644
+--- a/Source/WebCore/platform/graphics/skia/ComplexTextControllerSkia.cpp
++++ b/Source/WebCore/platform/graphics/skia/ComplexTextControllerSkia.cpp
+@@ -27,6 +27,7 @@
+ 
+ #include "FontCascadeInlines.h"
+ #include "FontFeatureValues.h"
++#include "FontInlines.h"
+ #include "FontTaggedSettings.h"
+ #include "HbUniquePtr.h"
+ #include "SurrogatePairAwareTextIterator.h"
+@@ -233,6 +234,16 @@ void ComplexTextController::collectComplexTextRunsForCharacters(std::span<const
+         hb_buffer_add_utf16(buffer.get(), reinterpret_cast<const uint16_t*>(characters.data()), characters.size(), run.startIndex, run.endIndex - run.startIndex);
+ 
+         hb_shape(hbFont, buffer.get(), featuresData, featuresSize);
++#if PLATFORM(WASM)
++        // browser-lite: the glyphs for vertical text, as in the simple path. Not as the feature vert: that also moves
++        // marks (GPOS) for lines shaped from top to bottom.
++        if (auto* verticalData = font->verticalData()) {
++            unsigned glyphCount;
++            auto* glyphInfos = hb_buffer_get_glyph_infos(buffer.get(), &glyphCount);
++            for (auto& info : unsafeMakeSpan(glyphInfos, glyphCount))
++                info.codepoint = verticalData->verticalGlyph(info.codepoint);
++        }
++#endif
+         m_complexTextRuns.append(ComplexTextRun::create(buffer.get(), *font, characters, stringLocation, run.startIndex, run.endIndex));
+         hb_buffer_reset(buffer.get());
+     };

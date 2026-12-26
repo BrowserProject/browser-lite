@@ -19,6 +19,11 @@
   .km { font-family: 'Noto Sans Khmer'; }
   .my { font-family: 'Noto Sans Myanmar'; }
   .latin { font-family: 'Noto Sans'; }
+  /* Chromium moves full width punctuation together without it */
+  .ja, .zh, .tw { text-spacing-trim: space-all; }
+  .ja { font-family: 'Noto Sans JP'; }
+  .zh { font-family: 'Noto Sans SC'; }
+  .tw { font-family: 'Noto Sans TC'; }
 </style>
 <div class="ar">السلام على من في بيتي الذي</div>
 <div class="ar">بِسْمِ ٱللَّهِ ٱلرَّحْمَٰنِ ٱلرَّحِيمِ</div>
@@ -47,6 +52,12 @@
 <div class="vertical hi">हिन्दी र्कि</div>
 <div class="vertical ar" style="writing-mode: vertical-lr">ٱلرَّحِيمِ على</div>
 <div class="vertical ar" style="writing-mode: sideways-lr">بِسْمِ في بيتي</div>
+<!-- Punctuation, small kana and the prolonged sound mark have glyphs of their own in vertical text;
+     the combining mark takes its letter through HarfBuzz -->
+<div class="vertical ja" lang="ja">長。「ッ」、（三）ー</div>
+<div class="vertical ja" lang="ja">か&#x309a;。「か&#x309a;」、き&#x309a;ー</div>
+<div class="vertical zh" lang="zh-CN">你，直。《书》、！</div>
+<div class="vertical tw" lang="zh-TW">你，直。《書》、！</div>
 <!-- Emphasis marks: their place differs between the browsers, checked on its own -->
 <div class="ar" style="height: 96px; clear: left; text-emphasis: filled dot red; font-size: 40px">في بيتي على</div>
 <div class="latin" style="height: 96px; text-emphasis: filled circle red">a&nbsp;&nbsp;b&nbsp;&nbsp;c</div>
