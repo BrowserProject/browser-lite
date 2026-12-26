@@ -69,7 +69,7 @@ ran before the messages of ports and workers posted before its deadline) comes a
   through `tools/icu-data.mjs`; its word break rules are Chrome's, `tools/icu-word-rules.cpp`).
   `BL_PRE_JS` is the only list of the `--pre-js` files. After the link `tools/stack-guards.mjs`
   guards the recursive functions (#815) and `tools/split-engine.mjs` splits `engine.wasm` (`BROWSER_LITE_SPLIT_ENGINE`, #238). Also
-  builds the native tests of WTF and Skia (`tests/engine/wtf-tests.cpp` and `skia-tests.cpp`, `wtf-tests.js`).
+  builds the native tests of WTF, Skia and the commit logs (`tests/engine/*.cpp`, `wtf-tests.js`).
 - `lazy-prefetch.txt`: files of `lazy/` the engine fetches in the background once it runs (data
   package, #240).
 - `lazy-idle.txt`: files of `lazy/` that load into memory in idle time once the first page loaded,
@@ -181,7 +181,7 @@ ran before the messages of ports and workers posted before its deadline) comes a
     `HttpAuth.cpp` (401 with Basic and Digest: stored credentials, the host's sign-in prompt),
     `ViewSource.cpp` (`view-source:` pages: the source of the address with numbered lines),
     `PlatformStrategies.cpp`, `ErrorPage.cpp`
-  - Storage: `Storage.cpp`, `MemoryVFS.cpp` (SQLite in memory, written by its storage thread),
+  - Storage: `Storage.cpp`, `MemoryVFS.cpp` (SQLite in memory, written by a storage thread, its commit logs by another one; the commits of a page that is left, #906), `CommitLog.cpp` (the format of the logs and what a replay takes),
     `CookieJarWasm.cpp` (`document.cookie` and the Cookie Store API, which SameSite cookies a
     document may use, #785), `BroadcastChannels.cpp` (BroadcastChannel between the views and
     workers, #793), `CryptoKeys.cpp` (CryptoKeys in `structuredClone`,

@@ -1,5 +1,6 @@
 import { checkNamespace } from './config.js';
 import { BrowserLiteError } from './errors.js';
+import { bytesToBase64 } from './util.js';
 
 /** How long another holder may take to release the lock, for example the page before a reload. */
 const LOCK_TIMEOUT = 3000;
@@ -63,6 +64,64 @@ export async function namespaceDirectory(
 }
 
 /**
+ * Commits of the pages' databases the engine could not write any more when its page was left (in
+ * Safari the OPFS needs the main thread, which waits then). localStorage takes them within the
+ * event, the next start gives them back to the engine.
+ */
+const leftCommitsKey = (namespace: string) => `${namespace}-commits`;
+
+/**
+ * Keeps the commits of the engine that ends, or what the next one could not write to the disk; none
+ * once it has them all. False when there is no room for them.
+ */
+export function keepCommits(namespace: string, commits: Uint8Array): boolean {
+  if (!commits.length) {
+    forgetLeftCommits(namespace);
+    return true;
+  }
+  try {
+    localStorage.setItem(leftCommitsKey(namespace), bytesToBase64(commits));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** The kept commits in base64, null without any. */
+export function leftCommits(namespace: string): string | null {
+  try {
+    return localStorage.getItem(leftCommitsKey(namespace));
+  } catch {
+    return null;
+  }
+}
+
+function forgetLeftCommits(namespace: string): void {
+  try {
+    localStorage.removeItem(leftCommitsKey(namespace));
+  } catch {
+    // No localStorage: nothing was kept
+  }
+}
+
+/** How long the files of an engine that just ended may stay locked. */
+const UNLOCK_TIMEOUT = 2000;
+
+async function removeDirectory(parent: FileSystemDirectoryHandle, name: string): Promise<void> {
+  for (const end = performance.now() + UNLOCK_TIMEOUT; ; ) {
+    try {
+      return await parent.removeEntry(name, { recursive: true });
+    } catch (error) {
+      const reason = (error as DOMException)?.name;
+      if (reason === 'NotFoundError') return;
+      // Safari closes the files of a terminated worker a moment later
+      if (reason !== 'NoModificationAllowedError' || performance.now() > end) throw error;
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+  }
+}
+
+/**
  * Deletes everything a browser stored under the namespace: its OPFS directory and its caches.
  * Throws BrowserLiteError('storage-locked') while a browser of this origin uses it.
  */
@@ -70,9 +129,8 @@ export async function clearStorage(namespace?: string): Promise<void> {
   const name = checkNamespace(namespace);
   const clear = async () => {
     const root = await navigator.storage?.getDirectory?.().catch(() => null);
-    await root?.removeEntry(name, { recursive: true }).catch((error: DOMException) => {
-      if (error?.name !== 'NotFoundError') throw error;
-    });
+    if (root) await removeDirectory(root, name);
+    forgetLeftCommits(name);
     if (typeof caches !== 'undefined')
       for (const key of await caches.keys())
         if (key.startsWith(`${name}-`)) await caches.delete(key);

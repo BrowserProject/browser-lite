@@ -246,8 +246,12 @@ page (#227).
 - `storage.persistent: false` keeps everything in memory (no OPFS, no HTTP cache).
 - The core does not call `navigator.storage.persist()`; call it yourself if the browser data must
   not be evicted under storage pressure.
-- `clearStorage(namespace)` deletes the OPFS directory and all Cache API caches of a namespace;
-  it throws `storage-locked` while a browser uses it. `browser.storage.clearCaches()` empties
+- When a page is left while the engine still writes, the core keeps the last commits of the sites'
+  databases in the localStorage of your origin (`<ns>-commits`) until the next start with that
+  namespace: at most 700,000 characters of the about 5 million a browser gives an origin. Leave that
+  much free; without room for them only the changes of the last moment are lost (#906).
+- `clearStorage(namespace)` deletes the OPFS directory, all Cache API caches and `<ns>-commits` of a
+  namespace; it throws `storage-locked` while a browser uses it. `browser.storage.clearCaches()` empties
   only the HTTP cache.
 - `storage.beforeStart(dir)` runs before the engine starts (for example `@browser-lite/profile`).
   Bound the duration of your hook. If engine loading fails during the hook, the storage
@@ -395,7 +399,10 @@ of `context.storage` (default in memory), for example in your user's profile.
   A menu or sheet open over the view closes first, like Chrome on Android and Safari: the
   overlays of `@browser-lite/ui` register as close watchers, `closeNewest()` closes the newest
   and returns false when none was open; keep your entry while `closeWatched()` (#558).
-- Storage is flushed when the page hides; `browser.storage.flush(waitMs)` writes at once.
+- Storage is flushed when the page hides; `browser.storage.flush(waitMs)` writes at once. What
+  the pages stored right before the page is left is there at the next start. Exceptions: transactions
+  of IndexedDB that are not complete yet and do not fit in the 512 KB of `<ns>-commits`, and a page
+  whose script runs right then: leaving waits 0.7 s for it, and its last changes of localStorage are lost (#906). The databases stay whole either way.
 - When the page is left (`pagehide`, also into the back-forward cache) the browser ends like
   `destroy()`, without events: the page can no longer react. A page shown again from the
   back-forward cache (`pageshow` with `persisted`) finds the browser with `state` `'destroyed'`

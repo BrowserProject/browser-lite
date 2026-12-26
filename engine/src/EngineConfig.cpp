@@ -10,6 +10,7 @@
 #include <sys/stat.h>
 #include <WebCore/WasmPlatform.h>
 #include <wtf/NeverDestroyed.h>
+#include <wtf/text/Base64.h>
 
 namespace BrowserLite {
 
@@ -124,6 +125,15 @@ static void installExtraCertificates()
         }
     }
     unsetenv("BL_EXTRA_CA");
+}
+
+Vector<uint8_t> takeLeftCommits()
+{
+    Vector<uint8_t> commits;
+    if (const char* text = value("BL_LEFT_COMMITS"))
+        commits = base64Decode(unsafeSpan(text)).value_or(Vector<uint8_t> { });
+    unsetenv("BL_LEFT_COMMITS");
+    return commits;
 }
 
 void loadEngineConfig()

@@ -35,7 +35,7 @@ import { Requests } from './requests.js';
 import { Screen } from './screen.js';
 import { ServiceRegistry } from './service-context.js';
 import { registerServiceWorker } from './service-worker.js';
-import { holdStorageLock, namespaceDirectory } from './storage.js';
+import { holdStorageLock, keepCommits, leftCommits, namespaceDirectory } from './storage.js';
 import { checkSupport } from './support.js';
 import type {
   Browser,
@@ -81,6 +81,10 @@ function logConsoleMessage(prefix: string, { level, message, source, line }: Con
 const MAX_CRASH_REASON = 4096;
 // Run dependency of the engine module: main() waits for the storage (prepareStorage)
 const STORAGE_DEPENDENCY = 'bl-storage';
+// How long the page waits for the last writes of the engine when it is left (ms)
+const LEAVE_WAIT = 500;
+// The same when the engine crashed: its thread may not answer any more
+const CRASH_WAIT = 100;
 
 type EventHandler = (
   data: Record<string, unknown>,
@@ -145,6 +149,11 @@ class StorageImpl implements BrowserStorage {
 
   flush(waitMs = 0): void {
     if (this.persistent && this.browser.ready) this.browser.module._bl_storage_flush(waitMs);
+  }
+
+  /** The engine is about to end: what the pages stored last is there at the next start. */
+  leave(waitMs = LEAVE_WAIT): void {
+    if (this.persistent && this.browser.ready) this.browser.module._bl_storage_leave(waitMs);
   }
 
   async clearCaches(): Promise<void> {
@@ -267,6 +276,8 @@ class BrowserImpl implements Browser, ViewHost {
         void storage.then((persistent) => {
           if (signal.aborted) return;
           Object.assign(module.ENV, engineEnv(config, features, persistent));
+          const commits = persistent ? leftCommits(config.namespace) : null;
+          if (commits) module.ENV.BL_LEFT_COMMITS = commits;
           module.removeRunDependency(STORAGE_DEPENDENCY);
         });
       },
@@ -293,8 +304,7 @@ class BrowserImpl implements Browser, ViewHost {
     // no crash then. A page that is left ends its engine after a last write (leave), also one
     // that goes into the back-forward cache: there Safari keeps the engine's memory, address
     // space and OPFS files, so a new start in the same tab fails, and it gives up the storage lock
-    // of the cached page. Firefox does not let the engine write while pagehide waits on the main
-    // thread, Chromium does.
+    // of the cached page.
     let leaving = false;
     addEventListener(
       'pagehide',
@@ -460,6 +470,7 @@ class BrowserImpl implements Browser, ViewHost {
         this.views.get(view)?.needsFrame();
       },
       onEngineDownloadData: (id, bytes) => this.downloads.data(id, bytes),
+      onEngineLeftCommits: (commits) => keepCommits(this.config.namespace, commits),
       onEnginePrint: (view, bytes, title) =>
         this.views
           .get(view)
@@ -797,6 +808,13 @@ class BrowserImpl implements Browser, ViewHost {
       return;
     }
     if (this.phase !== 'ready') return;
+    // The commits not on disk yet, for the next start. Also when the page is left right now: WebKit
+    // ends what it loads before pagehide, and a worker of the engine that does not load is a crash
+    try {
+      this.storage.leave(CRASH_WAIT);
+    } catch {
+      // Memory of a crashed engine
+    }
     this.phase = 'crashed';
     console.error('[browser-lite] engine crashed:', reason);
     this.watchdog.stop();
@@ -811,7 +829,7 @@ class BrowserImpl implements Browser, ViewHost {
   async destroy(): Promise<void> {
     // Answer open dialogs, so their pages finish their scripts before the flush
     this.requests.closeDialogs();
-    if (this.ready) this.storage.flush(500);
+    this.storage.leave();
     this.watchdog.stop();
     this.requests.abortAll();
     this.downloads.abortAll();
@@ -831,7 +849,7 @@ class BrowserImpl implements Browser, ViewHost {
    */
   private leave(): void {
     if (this.phase === 'destroyed') return;
-    if (this.ready) this.storage.flush(500);
+    this.storage.leave();
     this.watchdog.stop();
     this.stopEngine();
   }

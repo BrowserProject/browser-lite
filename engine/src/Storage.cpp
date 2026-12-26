@@ -6,6 +6,7 @@
 #include "config.h"
 #include "Storage.h"
 
+#include "Host.h"
 #include "MemoryVFS.h"
 #include "StorageTracker.h"
 #include "WebDatabaseProvider.h"
@@ -209,6 +210,7 @@ void initializeStorage()
     FileSystem::makeAllDirectories(temporaryDirectory);
     // SQLite databases under /data in WASM memory (MemoryVFS.cpp)
     registerMemoryVFS();
+    restoreCommits(takeLeftCommits().span(), sendLeftCommits);
     FileSystem::makeAllDirectories(localStorageDirectory);
     FileSystem::makeAllDirectories(indexedDBDirectory);
     WebKit::StorageTracker::initializeTracker(localStorageDirectory, nullptr);
@@ -223,6 +225,11 @@ WebCore::StorageNamespaceProvider& storageNamespaceProvider()
 {
     static NeverDestroyed<Ref<WebKit::WebStorageNamespaceProvider>> provider = WebKit::WebStorageNamespaceProvider::create(localStorageDirectory);
     return provider.get();
+}
+
+void commitLocalStorage(Function<void()>&& committed)
+{
+    WebKit::WebStorageNamespaceProvider::syncLocalStorage(WTF::move(committed));
 }
 
 WebCore::DatabaseProvider& databaseProvider()

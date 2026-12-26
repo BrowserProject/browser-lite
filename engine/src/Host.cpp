@@ -3,7 +3,10 @@
 
 #include <cstring>
 #include <emscripten/emscripten.h>
+#include <emscripten/proxying.h>
 #include <emscripten/threading.h>
+#include <memory>
+#include <vector>
 #include "Compositor.h"
 #include "Engine.h"
 #include "WebView.h"
@@ -61,6 +64,11 @@ EM_JS(void, bl_js_forget_worker_canvas, (int viewId), {
         target.scratch.width = 0;
         target.scratch.height = 0;
     }
+});
+
+EM_JS(int, blJsKeepCommits, (const uint8_t* data, size_t size), {
+    data >>>= 0;
+    return Module.onEngineLeftCommits && Module.onEngineLeftCommits(HEAPU8.slice(data, data + size)) ? 1 : 0;
 });
 
 namespace BrowserLite {
@@ -166,6 +174,25 @@ void sendDownloadData(int downloadId, std::span<const uint8_t> data)
             Module.onEngineDownloadData($0, HEAPU8.slice($1, $1 + $2));
         _free($1);
     }, downloadId, copy, data.size());
+}
+
+// Main thread of the host
+static bool s_pageLeft;
+
+bool keepLeftCommits(std::span<const uint8_t> commits)
+{
+    s_pageLeft = true;
+    return blJsKeepCommits(commits.data(), commits.size());
+}
+
+void sendLeftCommits(std::span<const uint8_t> commits)
+{
+    auto* copy = new std::vector<uint8_t>(commits.begin(), commits.end());
+    emscripten_proxy_async(emscripten_proxy_get_system_queue(), emscripten_main_runtime_thread_id(), [](void* argument) {
+        std::unique_ptr<std::vector<uint8_t>> commits(static_cast<std::vector<uint8_t>*>(argument));
+        if (!s_pageLeft)
+            blJsKeepCommits(commits->data(), commits->size());
+    }, copy);
 }
 
 void sendPrintDocument(int viewId, std::span<const uint8_t> data, const String& title)

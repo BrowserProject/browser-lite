@@ -75,6 +75,7 @@ add_executable(BrowserLiteEngine
     ${BL_ENGINE_SRC}/CollationData.cpp
     ${BL_ENGINE_SRC}/FontArrival.cpp
     ${BL_ENGINE_SRC}/FontPrefetch.cpp
+    ${BL_ENGINE_SRC}/CommitLog.cpp
     ${BL_ENGINE_SRC}/MemoryVFS.cpp
     ${BL_ENGINE_SRC}/MemoryWatch.cpp
     ${BL_ENGINE_SRC}/QueuedCalls.cpp
@@ -412,14 +413,18 @@ set_property(TARGET BrowserLiteEngine APPEND PROPERTY LINK_DEPENDS
 )
 
 # Native tests of the WTF and Skia fixes in engine/patches (tests/engine/wtf-tests.cpp and
-# skia-tests.cpp), run in node by tests/engine/wtf-test.mjs: bin/wtf-tests.js and wtf-tests.wasm
+# skia-tests.cpp) and of the commit logs (commit-log-tests.cpp), run in node by
+# tests/engine/wtf-test.mjs: bin/wtf-tests.js and wtf-tests.wasm
 add_executable(BrowserLiteWTFTests
     ${BROWSER_LITE_ENGINE_DIR}/../tests/engine/skia-tests.cpp
     ${BROWSER_LITE_ENGINE_DIR}/../tests/engine/wtf-tests.cpp
+    ${BROWSER_LITE_ENGINE_DIR}/../tests/engine/commit-log-tests.cpp
+    ${BL_ENGINE_SRC}/CommitLog.cpp
     ${BL_ENGINE_SRC}/QueuedCalls.cpp
 )
 set_target_properties(BrowserLiteWTFTests PROPERTIES OUTPUT_NAME wtf-tests)
 target_include_directories(BrowserLiteWTFTests PRIVATE
+    ${BL_ENGINE_SRC}
     ${WebCore_INCLUDE_DIRECTORIES}
     ${WebCore_PRIVATE_INCLUDE_DIRECTORIES}
 )

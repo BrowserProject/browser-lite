@@ -1,0 +1,425 @@
+diff --git a/Source/WebCore/Modules/indexeddb/IDBTransaction.cpp b/Source/WebCore/Modules/indexeddb/IDBTransaction.cpp
+index 1ab08434b..fb3f93e9a 100644
+--- a/Source/WebCore/Modules/indexeddb/IDBTransaction.cpp
++++ b/Source/WebCore/Modules/indexeddb/IDBTransaction.cpp
+@@ -66,6 +66,9 @@ using namespace JSC;
+ WTF_MAKE_TZONE_ALLOCATED_IMPL(IDBTransaction);
+ 
+ std::atomic<unsigned> IDBTransaction::numberOfIDBTransactions { 0 };
++#if PLATFORM(WASM)
++std::atomic<unsigned> IDBTransaction::numberOfUnfinishedWrites { 0 };
++#endif
+ 
+ Ref<IDBTransaction> IDBTransaction::create(IDBDatabase& database, const IDBTransactionInfo& info)
+ {
+@@ -93,6 +96,10 @@ IDBTransaction::IDBTransaction(IDBDatabase& database, const IDBTransactionInfo&
+     ASSERT(canCurrentThreadAccessThreadLocalData(m_database->originThread()));
+ 
+     ++numberOfIDBTransactions;
++#if PLATFORM(WASM)
++    if (!isReadOnly())
++        ++numberOfUnfinishedWrites;
++#endif
+ 
+     if (m_info.mode() == IDBTransactionMode::Versionchange) {
+         ASSERT(m_openDBRequest);
+@@ -115,6 +122,10 @@ IDBTransaction::IDBTransaction(IDBDatabase& database, const IDBTransactionInfo&
+ IDBTransaction::~IDBTransaction()
+ {
+     --numberOfIDBTransactions;
++#if PLATFORM(WASM)
++    if (!isReadOnly() && !isFinished())
++        --numberOfUnfinishedWrites;
++#endif
+     ASSERT(canCurrentThreadAccessThreadLocalData(m_database->originThread()));
+ }
+ 
+@@ -522,6 +533,10 @@ void IDBTransaction::finishAbortOrCommit()
+     ASSERT(canCurrentThreadAccessThreadLocalData(m_database->originThread()));
+ 
+     m_state = IndexedDB::TransactionState::Finished;
++#if PLATFORM(WASM)
++    if (!isReadOnly())
++        --numberOfUnfinishedWrites;
++#endif
+ }
+ 
+ void IDBTransaction::didStart(const IDBError& error)
+diff --git a/Source/WebCore/Modules/indexeddb/IDBTransaction.h b/Source/WebCore/Modules/indexeddb/IDBTransaction.h
+index 6783ba3df..ced43fa65 100644
+--- a/Source/WebCore/Modules/indexeddb/IDBTransaction.h
++++ b/Source/WebCore/Modules/indexeddb/IDBTransaction.h
+@@ -155,6 +155,10 @@ public:
+     template<typename Visitor> void visitReferencedObjectStoresInGCThread(Visitor&) const;
+ 
+     WEBCORE_EXPORT static std::atomic<unsigned> numberOfIDBTransactions;
++#if PLATFORM(WASM)
++    // Transactions that may write and did not finish yet, of all threads
++    WEBCORE_EXPORT static std::atomic<unsigned> numberOfUnfinishedWrites;
++#endif
+ 
+     // ActiveDOMObject.
+     void stop() final;
+diff --git a/Source/WebCore/platform/sql/SQLiteDatabase.cpp b/Source/WebCore/platform/sql/SQLiteDatabase.cpp
+index 90d51dc84..553d30372 100644
+--- a/Source/WebCore/platform/sql/SQLiteDatabase.cpp
++++ b/Source/WebCore/platform/sql/SQLiteDatabase.cpp
+@@ -191,12 +191,15 @@ bool SQLiteDatabase::open(const String& filename, OpenMode openMode, OptionSet<O
+         if (openMode != OpenMode::ReadOnly && !useWALJournalMode())
+             return false;
+ 
++#if !PLATFORM(WASM)
++        // The engine has it in memory (engine/src/MemoryVFS.cpp)
+         auto shmFileName = makeString(filename, "-shm"_s);
+         if (FileSystem::fileExists(shmFileName) && !FileSystem::isSafeToUseMemoryMapForPath(shmFileName)) {
+             RELEASE_LOG_FAULT(SQLDatabase, "Opened an SQLite database with a Class A -shm file. This may trigger a crash when the user locks the device. (%s)", shmFileName.latin1().data());
+             if (!FileSystem::makeSafeToUseMemoryMapForPath(shmFileName))
+                 return false;
+         }
++#endif
+     }
+ 
+     closeDatabase.release();
+diff --git a/Source/WebKitLegacy/Storage/StorageAreaImpl.cpp b/Source/WebKitLegacy/Storage/StorageAreaImpl.cpp
+index 56a6fd81d..3bed508b1 100644
+--- a/Source/WebKitLegacy/Storage/StorageAreaImpl.cpp
++++ b/Source/WebKitLegacy/Storage/StorageAreaImpl.cpp
+@@ -215,7 +215,6 @@ void StorageAreaImpl::clearForOriginDeletion()
+ void StorageAreaImpl::sync()
+ {
+     ASSERT(!m_isShutdown);
+-    blockUntilImportComplete();
+ 
+     if (m_storageAreaSync)
+         m_storageAreaSync->scheduleSync();
+diff --git a/Source/WebKitLegacy/Storage/StorageAreaSync.cpp b/Source/WebKitLegacy/Storage/StorageAreaSync.cpp
+index ebdbff799..ec275b965 100644
+--- a/Source/WebKitLegacy/Storage/StorageAreaSync.cpp
++++ b/Source/WebKitLegacy/Storage/StorageAreaSync.cpp
+@@ -42,11 +42,26 @@ namespace WebKit {
+ 
+ // If the StorageArea undergoes rapid changes, don't sync each change to disk.
+ // Instead, queue up a batch of items to sync and actually do the sync at the following interval.
++#if PLATFORM(WASM)
++// Safari closes a tab without telling its page: what is still queued then is lost. A sync does not
++// wait for the disk (engine/src/MemoryVFS.cpp)
++static const Seconds StorageSyncInterval { 10_ms };
++// A page that changes localStorage all the time, for example in each frame, gets a transaction only
++// every ten times what the last one took, within these limits
++static constexpr Seconds minimumSyncPeriod { 50_ms };
++static constexpr Seconds maximumSyncPeriod { 100_ms };
++#else
+ static const Seconds StorageSyncInterval { 1_s };
++#endif
+ 
+ // A sane limit on how many items we'll schedule to sync all at once.  This makes it
+ // much harder to starve the rest of LocalStorage and the OS's IO subsystem in general.
++#if PLATFORM(WASM)
++// None here: a part of the changes would be any of them, not the oldest
++static const int MaxiumItemsToSync = std::numeric_limits<int>::max();
++#else
+ static const int MaxiumItemsToSync = 100;
++#endif
+ 
+ inline StorageAreaSync::StorageAreaSync(RefPtr<StorageSyncManager>&& storageSyncManager, Ref<StorageAreaImpl>&& storageArea, const String& databaseIdentifier)
+     : m_syncTimer(*this, &StorageAreaSync::syncTimerFired)
+@@ -104,7 +119,7 @@ void StorageAreaSync::scheduleFinalSync()
+     // FIXME: This is synchronous. We should do it on the background process, but
+     // we should do it safely.
+     m_finalSyncScheduled = true;
+-    syncTimerFired();
++    syncChanges(AllAtOnce::Yes);
+ 
+     RefPtr<StorageAreaSync> protector(this);
+     m_syncManager->dispatch([protector] {
+@@ -112,6 +127,17 @@ void StorageAreaSync::scheduleFinalSync()
+     });
+ }
+ 
++void StorageAreaSync::startSyncTimer()
++{
++#if PLATFORM(WASM)
++    Locker locker { m_syncLock };
++    auto period = std::clamp(m_lastSyncDuration * 10, minimumSyncPeriod, maximumSyncPeriod);
++    m_syncTimer.startOneShot(std::max(StorageSyncInterval, m_lastSync + period - MonotonicTime::now()));
++#else
++    m_syncTimer.startOneShot(StorageSyncInterval);
++#endif
++}
++
+ void StorageAreaSync::scheduleItemForSync(const String& key, const String& value)
+ {
+     ASSERT(isMainThread());
+@@ -119,7 +145,7 @@ void StorageAreaSync::scheduleItemForSync(const String& key, const String& value
+ 
+     m_changedItems.set(key, value);
+     if (!m_syncTimer.isActive()) {
+-        m_syncTimer.startOneShot(StorageSyncInterval);
++        startSyncTimer();
+ 
+         // The following is balanced by the call to enableSuddenTermination in the
+         // syncTimerFired function.
+@@ -135,7 +161,7 @@ void StorageAreaSync::scheduleClear()
+     m_changedItems.clear();
+     m_itemsCleared = true;
+     if (!m_syncTimer.isActive()) {
+-        m_syncTimer.startOneShot(StorageSyncInterval);
++        startSyncTimer();
+ 
+         // The following is balanced by the call to enableSuddenTermination in the
+         // syncTimerFired function.
+@@ -163,6 +189,11 @@ void StorageAreaSync::scheduleCloseDatabase()
+ }
+ 
+ void StorageAreaSync::syncTimerFired()
++{
++    syncChanges(AllAtOnce::No);
++}
++
++void StorageAreaSync::syncChanges(AllAtOnce allAtOnce)
+ {
+     ASSERT(isMainThread());
+ 
+@@ -172,7 +203,7 @@ void StorageAreaSync::syncTimerFired()
+ 
+         // Do not schedule another sync if we're still trying to complete the
+         // previous one. But, if we're shutting down, schedule it anyway.
+-        if (m_syncInProgress && !m_finalSyncScheduled) {
++        if (m_syncInProgress && allAtOnce == AllAtOnce::No) {
+             ASSERT(!m_syncTimer.isActive());
+             m_syncTimer.startOneShot(StorageSyncInterval);
+             return;
+@@ -187,7 +218,7 @@ void StorageAreaSync::syncTimerFired()
+         HashMap<String, String>::iterator changed_it = m_changedItems.begin();
+         HashMap<String, String>::iterator changed_end = m_changedItems.end();
+         for (int count = 0; changed_it != changed_end; ++count, ++changed_it) {
+-            if (count >= MaxiumItemsToSync && !m_finalSyncScheduled) {
++            if (count >= MaxiumItemsToSync && allAtOnce == AllAtOnce::No) {
+                 partialSync = true;
+                 break;
+             }
+@@ -204,6 +235,9 @@ void StorageAreaSync::syncTimerFired()
+                 m_changedItems.remove(pending_it->key);
+         }
+ 
++#if PLATFORM(WASM)
++        m_lastSync = MonotonicTime::now();
++#endif
+         if (!m_syncScheduled) {
+             m_syncScheduled = true;
+ 
+@@ -241,7 +275,7 @@ void StorageAreaSync::openDatabase(OpenDatabaseParamType openingStrategy)
+ 
+     String databaseFilename = m_syncManager->fullDatabaseFilename(m_databaseIdentifier);
+ 
+-    if (!FileSystem::fileExists(databaseFilename) && openingStrategy == SkipIfNonExistent)
++    if (openingStrategy == SkipIfNonExistent && !StorageTracker::databaseExists(databaseFilename))
+         return;
+ 
+     if (databaseFilename.isEmpty()) {
+@@ -412,6 +446,10 @@ void StorageAreaSync::sync(bool clearItems, const HashMap<String, String>& items
+     
+     SQLiteTransactionInProgressAutoCounter transactionCounter;
+ 
++    // One transaction with the new items: a clear() alone on the disk would lose the old and the new ones
++    SQLiteTransaction transaction(m_database);
++    transaction.begin();
++
+     // If the clear flag is set, then we clear all items out before we write any new ones in.
+     if (clearItems) {
+         auto clear = m_database->prepareStatement("DELETE FROM ItemTable"_s);
+@@ -441,8 +479,6 @@ void StorageAreaSync::sync(bool clearItems, const HashMap<String, String>& items
+ 
+     HashMap<String, String>::const_iterator end = items.end();
+ 
+-    SQLiteTransaction transaction(m_database);
+-    transaction.begin();
+     for (HashMap<String, String>::const_iterator it = items.begin(); it != end; ++it) {
+         // Based on the null-ness of the second argument, decide whether this is an insert or a delete.
+         auto& query = it->value.isNull() ? remove : insert;
+@@ -483,10 +519,16 @@ void StorageAreaSync::performSync()
+         m_syncInProgress = true;
+     }
+ 
++#if PLATFORM(WASM)
++    auto start = MonotonicTime::now();
++#endif
+     sync(clearItems, items);
+ 
+     {
+         Locker locker { m_syncLock };
++#if PLATFORM(WASM)
++        m_lastSyncDuration = MonotonicTime::now() - start;
++#endif
+         m_syncInProgress = false;
+     }
+ 
+@@ -533,7 +575,11 @@ void StorageAreaSync::deleteEmptyDatabase()
+ 
+ void StorageAreaSync::scheduleSync()
+ {
+-    syncTimerFired();
++    // Nothing changed since the last sync
++    if (!m_syncTimer.isActive())
++        return;
++    m_syncTimer.stop();
++    syncChanges(AllAtOnce::Yes);
+ }
+ 
+ } // namespace WebCore
+diff --git a/Source/WebKitLegacy/Storage/StorageAreaSync.h b/Source/WebKitLegacy/Storage/StorageAreaSync.h
+index e0162eb34..49e625cf5 100644
+--- a/Source/WebKitLegacy/Storage/StorageAreaSync.h
++++ b/Source/WebKitLegacy/Storage/StorageAreaSync.h
+@@ -83,7 +83,10 @@ private:
+         SkipIfNonExistent
+     };
+ 
++    enum class AllAtOnce : bool { No, Yes };
++    void startSyncTimer();
+     void syncTimerFired();
++    void syncChanges(AllAtOnce);
+     void openDatabase(OpenDatabaseParamType openingStrategy);
+     void sync(bool clearItems, const HashMap<String, String>& items);
+ 
+@@ -94,6 +97,10 @@ private:
+     bool m_clearItemsWhileSyncing;
+     bool m_syncScheduled;
+     bool m_syncInProgress;
++#if PLATFORM(WASM)
++    MonotonicTime m_lastSync;
++    Seconds m_lastSyncDuration;
++#endif
+     bool m_databaseOpenFailed;
+ 
+     bool m_syncCloseDatabase;
+diff --git a/Source/WebKitLegacy/Storage/StorageNamespaceImpl.cpp b/Source/WebKitLegacy/Storage/StorageNamespaceImpl.cpp
+index 60e633ccb..db27cd628 100644
+--- a/Source/WebKitLegacy/Storage/StorageNamespaceImpl.cpp
++++ b/Source/WebKitLegacy/Storage/StorageNamespaceImpl.cpp
+@@ -153,12 +153,16 @@ void StorageNamespaceImpl::clearAllOriginsForDeletion()
+         it->value->clearForOriginDeletion();
+ }
+     
+-void StorageNamespaceImpl::sync()
++void StorageNamespaceImpl::sync(Function<void()>&& completionHandler)
+ {
+     ASSERT(isMainThread());
+     StorageAreaMap::iterator end = m_storageAreaMap.end();
+     for (StorageAreaMap::iterator it = m_storageAreaMap.begin(); it != end; ++it)
+         it->value->sync();
++    if (m_syncManager && !m_isShutdown)
++        m_syncManager->dispatch(WTF::move(completionHandler));
++    else
++        completionHandler();
+ }
+ 
+ void StorageNamespaceImpl::closeIdleLocalStorageDatabases()
+diff --git a/Source/WebKitLegacy/Storage/StorageNamespaceImpl.h b/Source/WebKitLegacy/Storage/StorageNamespaceImpl.h
+index c58afab2c..ce296ae20 100644
+--- a/Source/WebKitLegacy/Storage/StorageNamespaceImpl.h
++++ b/Source/WebKitLegacy/Storage/StorageNamespaceImpl.h
+@@ -52,7 +52,8 @@ public:
+     // a sync and for StorageAreaSync to recreate the backing db file.
+     void clearOriginForDeletion(const WebCore::SecurityOriginData&);
+     void clearAllOriginsForDeletion();
+-    void sync();
++    // completionHandler runs on the thread of the databases after the changes of all areas
++    void sync(Function<void()>&& completionHandler);
+     void closeIdleLocalStorageDatabases();
+ 
+     PAL::SessionID sessionID() const final { return m_sessionID; }
+diff --git a/Source/WebKitLegacy/Storage/StorageTracker.cpp b/Source/WebKitLegacy/Storage/StorageTracker.cpp
+index 500d97bf7..f0adcb20c 100644
+--- a/Source/WebKitLegacy/Storage/StorageTracker.cpp
++++ b/Source/WebKitLegacy/Storage/StorageTracker.cpp
+@@ -39,6 +39,11 @@
+ #include <wtf/TZoneMallocInlines.h>
+ #include <wtf/Vector.h>
+ #include <wtf/text/CString.h>
++#include <wtf/text/MakeString.h>
++
++#if PLATFORM(WASM)
++#include <sqlite3.h>
++#endif
+ 
+ #if PLATFORM(COCOA)
+ #include <pal/spi/cocoa/SQLite3SPI.h>
+@@ -121,6 +126,18 @@ static bool ensureDatabaseFileExists(const String& fileName, bool createIfDoesNo
+     return FileSystem::fileExists(fileName);
+ }
+ 
++bool StorageTracker::databaseExists(const String& path)
++{
++#if PLATFORM(WASM)
++    // Also one that so far only has a log of commits next to it (engine/src/MemoryVFS.cpp)
++    auto* vfs = sqlite3_vfs_find(nullptr);
++    int exists = 0;
++    return vfs->xAccess(vfs, path.utf8().data(), SQLITE_ACCESS_EXISTS, &exists) == SQLITE_OK && exists;
++#else
++    return FileSystem::fileExists(path);
++#endif
++}
++
+ void StorageTracker::openTrackerDatabase(bool createIfDoesNotExist)
+ {
+     ASSERT(m_isActive);
+@@ -274,6 +291,8 @@ void StorageTracker::syncFileSystemAndTrackerDatabase()
+         const String& originIdentifier = *it;
+         if (foundOrigins.contains(originIdentifier))
+             continue;
++        if (databaseExists(FileSystem::pathByAppendingComponent(m_storageDirectoryPath, makeString(originIdentifier, fileExtension))))
++            continue;
+ 
+         callOnMainThread([this, originIdentifier = originIdentifier.isolatedCopy()] {
+             deleteOriginWithIdentifier(originIdentifier);
+diff --git a/Source/WebKitLegacy/Storage/StorageTracker.h b/Source/WebKitLegacy/Storage/StorageTracker.h
+index 030d6a543..6856a3ae9 100644
+--- a/Source/WebKitLegacy/Storage/StorageTracker.h
++++ b/Source/WebKitLegacy/Storage/StorageTracker.h
+@@ -49,6 +49,8 @@ class StorageTracker {
+ public:
+     static void NODELETE initializeTracker(const String& storagePath, WebCore::StorageTrackerClient*);
+     static StorageTracker& tracker();
++    // From any thread
++    static bool databaseExists(const String& path);
+ 
+     void setOriginDetails(const String& originIdentifier, const String& databaseFile);
+     
+diff --git a/Source/WebKitLegacy/Storage/WebStorageNamespaceProvider.cpp b/Source/WebKitLegacy/Storage/WebStorageNamespaceProvider.cpp
+index fad12202b..32166391e 100644
+--- a/Source/WebKitLegacy/Storage/WebStorageNamespaceProvider.cpp
++++ b/Source/WebKitLegacy/Storage/WebStorageNamespaceProvider.cpp
+@@ -90,12 +90,14 @@ void WebStorageNamespaceProvider::closeIdleLocalStorageDatabases()
+     }
+ }
+ 
+-void WebStorageNamespaceProvider::syncLocalStorage()
++void WebStorageNamespaceProvider::syncLocalStorage(Function<void()>&& completionHandler)
+ {
++    // The engine has one namespace
+     for (const auto& storageNamespaceProvider : storageNamespaceProviders()) {
+         if (RefPtr localStorageNamespace = storageNamespaceProvider->optionalLocalStorageNamespace())
+-            static_cast<StorageNamespaceImpl&>(*localStorageNamespace).sync();
++            return static_cast<StorageNamespaceImpl&>(*localStorageNamespace).sync(WTF::move(completionHandler));
+     }
++    completionHandler();
+ }
+ 
+ Ref<StorageNamespace> WebStorageNamespaceProvider::createLocalStorageNamespace(unsigned quota, PAL::SessionID sessionID)
+diff --git a/Source/WebKitLegacy/Storage/WebStorageNamespaceProvider.h b/Source/WebKitLegacy/Storage/WebStorageNamespaceProvider.h
+index 04e520d35..3891af104 100644
+--- a/Source/WebKitLegacy/Storage/WebStorageNamespaceProvider.h
++++ b/Source/WebKitLegacy/Storage/WebStorageNamespaceProvider.h
+@@ -45,8 +45,9 @@ public:
+     static void clearLocalStorageForAllOrigins();
+     static void clearLocalStorageForOrigin(const WebCore::SecurityOriginData&);
+     static void closeIdleLocalStorageDatabases();
+-    // DumpRenderTree helper that triggers a StorageArea sync.
+-    static void syncLocalStorage();
++    // Commits all changes of localStorage now, completionHandler may run on the thread of the
++    // databases
++    static void syncLocalStorage(Function<void()>&& completionHandler);
+ 
+ private:
+     explicit WebStorageNamespaceProvider(const String& localStorageDatabasePath);

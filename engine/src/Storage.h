@@ -22,6 +22,9 @@ void initializeStorage();
 
 String cookieDatabasePath();
 WebCore::StorageNamespaceProvider& storageNamespaceProvider();
+// Engine thread: puts all changes to localStorage into its databases now. committed runs on the
+// thread of the databases once they are in
+void commitLocalStorage(Function<void()>&& committed);
 WebCore::DatabaseProvider& databaseProvider();
 
 // IndexedDB limit per origin (BL_INDEXEDDB_QUOTA_MB, otherwise 256 MB) and the

@@ -14,7 +14,9 @@
 // The start also includes a page that runs the libraries of the network thread and the image
 // decoders (#787), whatever the sites run: those threads never return to their event loop, so they
 // cannot take the chunks the host loads and read and compile each one they need themselves. That page
-// also runs painted on the CPU, like in a host without WebGL 2.
+// also runs painted on the CPU, like in a host without WebGL 2. It stores data, and every recording
+// ends with leaving the host page: then no thread can load a chunk in Safari, and the page main
+// thread nowhere (#907).
 // --add runs only these two pages and the given urls and marks what ran as hot in the existing list.
 //
 //   node tools/hot-functions.mjs <engine-dir> [--seconds 25] [--out engine/hot-functions.txt] [--add] [url...]
@@ -193,7 +195,15 @@ async function serveLibraries() {
     body: `<!doctype html><title>Libraries</title><link rel="stylesheet" href="style.css">
 <script src="script.js"></script>
 ${origins.flatMap((origin) => images.map((name) => `<img src="${origin}${name}">`)).join('')}
-<script>fetch('upload', { method: 'POST', body: 'x'.repeat(200000) }).then((r) => r.text());</script>`,
+<script>
+fetch('upload', { method: 'POST', body: 'x'.repeat(200000) }).then((r) => r.text());
+const open = indexedDB.open('libraries', 1);
+open.onupgradeneeded = () => open.result.createObjectStore('values');
+open.onsuccess = () => setInterval(() => {
+  localStorage.setItem('value', Date.now());
+  open.result.transaction('values', 'readwrite').objectStore('values').put(Date.now(), 'value');
+}, 50);
+</script>`,
   };
   return `${origins[0]}/`;
 }
@@ -282,6 +292,7 @@ async function record(context, stack, pages, { lateFonts = false, phone = false 
     }
     console.log(`${url}: ${await page.evaluate(() => document.title)}`);
   }
+  await page.goto('about:blank');
   const complete = new Promise((resolve) => cdp.once('Tracing.tracingComplete', resolve));
   await cdp.send('Tracing.end');
   await complete;

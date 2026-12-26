@@ -1,6 +1,6 @@
-// Native tests of WTF fixes in engine/patches (and of Skia, skia-tests.cpp), built with the engine
-// (target BrowserLiteWTFTests in engine/engine.cmake) and run in node by wtf-test.mjs.
-// Prints "ok <name>" or "FAIL <name>: <reason>" per test; a crash aborts the program.
+// Native tests of WTF fixes in engine/patches, built with the engine (target
+// BrowserLiteWTFTests in engine/engine.cmake) and run in node by wtf-test.mjs.
+// Also the main of the other native tests (native-tests.h). A crash aborts the program.
 // Like Source/WTF/config.h: the WebCore config.h needs the JavaScriptCore headers
 #include "cmakeconfig.h"
 #include <wtf/ExportMacros.h>
@@ -8,6 +8,7 @@
 #include <wtf/TZoneMalloc.h>
 
 #include "../../engine/src/QueuedCalls.h"
+#include "native-tests.h"
 
 #include <atomic>
 #include <cstdio>
@@ -29,13 +30,7 @@
 #include <wtf/text/StringHasherInlines.h>
 #include <wtf/text/StringImpl.h>
 
-// skia-tests.cpp
-bool fillsStayInsideTheirPath();
-bool widePathsAreDrawn();
-
-namespace {
-
-int failures = 0;
+static int failures = 0;
 
 void report(const char* name, bool ok, const char* reason)
 {
@@ -47,6 +42,8 @@ void report(const char* name, bool ok, const char* reason)
     }
     std::fflush(stdout);
 }
+
+namespace {
 
 class TestNode final : public WTF::RedBlackTree<TestNode, int>::Node {
     WTF_MAKE_TZONE_ALLOCATED_INLINE(TestNode);
@@ -289,6 +286,7 @@ int main()
     waitsRunNoQueuedCalls();
     report("fills-stay-inside-their-path", fillsStayInsideTheirPath(), "a point beside the bounds of a path is drawn");
     report("wide-paths-are-drawn", widePathsAreDrawn(), "a path wider than 32767 vanishes");
+    commitLogTests();
     std::printf("%s\n", failures ? "WTF tests failed" : "WTF tests ok");
     return failures ? 1 : 0;
 }

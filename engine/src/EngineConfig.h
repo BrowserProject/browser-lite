@@ -105,6 +105,9 @@ struct EngineConfig {
 void loadEngineConfig();
 const EngineConfig& engineConfig();
 bool featureEnabled(Feature);
+// The commits a left page could not write (BL_LEFT_COMMITS, keepUnsavedCommits in MemoryVFS.h),
+// once: they do not stay in the environment
+Vector<uint8_t> takeLeftCommits();
 // Names of the enabled features as in BL_FEATURES (for the polyfills)
 Vector<String> enabledFeatureNames();
 

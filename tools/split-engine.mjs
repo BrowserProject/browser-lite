@@ -183,10 +183,11 @@ async function main() {
     if (entry?.main) roots.push(name);
   }
   // The host's API (bl_ exports, abi.json) runs on the page main thread, also while the page goes
-  // away (storage flush), when a chunk can no longer be read synchronously
+  // away (storage, end of the threads), when a chunk can no longer be read synchronously
   for (const entry of wasmExports(full)) {
     const name = names.get(entry.index);
-    if (entry.kind === 'function' && /^bl_[a-z]/.test(name ?? '')) roots.push(name);
+    if (entry.kind === 'function' && /^bl_(?:[a-z]|_stop_threads$)/.test(name ?? ''))
+      roots.push(name);
   }
   const edges = await callGraph(input);
   const reached = new Set();

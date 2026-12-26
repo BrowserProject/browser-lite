@@ -330,8 +330,9 @@ export interface BrowserStorage {
   /** OPFS namespace directory, null when memory only. Read only while running. */
   readonly directory: FileSystemDirectoryHandle | null;
   /**
-   * Writes pending databases now; waitMs > 0 blocks up to that long (page hide). Only Chromium
-   * lets the engine write while the main thread waits; elsewhere the writing goes on after it.
+   * Writes pending databases now; waitMs > 0 blocks up to that long. In Safari the engine cannot
+   * write while the main thread waits, the writing goes on after it. When the page is left the
+   * core takes care of the last changes itself.
    */
   flush(waitMs?: number): void;
   /** Clears the HTTP cache of this namespace. */

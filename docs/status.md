@@ -1974,15 +1974,12 @@ browser (Safari keeps Cmd+L, T and W for itself).
    a worker pays off for hosts with long tasks of their own, not for the demo. The demo's own
    biggest long task, the favicon readback from a GPU canvas (0.03 to 3 s per new site in
    headless Chromium), reads back on the CPU since 2026-11-05 (1 ms, #375).
-10. Every SQLite commit still appends its record to the commit log on the committing thread
-   (#302), for cookies the engine thread: one OPFS write per commit, so a slow disk still costs
-   the engine thread one write for each cookie a page sets. The full writes of the databases no
-   longer do (#446): on edition.cnn.com (2026-11-06, loaded machine) the engine thread had
-   stood still for 3 to 13 s writing a 24 KB cookie database frame by frame, now no pointer move
-   waits longer than about 1 s. Each append opens, writes and closes the log, three round trips
-   to the OPFS worker: on nzz.ch's tap (#554) the engine thread waited about 0.1 s for them in
-   6 s. Keeping the log open would save two, but its sync access handle locks the file against
-   the engine of the next page after a reload.
+10. The full writes of the databases do not stop the engine thread any more (#446): on
+   edition.cnn.com (2026-11-06, loaded machine) it had stood still for 3 to 13 s writing a 24 KB
+   cookie database frame by frame, now no pointer move waits longer than about 1 s. Nor does the
+   commit log (#908): a thread of its own appends to it, and the engine thread waits only for one
+   that is 4 MB behind. A page that writes about 100 MB each second to IndexedDB fills its log and
+   waits up to 1.1 s for one transaction in Firefox, 0.4 s elsewhere.
 11. Huge documents (2026-11-10, local copy, Chromium host, 1280x800): iana.org's IDN table
    (14 MB of HTML, 12,000 rows, collapsed borders) loads in 14 to 15 s, as fast as Playwright's
    native WebKitGTK on the same machine (13.5 to 15 s); Chromium 4 to 4.5 s. It took 17.5 to
@@ -2501,13 +2498,10 @@ browser (Safari keeps Cmd+L, T and W for itself).
   sizes of masks, glyphs and filters has none any more. Other code has and may go wrong unseen: Skia's
   loops over pixels (blurs in `SkMaskBlurFilter.cpp` and `SkBlurEngine.cpp`, smoothed clips in
   `SkAAClip.cpp`, copies of glyphs, scaled images, the raster pipeline), where a lost half is mostly a
-  wrong color, operations on paths (`src/pathops`), the corners of what the GPU draws (`GrQuadUtils.cpp`, tessellation), and vectors in WebKit
-  itself (FreeType's outlines, WebCore's rects, the search in strings).
+  wrong color, operations on paths (`src/pathops`), the corners of what the GPU draws
+  (`GrQuadUtils.cpp`, tessellation), and vectors in WebKit itself (FreeType's outlines, WebCore's rects, the search in strings).
   It also never ended a wait of 1 ns now and then (#919); other waits with a time limit are not known to
   hang.
-- On an iPhone 15 the last write of the storage when a page is left runs into its limit of 500 ms
-  (`storage.flush` in the core, 6 of 6 leaves, 2026-12-24, not new), so the newest database writes may
-  be lost. Probably its thread needs deferred code while the page main thread waits for it.
 - Without WebGL 2 a box whose `filter: url()` has a primitive with a subregion in percent (`feFlood` with
   `x`, `y`, `width` and `height`) is not painted, and `feFlood` is too dark there (2026-12-24, not new).
   With WebGL 2 both are right; SVG elements with such a filter are painted.
@@ -2563,8 +2557,18 @@ browser (Safari keeps Cmd+L, T and W for itself).
   `activate` for `clients.claim()`, which waits for the new worker, whose script request waits for
   the activation. Fixed (#301, locally 0 of 8 runs instead of 1 of 5); a worker that does not
   load is now replaced (#543) and logged (`[workers] engine.js did not load into a web worker`). Closing or reloading a tab right after a
-  change lost it in Firefox (#275, the engine cannot write while `pagehide` waits): commits now go
-  to a commit log at once (#302), localStorage reaches SQLite 100 ms after a change (#303).
+  change lost it in Firefox (#275): fixed for all browsers (#302, #906).
+- Safari on iOS closes a tab without telling its page, no `pagehide`, no `visibilitychange` (iPhone 15,
+  2026-12-25, `window.close()`): what a page stored in the last
+  moment is lost then (localStorage commits after 10 ms, in a page that changes it all the time every
+  50 to 100 ms, then its log is written, #906).
+- Leaving while the script of a page runs still waits 0.7 s and loses its last changes of localStorage:
+  the engine thread cannot commit them meanwhile (Chromium, 6 of 6 leaves with a script of 1.5 s, #906).
+- One of 245 leaves in WebKit (Playwright, loaded machine, 2026-12-26) lost all that a page had stored
+  since its start, about 1.5 s of all three stores, when the next start was left again at once; the
+  databases were whole. Not reproduced, cause not known (#906).
+- In Safari a host page whose localStorage is full loses the last 50 ms when it is left, also of complete
+  transactions of IndexedDB: the engine cannot write then, and the host has no room (#906).
 - WebKit (Playwright 1.63 in its Docker image, locally, #293), 2026-10-28: of the core suite 13
   tests pass, of the demo suite 6; the failures come from the image (no WebGL, OPFS,
   `MediaRecorder`, fake camera, grantable permissions, `DeviceOrientationEvent` constructor, routes

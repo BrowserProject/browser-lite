@@ -33,6 +33,12 @@ void requestFrameFromHost(int viewId);
 // Download data: calls Module.onEngineDownloadData(downloadId, bytes) on the main thread
 // (bytes is a copy as Uint8Array).
 void sendDownloadData(int downloadId, std::span<const uint8_t>);
+// Commits of the databases the host keeps for the next start instead of those it has
+// (Module.onEngineLeftCommits). On its main thread, when the page is left. false: no room for them
+bool keepLeftCommits(std::span<const uint8_t>);
+// From any thread, after the start: what it could not restore, empty: the host forgets all. Does
+// nothing once the page was left
+void sendLeftCommits(std::span<const uint8_t>);
 // Finished PDF for printing: calls Module.onEnginePrint(viewId, bytes, title) on the main thread
 void sendPrintDocument(int viewId, std::span<const uint8_t>, const String& title);
 // One ClipboardItem written by the page, with its text alternatives.

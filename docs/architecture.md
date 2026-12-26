@@ -1089,12 +1089,23 @@ which goes away afterwards; the compiled code stays for every realm. It works in
 while the engine thread has nothing else to do, once the chunks of a split engine are there, not
 with Save-Data or when memory is short.
 
-SQLite databases live in WASM memory (MemoryVFS, 64 KB blocks) and are written to disk as one
-file with the WAL folded in, about 1 s after a change and on page hide (#180), on a storage thread
-from a copy on write of the database, so the engine thread never waits for the OPFS (#446). Every commit also
-appends its new WAL pages to a hidden log next to it (`.<database>-bllog`) at once; opening
-applies them if the log goes on from that very database file (hash), the next full write empties
-the log (#302). IndexedDB is
+SQLite databases live in WASM memory (MemoryVFS, 64 KB blocks) and are written to disk as one file
+with the WAL folded in, about 1 s after a change and on page hide (#180), on a storage thread from a
+copy on write of the database, so the engine thread never waits for the OPFS (#446). A thread of its
+own appends the new WAL pages of every commit to a hidden log next to the database
+(`.<database>-bllog`) at once, also while a full write takes seconds; opening applies them if the
+log has a base of that very database file (hash), the next full write empties the log (#302, #908).
+A log stays open until its database closes, and the databases with little new data go first. A
+database is at most 4 MB of pages and 50 ms ahead of its log, then the committing thread waits; the
+engine thread, which commits the cookies, never waits for the time. When the
+page is left (`bl_storage_leave`, #906) nothing waits for the disk any more, localStorage commits
+its changes of the last 10 to 100 ms, and commits that are not on disk yet go to the page main thread,
+which keeps up to 512 KB of them in the host's localStorage (`<namespace>-commits`): in Safari the
+engine cannot open a file while that thread waits. The next start appends them to the logs without
+reading a database, and the host keeps what could not be written. Every commit has a number and a
+checksum over its content and the commit before, and a replay takes only what follows without a gap
+(`engine/src/CommitLog.h`): after a write that was cut off or failed, or with commits both in the
+log and at the host, the newest ones may be missing, never one in between. IndexedDB is
 limited to 256 MB per origin for writing (#179). A page's CryptoKeys go into it (and through
 `structuredClone` and `postMessage`) serialized by `engine/src/CryptoKeys.cpp`, without a
 wrapping master key, like the OpenSSL ports of WebKit, Chrome and Firefox (#527).

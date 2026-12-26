@@ -17,6 +17,7 @@
 #include "HiddenViews.h"
 #include "Host.h"
 #include "HostClipboard.h"
+#include "HostWait.h"
 #include "HttpAuth.h"
 #include "Preconnect.h"
 #include "QueuedCalls.h"
@@ -29,6 +30,7 @@
 #include "ScrollingWasm.h"
 #include "Speech.h"
 #include "Spelling.h"
+#include "Storage.h"
 #include "UserContent.h"
 #include "UserNavigation.h"
 #include "VisitedLinks.h"
@@ -55,6 +57,7 @@
 #include <WebCore/Document.h>
 #include <WebCore/FrameDestructionObserverInlines.h>
 #include <WebCore/FrameLoader.h>
+#include <WebCore/IDBTransaction.h>
 #include <WebCore/MemoryCache.h>
 #include <WebCore/MemoryRelease.h>
 #include <WebCore/WasmPlatform.h>
@@ -75,6 +78,9 @@
 #include <wtf/JSONValues.h>
 
 using namespace BrowserLite;
+
+// How long bl_storage_leave waits for transactions of IndexedDB, which a page can keep open
+static constexpr Seconds maximumTransactionWait = 100_ms;
 
 static String takeString(char* utf8)
 {
@@ -999,29 +1005,49 @@ EMSCRIPTEN_KEEPALIVE void bl_storage_flush(int waitMilliseconds)
         flushMemoryVFS();
 }
 
+// The engine is about to end (page left, browser destroyed): what the pages stored last. Nothing waits
+// for the disk any more. Script changes to localStorage wait up to 100 ms for their transaction, so that
+// comes first, and transactions of IndexedDB that are under way need some turns of their threads. Then
+// the host keeps the commits that are not on disk yet for the next start (BL_LEFT_COMMITS). Only when
+// it has no room for all of them the engine tries to write them within the call, in vain in Safari (#906).
+EMSCRIPTEN_KEEPALIVE void bl_storage_leave(int waitMilliseconds)
+{
+    auto deadline = MonotonicTime::now() + Seconds::fromMilliseconds(waitMilliseconds);
+    if (!stopWaitingForDisk(deadline))
+        log("Storage: the lock of the commits was taken for %d ms when the page was left", waitMilliseconds);
+    Ref wait = HostWait::create();
+    runUrgentOnEngineThread([wait] {
+        commitLocalStorage([wait] { wait->done(); });
+    });
+    if (!wait->waitUntil(deadline))
+        log("Storage: the engine did not commit localStorage within %d ms when the page was left", waitMilliseconds);
+    auto transactionsDeadline = std::min(deadline, MonotonicTime::now() + maximumTransactionWait);
+    {
+        QueuedCallsWhileWaiting takeCalls;
+        while (WebCore::IDBTransaction::numberOfUnfinishedWrites && MonotonicTime::now() < transactionsDeadline)
+            emscripten_thread_sleep(1);
+    }
+    if (unsigned unfinished = WebCore::IDBTransaction::numberOfUnfinishedWrites)
+        log("Storage: the page is left with %u unfinished transactions of IndexedDB", unfinished);
+    // At least a moment for its lock, also behind a busy engine thread
+    bool kept = keepUnsavedCommits(keepLeftCommits, std::max(deadline, MonotonicTime::now() + maximumTransactionWait));
+    if (!kept && !logCommitsAndWait(deadline - MonotonicTime::now()))
+        log("Storage: the commits the host has no room for did not reach the disk");
+}
+
 // The host page goes into the background or away: the scroll positions didScrollMainFrame has
 // not sent yet (up to a second) reach the host now, like Chrome sends the page state of a
 // renderer before it goes. With waitMilliseconds > 0 the caller (the page's main thread) waits
 // until the history events ran there, or the time is up while the engine thread is busy.
 EMSCRIPTEN_KEEPALIVE void bl_sync_history(int waitMilliseconds)
 {
-    auto done = std::make_shared<std::atomic<uint32_t>>(0);
-    runOnEngineThread([done] {
+    Ref wait = HostWait::create();
+    runOnEngineThread([wait] {
         WebView::forEach([](WebView& view) { view.notifyHistoryIfChanged(); });
-        done->store(1);
-        emscripten_futex_wake(done.get(), INT_MAX);
+        wait->done();
     });
-    if (waitMilliseconds <= 0)
+    if (waitMilliseconds <= 0 || !wait->waitUntil(MonotonicTime::now() + Seconds::fromMilliseconds(waitMilliseconds)))
         return;
-    auto deadline = MonotonicTime::now() + Seconds::fromMilliseconds(waitMilliseconds);
-    // The engine thread may need the caller for what it does first
-    QueuedCallsWhileWaiting takeCalls;
-    while (!done->load()) {
-        auto left = deadline - MonotonicTime::now();
-        if (left <= 0_s)
-            return;
-        emscripten_futex_wait(done.get(), 0, left.milliseconds());
-    }
     // The events were queued for this thread before the wake
     emscripten_current_thread_process_queued_calls();
 }
