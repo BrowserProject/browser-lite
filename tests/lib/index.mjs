@@ -10,7 +10,7 @@ export {
   launch,
   launchProfile,
   permissions,
-  withCaptureDevices,
+  withHostDevices,
   workersHaveWebGL,
 } from './browser.mjs';
 export { trackWorkerCanvases, viewCanvases } from './canvases.mjs';

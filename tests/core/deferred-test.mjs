@@ -29,7 +29,7 @@ import {
   timeLimit,
   waitFor,
   watchErrors,
-  withCaptureDevices,
+  withHostDevices,
 } from '../lib/index.mjs';
 
 timeLimit();
@@ -76,9 +76,10 @@ await new Promise((resolve) => secure.listen(0, '127.0.0.1', resolve));
 
 const stack = await startStack();
 const browser = await launch();
-const context = await browser.newContext();
+// Like nearly every user: not in UTC, the time zone of the test machines
+const context = await browser.newContext({ timezoneId: 'Europe/Berlin' });
 const page = await context.newPage();
-await withCaptureDevices(page);
+await withHostDevices(page);
 await page.addInitScript((pem) => {
   window.blTestOptions = { engine: { extraCA: pem } };
 }, certs.ca);

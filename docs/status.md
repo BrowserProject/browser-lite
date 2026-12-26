@@ -46,6 +46,29 @@ Moto G71, Galaxy S25, Pixel 9, macOS Safari, Windows Firefox, Chrome and Edge. I
   animated left its half blended picture in view (#909). A callback of a transition that removes its own
   frame ended the engine (#910). Found with test pages in Chromium, Firefox and WebKit, not on a device.
 
+## Page loads on phones (2026-12-26)
+
+Recorded copies of pages, answered by a server behind the same relay and tunnel, as a first visit; the
+numbers are in decisions 931 to 933, 953 and 954.
+
+- V8's code cache works: on a later start the Moto makes the first view in 0.1 instead of 0.9 to 1.6 s, and
+  a page opened with it paints after a third of the time.
+- Open: a first start. On the Moto about 3 s pass from the view to the commit of a page that the
+  network answers in 0.3 s: the first view, curl, the cookies and the page extensions run code for the
+  first time.
+- Open: a page opened with the start gains nothing from the warm-up (#932), which leaves about 12 MB more
+  in the engine memory until the next collections.
+- Open: the gap to native, load events of 0.4 to 2.9 s on the Pixel. In a warm engine the profile of a
+  load is flat: parsing scripts and making bytecode 15 to 45 %, running them 10 to 50 %, style 5 to 35 %,
+  parsing style sheets 5 to 20 %. JavaScriptCore could check scripts for syntax on another thread like V8,
+  not tried.
+- Open: with the warm-up on and `engine.compositing: false` the view often paints on the CPU after the
+  start (5 of 6 runs of `core/compositing-test.mjs`): its first frame seems to come before the WebGL
+  context. The suites run without the warm-up, so CI does not show it.
+- Open: a page that called `querySelectorAll` on an element outside its document keeps that document
+  after it is left, until the next memory release (`Document::m_querySelectorAllResults`). Found with the
+  warm-up, which clears it for its own page.
+
 ## WebGL on phones (2026-12-26)
 
 - WebGL frames no longer go through `readPixels` in Chromium with a GPU (#920), a call into WebGL takes

@@ -113,16 +113,24 @@ export async function emulateTouchPoints(context) {
 }
 
 /**
- * A microphone and two cameras in every page of a page or context, also on a machine without any:
- * the engine sets up the devices of the host at its start.
+ * What a device of a user has and a test machine lacks, in every page of a page or context: a
+ * microphone, two cameras and a voice. The engine sets them up at its start.
  */
-export const withCaptureDevices = (target) =>
+export const withHostDevices = (target) =>
   target.addInitScript(() => {
     navigator.mediaDevices.enumerateDevices = async () => [
       { kind: 'audioinput', deviceId: 'mic' },
       { kind: 'videoinput', deviceId: 'front' },
       { kind: 'videoinput', deviceId: 'back' },
     ];
+    const voice = {
+      voiceURI: 'voice',
+      name: 'Voice',
+      lang: 'de-DE',
+      localService: true,
+      default: true,
+    };
+    speechSynthesis.getVoices = () => [voice];
   });
 
 /** Whether a worker gets a WebGL 2 context, like the engine's (not in Playwright's WebKit). */

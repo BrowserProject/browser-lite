@@ -132,7 +132,8 @@ of code, sorted by class, that load after the start (`engine/js/deferred.js`). T
 engine: every function of that build, the ones that did not run marked cold. Only cold functions
 are deferred, so newer code stays in `engine.wasm` until the list is renewed. Renew it after
 changes that add or rename much engine code (a WebKit update), or when
-`tests/core/deferred-test.mjs` finds the start needing a chunk; a deferred function still works,
+`tests/core/deferred-test.mjs` finds the start needing a chunk (it runs, like the recording, with a time
+zone, a voice and devices like those of a user, #953); a deferred function still works,
 a thread only waits for its chunk when it needs one
 before that download is through. Whatever the sites run, OpenSSL, curl, nghttp2, SQLite and the
 JPEG, PNG and WebP decoders and the painting on the CPU of hosts without WebGL 2 count as part of the

@@ -27,8 +27,8 @@ import fs from 'node:fs';
 timeLimit();
 
 const ANIMATION_MS = 6000;
-// Chunks the host loads side by side after a download (loadDeferredCode in packages/core/src/engine.ts)
-const HOST_REQUESTS = 4;
+// Chunks the host loads at once (loadDeferredCode in packages/core/src/engine.ts)
+const HOST_REQUESTS = 1;
 // The gaps over 50 ms between the frames of an animation, from half a second on
 const PAGE = `<!doctype html><title>Animation</title>
 <style>#mover { width: 50px; height: 50px; background: rgb(255, 0, 0); will-change: transform }</style>

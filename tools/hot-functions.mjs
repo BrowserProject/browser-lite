@@ -7,16 +7,18 @@
 // much engine code (a WebKit update), or when tests/core/deferred-test.mjs finds the start
 // needing a chunk: functions newer than the list stay in engine.wasm. The start includes a page
 // with text in Arial and other scripts whose fonts come late (#255: the text goes on without them)
-// and a host with cameras and a microphone. Also a host without WebGL, which shows the frames of the
-// CPU, and there the end of a page with a form.
+// and a host with cameras, a microphone and a voice. Also a host without WebGL, which shows the frames
+// of the CPU, and there the end of a page with a form.
 // Each part also runs on an emulated iPhone (touch, mobile pages, the demo's iPhone identity),
 // whose code a desktop never runs: without it an iPhone's first start waited 1.3 s for a chunk (#342).
 // The start also includes a page that runs the libraries of the network thread and the image
 // decoders (#787), whatever the sites run: those threads never return to their event loop, so they
 // cannot take the chunks the host loads and read and compile each one they need themselves. That page
-// also runs painted on the CPU, like in a host without WebGL 2. It stores data, and every recording
-// ends with leaving the host page: then no thread can load a chunk in Safari, and the page main
-// thread nowhere (#907).
+// also runs painted on the CPU, like in a host without WebGL 2. It stores data and what sites store (a
+// service worker, IndexedDB, a cache), which a restart reads again (#953), and every recording ends with
+// leaving the host page: then no thread can load a chunk in Safari, and the page main thread nowhere
+// (#907). Every part runs in a time zone other than UTC, the one of test machines, one of them without a
+// name, and the phones in another language than English.
 // --add runs only these two pages and the given urls and marks what ran as hot in the existing list.
 //
 //   node tools/hot-functions.mjs <engine-dir> [--seconds 25] [--out engine/hot-functions.txt] [--add] [url...]
@@ -36,14 +38,15 @@ import {
   startStack,
   TIMEOUT,
   tempDir,
-  withCaptureDevices,
+  withHostDevices,
 } from '../tests/lib/index.mjs';
 import { nameHash, readHotList, writeHotList } from './hot-functions-file.mjs';
 import { functionNames, wasmImports } from './wasm-binary.mjs';
 
 // Sites that must have run a function for it to stay in engine.wasm. With 2 the start needed 1 MB
 // less, but Wikipedia then waited for chunk after chunk: first paint at 5 Mbit/s after 44 instead
-// of 24.5 s (#238)
+// of 24.5 s (#238). 12 sites were too few: others then needed 10 chunks and more for a first page
+// (GIF, fonts of PostScript outlines, structuredClone, IndexedDB; #953)
 const MIN_SITES = 1;
 
 const SITES = [
@@ -59,6 +62,30 @@ const SITES = [
   'https://developer.mozilla.org/en-US/docs/Web/JavaScript',
   'https://weather.com/',
   'https://www.openstreetmap.org/',
+  'https://edition.cnn.com/',
+  'https://www.spiegel.de/',
+  'https://www.lemonde.fr/',
+  'https://www.theguardian.com/international',
+  'https://www.marca.com/',
+  'https://www.globo.com/',
+  'https://www.yahoo.co.jp/',
+  'https://timesofindia.indiatimes.com/',
+  'https://www.ebay.com/',
+  'https://www.etsy.com/',
+  'https://www.zalando.de/',
+  'https://www.booking.com/',
+  'https://www.airbnb.com/',
+  'https://www.imdb.com/',
+  'https://stackoverflow.com/questions',
+  'https://wordpress.org/',
+  'https://www.shopify.com/',
+  'https://www.apple.com/',
+  'https://www.microsoft.com/',
+  'https://www.nasa.gov/',
+  'https://vimeo.com/',
+  'https://www.nike.com/',
+  'https://www.figma.com/',
+  'https://www.allrecipes.com/',
 ];
 
 // Hot also when no recording ran them, because the start does only when something comes late: the
@@ -159,6 +186,22 @@ async function encodedImages() {
   );
 }
 
+// What sites leave behind
+const STORE = `document.cookie = 'script=1; max-age=3600';
+localStorage.setItem('visits', '1');
+navigator.serviceWorker.register('worker.js');
+caches.open('files').then((cache) => cache.add('style.css'));
+const request = indexedDB.open('store', 1);
+request.onupgradeneeded = () => request.result.createObjectStore('items', { keyPath: 'id' }).createIndex('name', 'name');
+request.onsuccess = () => {
+  const store = request.result.transaction('items', 'readwrite').objectStore('items');
+  for (let id = 0; id < 20; id++) store.put({ id, name: 'item ' + id, time: new Date() });
+  store.index('name').getAll().onsuccess = ({ target }) => {
+    console.log(target.result.length, new Date().toLocaleString());
+    request.result.close();
+  };
+};`;
+
 /** Starts the servers of the page of the libraries, resolves its address. */
 async function serveLibraries() {
   const files = {
@@ -167,9 +210,10 @@ async function serveLibraries() {
     '/style.css': { type: 'text/css', body: gzipSync('img { width: 200px }'), encoding: 'gzip' },
     '/script.js': {
       type: 'text/javascript',
-      body: brotliCompressSync("document.cookie = 'script=1; max-age=3600';"),
+      body: brotliCompressSync(STORE),
       encoding: 'br',
     },
+    '/worker.js': { type: 'text/javascript', body: "addEventListener('fetch', () => {});" },
   };
   const answer = (req, res) => {
     const { type, body, encoding } = files[req.url] ?? { type: 'text/plain', body: 'ok' };
@@ -219,23 +263,34 @@ const PHONE = {
   hasTouch: true,
   userAgent:
     'Mozilla/5.0 (iPhone; CPU iPhone OS 18_6 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.6 Mobile/15E148 Safari/604.1',
+  timezoneId: 'Europe/Berlin',
+  locale: 'de-DE',
+};
+const DESKTOP = {
+  viewport: { width: 1280, height: 860 },
+  timezoneId: 'America/New_York',
+  locale: 'en-US',
 };
 
 /**
  * One start of Chromium with the app, then the pages one after the other; resolves what ran
  * (function index -> ran on the page main thread). lateFonts: the lazy fonts arrive after the
  * text went on without them. phone: an emulated iPhone that scrolls with touch gestures.
- * webGL: false for a host without it, which shows the frames of the CPU painter.
+ * webGL: false for a host without it, which shows the frames of the CPU painter. timeZone: another one
+ * than the browser's.
  */
 async function scenario(stack, profile, pages, options = {}) {
   const context = await launchProfile({
     dir: profile,
     args: options.webGL === false ? NO_WEBGL : SWIFTSHADER,
-    ...(options.phone ? PHONE : { viewport: { width: 1280, height: 860 } }),
+    ...(options.phone ? PHONE : DESKTOP),
   });
-  await context.addInitScript((pem) => {
-    window.blTestOptions = { engine: { extraCA: pem } };
-  }, certs.ca);
+  await context.addInitScript(
+    (options) => {
+      window.blTestOptions = options;
+    },
+    { engine: { extraCA: certs.ca }, ...(options.timeZone && { timeZone: options.timeZone }) },
+  );
   try {
     return await record(context, stack, pages, options);
   } finally {
@@ -244,7 +299,7 @@ async function scenario(stack, profile, pages, options = {}) {
 }
 
 async function record(context, stack, pages, { lateFonts = false, phone = false }) {
-  await withCaptureDevices(context);
+  await withHostDevices(context);
   if (lateFonts)
     await context.route('**/lazy/fonts/**', async (route) => {
       await setTimeout(seconds / 4);
@@ -266,7 +321,8 @@ async function record(context, stack, pages, { lateFonts = false, phone = false 
     traceConfig: { includedCategories: ['v8.wasm', 'disabled-by-default-v8.wasm.detailed'] },
     transferMode: 'ReportEvents',
   });
-  await page.goto(stack.app({ url: pages[0] }));
+  // The engine's own warm-up (#932) is no part of the start: it waits for all chunks
+  await page.goto(stack.app({ url: pages[0], env: 'BL_WARM_UP=0' }));
   await page.waitForFunction(() => window.blTest?.browser?.ready, null, { timeout: TIMEOUT });
   for (const [index, url] of pages.entries()) {
     if (index) await page.evaluate((address) => window.blTest.load(address), url);
@@ -317,7 +373,11 @@ const core = options.add ? null : await startStack({ engine });
 for (const phone of [false, true]) {
   merge(
     start,
-    await scenario(demo, tempDir('hot-profile'), [fontsPage], { lateFonts: true, phone }),
+    await scenario(demo, tempDir('hot-profile'), [fontsPage], {
+      lateFonts: true,
+      phone,
+      timeZone: phone ? '+05:30' : '+00:00',
+    }),
   );
   const libraries = tempDir('hot-profile');
   merge(start, await scenario(demo, libraries, [librariesPage], { phone }));
