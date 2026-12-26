@@ -464,10 +464,10 @@ const { url: filterURL } = await serve((req, res) =>
 
 // Rows with the still cards and the box that stands after the movement
 const FILTER_ROWS = [40, 70, 100, 125, 190, 220, 250, 275, 520, 550, 580, 605];
-async function openFilterPage(query, compositing) {
+async function openFilterPage(query, compositing, env = '') {
   const filterTab = await browser.newPage({ viewport: { width: 1000, height: 700 } });
   const filterResults = collect(filterTab);
-  await openHost(filterTab, stack.app({ url: filterURL + query, compositing, log: '1' }));
+  await openHost(filterTab, stack.app({ url: filterURL + query, compositing, env, log: '1' }));
   check(
     `filter page ${query} (compositing=${compositing}) loaded`,
     (await filterResults.wait('filterready')) === '1',
@@ -518,7 +518,8 @@ check('filtered layer shows new content', near(changed, [0, 0, 255]), JSON.strin
 const filterFps = chromiumOnly('frame rate with blur and shadow') ? await shownFps(animated) : null;
 await animated.close();
 if (filterFps !== null) {
-  const plain = await openFilterPage('?nofilter', '1');
+  // The compositor draws the animation in both, otherwise the host would without filters
+  const plain = await openFilterPage('?nofilter', '1', 'BL_HOST_LAYERS=0');
   const plainFps = await shownFps(plain);
   await plain.close();
   check(
