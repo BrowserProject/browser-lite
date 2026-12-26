@@ -124,3 +124,17 @@ export const withCaptureDevices = (target) =>
       { kind: 'videoinput', deviceId: 'back' },
     ];
   });
+
+/** Whether a worker gets a WebGL 2 context, like the engine's (not in Playwright's WebKit). */
+export async function workersHaveWebGL(browser) {
+  const page = await browser.newPage();
+  const answer = await page.evaluate(() => {
+    const source = `postMessage(typeof OffscreenCanvas === 'function' && !!new OffscreenCanvas(1, 1).getContext('webgl2'))`;
+    const worker = new Worker(URL.createObjectURL(new Blob([source])));
+    return new Promise((resolve) => {
+      worker.onmessage = ({ data }) => resolve(data);
+    });
+  });
+  await page.close();
+  return answer;
+}

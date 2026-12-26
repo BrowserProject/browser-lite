@@ -6,6 +6,7 @@
 //
 //   node tests/core/webgl-calls-test.mjs [engine-dir]
 import {
+  BROWSER,
   SWIFTSHADER,
   check,
   collect,
@@ -15,6 +16,7 @@ import {
   serve,
   startStack,
   timeLimit,
+  workersHaveWebGL,
 } from '../lib/index.mjs';
 
 timeLimit();
@@ -28,12 +30,13 @@ function context() {
   document.body.append(canvas);
   return canvas.getContext(version === 2 ? 'webgl2' : 'webgl', { antialias: false, preserveDrawingBuffer: true });
 }
+// Every uniform and attribute counts, else a compiler removes it, but too little for a pixel
 function program(gl) {
   const p = gl.createProgram();
   for (const [type, source] of [
-    [gl.VERTEX_SHADER, 'attribute vec4 p; attribute vec4 q; uniform mat4 m; uniform vec4 v4; uniform vec2 v2; void main() { gl_Position = m * p + v4 + vec4(v2, 0.0, 0.0) + q * 0.0; }'],
+    [gl.VERTEX_SHADER, 'attribute vec4 p; attribute vec4 q; uniform mat4 m; uniform vec4 v4; uniform vec2 v2; void main() { gl_Position = m * p + v4 + vec4(v2, 0.0, 0.0) + q * 1e-20; }'],
     [gl.FRAGMENT_SHADER, 'precision highp float; uniform float f; uniform vec3 v3; uniform vec3 a[3]; uniform int i; uniform ivec3 iv; uniform sampler2D s; uniform mat3 m3;' +
-      'void main() { gl_FragColor = vec4(v3 + f * 0.0 + a[1] * 0.0 + float(i + iv.y) * 0.0 + m3[1], 1.0) + texture2D(s, vec2(0.5)); }'],
+      'void main() { gl_FragColor = vec4(v3 + f * 1e-20 + a[1] * 1e-20 + float(i + iv.y) * 1e-20 + m3[1], 1.0) + texture2D(s, vec2(0.5)); }'],
   ]) {
     const shader = gl.createShader(type);
     gl.shaderSource(shader, source);
@@ -134,6 +137,8 @@ call('bindTexture twice', () => { gl.bindTexture(gl.TEXTURE_2D, red); gl.bindTex
 call('bindTexture of another target', () => gl.bindTexture(gl.TEXTURE_CUBE_MAP, red), bound);
 call('bindTexture on two units', () => { gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, green); gl.activeTexture(gl.TEXTURE1); gl.activeTexture(gl.TEXTURE0); }, bound);
 call('activeTexture beyond the units', () => gl.activeTexture(gl.TEXTURE0 + 10000), () => gl.getParameter(gl.ACTIVE_TEXTURE));
+// Firefox gives INVALID_VALUE instead of INVALID_ENUM
+results['activeTexture beyond the units'][1] = results['activeTexture beyond the units'][1] !== 0;
 call('activeTexture of a string', () => gl.activeTexture(String(gl.TEXTURE1)), bound);
 call('a deleted texture leaves its units', () => { gl.deleteTexture(green); }, bound);
 call('a deleted texture cannot come back', () => gl.bindTexture(gl.TEXTURE_2D, green), bound);
@@ -213,6 +218,11 @@ const { url: siteURL } = await serve((_req, res) => {
 });
 const stack = await startStack({ token: 'webgl-calls-token-0123456789' });
 const browser = await launch({ args: SWIFTSHADER });
+if (!(await workersHaveWebGL(browser))) {
+  console.log(`skip webgl-calls (no WebGL in the workers of ${BROWSER})`);
+  await browser.close();
+  finish();
+}
 const outcomes = async (page) => {
   const text = await collect(page).wait('done');
   return text ? JSON.parse(decodeURIComponent(text)) : null;

@@ -11,6 +11,7 @@ export {
   launchProfile,
   permissions,
   withCaptureDevices,
+  workersHaveWebGL,
 } from './browser.mjs';
 export { trackWorkerCanvases, viewCanvases } from './canvases.mjs';
 export { clipboardImage, trackClipboardImages } from './clipboard.mjs';

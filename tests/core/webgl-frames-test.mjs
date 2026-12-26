@@ -19,6 +19,7 @@ import {
   serve,
   startStack,
   timeLimit,
+  workersHaveWebGL,
 } from '../lib/index.mjs';
 
 timeLimit();
@@ -212,17 +213,7 @@ const { url: siteURL } = await serve((_req, res) => {
 const stack = await startStack({ token: 'webgl-frames-token-0123456789' });
 const browser = await launch({ args: SWIFTSHADER });
 
-const probe = await browser.newPage();
-// In a worker, like the engine
-const hasWebGL = await probe.evaluate(() => {
-  const source = `postMessage(typeof OffscreenCanvas === 'function' && !!new OffscreenCanvas(1, 1).getContext('webgl2'))`;
-  const worker = new Worker(URL.createObjectURL(new Blob([source])));
-  return new Promise((resolve) => {
-    worker.onmessage = ({ data }) => resolve(data);
-  });
-});
-await probe.close();
-if (!hasWebGL) {
+if (!(await workersHaveWebGL(browser))) {
   console.log(`skip webgl-frames (no WebGL in the workers of ${BROWSER})`);
   await browser.close();
   finish();
