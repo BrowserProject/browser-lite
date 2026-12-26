@@ -398,7 +398,9 @@ Real devices on BrowserStack, demo builds of the working tree:
   answered with a `Sec-WebSocket-Extensions` header failed the connection ("header is invalid":
   the comments and live feed of blick.ch over viafoura retried every 0.6 s). Messages over
   `wss://` arrive at once (#980; before, messages of 16 to 64 KB and those sent with the server's
-  answer often waited for later data, so the live score of uol.com.br stayed empty).
+  answer often waited for later data, so the live score of uol.com.br stayed empty). The stream of a
+  `fetch()` gives the page the last piece before a pause as well (#981; a slow reader missed it
+  until more came, so answers that come word by word ended too early).
 - **Browsing**: views with popups (opener, name, sandbox; without a user gesture blocked with an
   icon in the demo that opens them or allows the site, #384; like Chrome one popup within 5 s of a
   click, also from a timer, #504), history incl. back/forward cache
