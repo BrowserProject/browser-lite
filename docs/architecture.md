@@ -655,7 +655,9 @@ block's direction like Chrome, not visually through the runs of bidi text.
 On a mobile device (`device.mobile`) the overlay scrollbars of the page and of scrolling boxes
 only show the position, like in mobile Chrome and Safari: they take no hit tests, so taps,
 touches and `elementFromPoint` reach the content under their 21 px. On a desktop, also one with
-a touch screen, they take the press and drag (patch 0082, #413).
+a touch screen, they take the press and drag (patch 0082, #413). `::-webkit-scrollbar` gives
+scrollbars a size and a look on a desktop; on a mobile device it only hides them, each axis by itself
+(patch 0283, #924).
 A long press selects the word under the finger at once and opens the context menu when the
 finger lifts (#353), like Chrome's `HandleGestureLongPress` (`selectForLongPress` in
 `WebView.cpp`): the hit goes into the text of a text field (UA shadow content) and into frames,

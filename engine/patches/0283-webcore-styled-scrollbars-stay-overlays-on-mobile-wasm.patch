@@ -1,0 +1,301 @@
+diff --git a/Source/WebCore/page/LocalFrameView.cpp b/Source/WebCore/page/LocalFrameView.cpp
+index de874c773..e2a9e4c5c 100644
+--- a/Source/WebCore/page/LocalFrameView.cpp
++++ b/Source/WebCore/page/LocalFrameView.cpp
+@@ -518,13 +518,13 @@ RefPtr<Element> LocalFrameView::rootElementForCustomScrollbarPartStyle() const
+ 
+ Ref<Scrollbar> LocalFrameView::createScrollbar(ScrollbarOrientation orientation)
+ {
+-    if (auto element = rootElementForCustomScrollbarPartStyle())
++    if (auto element = rootElementForCustomScrollbarPartStyle(); element && RenderScrollbar::isStyledBy(*element->renderer()))
+         return RenderScrollbar::createCustomScrollbar(*this, orientation, element.get());
+     
+     // If we have an owning iframe/frame element, then it can set the custom scrollbar also.
+     // FIXME: Seems bad to do this for cross-origin frames.
+     RefPtr frameRenderer = m_frame->ownerRenderer();
+-    if (frameRenderer && frameRenderer->style().usesLegacyScrollbarStyle())
++    if (frameRenderer && RenderScrollbar::isStyledBy(*frameRenderer))
+         return RenderScrollbar::createCustomScrollbar(*this, orientation, nullptr, m_frame.ptr());
+ 
+     // Nobody set a custom style, so we just use a native scrollbar.
+@@ -1671,7 +1671,7 @@ bool LocalFrameView::canShowNonOverlayScrollbars() const
+             return false;
+ 
+         if (auto* renderBox = dynamicDowncast<RenderBox>(element->renderer()))
+-            return renderBox->style().usesLegacyScrollbarStyle();
++            return RenderScrollbar::isStyledBy(*renderBox);
+ 
+         return false;
+     }();
+@@ -1681,17 +1681,10 @@ bool LocalFrameView::canShowNonOverlayScrollbars() const
+ 
+ bool LocalFrameView::styleHidesScrollbarWithOrientation(ScrollbarOrientation orientation) const
+ {
++    // Like createScrollbar(): the page, then the element of the frame
+     auto element = rootElementForCustomScrollbarPartStyle();
+-    if (!element)
+-        return false;
+-    auto* renderer = element->renderer();
+-    ASSERT(renderer); // rootElementForCustomScrollbarPart assures that it's not null.
+-
+-    StyleScrollbarState scrollbarState;
+-    scrollbarState.scrollbarPart = ScrollbarBGPart;
+-    scrollbarState.orientation = orientation;
+-    auto scrollbarStyle = renderer->resolvePseudoElementStyle({ PseudoElementType::WebKitScrollbar, scrollbarState }, &renderer->style());
+-    return scrollbarStyle && scrollbarStyle->display() == Style::DisplayType::None;
++    CheckedPtr<const RenderElement> renderer = element ? element->renderer() : m_frame->ownerRenderer();
++    return renderer && RenderScrollbar::isHiddenBy(*renderer, orientation);
+ }
+ 
+ NativeScrollbarVisibility LocalFrameView::horizontalNativeScrollbarVisibility() const
+diff --git a/Source/WebCore/page/LocalFrameView.h b/Source/WebCore/page/LocalFrameView.h
+index 12d087f09..be124c2e1 100644
+--- a/Source/WebCore/page/LocalFrameView.h
++++ b/Source/WebCore/page/LocalFrameView.h
+@@ -896,7 +896,7 @@ private:
+ 
+     bool canShowNonOverlayScrollbars() const final;
+ 
+-    bool styleHidesScrollbarWithOrientation(ScrollbarOrientation) const;
++    bool styleHidesScrollbarWithOrientation(ScrollbarOrientation) const final;
+     NativeScrollbarVisibility horizontalNativeScrollbarVisibility() const final;
+     NativeScrollbarVisibility verticalNativeScrollbarVisibility() const final;
+ 
+diff --git a/Source/WebCore/platform/ScrollableArea.h b/Source/WebCore/platform/ScrollableArea.h
+index 04c5ae7c1..4b4aff41e 100644
+--- a/Source/WebCore/platform/ScrollableArea.h
++++ b/Source/WebCore/platform/ScrollableArea.h
+@@ -148,6 +148,8 @@ public:
+ 
+     virtual NativeScrollbarVisibility horizontalNativeScrollbarVisibility() const { return NativeScrollbarVisibility::Visible; }
+     virtual NativeScrollbarVisibility verticalNativeScrollbarVisibility() const { return NativeScrollbarVisibility::Visible; }
++    // Whether ::-webkit-scrollbar hides a scrollbar
++    virtual bool styleHidesScrollbarWithOrientation(ScrollbarOrientation) const { return false; }
+     
+     virtual OverscrollBehavior horizontalOverscrollBehavior() const { return OverscrollBehavior::Auto; }
+     virtual OverscrollBehavior verticalOverscrollBehavior() const { return OverscrollBehavior::Auto; }
+diff --git a/Source/WebCore/platform/Scrollbar.cpp b/Source/WebCore/platform/Scrollbar.cpp
+index 4b538ae03..806fcbf1d 100644
+--- a/Source/WebCore/platform/Scrollbar.cpp
++++ b/Source/WebCore/platform/Scrollbar.cpp
+@@ -43,6 +43,10 @@
+ #include "ScrollbarMac.h"
+ #endif
+ 
++#if PLATFORM(WASM)
++#include "WasmPlatform.h"
++#endif
++
+ #if PLATFORM(GTK)
+ // The position of the scrollbar thumb affects the appearance of the steppers, so
+ // when the thumb moves, we have to invalidate them for painting.
+@@ -183,7 +187,7 @@ void Scrollbar::paint(GraphicsContext& context, const IntRect& damageRect, Widge
+         return;
+     }
+ 
+-    if (context.paintingDisabled() || !frameRect().intersects(damageRect))
++    if (context.paintingDisabled() || !frameRect().intersects(damageRect) || m_isHiddenByLegacyStyle)
+         return;
+ 
+     if (!theme().paint(*this, context, damageRect))
+@@ -548,7 +552,17 @@ NativeScrollbarVisibility Scrollbar::nativeScrollbarVisibility(const Scrollbar*
+ 
+ bool Scrollbar::isHiddenByStyle() const
+ {
+-    return m_widthStyle == ScrollbarWidth::None;
++    return m_widthStyle == ScrollbarWidth::None || m_isHiddenByLegacyStyle;
++}
++
++void Scrollbar::styleChanged()
++{
++#if PLATFORM(WASM)
++    // browser-lite: on a mobile device ::-webkit-scrollbar styles no scrollbars, it only hides them.
++    bool isHidden = WasmPlatform::screenInfo().mobile && protect(scrollableArea())->styleHidesScrollbarWithOrientation(m_orientation);
++    if (std::exchange(m_isHiddenByLegacyStyle, isHidden) != isHidden)
++        invalidate();
++#endif
+ }
+ 
+ float Scrollbar::deviceScaleFactor() const
+diff --git a/Source/WebCore/platform/Scrollbar.h b/Source/WebCore/platform/Scrollbar.h
+index 058d34068..f180e1195 100644
+--- a/Source/WebCore/platform/Scrollbar.h
++++ b/Source/WebCore/platform/Scrollbar.h
+@@ -133,7 +133,7 @@ public:
+     bool paintingIntoSnapshot() const { return m_paintingIntoSnapshot; }
+     void setPaintingIntoSnapshot(bool value) { m_paintingIntoSnapshot = value; }
+ 
+-    virtual void styleChanged() { }
++    virtual void styleChanged();
+ 
+     IntRect convertToContainingView(const IntRect&) const override;
+     IntRect convertFromContainingView(const IntRect&) const override;
+@@ -194,6 +194,8 @@ protected:
+ 
+     bool m_enabled { true };
+     bool m_isCustomScrollbar { false };
++    // browser-lite: a native scrollbar that ::-webkit-scrollbar hides (RenderScrollbar::isStyledBy)
++    bool m_isHiddenByLegacyStyle { false };
+ 
+     Timer m_scrollTimer;
+ 
+diff --git a/Source/WebCore/rendering/RenderBox.cpp b/Source/WebCore/rendering/RenderBox.cpp
+index 62eeb48f5..5605bc2de 100644
+--- a/Source/WebCore/rendering/RenderBox.cpp
++++ b/Source/WebCore/rendering/RenderBox.cpp
+@@ -87,6 +87,7 @@
+ #include "RenderMultiColumnFlow.h"
+ #include "RenderObjectInlines.h"
+ #include "RenderSVGResourceClipper.h"
++#include "RenderScrollbar.h"
+ #include "RenderTableCellInlines.h"
+ #include "RenderTableCell.h"
+ #include "RenderTheme.h"
+@@ -1292,7 +1293,7 @@ void RenderBox::panScroll(const IntPoint& source)
+ 
+ bool RenderBox::canUseOverlayScrollbars() const
+ {
+-    return !style().usesLegacyScrollbarStyle() && ScrollbarTheme::theme().usesOverlayScrollbars();
++    return !RenderScrollbar::isStyledBy(*this) && ScrollbarTheme::theme().usesOverlayScrollbars();
+ }
+ 
+ bool RenderBox::hasAutoScrollbar(ScrollbarOrientation orientation) const
+@@ -5832,7 +5833,7 @@ bool RenderBox::overflowChangesMayAffectLayout() const
+     if (style().overflowY() != Overflow::Auto && style().overflowX() != Overflow::Auto)
+         return false;
+ 
+-    if (style().usesLegacyScrollbarStyle())
++    if (RenderScrollbar::isStyledBy(*this))
+         return true;
+ 
+     // FIXME: Bug 273167
+diff --git a/Source/WebCore/rendering/RenderLayerScrollableArea.cpp b/Source/WebCore/rendering/RenderLayerScrollableArea.cpp
+index 3182c9d32..c7ad5db32 100644
+--- a/Source/WebCore/rendering/RenderLayerScrollableArea.cpp
++++ b/Source/WebCore/rendering/RenderLayerScrollableArea.cpp
+@@ -894,6 +894,11 @@ static inline RenderElement* rendererForScrollbar(RenderLayerModelObject& render
+     return &renderer;
+ }
+ 
++bool RenderLayerScrollableArea::styleHidesScrollbarWithOrientation(ScrollbarOrientation orientation) const
++{
++    return RenderScrollbar::isHiddenBy(*rendererForScrollbar(m_layer.renderer()), orientation);
++}
++
+ Ref<Scrollbar> RenderLayerScrollableArea::createScrollbar(ScrollbarOrientation orientation)
+ {
+     auto& renderer = m_layer.renderer();
+@@ -901,7 +906,7 @@ Ref<Scrollbar> RenderLayerScrollableArea::createScrollbar(ScrollbarOrientation o
+     ASSERT(rendererForScrollbar(renderer));
+     auto& actualRenderer = *rendererForScrollbar(renderer);
+     auto* actualRenderBox = dynamicDowncast<RenderBox>(actualRenderer);
+-    bool usesLegacyScrollbarStyle = actualRenderBox && actualRenderBox->style().usesLegacyScrollbarStyle();
++    bool usesLegacyScrollbarStyle = actualRenderBox && RenderScrollbar::isStyledBy(*actualRenderBox);
+     RefPtr element = actualRenderBox ? actualRenderBox->element() : nullptr;
+     if (usesLegacyScrollbarStyle && element)
+         widget = RenderScrollbar::createCustomScrollbar(*this, orientation, element.get());
+diff --git a/Source/WebCore/rendering/RenderLayerScrollableArea.h b/Source/WebCore/rendering/RenderLayerScrollableArea.h
+index c5d8ea4c8..38e2fe02c 100644
+--- a/Source/WebCore/rendering/RenderLayerScrollableArea.h
++++ b/Source/WebCore/rendering/RenderLayerScrollableArea.h
+@@ -158,6 +158,7 @@ public:
+ 
+     NativeScrollbarVisibility horizontalNativeScrollbarVisibility() const final;
+     NativeScrollbarVisibility verticalNativeScrollbarVisibility() const final;
++    bool styleHidesScrollbarWithOrientation(ScrollbarOrientation) const final;
+ 
+     bool canShowNonOverlayScrollbars() const final;
+ 
+diff --git a/Source/WebCore/rendering/RenderListBox.cpp b/Source/WebCore/rendering/RenderListBox.cpp
+index 6e09a59d0..c030a0453 100644
+--- a/Source/WebCore/rendering/RenderListBox.cpp
++++ b/Source/WebCore/rendering/RenderListBox.cpp
+@@ -1156,10 +1156,15 @@ void RenderListBox::didStartScrollAnimation()
+     page().scheduleRenderingUpdate({ RenderingUpdateStep::Scroll });
+ }
+ 
++bool RenderListBox::styleHidesScrollbarWithOrientation(ScrollbarOrientation orientation) const
++{
++    return RenderScrollbar::isHiddenBy(*this, orientation);
++}
++
+ Ref<Scrollbar> RenderListBox::createScrollbar(ScrollbarOrientation orientation)
+ {
+     RefPtr<Scrollbar> widget;
+-    bool usesLegacyScrollbarStyle = style().usesLegacyScrollbarStyle();
++    bool usesLegacyScrollbarStyle = RenderScrollbar::isStyledBy(*this);
+     if (usesLegacyScrollbarStyle)
+         widget = RenderScrollbar::createCustomScrollbar(*this, orientation, protect(&selectElement()));
+     else {
+diff --git a/Source/WebCore/rendering/RenderListBox.h b/Source/WebCore/rendering/RenderListBox.h
+index 90787a23c..24031f6ab 100644
+--- a/Source/WebCore/rendering/RenderListBox.h
++++ b/Source/WebCore/rendering/RenderListBox.h
+@@ -146,6 +146,7 @@ private:
+     IntPoint convertFromContainingViewToScrollbar(const Scrollbar&, const IntPoint&) const final;
+     Scrollbar* NODELETE verticalScrollbar() const final;
+     Scrollbar* NODELETE horizontalScrollbar() const final;
++    bool styleHidesScrollbarWithOrientation(ScrollbarOrientation) const final;
+     IntSize contentsSize() const final;
+     IntSize visibleSize() const final { return IntSize(borderBoxWidth(), borderBoxHeight()); }
+     IntPoint lastKnownMousePositionInView() const final;
+diff --git a/Source/WebCore/rendering/RenderScrollbar.cpp b/Source/WebCore/rendering/RenderScrollbar.cpp
+index 8decf38b3..e9bf60c9a 100644
+--- a/Source/WebCore/rendering/RenderScrollbar.cpp
++++ b/Source/WebCore/rendering/RenderScrollbar.cpp
+@@ -40,6 +40,9 @@
+ #include "StyleComputedStyle+SettersInlines.h"
+ #include "StylePrimitiveNumericTypes+Evaluation.h"
+ #include "StyleResolver.h"
++#if PLATFORM(WASM)
++#include "WasmPlatform.h"
++#endif
+ 
+ namespace WebCore {
+ 
+@@ -76,6 +79,30 @@ RenderScrollbar::RenderScrollbar(ScrollableArea& scrollableArea, ScrollbarOrient
+ 
+ RenderScrollbar::~RenderScrollbar() = default;
+ 
++bool RenderScrollbar::isStyledBy(const RenderElement& renderer)
++{
++#if PLATFORM(WASM)
++    // browser-lite: on a mobile device all scrollbars are overlays that only show the position, like on iOS.
++    if (WasmPlatform::screenInfo().mobile)
++        return false;
++#endif
++    return renderer.style().usesLegacyScrollbarStyle();
++}
++
++bool RenderScrollbar::isHiddenBy(const RenderElement& renderer, ScrollbarOrientation orientation)
++{
++    if (!renderer.style().usesLegacyScrollbarStyle())
++        return false;
++    StyleScrollbarState scrollbarState;
++    scrollbarState.scrollbarPart = ScrollbarBGPart;
++    scrollbarState.orientation = orientation;
++    auto scrollbarStyle = renderer.resolvePseudoElementStyle({ PseudoElementType::WebKitScrollbar, scrollbarState }, &renderer.style());
++    if (!scrollbarStyle)
++        return false;
++    auto& thickness = orientation == ScrollbarOrientation::Vertical ? scrollbarStyle->width() : scrollbarStyle->height();
++    return scrollbarStyle->display() == Style::DisplayType::None || thickness.isKnownZero();
++}
++
+ RenderBox* RenderScrollbar::owningRenderer() const
+ {
+     if (RefPtr frame = m_owningFrame.get())
+diff --git a/Source/WebCore/rendering/RenderScrollbar.h b/Source/WebCore/rendering/RenderScrollbar.h
+index 1a34d5611..00e426cf3 100644
+--- a/Source/WebCore/rendering/RenderScrollbar.h
++++ b/Source/WebCore/rendering/RenderScrollbar.h
+@@ -45,6 +45,10 @@ class RenderScrollbar final : public Scrollbar {
+ public:
+     friend class Scrollbar;
+     static Ref<Scrollbar> createCustomScrollbar(ScrollableArea&, ScrollbarOrientation, Element*, LocalFrame* owningFrame = nullptr);
++    // Whether ::-webkit-scrollbar gives the scrollbars of this renderer their size and look
++    static bool isStyledBy(const RenderElement&);
++    // Whether it hides the one with this orientation
++    static bool isHiddenBy(const RenderElement&, ScrollbarOrientation);
+     virtual ~RenderScrollbar();
+ 
+     RenderBox* owningRenderer() const;
