@@ -1,5 +1,5 @@
 // What a thread reports as allocated in WebKit hosts, so that they collect its garbage
-// (engine/js/thread-garbage.js): a quarter of the engine memory each 1024 turns, next to nothing for
+// (engine/js/thread-garbage.js): a quarter of the engine memory in 1024 turns, next to nothing for
 // a step of a collection, and nothing stays. The end of a thread counts as many turns.
 //   node tests/engine-js/thread-garbage-test.mjs
 import assert from 'node:assert/strict';
@@ -39,14 +39,18 @@ function thread(memoryBytes, resize) {
   };
 }
 
+// A little each 16 turns, in a buffer of at most 1 MB, which older WebKit fills and keeps
 for (const size of [256, 1024, 3840]) {
   const { buffers, turns } = thread(size * MB);
-  turns(1023);
+  turns(15);
   assert.equal(buffers.length, 0);
   turns(1);
+  assert.equal(buffers[0].reported, (size / 256) * MB);
+  turns(1024 - 16);
   assert.equal(buffers[0].reported, (size / 4) * MB);
   turns(4096);
   assert.equal(buffers.length, 1);
+  assert.equal(buffers[0].maxByteLength, MB);
   assert.equal(buffers[0].reported, 5 * (size / 4) * MB);
   assert.equal(buffers[0].byteLength, 0);
 }
