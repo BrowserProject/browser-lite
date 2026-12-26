@@ -205,6 +205,8 @@ const wrongViews = async (colorOf) => {
   }
   return wrong;
 };
+// A screenshot in Firefox takes 10 to 30 s while the canvases of new views come
+await tab.waitForTimeout(3000);
 const viewsShow = await waitFor(async () => !(await wrongViews(() => [1, 2, 3])).length, 30000);
 check('the small views show', viewsShow, (await wrongViews(() => [1, 2, 3])).join(' | '));
 for (const step of [2, 3, 4]) {
