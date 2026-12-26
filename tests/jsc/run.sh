@@ -157,6 +157,7 @@ run jit-double-elements-gc --slowPathAllocsBetweenGCs=10 "$here/jit-double-eleme
 # Numbers beyond int32: profiled double sites, int32 overflow, ToInt32 inline, known doubles (their
 # digest against the interpreter's below)
 run jit-doubles "$here/jit-doubles.js"
+run jit-remainder "$here/jit-remainder.js"
 # Reads of strings by a computed key inline: characters, `length`, String.prototype's names through
 # the megamorphic cache, its getters, changes and other realms
 run jit-string-reads "$here/jit-string-reads.js"
@@ -194,11 +195,11 @@ run jit-inline "$here/jit-inline.js"
 run jit-inline-gc --slowPathAllocsBetweenGCs=10 "$here/jit-inline.js"
 run jit-inline-gc-continuous --collectContinuously=1 "$here/jit-inline.js"
 run jit-inline-jettison --forceCodeBlockToJettisonDueToOldAge=true "$here/jit-inline.js"
-# The one-entry cache of keyed sites, ScopedArguments elements, reads by name of primitives,
+# The one-entry cache of keyed sites, elements of arguments objects, reads by name of primitives,
 # Array.prototype methods' new arrays, + of strings and int32 values and compares of int32 values
 # and doubles in WASM: the language's results after every change, also with the GC every few
 # allocations
-for test in jit-keyed-site jit-scoped-arguments jit-primitive-get jit-species jit-string-add jit-mixed-compare; do
+for test in jit-keyed-site jit-scoped-arguments jit-direct-arguments jit-primitive-get jit-species jit-string-add jit-mixed-compare; do
     run "$test" "$here/$test.js"
     run "$test-gc" --slowPathAllocsBetweenGCs=10 "$here/$test.js"
 done

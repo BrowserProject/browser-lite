@@ -3222,7 +3222,7 @@ UGPRPair outOfLineSlowPath(CallFrame* callFrame, const JSInstruction* pc)
 }
 
 // The opcodes with an out-of-line function (Compiler::emitOutOfLineFunction)
-constexpr OpcodeID outOfLineOpcodes[] = { op_add, op_sub, op_mul, op_div, op_bitand, op_bitor, op_bitxor, op_lshift, op_rshift, op_urshift,
+constexpr OpcodeID outOfLineOpcodes[] = { op_add, op_sub, op_mul, op_div, op_mod, op_bitand, op_bitor, op_bitxor, op_lshift, op_rshift, op_urshift,
     op_less, op_lesseq, op_greater, op_greatereq, op_eq, op_neq, op_stricteq, op_nstricteq, op_jless, op_jlesseq, op_jgreater, op_jgreatereq,
     op_jnless, op_jnlesseq, op_jngreater, op_jngreatereq, op_jeq, op_jneq, op_jstricteq, op_jnstricteq };
 
@@ -3236,6 +3236,7 @@ SlowPath outOfLineSlowPathOf(OpcodeID opcode)
     BL_JIT_VALUE(sub, slow_path_sub)
     BL_JIT_VALUE(mul, slow_path_mul)
     BL_JIT_VALUE(div, slow_path_div)
+    BL_JIT_VALUE(mod, slow_path_mod)
     BL_JIT_VALUE(bitand, slow_path_bitand)
     BL_JIT_VALUE(bitor, slow_path_bitor)
     BL_JIT_VALUE(bitxor, slow_path_bitxor)
@@ -3698,6 +3699,8 @@ private:
     // In the runtime's getByVal, with the frame and the call site bits of the instruction in locals
     // (for getters that keyedLoad calls)
     void getByValFastPaths(const Operand& dst, const Operand& base, const Operand& property, uint32_t frameLocal, uint32_t bitsLocal, uint32_t siteLocal);
+    // An int32 index (m_b) of the DirectArguments in m_d that overrode nothing, from its storage
+    void directArgumentsElement(const Operand& dst);
     // An int32 index (m_b) of the ScopedArguments in m_d: a mapped argument (getIndexQuickly) of
     // an object that overrode nothing, from its scope's variable or its overflow storage
     void scopedArgumentsElement(const Operand& dst);
@@ -8661,6 +8664,23 @@ void Compiler::emitGetByIdFunction()
             m_body->returnValue();
             m_body->end();
             m_body->end();
+            // The same for a DirectArguments (its overrides make m_mappedArguments)
+            m_body->localGet(m_t1);
+            m_body->i32Const(DirectArgumentsType);
+            m_body->op(Op::I32Eq);
+            m_body->ifThen();
+            m_body->localGet(m_d);
+            m_body->i32Load(DirectArguments::offsetOfMappedArguments());
+            m_body->op(Op::I32Eqz);
+            m_body->ifThen();
+            m_body->localGet(m_d);
+            m_body->i32Load(DirectArguments::offsetOfLength());
+            m_body->localSet(m_b);
+            storeInt32(dst, m_b);
+            m_body->i64Const(1);
+            m_body->returnValue();
+            m_body->end();
+            m_body->end();
             m_body->end();
             m_body->localGet(cache);
             m_body->i32Load8U(OBJECT_OFFSETOF(GetByIdModeMetadata, mode));
@@ -9769,6 +9789,7 @@ void Compiler::getByValFastPaths(const Operand& dst, const Operand& base, const 
         // Typed arrays like the interpreter, also a Uint32 above 2^31 (a double) and Float32
         typedArrayElement(m_d, m_b, [&](JSType type) { typedArrayLoad(type, dst); });
 
+        directArgumentsElement(dst);
         scopedArgumentsElement(dst);
     }
     m_body->end();
@@ -9901,6 +9922,45 @@ void Compiler::getByValFastPaths(const Operand& dst, const Operand& base, const 
         keyedLoad(true);
         m_body->end();
     }
+    m_body->end();
+    m_body->end();
+}
+
+// Like JSC's IndexedDirectArgumentsLoad: an argument of a sloppy function without a closure over its
+// parameters is in the object itself while none was deleted or redefined
+void Compiler::directArgumentsElement(const Operand& dst)
+{
+    m_body->localGet(m_next);
+    m_body->op(Op::I32Eqz);
+    cellType(m_d);
+    m_body->i32Const(DirectArgumentsType);
+    m_body->op(Op::I32Eq);
+    m_body->op(Op::I32And);
+    m_body->ifThen(Hint::Unlikely);
+    m_body->localGet(m_d);
+    m_body->i32Load(DirectArguments::offsetOfMappedArguments());
+    m_body->op(Op::I32Eqz);
+    m_body->localGet(m_b);
+    m_body->localGet(m_d);
+    m_body->i32Load(DirectArguments::offsetOfLength());
+    m_body->op(Op::I32LtU);
+    m_body->op(Op::I32And);
+    m_body->ifThen();
+    m_body->localGet(m_d);
+    m_body->localGet(m_b);
+    m_body->i32Const(3);
+    m_body->op(Op::I32Shl);
+    m_body->op(Op::I32Add);
+    m_body->i32Const(DirectArguments::storageOffset());
+    m_body->op(Op::I32Add);
+    m_body->localTee(m_c);
+    m_body->i32Load(TagOffset);
+    m_body->localSet(m_a);
+    m_body->localGet(m_c);
+    m_body->i32Load(PayloadOffset);
+    m_body->localSet(m_e);
+    storeTagAndPayload(dst, m_a, m_e);
+    fastPathDone();
     m_body->end();
     m_body->end();
 }
@@ -10948,7 +11008,7 @@ void Compiler::emitStringEqualsFunction()
 void Compiler::emitOutOfLineFunction(OpcodeID opcode, bool strings)
 {
     RELEASE_ASSERT(!strings || opcode == op_add);
-    enum class Kind : uint8_t { Arithmetic, Divide, Bits, Compare, Equality };
+    enum class Kind : uint8_t { Arithmetic, Divide, Remainder, Bits, Compare, Equality };
     Kind kind = Kind::Compare;
     bool isJump = false, negate = false, strict = false;
     uint8_t f64Op = 0, i32Op = 0;
@@ -10957,6 +11017,7 @@ void Compiler::emitOutOfLineFunction(OpcodeID opcode, bool strings)
     case op_sub: kind = Kind::Arithmetic; f64Op = Op::F64Sub; break;
     case op_mul: kind = Kind::Arithmetic; f64Op = Op::F64Mul; break;
     case op_div: kind = Kind::Divide; break;
+    case op_mod: kind = Kind::Remainder; break;
     case op_bitand: kind = Kind::Bits; i32Op = Op::I32And; break;
     case op_bitor: kind = Kind::Bits; i32Op = Op::I32Or; break;
     case op_bitxor: kind = Kind::Bits; i32Op = Op::I32Xor; break;
@@ -11130,6 +11191,76 @@ void Compiler::emitOutOfLineFunction(OpcodeID opcode, bool strings)
                 m_body->op(Op::I32Eq);
             }, false);
             done();
+            m_body->end();
+            break;
+        case Kind::Remainder:
+            // x % y of a finite x >= +0: x minus floor(x / y) * y, which is exact for a power of two
+            // y from 1 to 2^63 (every operation only moves the exponent or drops low bits) and for
+            // integers below 2^52: there the rounded quotient is at most 1 too large, and no product
+            // reaches 2^53. The rest calls fmod in the slow path.
+            bothNumbers();
+            m_body->ifThen();
+            loadNumber(lhs, lhsTag);
+            m_body->localTee(m_x);
+            m_body->op(Op::I64ReinterpretF64);
+            m_body->i64Const(0);
+            m_body->op(Op::I64GeS);
+            m_body->localGet(m_x);
+            m_body->f64Const(std::numeric_limits<double>::infinity());
+            m_body->op(Op::F64Lt);
+            m_body->op(Op::I32And);
+            loadNumber(rhs, rhsTag);
+            m_body->localTee(m_y);
+            m_body->f64Const(1);
+            m_body->op(Op::F64Ge);
+            m_body->op(Op::I32And);
+            {
+                // A power of two: no bit in the mantissa
+                m_body->localGet(m_y);
+                m_body->op(Op::I64ReinterpretF64);
+                m_body->i64Const(12);
+                m_body->op(Op::I64Shl);
+                m_body->op(Op::I64Eqz);
+                m_body->localGet(m_y);
+                m_body->f64Const(0x1p63);
+                m_body->op(Op::F64Le);
+                m_body->op(Op::I32And);
+                for (uint32_t number : { m_x, m_y }) {
+                    m_body->localGet(number);
+                    m_body->f64Const(0x1p52);
+                    m_body->op(Op::F64Lt);
+                    m_body->localGet(number);
+                    m_body->op(Op::F64Floor);
+                    m_body->localGet(number);
+                    m_body->op(Op::F64Eq);
+                    m_body->op(Op::I32And);
+                }
+                m_body->op(Op::I32And);
+                m_body->op(Op::I32Or);
+            }
+            m_body->op(Op::I32And);
+            m_body->ifThen(Hint::Likely);
+            m_body->localGet(m_x);
+            m_body->localGet(m_x);
+            m_body->localGet(m_y);
+            m_body->op(Op::F64Div);
+            m_body->op(Op::F64Floor);
+            m_body->localGet(m_y);
+            m_body->op(Op::F64Mul);
+            m_body->op(Op::F64Sub);
+            m_body->localTee(m_x);
+            m_body->f64Const(0);
+            m_body->op(Op::F64Lt);
+            m_body->ifThen(Hint::Unlikely);
+            m_body->localGet(m_x);
+            m_body->localGet(m_y);
+            m_body->op(Op::F64Add);
+            m_body->localSet(m_x);
+            m_body->end();
+            // Like jsNumber: an int32's value as one
+            storeQuotient(dst, m_x, true, [] { }, false);
+            done();
+            m_body->end();
             m_body->end();
             break;
         case Kind::Bits:
@@ -13559,43 +13690,39 @@ void Compiler::emitIncrement(const JSInstructionStream::Ref& instruction, int32_
     m_body->end();
 }
 
-// int32 % int32 inline unless the divisor is 0, INT_MIN % -1, or the result is -0
+// int32 % int32 inline unless the divisor is 0, INT_MIN % -1, or the result is -0; numbers and the
+// rest out of line
 void Compiler::emitMod(const JSInstructionStream::Ref& instruction)
 {
     auto bytecode = instruction->as<OpMod>();
-    beginFastPaths();
-    loadTag(bytecode.m_lhs);
-    m_body->i32Const(int32Tag);
-    m_body->op(Op::I32Eq);
-    loadTag(bytecode.m_rhs);
-    m_body->i32Const(int32Tag);
-    m_body->op(Op::I32Eq);
+    ResultScope result(*this, bytecode.m_dst);
+    uint32_t lhsTag = tagInto(bytecode.m_lhs, m_t1);
+    uint32_t rhsTag = tagInto(bytecode.m_rhs, m_t2);
+    if (knownBothInt32(bytecode.m_lhs, bytecode.m_rhs) == false) {
+        callOutOfLine(instruction, bytecode.m_lhs, lhsTag, bytecode.m_rhs, rhsTag, bytecode.m_dst);
+        return;
+    }
+    bothInt32(bytecode.m_lhs, lhsTag, bytecode.m_rhs, rhsTag);
+    // divisor > 0 (then no INT_MIN % -1), dividend >= 0 (then no -0)
+    loadPayload(bytecode.m_rhs);
+    m_body->localTee(m_b);
+    m_body->i32Const(0);
+    m_body->op(Op::I32GtS);
+    m_body->op(Op::I32And);
+    loadPayload(bytecode.m_lhs);
+    m_body->localTee(m_a);
+    m_body->i32Const(0);
+    m_body->op(Op::I32GeS);
     m_body->op(Op::I32And);
     m_body->ifThen();
-    {
-        loadPayload(bytecode.m_lhs);
-        m_body->localSet(m_a);
-        loadPayload(bytecode.m_rhs);
-        m_body->localSet(m_b);
-        // divisor > 0 (then no INT_MIN % -1), dividend >= 0 (then no -0)
-        m_body->localGet(m_b);
-        m_body->i32Const(0);
-        m_body->op(Op::I32GtS);
-        m_body->localGet(m_a);
-        m_body->i32Const(0);
-        m_body->op(Op::I32GeS);
-        m_body->op(Op::I32And);
-        m_body->ifThen();
+    storeTagWithPayload(bytecode.m_dst, int32Tag, [&] {
         m_body->localGet(m_a);
         m_body->localGet(m_b);
         m_body->op(Op::I32RemS);
-        m_body->localSet(m_c);
-        storeInt32(bytecode.m_dst, m_c);
-        fastPathDone();
-        m_body->end();
-    }
+    });
+    m_body->elseThen();
+    callOutOfLine(instruction, bytecode.m_lhs, lhsTag, bytecode.m_rhs, rhsTag, bytecode.m_dst);
     m_body->end();
-    endFastPaths(slow_path_mod, instruction);
 }
 
 // !x (obfuscated code writes true and false as !0 and !1)

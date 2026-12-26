@@ -485,7 +485,9 @@ never baked into the code (the GC resets inline caches).
   profile saw numbers on both sides it divides two numbers inline and stores an int32 like the
   interpreter where both operands are int32 and the quotient is one (0 too, but not -0), else the
   double (the out-of-line function, which other values still call, had made an int32 of any integral
-  quotient but 0, also of doubles, and a double of 0). Overflow of int32 `+`, `-` and `*` is stored as a double inline at every
+  quotient but 0, also of doubles, and a double of 0). `%` has its int32 path at the site and the one
+  of two numbers out of line (#921): `x` minus `floor(x / y) * y` where that is exact, for `x` not below 0 and
+  `y` a power of two (random number generators) or both integers below 2^52, else `fmod` in C++. Overflow of int32 `+`, `-` and `*` is stored as a double inline at every
   site (`*` also -0). Other sites keep only their int32 path: `s = s + j` takes 117 bytes instead of 113 (the
   overflow), `d = d * h` at a site of doubles 155 instead of 131 (`jit-size.js` checks at most 118
   and 160).
@@ -560,7 +562,9 @@ never baked into the code (the GC resets inline caches).
   parameters a closure captured) at an int32 index below its length, while it overrode nothing,
   comes from the scope's variable that its table names or from its overflow storage, like JSC's
   `IndexedScopedArgumentsLoad`, its `length` is the number of arguments; deleted or redefined
-  elements (an invalid table entry, an empty storage slot) and indices beyond take C++. `n.x` and
+  elements (an invalid table entry, an empty storage slot) and indices beyond take C++. The same
+  for a DirectArguments (no closure captures its parameters), whose arguments are in the object
+  itself while it overrode nothing (#921). `n.x` and
   `b.x` of numbers and booleans read the realm's Number and Boolean prototypes like `s[name]`
   reads String.prototype: a data property or an absence from the megamorphic cache, which
   `getByIdFromCompiledCode` fills; getters stay with C++, which gives them the primitive.
