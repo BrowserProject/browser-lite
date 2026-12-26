@@ -41,22 +41,16 @@ using namespace WebCore;
 
 // ------------------------------------------------------------ Compositor thread
 
-// Next frame in the compositor's worker (rAF, otherwise 16 ms). If the animation frame does not
-// come, a timer brings it (logged once, bl__compositor_frame)
-EM_JS(void, bl_compositor_request_frame, (void* scene), {
+// Next frame in the compositor's worker, bl__compositor_frame (engine/js/compositor-frames.js),
+// after what it waits for: the WebGL frame of this number, its tiles (CompositorScene::tiles), 0 for nothing
+EM_JS(void, bl_compositor_request_frame, (void* scene, int awaited), {
     scene >>>= 0;
-    var done = false;
-    var run = function (late) {
-        if (done)
-            return;
-        done = true;
-        Module._bl__compositor_frame(scene, late);
-    };
-    if (typeof requestAnimationFrame === "function") {
-        requestAnimationFrame(function () { run(0); });
-        setTimeout(function () { run(1); }, 500);
-    } else
-        setTimeout(function () { run(0); }, 16);
+    blCompositorFrames.request(scene, awaited);
+});
+
+EM_JS(void, bl_compositor_tiles_painted, (void* scene), {
+    scene >>>= 0;
+    blCompositorFrames.tilesPainted(scene);
 });
 
 // Frames put on screen by all views (bl_frames_shown_for_testing)
@@ -135,7 +129,8 @@ static void answerEngine(CompositorScene& scene)
     });
 }
 
-static void compositeScene(CompositorScene& scene)
+// false when the frame waits for its tiles or WebGL frames and is asked for again
+static bool compositeScene(CompositorScene& scene)
 {
     auto idle = makeScopeExit([&] { setFramePhase(scene, 0); });
     ASSERT(Compositor::isCompositorThread());
@@ -164,7 +159,7 @@ static void compositeScene(CompositorScene& scene)
         scene.scrollingTick = false;
         if (scene.invalidated) {
             keepTicking = false;
-            return;
+            return true;
         }
         // Without its tiles the frame would show the layers empty: the view keeps its last frame
         // and the state stays pending until the rendering update that paints them again. The same
@@ -175,7 +170,7 @@ static void compositeScene(CompositorScene& scene)
                 ++scene.answersOnTheWay;
                 answerEngine(scene);
             }
-            return;
+            return true;
         }
         // Only show the rendering update when all its tiles are painted (the
         // last finished tile schedules the next frame), like WPE. Until then no
@@ -184,12 +179,19 @@ static void compositeScene(CompositorScene& scene)
         // blocking this thread, without ticks for the scrolling thread.
         // Tiles painted ahead of the view (out of view, or new while it moves, patch 0097) do not
         // count: each shows when it is done (didPrepaintTile).
-        // The bitmaps of its WebGL canvases count until they arrived.
-        if (scene.reasons.contains(CompositionReason::RenderingUpdate) && (scene.pendingTiles.load() || !WebGLFrames::arrived(scene.pendingWebGLFrame))) {
-            scene.waitingForTiles = true;
-            // Look again in the next frame
-            scene.scheduleFrameLocked();
-            return;
+        if (scene.reasons.contains(CompositionReason::RenderingUpdate)) {
+            if (scene.pendingTiles.load()) {
+                scene.waitingForTiles = true;
+                // At the latest look again in the next display frame
+                scene.scheduleFrameLocked(CompositorScene::tiles);
+                return false;
+            }
+            // The same for the bitmaps of its WebGL canvases, which bring the frame when they arrive
+            if (!WebGLFrames::arrived(scene.pendingWebGLFrame)) {
+                scene.waitingForTiles = false;
+                scene.scheduleFrameLocked(scene.pendingWebGLFrame);
+                return false;
+            }
         }
         scene.waitingForTiles = false;
         reasons = std::exchange(scene.reasons, { });
@@ -254,7 +256,7 @@ static void compositeScene(CompositorScene& scene)
     auto* grContext = Gpu::context();
     if (!scope || !grContext || Compositor::isLost() || reasons.isEmpty()) {
         skipFrame();
-        return;
+        return true;
     }
 
     std::optional<FloatPoint> shownScrollPosition;
@@ -314,7 +316,7 @@ static void compositeScene(CompositorScene& scene)
     // Without a canvas (not there yet) only take the state
     if (!Gpu::hasCanvas(scene.viewId)) {
         skipFrame();
-        return;
+        return true;
     }
 
     auto& rootLayer = scene.rootLayer->ensureSkiaTarget();
@@ -366,7 +368,7 @@ static void compositeScene(CompositorScene& scene)
             auto surface = Gpu::framebufferSurface(scene.viewId, pixelSize.width(), pixelSize.height());
             if (!surface) {
                 skipFrame();
-                return;
+                return true;
             }
             auto* canvas = surface->getCanvas();
             // Holes of videos the host shows behind the canvas (#232)
@@ -393,16 +395,17 @@ static void compositeScene(CompositorScene& scene)
     if (hasRunningAnimations)
         scene.requestComposition(CompositionReason::Animation);
     notifyEngine();
+    return true;
 }
 
-extern "C" EMSCRIPTEN_KEEPALIVE void bl__compositor_frame(CompositorScene* scenePointer, int late)
+extern "C" EMSCRIPTEN_KEEPALIVE int bl__compositor_frame(CompositorScene* scenePointer, int late)
 {
     // The reference from scheduleFrameLocked()
     Ref scene = adoptRef(*scenePointer);
     static std::atomic<bool> loggedLate;
     if (late && !loggedLate.exchange(true))
         log("Compositor: no animation frame for 500 ms, frame from a timer");
-    compositeScene(scene);
+    return compositeScene(scene);
 }
 
 void CompositorScene::pinch(PinchPhase phase, float factor, FloatPoint focus)
@@ -515,13 +518,13 @@ void CompositorScene::setHidden(bool value)
         scheduleFrameLocked();
 }
 
-void CompositorScene::scheduleFrameLocked()
+void CompositorScene::scheduleFrameLocked(int awaited)
 {
     if (frameScheduled || invalidated || hidden)
         return;
     frameScheduled = true;
-    Compositor::dispatch([scene = Ref { *this }]() mutable {
-        bl_compositor_request_frame(&scene.leakRef());
+    Compositor::dispatch([scene = Ref { *this }, awaited]() mutable {
+        bl_compositor_request_frame(&scene.leakRef(), awaited);
     });
 }
 
@@ -950,7 +953,9 @@ void LayerTreeHostWasm::didPaintTile()
     Locker locker { m_scene->lock };
     if (!std::exchange(m_scene->waitingForTiles, false))
         return;
-    m_scene->scheduleFrameLocked();
+    Compositor::dispatch([scene = m_scene] {
+        bl_compositor_tiles_painted(scene.ptr());
+    });
 }
 
 void LayerTreeHostWasm::didPrepaintTile()

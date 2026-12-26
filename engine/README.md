@@ -98,6 +98,7 @@ ran before the messages of ports and workers posted before its deadline) comes a
     worker whose `engine.js` did not load is replaced, its thread moves to the replacement
   - `webgl-frames.js`: finished frames of WebGL canvases as bitmaps from the engine thread's worker to
     the compositor's (#920)
+  - `compositor-frames.js`: when the compositor makes its next frame (#922)
   - `sockets.js`: TCP streams over `Module.blTransport`
   - `http-cache.js`: HTTP cache in the host's Cache API, and the index of its entries the engine
     thread reads. Each stored request carries the body size for cleanup with one key list.

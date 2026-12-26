@@ -20,6 +20,7 @@ if (!ENVIRONMENT_IS_PTHREAD) {
   const bitmaps = new Map();
   // Dropped before they arrived
   const dropped = new Set();
+  let waiting = [];
   Module.blFrames = {
     canSend: () => to !== null,
     send: (bitmap) => {
@@ -29,6 +30,10 @@ if (!ENVIRONMENT_IS_PTHREAD) {
     lastSent: () => sent,
     // Whether this frame and all before it are here
     arrived: (frame) => frame <= arrived,
+    whenArrived: (frame, callback) => {
+      if (frame <= arrived) callback();
+      else waiting.push({ frame, callback });
+    },
     take: (frame) => {
       const bitmap = bitmaps.get(frame);
       bitmaps.delete(frame);
@@ -46,6 +51,10 @@ if (!ENVIRONMENT_IS_PTHREAD) {
         arrived = frame;
         if (dropped.delete(frame)) bitmap.close();
         else bitmaps.set(frame, bitmap);
+        const ready = waiting.filter((entry) => entry.frame <= arrived);
+        if (!ready.length) return;
+        waiting = waiting.filter((entry) => entry.frame > arrived);
+        for (const { callback } of ready) callback();
       };
   });
 }

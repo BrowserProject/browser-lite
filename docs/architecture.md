@@ -394,6 +394,12 @@ tiles, regions and host layers keep their size and the frame is drawn into them
 buffers used in turn, so the engine reads one pixel of such a canvas before it draws the next frame,
 else a tile shows the picture of a later one, and one of a view canvas once another canvas gets a
 frame of its size (#865).
+The compositor makes a frame at once when the view had none since the last display frame, else at the
+next one, never two in one display frame (`engine/js/compositor-frames.js`, #922). The browser shows it at
+the same display frame either way, but the engine thread gets its answer and starts the next rendering
+update that much sooner: before, a page whose update took 17 ms waited for every second display frame. A
+rendering update that waits for tiles comes with the last of them, one with frames of WebGL canvases with
+their bitmaps. WebKit hosts still wait for the display frame.
 A canvas the engine is done with (region, tile, host layer, view) shrinks to 1x1 pixels first, so it
 holds no buffer until the worker collects it (`Module.blReleaseCanvas`).
 A layer that only animates its opacity and transform (pulsing skeleton placeholders, Wikipedia's

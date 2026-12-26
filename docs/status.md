@@ -46,26 +46,33 @@ Moto G71, Galaxy S25, Pixel 9, macOS Safari, Windows Firefox, Chrome and Edge. I
   animated left its half blended picture in view (#909). A callback of a transition that removes its own
   frame ended the engine (#910). Found with test pages in Chromium, Firefox and WebKit, not on a device.
 
-## WebGL on phones (2026-12-25)
+## WebGL on phones (2026-12-26)
 
-- WebGL frames no longer go through `readPixels` in Chromium with a GPU (#920), and a call into WebGL
-  costs less (#921). Frames per second before and after, natively always 60 (BrowserStack, 8 s each):
+- WebGL frames no longer go through `readPixels` in Chromium with a GPU (#920), a call into WebGL takes
+  a shorter way (#921) and the compositor no longer waits for the display before it answers (#922).
+  Frames per second before and after, natively always 60 (BrowserStack, 8 s each):
 
   | | Pixel 9 | Moto G71 |
   |---|---|---|
-  | webglsamples.org aquarium, 500 fish | 15 / 25 | 11 / 19 |
-  | three.js, 300 meshes with shadows | 15 / 28 | 7 / 11 |
-  | MapLibre map with vector tiles that moves | 13 / 24 | 7 / 10 |
-  | pixi.js game, 800 sprites | 30 / 54 | 22 / 42 |
-  | the same next to a tab with a larger canvas | 30 / 53 | 22 / 48 |
-  | three canvases of different sizes | 28 / 30 | 17 / 28 |
-  | 2D canvas (control) | 25 / 26 | 24 / 24 |
+  | webglsamples.org aquarium, 500 fish | 15 / 43 to 47 | 11 / 41 |
+  | three.js, 300 meshes with shadows | 15 / 40 | 7 / 15 |
+  | MapLibre map with vector tiles that moves | 13 / 32 | 7 / 11 |
+  | pixi.js game, 800 sprites | 30 / 60 | 22 / 59 |
+  | the same next to a tab with a larger canvas | 30 / 60 | 22 / 59 |
+  | three canvases of different sizes | 28 / 41 | 17 / 28 |
+  | 2D canvas | 25 / 36 to 46 | 24 / 33 |
 
-  The iPhone 15 keeps `readPixels` and its 52 to 60 frames per second.
-- Open: still less than half of native on the aquarium. What is left is the page's script: its animation
-  frame callback takes 27 ms on the Pixel and 35 ms on the Moto, natively 2 ms, mostly calls into WebGL
-  through WebKit's bindings and compiled JS. A frame longer than one of the display also waits for the
-  next one, and the next update for the compositor.
+  Before and after come from different sessions, also on other devices of the same model. The iPhone 15
+  keeps `readPixels` and shows what main shows: aquarium 53, three.js 57 to 59, map 55 to 59, game 60.
+- Open: the script of a page is still far from native. The aquarium's animation frame callback takes 12 to
+  14 ms on the Pixel (33 before) and 16 on the Moto, natively about 2. In a CPU
+  profile on a desktop its compiled JS, the host's own WebGL and the JIT's helpers are about a fifth each,
+  WebCore's WebGL a sixth.
+- Open: three.js and the map on the Moto. three.js spends its 54 ms per frame mostly in its own matrix
+  code (half of the profile is compiled JS). The map was not profiled.
+- Open: frames of an `OffscreenCanvas` in a page worker still go through `readPixels`.
+- Open: `drawElements` with an offset below 0 or from 2^32 gives another error than the browser's own
+  WebGL, or draws from the start (the engine has 32 bit offsets).
 - Open: the aquarium loads as slowly as before. From the same server the Pixel needs 4.8 to 5.3 s
   (natively 3.1) and the Moto 11.8 s (13.2 before, natively 7.4). On the live site the difference was
   larger, there the engine's requests go through the relay and the native ones to a near CDN. In a CPU

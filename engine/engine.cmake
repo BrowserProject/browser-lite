@@ -277,6 +277,8 @@ set(BL_PRE_JS
     engine-pre.js
     # Frames of WebGL canvases for the compositor (engine/src/WebGLFrames.cpp)
     webgl-frames.js
+    # When the compositor makes its frames (engine/src/LayerTreeHostWasm.cpp)
+    compositor-frames.js
     # Synchronous requests of the engine threads
     overdue-timers.js
     sync-requests.js
