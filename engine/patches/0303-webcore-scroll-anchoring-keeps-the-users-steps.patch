@@ -1,0 +1,133 @@
+diff --git a/Source/WebCore/page/scrolling/ScrollAnchoringController.cpp b/Source/WebCore/page/scrolling/ScrollAnchoringController.cpp
+index 472f56b..ff1eb26 100644
+--- a/Source/WebCore/page/scrolling/ScrollAnchoringController.cpp
++++ b/Source/WebCore/page/scrolling/ScrollAnchoringController.cpp
+@@ -45,6 +45,7 @@
+ #include "RenderSVGModelObject.h"
+ #include "RenderText.h"
+ #include "RenderView.h"
++#include <wtf/Scope.h>
+ #include <wtf/SetForScope.h>
+ #include <wtf/TZoneMallocInlines.h>
+ #include <wtf/text/TextStream.h>
+@@ -116,8 +117,10 @@ bool ScrollAnchoringController::shouldMaintainScrollAnchor() const
+ 
+ void ScrollAnchoringController::scrollPositionDidChange()
+ {
+-    if (m_isUpdatingScrollPositionForAnchoring)
++    if (m_isUpdatingScrollPositionForAnchoring) {
++        m_userScrolledWhileUpdating |= m_owningScrollableArea->currentScrollType() == ScrollType::User;
+         return;
++    }
+ 
+     LOG_WITH_STREAM(ScrollAnchoring, stream << "ScrollAnchoringController::scrollPositionChanged() to " << m_owningScrollableArea->scrollPosition() << " - clearing scroll anchor");
+ 
+@@ -640,6 +643,16 @@ void ScrollAnchoringController::adjustScrollPositionForAnchoring()
+         return;
+     }
+ 
++    // browser-lite: the main thread takes scrolls of the user in the middle of the adjustment, those that waited for it
++    // and those the scrolling thread made since. The anchor is no longer where it was in the view then: with the old
++    // offset the next layout took them for a shift of the content and scrolled back.
++    auto clearAnchorAfterUserScroll = makeScopeExit([&] {
++        if (!std::exchange(m_userScrolledWhileUpdating, false))
++            return;
++        m_disablementHeuristic.reset();
++        clearAnchor();
++        updateScrollableAreaRegistration();
++    });
+     SetForScope midUpdatingScrollPositionForAnchorElement(m_isUpdatingScrollPositionForAnchoring, true);
+ 
+     CheckedPtr scrollerBox = scrollableAreaBox();
+diff --git a/Source/WebCore/page/scrolling/ScrollAnchoringController.h b/Source/WebCore/page/scrolling/ScrollAnchoringController.h
+index 0cfe90b..380e826 100644
+--- a/Source/WebCore/page/scrolling/ScrollAnchoringController.h
++++ b/Source/WebCore/page/scrolling/ScrollAnchoringController.h
+@@ -135,6 +135,7 @@ private:
+     DisablementHeuristic m_disablementHeuristic;
+ 
+     bool m_isUpdatingScrollPositionForAnchoring { false };
++    bool m_userScrolledWhileUpdating { false };
+     bool m_isQueuedForScrollPositionUpdate { false };
+     bool m_anchoringSuppressedByStyleChange { false };
+     unsigned m_inScrollEventCount { 0 };
+diff --git a/Source/WebCore/page/scrolling/ScrollingTree.cpp b/Source/WebCore/page/scrolling/ScrollingTree.cpp
+index bf553ea..5facf3e 100644
+--- a/Source/WebCore/page/scrolling/ScrollingTree.cpp
++++ b/Source/WebCore/page/scrolling/ScrollingTree.cpp
+@@ -992,6 +992,21 @@ void ScrollingTree::addPendingScrollUpdateInternal(ScrollUpdate&& update)
+     m_pendingScrollUpdates.append(WTF::move(update));
+ }
+ 
++bool ScrollingTree::replacePendingScrollPosition(ScrollingNodeID nodeID, FloatPoint scrollPosition, std::optional<FloatPoint> layoutViewportOrigin)
++{
++    bool replaced = false;
++    Locker locker { m_pendingScrollUpdatesLock };
++    for (auto& update : m_pendingScrollUpdates) {
++        auto* data = std::get_if<ScrollUpdateData>(&update.data);
++        if (!data || update.nodeID != nodeID || data->updateType != ScrollUpdateType::PositionUpdate)
++            continue;
++        update.scrollPosition = scrollPosition;
++        data->layoutViewportOriginOrOverrideRect = layoutViewportOrigin;
++        replaced = true;
++    }
++    return replaced;
++}
++
+ void ScrollingTree::addPendingScrollUpdate(ScrollUpdate&& update)
+ {
+     addPendingScrollUpdateInternal(WTF::move(update));
+diff --git a/Source/WebCore/page/scrolling/ScrollingTree.h b/Source/WebCore/page/scrolling/ScrollingTree.h
+index eb04a7c..295c222 100644
+--- a/Source/WebCore/page/scrolling/ScrollingTree.h
++++ b/Source/WebCore/page/scrolling/ScrollingTree.h
+@@ -335,6 +335,7 @@ protected:
+ 
+     void addPendingScrollUpdateInternal(ScrollUpdate&&);
+     WEBCORE_EXPORT void addPendingScrollUpdate(ScrollUpdate&&);
++    bool replacePendingScrollPosition(ScrollingNodeID, FloatPoint scrollPosition, std::optional<FloatPoint> layoutViewportOrigin);
+     virtual void didAddPendingScrollUpdate() { }
+ 
+     mutable Lock m_treeLock; // Protects the scrolling tree.
+diff --git a/Source/WebCore/page/scrolling/ThreadedScrollingTree.cpp b/Source/WebCore/page/scrolling/ThreadedScrollingTree.cpp
+index 2af2e3a..7481a11 100644
+--- a/Source/WebCore/page/scrolling/ThreadedScrollingTree.cpp
++++ b/Source/WebCore/page/scrolling/ThreadedScrollingTree.cpp
+@@ -249,14 +249,23 @@ void ThreadedScrollingTree::scrollingTreeNodeDidScroll(ScrollingTreeScrollingNod
+     if (!scrollingCoordinator)
+         return;
+ 
+-    if (isHandlingProgrammaticScroll())
+-        return;
+-
+     std::optional<FloatPoint> layoutViewportOrigin;
+     if (auto* scrollingNode = dynamicDowncast<ScrollingTreeFrameScrollingNode>(node))
+         layoutViewportOrigin = scrollingNode->layoutViewport().location();
+ 
+     auto scrollPosition = node.currentScrollPosition();
++
++    if (isHandlingProgrammaticScroll()) {
++        // browser-lite: the main thread asked for this scroll and mostly has the position. Not when the user scrolled
++        // meanwhile: scroll anchoring asks for a delta from a position without the user's last steps, and steps from
++        // between its request and this commit still wait for it and are older. Until the next scroll the page then
++        // lay elsewhere than the layers show it.
++        if (replacePendingScrollPosition(node.scrollingNodeID(), scrollPosition, layoutViewportOrigin))
++            return;
++        if (roundedIntPoint(scrollPosition) == roundedIntPoint(node.lastCommittedScrollPosition()))
++            return;
++    }
++
+     auto scrollUpdate = ScrollUpdate {
+         .nodeID = node.scrollingNodeID(),
+         .scrollPosition = scrollPosition,
+@@ -267,7 +276,9 @@ void ThreadedScrollingTree::scrollingTreeNodeDidScroll(ScrollingTreeScrollingNod
+         },
+     };
+ 
+-    if (RunLoop::isMain()) {
++    // browser-lite: in a commit the main thread is in the middle of its own scroll. It takes this one with the answer
++    // to its request (didHandleScrollRequestForNode)
++    if (RunLoop::isMain() && !isHandlingProgrammaticScroll()) {
+         scrollingCoordinator->applyScrollUpdate(WTF::move(scrollUpdate));
+         return;
+     }
