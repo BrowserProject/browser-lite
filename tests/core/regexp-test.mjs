@@ -12,6 +12,7 @@ import {
   check,
   collect,
   finish,
+  inWorkers,
   launch,
   load,
   openHost,
@@ -152,19 +153,7 @@ const { url: releaseURL } = await serve((req, res) => {
   const results = collect(page);
   await openHost(page, stack.app({ url: 'about:blank' }));
   // Count the actual matches too. Even the first call on long input must reach the host.
-  // Some engine threads are blocked in a wait and do not answer Playwright.
-  const inWorkers = (fn) =>
-    Promise.all(
-      page
-        .workers()
-        .map((worker) =>
-          Promise.race([
-            worker.evaluate(fn).catch(() => null),
-            new Promise((resolve) => setTimeout(() => resolve(null), 2000)),
-          ]),
-        ),
-    );
-  await inWorkers(() => {
+  await inWorkers(page, () => {
     const exec = RegExp.prototype.exec;
     self.blRegExpCounts = { logger: 0, session: 0 };
     RegExp.prototype.exec = function (text) {
@@ -188,7 +177,7 @@ const { url: releaseURL } = await serve((req, res) => {
     `${measured} ${grown}`,
   );
   const hostCounts = async () =>
-    (await inWorkers(() => self.blRegExpCounts)).find((count) => count?.logger);
+    (await inWorkers(page, () => self.blRegExpCounts)).find((count) => count?.logger);
   const counts = await hostCounts();
   check('the host ran every long session match', counts?.session === 5 * 10, counts?.session);
   check(

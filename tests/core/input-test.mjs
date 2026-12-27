@@ -21,6 +21,7 @@ import {
   collect,
   evalPage,
   finish,
+  hasFullscreen,
   hostEvents,
   launch,
   openHost,
@@ -1158,25 +1159,27 @@ await evalPage(page, 'document.activeElement?.blur()');
 
 // 7) Fullscreen: the page requests it, the core makes the view container fullscreen; when the
 // host ends it (like with Esc), the page notices too
-await page.mouse.wheel(0, -2000);
-await page.waitForTimeout(500);
-await page.mouse.click(...(await at(60, 265)));
-const fullscreenClick = await result('fsclick', 10000);
-const fullscreen = await result('fs');
-const hostFullscreen = await waitFor(
-  () => host(() => document.fullscreenElement?.id === 'view'),
-  10000,
-);
-check(
-  'fullscreen (requestFullscreen)',
-  fullscreen === 'ok' &&
-    (await result('fson')) === '1' &&
-    hostFullscreen &&
-    !!(await waitEvent(page, 'fullscreen:true', 1000)),
-  `click: ${fullscreenClick}, page: ${fullscreen}, host: ${hostFullscreen}`,
-);
-await host(() => document.exitFullscreen().catch(() => {}));
-check('ending fullscreen reaches the page', (await result('fsoff')) === '1');
+if (await hasFullscreen(browser)) {
+  await page.mouse.wheel(0, -2000);
+  await page.waitForTimeout(500);
+  await page.mouse.click(...(await at(60, 265)));
+  const fullscreenClick = await result('fsclick', 10000);
+  const fullscreen = await result('fs');
+  const hostFullscreen = await waitFor(
+    () => host(() => document.fullscreenElement?.id === 'view'),
+    10000,
+  );
+  check(
+    'fullscreen (requestFullscreen)',
+    fullscreen === 'ok' &&
+      (await result('fson')) === '1' &&
+      hostFullscreen &&
+      !!(await waitEvent(page, 'fullscreen:true', 1000)),
+    `click: ${fullscreenClick}, page: ${fullscreen}, host: ${hostFullscreen}`,
+  );
+  await host(() => document.exitFullscreen().catch(() => {}));
+  check('ending fullscreen reaches the page', (await result('fsoff')) === '1');
+} else console.log('skip fullscreen (this browser has none)');
 
 await screenshot(page, 'input');
 await browser.close();

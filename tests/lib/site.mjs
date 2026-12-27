@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { root } from './env.mjs';
 import { tempDir } from './processes.mjs';
+import { engineForWorkerCalls } from './workers.mjs';
 
 /**
  * Folder for the test host page of @browser-lite/core: the page at the root, the service worker
@@ -21,7 +22,7 @@ export function coreSite(engine) {
     'download-sw.js': path.join(root, 'packages', 'core', 'dist', 'sw', 'download-sw.js'),
     'cache-sw.js': path.join(root, 'packages', 'core', 'dist', 'sw', 'cache-sw.js'),
     packages: path.join(root, 'packages'),
-    engine,
+    engine: engineForWorkerCalls(engine, path.join(tempDir('engine'), 'engine')),
   };
   for (const [name, target] of Object.entries(links)) {
     if (!fs.existsSync(target)) throw new Error(`${target} missing (npm run build, engine build)`);

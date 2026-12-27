@@ -26,6 +26,8 @@ import {
   collect,
   evalPage,
   finish,
+  inNewWorkers,
+  inWorkers,
   launch,
   openHost,
   recordClip,
@@ -221,10 +223,7 @@ const TILTED = [290, 90, 350, 150];
  * in a thread of the engine never answer; they are skipped.
  */
 const framebufferSizes = async (page, ms) => {
-  const within = (promise) =>
-    Promise.race([promise.catch(() => null), new Promise((r) => setTimeout(r, 2000, null))]);
-  const workers = page.workers();
-  const each = (fn) => Promise.all(workers.map((worker) => within(worker.evaluate(fn))));
+  const each = (fn) => inWorkers(page, fn);
   await each(() => {
     if (globalThis.blTestFramebuffer || typeof OffscreenCanvas === 'undefined') return;
     const stats = { frames: 0, changes: 0 };
@@ -266,18 +265,15 @@ const framebufferSizes = async (page, ms) => {
 // In a worker of the engine: transferFromImageBitmap keeps the frame shown after null and after a
 // smaller bitmap, as on screen in Safari 18 and Samsung Internet, so the readback of the test sees
 // what they show
-const keepFrameLikePhones = (worker) =>
-  worker
-    .evaluate(() => {
-      const proto = globalThis.ImageBitmapRenderingContext?.prototype;
-      if (!proto) return;
-      const transfer = proto.transferFromImageBitmap;
-      proto.transferFromImageBitmap = function (bitmap) {
-        const { width, height } = this.canvas;
-        if (bitmap && bitmap.width >= width && bitmap.height >= height) transfer.call(this, bitmap);
-      };
-    })
-    .catch(() => {});
+const keepFrameLikePhones = () => {
+  const proto = globalThis.ImageBitmapRenderingContext?.prototype;
+  if (!proto) return;
+  const transfer = proto.transferFromImageBitmap;
+  proto.transferFromImageBitmap = function (bitmap) {
+    const { width, height } = this.canvas;
+    if (bitmap && bitmap.width >= width && bitmap.height >= height) transfer.call(this, bitmap);
+  };
+};
 
 const stack = await startStack();
 const browser = await launch({ args: SWIFTSHADER });
@@ -286,7 +282,7 @@ for (const ratio of [1, 2]) {
     viewport: { width: 800, height: 600 },
     deviceScaleFactor: ratio,
   });
-  page.on('worker', keepFrameLikePhones);
+  await inNewWorkers(page, keepFrameLikePhones);
   watchErrors(page);
   const results = collect(page);
   check(`ratio ${ratio}: page loaded`, await openHost(page, stack.app({ url: siteURL })));
@@ -422,8 +418,8 @@ clip = await recordClip(browser, 3);
 // A region (ratio 1)
 {
   const page = await browser.newPage({ viewport: { width: 800, height: 600 } });
-  page.on('worker', keepFrameLikePhones);
-  const heldCanvases = trackWorkerCanvases(page);
+  await inNewWorkers(page, keepFrameLikePhones);
+  const heldCanvases = await trackWorkerCanvases(page);
   watchErrors(page);
   check('region: page loaded', await openHost(page, stack.app({ url: `${siteURL}pulse` })));
   // The canvases over the box: regions (not of the tile size) and whether each shows something

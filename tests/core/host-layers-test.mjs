@@ -209,7 +209,7 @@ for (const ratio of [1, 2]) {
       viewport: { width: 800, height: 600 },
       deviceScaleFactor: ratio,
     });
-    const heldCanvases = trackWorkerCanvases(page);
+    const heldCanvases = await trackWorkerCanvases(page);
     watchErrors(page);
     const results = collect(page);
     check(

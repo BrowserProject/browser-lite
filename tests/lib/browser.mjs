@@ -133,6 +133,24 @@ export const withHostDevices = (target) =>
     speechSynthesis.getVoices = () => [voice];
   });
 
+/** Whether an element gets the whole screen (not in Playwright's Firefox 162 with a window under Xvfb). */
+export async function hasFullscreen(browser) {
+  const page = await browser.newPage();
+  await page.setContent('<button>Fullscreen</button>');
+  await page.evaluate(() => {
+    document.querySelector('button').onclick = ({ target }) => target.requestFullscreen();
+  });
+  await page.click('button');
+  const answer = await page
+    .waitForFunction(() => document.fullscreenElement, null, { timeout: 5000 })
+    .then(
+      () => true,
+      () => false,
+    );
+  await page.close();
+  return answer;
+}
+
 /** Whether a worker gets a WebGL 2 context, like the engine's (not in Playwright's WebKit). */
 export async function workersHaveWebGL(browser) {
   const page = await browser.newPage();

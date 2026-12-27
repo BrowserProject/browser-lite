@@ -58,6 +58,52 @@ export function wav(seconds, { rate = 22050, frequency = 440, amplitude = 8000 }
   return buffer;
 }
 
+// Start of a cluster of a WebM file from MediaRecorder: its size is not known
+const CLUSTER = Buffer.from('1f43b67501ffffffffffffff', 'hex');
+const TIMECODE = 0xe7;
+const SIMPLE_BLOCK = 0xa3;
+const BLOCK_GROUP = 0xa0;
+
+/**
+ * The bytes of a clip of MediaRecorder as a buffer with all its frames in one cluster. Firefox 162
+ * begins a new one each second, mostly without a key frame: with Media Source it then drops the rest
+ * when the first frame of a cluster comes a little late, also in pages of its own.
+ */
+export function oneCluster(bytes) {
+  const clip = Buffer.from(bytes);
+  const parts = [];
+  let start = clip.indexOf(CLUSTER);
+  let first;
+  for (let from = 0; start >= 0; ) {
+    const next = clip.indexOf(CLUSTER, start + 1);
+    const end = next < 0 ? clip.length : next;
+    let time = 0;
+    if (first === undefined) parts.push(clip.subarray(from, start + CLUSTER.length));
+    for (let at = start + CLUSTER.length; at < end; ) {
+      const element = at;
+      const width = Math.clz32(clip[at + 1]) - 23;
+      const size = clip.readUIntBE(at + 1, width) - 2 ** (7 * width);
+      at += 1 + width;
+      if (clip[element] === TIMECODE) {
+        time = clip.readUIntBE(at, size);
+        first ??= time;
+        at += size;
+        if (time !== first) continue;
+      } else {
+        // The time of a block follows its track number, both one byte into it
+        const block = clip[element] === BLOCK_GROUP ? at + 2 : at;
+        if (clip[element] !== SIMPLE_BLOCK && clip[element] !== BLOCK_GROUP) break;
+        clip.writeInt16BE(clip.readInt16BE(block + 1) + time - first, block + 1);
+        at += size;
+      }
+      parts.push(clip.subarray(element, at));
+    }
+    from = end;
+    start = next;
+  }
+  return parts.length ? Buffer.concat(parts) : clip;
+}
+
 /**
  * WebM (VP8) of a red canvas, recorded in the browser of the test; with `audio` also a quiet sine
  * (Opus), otherwise without an audio track; with `transparent` the right half is transparent (VP8
@@ -112,7 +158,7 @@ export async function recordClip(
     [seconds * 1000, audio, transparent],
   );
   await recorder.close();
-  return Buffer.from(bytes);
+  return oneCluster(bytes);
 }
 
 /**

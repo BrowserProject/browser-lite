@@ -2417,11 +2417,11 @@ browser (Safari keeps Cmd+L, T and W for itself).
 
 ## Test coverage
 
-- "Target crashed" in Firefox after the end of an engine was a bug of Firefox (fixed there in 162) that
-  needs a debugger on the page, which Playwright is; the end of an engine avoids it (#890). Open: a
-  page that is reloaded or left while its engine loads workers, there Firefox ends them itself: with
-  Playwright 1.63 it crashed in 4 of 6 runs of 20 such reloads. Playwright 1.66 has Firefox 162: the engine
-  from before #890 passed `worker-end-test.mjs` in 8 of 8 runs there and 60 such reloads.
+- "Target crashed" in Firefox before 162 after the end of an engine was a bug of Firefox that needs a
+  debugger on the page (#890). The suites run with 162 now (#974); users of older versions meet it only with
+  open DevTools.
+- `packages/ui/test/browser.mjs` fails in Firefox, also with Playwright 1.63 (5 of 5 runs each): a list that
+  opens under the mouse takes the row there as chosen. Not analysed.
 - Two engines in one content process, Firefox 155 and 162 without a debugger (2026-12-25, a small page,
   4 GB container): no crash in 40 second tabs opened and closed next to a running engine, 40 starts
   after a crash of the engine, 60 starts after its end and 40 reloads, each per version. Tabs kept open
@@ -2506,6 +2506,9 @@ browser (Safari keeps Cmd+L, T and W for itself).
   and on the fifth, and 1 of 11 reloads ended it. It is the page itself: in its first seconds no
   worker has ended yet, so each new one takes a web worker of its own, and Safari gave up at 60 to 80 of them
   with 460 to 890 MB of engine memory. Three reloads of a page without workers were fine.
+- With Media Source a WebM whose header gives the start of its last frame as its duration ends there in the
+  host, up to a frame before the page's `currentTime` (2026-12-26, 5 of 45 clips recorded by Chromium 161,
+  which rounds that duration): the header's duration reaches the host after the data and cuts the frame.
 - A turned layer that moves can leave a few pixels behind at the edge of a damage tile (2026-12-25, not
   new): one dark line of about 10 pixels in 192 random changes. Cause open.
 - In Safari a view that changes its size while the host page is busy can show its picture squeezed or

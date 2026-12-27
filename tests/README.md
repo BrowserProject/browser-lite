@@ -89,7 +89,7 @@ needs the libraries of Playwright's Docker image of the same version, for exampl
 
 ```bash
 docker run --rm --network host --ipc=host -e BL_BROWSER=webkit -v "$PWD:$PWD" -w "$PWD" \
-  mcr.microsoft.com/playwright:v1.63.0-noble node tests/run.mjs core --engine=<dir>
+  mcr.microsoft.com/playwright:v1.66.1-noble node tests/run.mjs core --engine=<dir>
 ```
 
 There WebKit has no WebGL in workers (`core/webgl-frames-test.mjs` says so and ends), OPFS, `MediaRecorder` or fake camera and Playwright does not route
@@ -99,6 +99,10 @@ Checks that need a Chromium-only API (CDP, V8 tracing) print `skip <name> (skipp
 instead (`chromiumOnly()` of `lib/browser.mjs`); `permissions()` drops permissions that Firefox
 cannot grant, and Chromium switches of a test become Firefox preferences there (fake camera and
 microphone, autoplay).
+
+`inWorkers(page, fn)` and `inNewWorkers(page, fn)` of `lib/workers.mjs` run a function in the web workers
+of a page. Not with Playwright's `worker.evaluate`: Firefox 162 crashes when the thread of the worker
+waits, so there the host page gets an `engine.js` that listens for the functions (#974).
 
 `tests/run.mjs` runs every `*-test.mjs` of the suite one after the other and prints a summary
 (GitHub groups in CI, exit code 1 on a failure). The engine folder is `--engine`, `BL_ENGINE_DIR`
