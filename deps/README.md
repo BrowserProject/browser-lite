@@ -20,6 +20,8 @@ comes with WebKit.
   browsers (0004), as does a coded body that ends before its stream does (0005: curl 8.24 fails it).
   Each event tries the first waiting request of every host, not one of all (0006).
   Requests that waited for a connection open their own ones once it cannot be shared (0007).
+  With `CURLOPT_KEEP_SENDING_ON_ERROR` an upload also goes on over HTTP/2 and next to `Connection:
+  close`, and when it cannot be sent any more the server's answer counts (0008).
 
 Output: `sysroot/` (headers, static libs, pkg-config), `sysroot/runtime/` (fonts,
 fontconfig, CA certificates), which becomes `engine.data` when the engine is linked, and

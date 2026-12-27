@@ -5,10 +5,26 @@ import { StoppedVideo } from '../dist/services/stopped-video.js';
 
 function setup(t, visibilityState = 'visible') {
   t.mock.timers.enable({ apis: ['setTimeout'] });
-  globalThis.document = { visibilityState };
-  t.after(() => {
-    delete globalThis.document;
+  let frame;
+  Object.assign(globalThis, {
+    document: { visibilityState },
+    requestAnimationFrame: (run) => {
+      frame = run;
+      return 1;
+    },
+    cancelAnimationFrame: () => {
+      frame = undefined;
+    },
   });
+  t.after(() => {
+    for (const name of ['document', 'requestAnimationFrame', 'cancelAnimationFrame'])
+      delete globalThis[name];
+  });
+  const paint = () => {
+    const run = frame;
+    frame = undefined;
+    run?.();
+  };
   const seeks = [];
   const video = {
     paused: true,
@@ -26,12 +42,16 @@ function setup(t, visibilityState = 'visible') {
   };
   let settled = 0;
   const stopped = new StoppedVideo(video, () => settled++);
-  const stop = (time, ended = false) => {
+  const settle = (time, ended = false) => {
     Object.assign(video, { time, ended });
     stopped.stopped();
     t.mock.timers.tick(200);
   };
-  return { video, stopped, seeks, stop, settled: () => settled };
+  const stop = (time, ended) => {
+    settle(time, ended);
+    paint();
+  };
+  return { video, stopped, seeks, settle, paint, stop, settled: () => settled };
 }
 
 test('stopped video: at the end the last frame is brought by a seek the engine does not see', (t) => {
@@ -62,7 +82,28 @@ test('stopped video: a pause may lie a little behind, not a second', (t) => {
   stop(0.1);
   assert.equal(seeks.length, 0);
   stop(1);
-  assert.deepEqual(seeks, [1]);
+  assert.deepEqual(seeks, [0.999]);
+  assert.equal(stopped.report('seeked'), null);
+  assert.deepEqual(seeks, [0.999, 1]);
+});
+
+test('stopped video: seeks wait until the host page paints, and not for a video that goes on', (t) => {
+  const { video, stopped, seeks, settle, paint, settled } = setup(t);
+  for (const time of [0, 0.02]) stopped.presented(time);
+  settle(1);
+  assert.equal(settled(), 1);
+  assert.equal(seeks.length, 0);
+  video.paused = false;
+  paint();
+  assert.equal(seeks.length, 0);
+  video.paused = true;
+  settle(1);
+  stopped.pageSeeks();
+  paint();
+  assert.equal(seeks.length, 0);
+  settle(1);
+  paint();
+  assert.deepEqual(seeks, [0.999]);
 });
 
 test('stopped video: long frames, live streams and hidden pages stay as they are', (t) => {

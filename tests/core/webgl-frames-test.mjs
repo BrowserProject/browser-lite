@@ -13,6 +13,7 @@ import {
   check,
   collect,
   finish,
+  inWorkers,
   launch,
   openHost,
   selectView,
@@ -254,16 +255,7 @@ function countFrames() {
   return self.blFrameCounts;
 }
 async function frameCounts(page) {
-  const counts = await Promise.all(
-    page
-      .workers()
-      .map((worker) =>
-        Promise.race([
-          worker.evaluate(countFrames).catch(() => [0, 0, 0]),
-          new Promise((resolve) => setTimeout(() => resolve([0, 0, 0]), 3000)),
-        ]),
-      ),
-  );
+  const counts = await inWorkers(page, countFrames);
   return counts.reduce((sum, count) => sum.map((value, i) => value + count[i]), [0, 0, 0]);
 }
 

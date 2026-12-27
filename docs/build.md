@@ -192,6 +192,9 @@ node tools/branch-hints.mjs build/webcore/bin   # writes engine/branch-hints.txt
   provenance attestation. Check a download with
   `gh attestation verify <file> -R BrowserProject/browser-lite` and the image with
   `gh attestation verify oci://<image>:<version> -R BrowserProject/browser-lite`.
+  `tests/contract/packages-test.mjs` checks what `npm pack` puts into the tarballs. To rehearse a
+  release install them into a new project (`npm pack --pack-destination <dir> -w packages/core`, the
+  same for the others) and follow [README, Install](../README.md#install).
 - `tools/package-demo.sh <engine-dir> <out>` builds the demo with Vite, puts the engine into
   `engine/<hash>/` and precompresses everything (`tools/optimize-assets.mjs`); the result is
   `SITE_DIR` of `browser-lite-server` and of the container image (`Dockerfile`). Deploy:

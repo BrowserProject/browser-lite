@@ -7,6 +7,7 @@ export {
   SWIFTSHADER,
   chromiumOnly,
   emulateTouchPoints,
+  hasFullscreen,
   launch,
   launchProfile,
   permissions,
@@ -15,7 +16,7 @@ export {
 } from './browser.mjs';
 export { trackWorkerCanvases, viewCanvases } from './canvases.mjs';
 export { clipboardImage, trackClipboardImages } from './clipboard.mjs';
-export { answerPageDialogs, recordClip, serve, serveBytes, wav } from './pages.mjs';
+export { answerPageDialogs, oneCluster, recordClip, serve, serveBytes, wav } from './pages.mjs';
 export {
   freePort,
   runProcess,
@@ -51,3 +52,4 @@ export {
   pageReader,
 } from './host.mjs';
 export { withWaitingMedia } from './waiting-media.mjs';
+export { inNewWorkers, inWorkers } from './workers.mjs';

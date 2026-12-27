@@ -11,6 +11,7 @@ import {
   check,
   collect,
   finish,
+  inWorkers,
   launch,
   near,
   openHost,
@@ -208,16 +209,7 @@ function liveHostContexts() {
   return [self.blHostContexts.length, self.blHostContexts.filter((c) => !c.isContextLost()).length];
 }
 const hostContexts = async () => {
-  const counts = await Promise.all(
-    page
-      .workers()
-      .map((worker) =>
-        Promise.race([
-          worker.evaluate(liveHostContexts).catch(() => [0, 0]),
-          new Promise((resolve) => setTimeout(() => resolve([0, 0]), 3000)),
-        ]),
-      ),
-  );
+  const counts = await inWorkers(page, liveHostContexts);
   return counts.reduce(([made, live], [m, l]) => [made + m, live + l], [0, 0]);
 };
 const ROUNDS = 3;

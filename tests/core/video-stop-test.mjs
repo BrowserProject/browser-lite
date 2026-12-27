@@ -17,6 +17,7 @@ import {
   canvasOrigin,
   check,
   chromiumOnly,
+  oneCluster,
   collect,
   evalPage,
   finish,
@@ -94,7 +95,7 @@ async function countingClip(browser, frames) {
     return Array.from(new Uint8Array(await new Blob(chunks).arrayBuffer()));
   }, frames);
   await recorder.close();
-  return Buffer.from(bytes);
+  return oneCluster(bytes);
 }
 
 /** Asks the browser itself for the number of the frame at a time in seconds. */
@@ -201,6 +202,10 @@ result('ready', '1');
 
 const browser = await launch({ args: SWIFTSHADER });
 const CLIP = await countingClip(browser, 40);
+// The duration in the header (EBML element 0x4489) a little earlier: when it is the start of the last
+// frame, the host cuts that frame with Media Source and ends before the page (docs/status.md)
+const duration = CLIP.indexOf(Buffer.from([0x44, 0x89, 0x88])) + 3;
+if (duration > 2) CLIP.writeDoubleBE(CLIP.readDoubleBE(duration) - 0.5, duration);
 const { url: siteURL } = await serve((req, res) => {
   if (req.url === '/clip.webm') serveBytes(req, res, CLIP, 'video/webm');
   else if (req.url === '/clip.webm?whole')

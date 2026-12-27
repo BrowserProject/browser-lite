@@ -124,6 +124,69 @@ counting a copy of the body costs 0.1 to 0.2 s also when the files come from the
 files count as cached when `engine.js` came from the cache, unless an earlier start in the page
 failed to load one of them.
 
+## Bundlers and frameworks
+
+Vite and webpack 5 bundle the packages without configuration: they emit `audio-worklet.js` and the
+module workers as files of their own. What they do not do:
+
+- `sw.js` and its parts have to be at the root of the site. Copy the files of
+  `node_modules/@browser-lite/core/dist/sw/` into the folder of static files at build time
+  (`public/`), or resolve them through the package exports `@browser-lite/core/sw/<file>` as
+  [examples/minimal/](../examples/minimal/README.md) does for Vite.
+- The engine folder belongs into the static files too (`public/engine/<version>/`), never into the
+  bundle.
+- The development server needs the [headers](#headers), and a proxy for the WebSocket of the relay:
+  `server.proxy` of Vite and `devServer.proxy` of webpack with `ws: true`, for the path `/wisp/`.
+
+React runs an effect twice in development (Strict Mode), and a page has room for one browser: start
+the next one when the last has ended.
+
+```jsx
+'use client';
+import { useEffect, useRef } from 'react';
+import { createBrowser } from '@browser-lite/core';
+import { WispTransport } from '@browser-lite/transport-wisp';
+
+let last = Promise.resolve();
+
+export default function Browser({ url }) {
+  const container = useRef(null);
+  useEffect(() => {
+    const started = last.then(() => createBrowser({
+      engineUrl: '/engine/0.1.0/',
+      transport: new WispTransport({ url: process.env.NEXT_PUBLIC_RELAY_URL }),
+      serviceWorker: { url: '/sw.js' },
+    }));
+    started.then((browser) => browser.createView({ container: container.current, url }), console.error);
+    return () => {
+      last = started.then((browser) => browser.destroy(), () => {});
+    };
+  }, [url]);
+  return <div ref={container} style={{ height: '100vh' }} />;
+}
+```
+
+Next.js: the packages load on the server without a browser, so the component needs only
+`'use client'`. The headers come from `headers()` in `next.config.mjs`. A rewrite cannot forward
+`/wisp/` (Next.js redirects it to `/wisp`), so give `WispTransport` the address of the relay itself,
+`ws://localhost:5001/wisp/` in development, and allow the origin of the site there
+(`RELAY_ALLOWED_ORIGINS` of the command, `allowedOrigins` of `createRelay`).
+
+```js
+export default {
+  headers: async () => [
+    {
+      source: '/:path*',
+      headers: [
+        { key: 'Cross-Origin-Opener-Policy', value: 'same-origin' },
+        { key: 'Cross-Origin-Embedder-Policy', value: 'require-corp' },
+        { key: 'Cross-Origin-Resource-Policy', value: 'same-origin' },
+      ],
+    },
+  ],
+};
+```
+
 ## Content Security Policy
 
 A policy for the browser page with the relay on the same origin, verified in Chromium with no

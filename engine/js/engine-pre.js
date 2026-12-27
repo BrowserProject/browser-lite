@@ -250,7 +250,9 @@ if (ENVIRONMENT_IS_PTHREAD) {
   // views belong to one) or the page waits in the back-forward cache.
   // There Safari also keeps every callback that still waits (Atomics.waitAsync, timers) until the
   // page comes back or goes, and each is a closure of this module: so its variables let go of the
-  // memory, the code and the instances, about 400 MB in Safari.
+  // memory, the code and the instances, about 400 MB in Safari. Safari has to be brought to collect
+  // them (thread-garbage.js): in a microtask, as no timer runs in a page that was left, and with a
+  // timer for a page that goes on, where the code that ended the engine still holds a part of it.
   Module.blShutdown = () => {
     Module.blTransport = null;
     if (typeof blSockets !== 'undefined')
@@ -268,6 +270,10 @@ if (ENVIRONMENT_IS_PTHREAD) {
     if (typeof _pthread_self === 'function')
       PThread.clearMailboxAwait(_pthread_self());
     releaseWasm();
+    if (blWebKitHost) {
+      queueMicrotask(blCollectEngine);
+      setTimeout(blCollectEngine);
+    }
   };
 
   // What a late callback still calls does nothing

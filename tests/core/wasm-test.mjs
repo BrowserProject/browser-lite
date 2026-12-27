@@ -19,6 +19,7 @@ import {
   check,
   collect,
   finish,
+  inWorkers,
   launch,
   load,
   openHost,
@@ -483,16 +484,7 @@ const run = (source) => page.evaluate((source) => window.blTest.eval(source), so
 // Jobs in a worker: memory and values of earlier instances are freed. gc() of the host side in
 // all engine workers that answer right now.
 async function hostGC() {
-  await Promise.all(
-    page
-      .workers()
-      .map((worker) =>
-        Promise.race([
-          worker.evaluate(() => globalThis.gc && gc()).catch(() => {}),
-          new Promise((resolve) => setTimeout(resolve, 200)),
-        ]),
-      ),
-  );
+  await inWorkers(page, () => globalThis.gc && gc(), 200);
   await new Promise((resolve) => setTimeout(resolve, 50));
 }
 await load(page, `${siteURL}jobs.html`);

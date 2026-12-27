@@ -22,6 +22,7 @@ import {
   collect,
   evalPage,
   finish,
+  inWorkers,
   launch,
   load,
   openHost,
@@ -253,56 +254,50 @@ check('the page keeps running after the worker', (await results.wait('stillAlive
 
 // The probes of the engine threads (engine/jit/MachineStack.cpp): the engine thread and the
 // worker's at least. A thread that waits (the compositor between frames) does not answer.
-const probeOf = (worker) =>
-  Promise.race([
-    worker
-      .evaluate(() => {
-        const probe = globalThis.blMachineStack;
-        if (!probe) return probe;
-        const fits = (call) => {
-          try {
-            call();
-            return true;
-          } catch {
-            return false;
-          }
-        };
-        // The room left in KB, by frames of known size, and the least with which a probe found its own
-        const room = () => {
-          let least = 0;
-          let most = 8000;
-          while (most - least > 8) {
-            const middle = (least + most) >> 1;
-            if (fits(() => probe.recursion(middle))) least = middle;
-            else most = middle;
-          }
-          return (least * 313) / 1024;
-        };
-        const leastRoom = (frame) => {
-          let found = Number.POSITIVE_INFINITY;
-          const descend = () => {
-            if (!fits(() => frame(0))) return;
-            found = room();
-            fits(() => skip(20));
-          };
-          const skip = (levels) => (levels ? skip(levels - 1) : descend());
-          descend();
-          return found;
-        };
-        return {
-          calibrationMs: probe.calibrationMs,
-          frame: !!probe.engineFrame,
-          size: probe.isLarge ? 282 : 188,
-          room: probe.engineFrame && [
-            probe.frame && leastRoom(probe.frame),
-            leastRoom(probe.engineFrame),
-          ],
-        };
-      })
-      .catch(() => null),
-    new Promise((resolve) => setTimeout(() => resolve(null), 20000)),
-  ]);
-const probes = (await Promise.all(page.workers().map(probeOf))).filter(
+const probeOf = () => {
+  const probe = globalThis.blMachineStack;
+  if (!probe) return probe;
+  const fits = (call) => {
+    try {
+      call();
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  // The room left in KB, by frames of known size, and the least with which a probe found its own
+  const room = () => {
+    let least = 0;
+    let most = 8000;
+    while (most - least > 8) {
+      const middle = (least + most) >> 1;
+      if (fits(() => probe.recursion(middle))) least = middle;
+      else most = middle;
+    }
+    return (least * 313) / 1024;
+  };
+  const leastRoom = (frame) => {
+    let found = Number.POSITIVE_INFINITY;
+    const descend = () => {
+      if (!fits(() => frame(0))) return;
+      found = room();
+      fits(() => skip(20));
+    };
+    const skip = (levels) => (levels ? skip(levels - 1) : descend());
+    descend();
+    return found;
+  };
+  return {
+    calibrationMs: probe.calibrationMs,
+    frame: !!probe.engineFrame,
+    size: probe.isLarge ? 282 : 188,
+    room: probe.engineFrame && [
+      probe.frame && leastRoom(probe.frame),
+      leastRoom(probe.engineFrame),
+    ],
+  };
+};
+const probes = (await inWorkers(page, probeOf, 20000)).filter(
   (probe) => probe?.calibrationMs != null,
 );
 // Safari's probe has no such test (engine/jit/MachineStack.cpp)

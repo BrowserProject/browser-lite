@@ -2189,17 +2189,10 @@ browser (Safari keeps Cmd+L, T and W for itself).
   origin of the font.
 - Vertical text in SVG keeps the punctuation of horizontal text, so commas, full stops and brackets
   stand in the wrong corner (#949 cured it for HTML).
-- An upload whose server answers 4xx or 5xx before it has everything stops after about 130 KB and
-  ends only when the server gives the stream up (a minute with Node), without the upload's `load`
-  event; Chromium sends the rest. curl stops sending there unless `CURLOPT_KEEP_SENDING_ON_ERROR`
-  is set (2026-12-22, HTTP/2).
 - SameSite cookies (#785): a link the host opens in a new tab (Ctrl or middle click, context menu)
   loads like a typed address, so `Strict` cookies go along; Chrome leaves them out. It needs the
   page the link comes from in `createView` of the core. A restored session also counts every
   entry as the user's own navigation. Third-party cookies without the attribute are not blocked.
-- A POST on a kept connection that the server closes at that moment fails instead of going out again
-  on a new one like in Chrome (3 of 45 in a test that sends them right at Node's limit, also before
-  the update of 2026-12-22; GET requests are repeated). curl needs a way to rewind the body.
 - DataDome's slider on www.nytimes.com is passed but the next request is blocked, also with the
   WebKitGTK identity of #667 (2026-11-27, local, headed Chromium host 1280x800 under Xvfb, fresh
   profiles, the slider dragged once like a person: 3 of 3 runs blocked before and after #667;
@@ -2447,11 +2440,11 @@ browser (Safari keeps Cmd+L, T and W for itself).
 
 ## Test coverage
 
-- "Target crashed" in Firefox after the end of an engine was a bug of Firefox (fixed there in 162) that
-  needs a debugger on the page, which Playwright is; the end of an engine avoids it (#890). Open: a
-  page that is reloaded or left while its engine loads workers, there Firefox ends them itself: with
-  Playwright 1.63 it crashed in 4 of 6 runs of 20 such reloads. Playwright 1.66 has Firefox 162: the engine
-  from before #890 passed `worker-end-test.mjs` in 8 of 8 runs there and 60 such reloads.
+- "Target crashed" in Firefox before 162 after the end of an engine was a bug of Firefox that needs a
+  debugger on the page (#890). The suites run with 162 now (#974); users of older versions meet it only with
+  open DevTools.
+- `packages/ui/test/browser.mjs` fails in Firefox, also with Playwright 1.63 (5 of 5 runs each): a list that
+  opens under the mouse takes the row there as chosen. Not analysed.
 - Two engines in one content process, Firefox 155 and 162 without a debugger (2026-12-25, a small page,
   4 GB container): no crash in 40 second tabs opened and closed next to a running engine, 40 starts
   after a crash of the engine, 60 starts after its end and 40 reloads, each per version. Tabs kept open
@@ -2530,9 +2523,15 @@ browser (Safari keeps Cmd+L, T and W for itself).
   comes after the first 64 functions (#876).
 - A page that starts and ends many workers no longer grows (#941, #942, #943): 256 MB of engine memory after
   3000 workers in Chromium (before 920 MB after 1000), and an iPad 10 went on for 9017 of them (before Safari
-  reloaded the tab after 700 to 1538). Open: such a page in a tab that already had an engine, opened again on
-  the same origin, ends the tab after about 10 s on the iPad, also before these changes (3 of 3 runs with them,
-  1 of 1 without). Safari then loads it again, and it goes on. Probably the memory of both engines.
+  reloaded the tab after 700 to 1538). Open: now and then such a page (16 new workers a second) still ends
+  the tab when engines ran in it before (iPad 10, Safari 27, 2026-12-26). On the way back and forth
+  between two sites with the engine it ended on the fourth page, with a first version of #973 on the fourth
+  and on the fifth, and 1 of 11 reloads ended it. It is the page itself: in its first seconds no
+  worker has ended yet, so each new one takes a web worker of its own, and Safari gave up at 60 to 80 of them
+  with 460 to 890 MB of engine memory. Three reloads of a page without workers were fine.
+- With Media Source a WebM whose header gives the start of its last frame as its duration ends there in the
+  host, up to a frame before the page's `currentTime` (2026-12-26, 5 of 45 clips recorded by Chromium 161,
+  which rounds that duration): the header's duration reaches the host after the data and cuts the frame.
 - A turned layer that moves can leave a few pixels behind at the edge of a damage tile (2026-12-25, not
   new): one dark line of about 10 pixels in 192 random changes. Cause open.
 - In Safari a view that changes its size while the host page is busy can show its picture squeezed or

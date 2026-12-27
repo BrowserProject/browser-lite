@@ -4,11 +4,14 @@
 // stayed: about 400 MB for each start in a tab. No host of Playwright has that cache, so the test
 // keeps all callbacks of timers itself. The same with an end while the page main thread
 // instantiates a chunk of deferred code (engine/js/deferred.js): it must not keep the instance.
+// WebKit collects the engine without being asked, as nothing does there in a page that was left
+// (blCollectEngine in engine/js/thread-garbage.js).
 //
 //   node tests/core/engine-release-test.mjs [engine-dir]
 import fs from 'node:fs';
 import path from 'node:path';
 import {
+  BROWSER,
   check,
   collect,
   engineDir,
@@ -48,7 +51,11 @@ function watchEngine(holdChunks) {
   };
   window.engineParts = () => parts.filter(([, part]) => part.deref()).map(([name]) => name);
   WebAssembly.Memory = new Proxy(WebAssembly.Memory, {
-    construct: (target, args) => note('memory', Reflect.construct(target, args)),
+    // The shared one: the engine makes others to have itself collected
+    construct: (target, args) => {
+      const memory = Reflect.construct(target, args);
+      return args[0].shared ? note('memory', memory) : memory;
+    },
   });
   for (const [method, name] of [
     ['compileStreaming', 'module'],
@@ -87,7 +94,7 @@ async function run(name, holdChunks, end) {
   await end(page);
   let left = '';
   for (let tries = 0; tries < 20; tries++) {
-    await page.requestGC();
+    if (BROWSER !== 'webkit') await page.requestGC();
     left = await parts(page);
     if (!left) break;
     await page.waitForTimeout(250);

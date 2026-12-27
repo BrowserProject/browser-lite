@@ -25,7 +25,7 @@ Details: [docs/architecture.md](docs/architecture.md).
 | [@browser-lite/ui](packages/ui/README.md) | Unstyled select popup, pickers, permission prompt, dialogs, context menu |
 | [@browser-lite/profile](packages/profile/README.md) | Optional server-side profile (stay signed in across devices) |
 | [@browser-lite/server](packages/server/README.md) | Node: Wisp relay, static files with isolation headers, tokens, profile store, CLI |
-| Engine | `engine.js`, `engine.wasm`, `engine.data` ([engine/](engine/README.md)) |
+| Engine | `engine.js`, `engine.wasm` and its chunks, `engine.data`, `lazy/` ([engine/](engine/README.md)) |
 
 ## Requirements
 
@@ -48,9 +48,11 @@ npm install ./browser-lite-core-0.1.0.tgz ./browser-lite-transport-wisp-0.1.0.tg
 npm install ./browser-lite-server-0.1.0.tgz      # on the server
 ```
 
-Unpack the engine archive of the same release (`engine.js`, `engine.wasm`, `engine.data` with
-`.br`/`.gz`, `manifest.json`, `THIRD_PARTY_NOTICES.txt`) into a folder of your site named after
-the version; engine and core versions must match:
+pnpm and Yarn take the same files (`pnpm add ./browser-lite-core-0.1.0.tgz`).
+
+Unpack the engine archive of the same release (145 MB, unpacked 229 MB: every file also as `.br` and
+`.gz`, `manifest.json`, `THIRD_PARTY_NOTICES.txt`) into a folder of your site named after the version;
+engine and core versions must match:
 
 ```bash
 mkdir -p public/engine/0.1.0
@@ -86,7 +88,8 @@ const relay = createRelay({ authorize });
 httpServer.on('upgrade', (req, socket, head) => relay.handleUpgrade(req, socket, head) || socket.destroy());
 ```
 
-Headers, service worker, CSP, storage and lifecycle: [docs/embedding.md](docs/embedding.md).
+Headers, service worker, CSP, storage and lifecycle: [docs/embedding.md](docs/embedding.md), with
+what Vite, webpack, React and Next.js need.
 Complete, tested setups: [examples/](examples/README.md).
 Before production: [docs/security.md](docs/security.md).
 

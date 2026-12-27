@@ -8,6 +8,7 @@ import {
   check,
   collect,
   finish,
+  inWorkers,
   launch,
   openHost,
   pagePixel,
@@ -610,16 +611,7 @@ function countQueries() {
   return self.blHostQueries;
 }
 const hostQueries = async () => {
-  const counts = await Promise.all(
-    page
-      .workers()
-      .map((worker) =>
-        Promise.race([
-          worker.evaluate(countQueries).catch(() => 0),
-          new Promise((resolve) => setTimeout(() => resolve(0), 3000)),
-        ]),
-      ),
-  );
+  const counts = await inWorkers(page, countQueries);
   return counts.reduce((sum, count) => sum + count, 0);
 };
 const queriesBefore = await hostQueries();

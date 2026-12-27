@@ -13,6 +13,7 @@ import {
   launch,
   load,
   openHost,
+  pageReader,
   serve,
   startStack,
   timeLimit,
@@ -214,6 +215,9 @@ await expectCookies('a form POST of another site: no Strict and no Lax cookie', 
 // A redirect over another site counts as cross-site
 await load(host, `${siteURL}cookies?before-redirect`);
 await expectCookies('typed address again', 'before-redirect', ALL);
+// The page before it is still there until the answer comes
+const read = pageReader(host);
+await waitFor(() => read(`location.search === '?before-redirect'`), 30000);
 const over = (kind) => `${otherURL}redirect?${encodeURIComponent(`${siteURL}cookies?${kind}`)}`;
 await evalPage(host, `fetch('${over('redirect')}', { mode: 'no-cors', credentials: 'include' })`);
 await expectCookies('a request redirected by another site', 'redirect', CROSS_SITE);

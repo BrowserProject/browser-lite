@@ -830,7 +830,8 @@ resolves names and connects with Happy Eyeballs like a browser (RFC 8305, #415).
 becomes an errno and then a curl code (patch 0039), which picks the error page (#174, #175). Like other browsers, `CurlRequest` sends a request again on a new
 connection when the pooled connection it took (kept alive, HTTP/2, preconnected) dies before any
 response byte, at most twice, also with a body; one that fails on a new connection is final (patch
-0078, #397). `file:` addresses read the engine file system; one without a file
+0078, #397). A server may answer an upload before it has everything: the rest still goes out, and when
+the server is gone instead, its answer counts (patch 0330, #972). `file:` addresses read the engine file system; one without a file
 and an `about:` address WebCore does not load get the error page too, from the engine's own
 error codes (`LoadErrorCode` in `engine/src/LoaderStrategy.h`, #395), as does an address WebCore
 refuses before any request (restricted port, address of only zeros, `refusedReason`), which
@@ -1193,8 +1194,9 @@ copy, and a stalled callback falls back to the media clock after 250 ms (#740). 
 the last frames of a stop (paused, ended, seek finished) after its event, so a frame presented
 while nothing plays is copied too, and each stop copies once more after 200 ms. When no frame got to the
 screen for a while before the stop, Chromium's `<video>` itself keeps an earlier one, in both modes:
-where the last presented frame lies too far behind the time, the core seeks the host's element to
-where it stands and keeps the events of that seek from the engine (`stopped-video.ts`, #903). The
+where the last presented frame lies too far behind the time, the core seeks the host's element to just
+before where it stands and back, once the host page paints again, and keeps the events of those seeks
+from the engine (`stopped-video.ts`, #903, #975). The
 engine counts the time itself between two reports of the host, but only the host ends a playback: at
 the duration WebCore would pause a host that is still a few frames behind (#905). Every stop has a
 number that goes with the states and the copied frames. A page that reads a video whose newest copy is

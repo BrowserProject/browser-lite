@@ -1,0 +1,87 @@
+diff --git a/Source/WebCore/platform/network/curl/CurlContext.cpp b/Source/WebCore/platform/network/curl/CurlContext.cpp
+index 602543a..17676cb 100644
+--- a/Source/WebCore/platform/network/curl/CurlContext.cpp
++++ b/Source/WebCore/platform/network/curl/CurlContext.cpp
+@@ -687,10 +687,14 @@ void CurlHandle::setWriteCallbackFunction(curl_write_callback callbackFunc, void
+     curl_easy_setopt(m_handle, CURLOPT_WRITEDATA, userData);
+ }
+ 
+-void CurlHandle::setReadCallbackFunction(curl_read_callback callbackFunc, void* userData)
++void CurlHandle::setReadCallbackFunctions(curl_read_callback readFunc, curl_seek_callback seekFunc, void* userData)
+ {
+-    curl_easy_setopt(m_handle, CURLOPT_READFUNCTION, callbackFunc);
++    curl_easy_setopt(m_handle, CURLOPT_READFUNCTION, readFunc);
+     curl_easy_setopt(m_handle, CURLOPT_READDATA, userData);
++    curl_easy_setopt(m_handle, CURLOPT_SEEKFUNCTION, seekFunc);
++    curl_easy_setopt(m_handle, CURLOPT_SEEKDATA, userData);
++    // Like other browsers: a server that answers 4xx or 5xx before it has everything still gets the rest.
++    curl_easy_setopt(m_handle, CURLOPT_KEEP_SENDING_ON_ERROR, 1L);
+ }
+ 
+ void CurlHandle::setSslCtxCallbackFunction(curl_ssl_ctx_callback callbackFunc, void* userData)
+diff --git a/Source/WebCore/platform/network/curl/CurlContext.h b/Source/WebCore/platform/network/curl/CurlContext.h
+index 7cc418a..72a5a4f 100644
+--- a/Source/WebCore/platform/network/curl/CurlContext.h
++++ b/Source/WebCore/platform/network/curl/CurlContext.h
+@@ -293,7 +293,7 @@ public:
+     // Callback function
+     void setHeaderCallbackFunction(curl_write_callback, void*);
+     void setWriteCallbackFunction(curl_write_callback, void*);
+-    void setReadCallbackFunction(curl_read_callback, void*);
++    void setReadCallbackFunctions(curl_read_callback, curl_seek_callback, void*);
+     void setSslCtxCallbackFunction(curl_ssl_ctx_callback, void*);
+     void setDebugCallbackFunction(curl_debug_callback, void*);
+ 
+diff --git a/Source/WebCore/platform/network/curl/CurlRequest.cpp b/Source/WebCore/platform/network/curl/CurlRequest.cpp
+index 184c8b0..d0a3008 100644
+--- a/Source/WebCore/platform/network/curl/CurlRequest.cpp
++++ b/Source/WebCore/platform/network/curl/CurlRequest.cpp
+@@ -782,7 +782,7 @@ void CurlRequest::setupPUT()
+     curl_off_t totalSize = m_formDataStream.totalSize();
+ 
+     m_curlHandle->enableHttpPutRequest(totalSize);
+-    m_curlHandle->setReadCallbackFunction(willSendDataCallback, this);
++    m_curlHandle->setReadCallbackFunctions(willSendDataCallback, rewindDataCallback, this);
+ 
+     // Disable a "Expect: 100-continue" header
+     m_curlHandle->removeRequestHeader("Expect"_s);
+@@ -793,7 +793,7 @@ void CurlRequest::setupPOST()
+     curl_off_t totalSize = m_formDataStream.totalSize();
+ 
+     m_curlHandle->enableHttpPostRequest(totalSize);
+-    m_curlHandle->setReadCallbackFunction(willSendDataCallback, this);
++    m_curlHandle->setReadCallbackFunctions(willSendDataCallback, rewindDataCallback, this);
+ 
+     // Override the default POST Content-Type: header
+     if (!m_request.hasHTTPHeader(HTTPHeaderName::ContentType) && !totalSize)
+@@ -918,6 +918,18 @@ size_t CurlRequest::willSendDataCallback(char* ptr, size_t blockSize, size_t num
+     return static_cast<CurlRequest*>(userData)->willSendData(ptr, blockSize, numberOfBlocks);
+ }
+ 
++// curl sends the request again from the start: the server closed the kept connection when it came.
++int CurlRequest::rewindDataCallback(void* userData, curl_off_t offset, int origin)
++{
++#if PLATFORM(WASM)
++    if (!offset && origin == SEEK_SET) {
++        static_cast<CurlRequest*>(userData)->m_formDataStream.rewind();
++        return CURL_SEEKFUNC_OK;
++    }
++#endif
++    return CURL_SEEKFUNC_CANTSEEK;
++}
++
+ size_t CurlRequest::didReceiveHeaderCallback(char* ptr, size_t blockSize, size_t numberOfBlocks, void* userData)
+ {
+     return static_cast<CurlRequest*>(userData)->didReceiveHeader(String({ ptr, blockSize * numberOfBlocks }));
+diff --git a/Source/WebCore/platform/network/curl/CurlRequest.h b/Source/WebCore/platform/network/curl/CurlRequest.h
+index 8dde364..7b0606d 100644
+--- a/Source/WebCore/platform/network/curl/CurlRequest.h
++++ b/Source/WebCore/platform/network/curl/CurlRequest.h
+@@ -148,6 +148,7 @@ private:
+ 
+     // Callback functions for curl
+     static size_t willSendDataCallback(char*, size_t, size_t, void*);
++    static int rewindDataCallback(void*, curl_off_t, int);
+     static size_t didReceiveHeaderCallback(char*, size_t, size_t, void*);
+     static size_t didReceiveDataCallback(char*, size_t, size_t, void*);
+     static int didReceiveDebugInfoCallback(CURL*, curl_infotype, char*, size_t, void*);

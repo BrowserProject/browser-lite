@@ -17,6 +17,7 @@ import {
   check,
   collect,
   finish,
+  hasFullscreen,
   launch,
   screenshot,
   serve,
@@ -760,30 +761,32 @@ check(
 
 // 17) Fullscreen: the page requests it, the demo makes the page area large; when the host browser
 // ends it (like with Esc), the page notices too
-await page.mouse.click(...(await at(60, 265)));
-const fullscreen = await result('fs');
-const hostFullscreen = await page
-  .waitForFunction(() => document.fullscreenElement?.id === 'pages', null, { timeout: 10000 })
-  .then(
-    () => true,
-    () => false,
+if (await hasFullscreen(browser)) {
+  await page.mouse.click(...(await at(60, 265)));
+  const fullscreen = await result('fs');
+  const hostFullscreen = await page
+    .waitForFunction(() => document.fullscreenElement?.id === 'pages', null, { timeout: 10000 })
+    .then(
+      () => true,
+      () => false,
+    );
+  check(
+    'fullscreen of the page area',
+    fullscreen === 'ok' && (await result('fson')) === '1' && hostFullscreen,
+    `page: ${fullscreen}, host: ${hostFullscreen}`,
   );
-check(
-  'fullscreen of the page area',
-  fullscreen === 'ok' && (await result('fson')) === '1' && hostFullscreen,
-  `page: ${fullscreen}, host: ${hostFullscreen}`,
-);
-// Crash and hang messages and the find bar stay visible in fullscreen
-check(
-  'fullscreen holds the engine messages and the find bar',
-  await page.evaluate(() =>
-    ['boot', 'find-bar'].every((id) =>
-      document.fullscreenElement?.contains(document.getElementById(id)),
+  // Crash and hang messages and the find bar stay visible in fullscreen
+  check(
+    'fullscreen holds the engine messages and the find bar',
+    await page.evaluate(() =>
+      ['boot', 'find-bar'].every((id) =>
+        document.fullscreenElement?.contains(document.getElementById(id)),
+      ),
     ),
-  ),
-);
-await page.evaluate(() => document.exitFullscreen().catch(() => {}));
-check('ending fullscreen reaches the page', (await result('fsoff')) === '1');
+  );
+  await page.evaluate(() => document.exitFullscreen().catch(() => {}));
+  check('ending fullscreen reaches the page', (await result('fsoff')) === '1');
+} else console.log('skip fullscreen (this browser has none)');
 
 await screenshot(page, 'demo-input');
 await browser.close();
