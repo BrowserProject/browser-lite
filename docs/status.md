@@ -163,6 +163,15 @@ engine main had in the night before (WebKit 2.54.1), on two busy machines (load 
   same on both engines. The sites and the runs above come from the engine before #825, 5 rounds with
   the one after it agree.
 
+## Survey of 98 popular sites on 2026-12-27
+
+- 93 loaded, 4 showed only a bot check (codepen, sciencedirect, fandom, quora). www.ndtv.com did not
+  reach its load event within 60 s with 4 processors (painted after 2 s, WebKit natively loads it
+  in 6 s): nothing hangs, its scripts and ad frames keep the engine busy for 35 s, mostly code that
+  runs for the first time.
+- Profiles of the slowest ones led to #1022 to #1024. www.msn.com then loaded in 11 instead of 18.7 s,
+  1.7 s of it regexps before (one run each); www.corriere.it no longer missed the 60 s.
+
 ## Verification on 2026-12-13
 
 - Across successive builds, 467 of 482 completed local Chromium and Firefox suite runs
