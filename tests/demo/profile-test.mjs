@@ -135,7 +135,12 @@ async function device() {
   });
   const page = context.pages()[0] || (await context.newPage());
   page.on('dialog', (dialog) => dialog.accept());
-  return { context, page, results: collect(page) };
+  const dev = { context, page, results: collect(page), refuses: () => false };
+  // From the start: with Playwright 1.66 a route set later waits for the engine's threads, for good
+  await context.route('**/profile/**', (route) =>
+    dev.refuses(route.request()) ? route.abort() : route.continue(),
+  );
+  return dev;
 }
 async function go(page, address) {
   await page.click('#address');
@@ -197,11 +202,13 @@ async function serverSettled() {
 const setCookie = (page, cookie) =>
   page.evaluate((text) => window.blTest.eval(`document.cookie = ${JSON.stringify(text)}`), cookie);
 // Uploads into the profile fail (network gone), open works
-const blockUploads = (context) =>
-  context.route('**/profile/files/**', (route) =>
-    route.request().method() === 'PUT' ? route.abort() : route.continue(),
-  );
-const unblockUploads = (context) => context.unroute('**/profile/files/**');
+const blockUploads = (dev) => {
+  dev.refuses = (request) =>
+    request.method() === 'PUT' && request.url().includes('/profile/files/');
+};
+const unblock = (dev) => {
+  dev.refuses = () => false;
+};
 async function openSettings(page, section) {
   await page.click('#menu-button');
   await page.locator('#side-panel .panel-menu-item', { hasText: 'Settings' }).click();
@@ -468,7 +475,7 @@ check(
   await waitFor(async () => (await serverCookies()) === 2, 30000, 500),
   String(await serverCookies()),
 );
-await blockUploads(one.context);
+blockUploads(one);
 await setCookie(one.page, 'late=yes; Path=/; Max-Age=3600');
 await one.page.waitForTimeout(4000);
 check(
@@ -477,7 +484,7 @@ check(
   String(await serverCookies()),
 );
 await one.page.goto('about:blank');
-await unblockUploads(one.context);
+unblock(one);
 const late = await reopen(one);
 check(
   'next start: the cookie from before closing there and on the server',
@@ -487,7 +494,7 @@ check(
 
 // 8) When catching up at the start fails, the server does not overwrite the change, it goes up
 // later
-await blockUploads(one.context);
+blockUploads(one);
 await setCookie(one.page, 'pending=yes; Path=/; Max-Age=3600');
 await one.page.waitForTimeout(4000);
 const kept = await reopen(one);
@@ -501,7 +508,7 @@ check(
   (await serverCookies()) === 3,
   String(await serverCookies()),
 );
-await unblockUploads(one.context);
+unblock(one);
 check(
   'uploaded afterwards',
   await waitFor(async () => (await serverCookies()) === 4, 30000, 500),
@@ -566,7 +573,7 @@ check(
 
 // 10) Server not reachable: a notice, everything stays on the device, also changed settings. At
 // the next start with the server everything goes up.
-await one.context.route('**/profile/**', (route) => route.abort());
+one.refuses = () => true;
 one.results.clear();
 await one.page.goto(stack.app({ url: siteA + 'write' }));
 check('without the server: data written', (await one.results.wait('written')) === '1');
@@ -616,7 +623,7 @@ check(
   JSON.stringify(profile.files) === JSON.stringify(reachable.files) && !serverPrefs('settings'),
   `${JSON.stringify(paths(profile))} ${JSON.stringify(serverPrefs('settings'))}`,
 );
-await one.context.unroute('**/profile/**');
+unblock(one);
 await reopen(one);
 check(
   'with the server again: data and setting uploaded',
