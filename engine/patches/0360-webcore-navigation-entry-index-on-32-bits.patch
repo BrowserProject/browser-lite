@@ -1,0 +1,36 @@
+diff --git a/Source/WebCore/page/NavigationHistoryEntry.cpp b/Source/WebCore/page/NavigationHistoryEntry.cpp
+index b2a4016ab..cfb333469 100644
+--- a/Source/WebCore/page/NavigationHistoryEntry.cpp
++++ b/Source/WebCore/page/NavigationHistoryEntry.cpp
+@@ -122,14 +122,16 @@ String NavigationHistoryEntry::id() const
+     return m_id.toString();
+ }
+ 
+-uint64_t NavigationHistoryEntry::index() const
++int64_t NavigationHistoryEntry::index() const
+ {
+     RefPtr document = dynamicDowncast<Document>(scriptExecutionContext());
+     if (!document || !document->isFullyActive())
+         return -1;
+-    return protect(protect(document->window())->navigation())->entries().findIf([this] (auto& entry) {
++    auto index = protect(protect(document->window())->navigation())->entries().findIf([this] (auto& entry) {
+         return entry.ptr() == this;
+     });
++    // browser-lite: size_t has 32 bits, its notFound would become 4294967295 instead of -1
++    return index == notFound ? -1 : static_cast<int64_t>(index);
+ }
+ 
+ // https://html.spec.whatwg.org/multipage/nav-history-apis.html#dom-navigationhistoryentry-samedocument
+diff --git a/Source/WebCore/page/NavigationHistoryEntry.h b/Source/WebCore/page/NavigationHistoryEntry.h
+index 300dc0a7a..1dadee1d3 100644
+--- a/Source/WebCore/page/NavigationHistoryEntry.h
++++ b/Source/WebCore/page/NavigationHistoryEntry.h
+@@ -59,7 +59,7 @@ public:
+     const String& url() const LIFETIME_BOUND;
+     String key() const;
+     String id() const;
+-    uint64_t index() const;
++    int64_t index() const;
+     bool sameDocument() const;
+     JSC::JSValue getState(JSDOMGlobalObject&) const;
+ 

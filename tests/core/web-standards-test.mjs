@@ -3,6 +3,7 @@
 // - a video of another origin: the page cannot read its frames, with crossorigin the server decides
 // - Cross-Origin-Resource-Policy keeps a response from other origins
 // - a Content Security Policy without 'wasm-unsafe-eval' lets no WebAssembly compile
+// - repeated headers count together: Link, Content-Security-Policy
 // - a body in chunks that is cut off fails
 // - shared workers have the APIs of the workers of a page
 // - WebSocket.bufferedAmount counts the messages, not their frames
@@ -65,6 +66,11 @@ const compiled = (policy) => new Promise((resolve) => {
   await attempt('policy', async () => (await fetch('${other}text?policy', { mode: 'no-cors' })).type);
   await attempt('strict', () => compiled("script-src 'unsafe-inline'"));
   await attempt('wasm', () => compiled("script-src 'unsafe-inline' 'wasm-unsafe-eval'"));
+  await attempt('policies', () => compiled("script-src 'unsafe-inline'|img-src 'none'"));
+  await attempt('repeated', async () => {
+    const { headers } = await fetch('/repeated');
+    return [headers.get('Link'), headers.get('Own'), headers.get('Content-Type')].join(';').replaceAll(' ', '');
+  });
   await attempt('cut', async () => (await (await fetch('/cut')).text()).length);
   await attempt('worker', () => new Promise((resolve) => {
     const source = 'onconnect = ({ ports }) => ports[0].postMessage([typeof CompressionStream, typeof DecompressionStream, typeof FileSystemFileHandle].join())';
@@ -118,6 +124,7 @@ WebAssembly.compile(module).then(() => 'ok', (error) => error.constructor === We
 const browser = await launch();
 const CLIP = await recordClip(browser, 1);
 let shared;
+const preloaded = [];
 const { url: other } = await serve((req, res) => {
   const { pathname, search } = new URL(req.url, 'http://other');
   if (pathname === '/text') {
@@ -134,13 +141,39 @@ const server = http.createServer((req, res) => {
   const { pathname, search } = new URL(req.url, 'http://own');
   if (pathname === '/clip.webm') return serveBytes(req, res, CLIP, 'video/webm');
   if (pathname === '/redirect') return res.writeHead(302, { Location: `${other}clip.webm` }).end();
+  if (/^\/(ahead|repeated)/.test(pathname)) {
+    preloaded.push(pathname);
+    // Raw, as node joins some of them by itself
+    return res
+      .writeHead(200, [
+        'Link',
+        '<a>',
+        'Link',
+        '<b>',
+        'Own',
+        '1',
+        'Own',
+        '2',
+        'Content-Type',
+        'text/a',
+        'Content-Type',
+        'text/b',
+      ])
+      .end();
+  }
   if (pathname === '/cut') {
     res.write('x'.repeat(1000));
     return setTimeout(() => res.destroy(), 200);
   }
   res.setHeader('Content-Type', 'text/html');
-  if (pathname !== '/policy') return res.end(page(other));
-  res.setHeader('Content-Security-Policy', decodeURIComponent(search.slice(1)));
+  if (pathname !== '/policy') {
+    res.setHeader('Link', [
+      '</ahead1>; rel=preload; as=script',
+      '</ahead2>; rel=preload; as=script',
+    ]);
+    return res.end(page(other));
+  }
+  res.setHeader('Content-Security-Policy', decodeURIComponent(search.slice(1)).split('|'));
   res.end(POLICY_PAGE);
 });
 new WebSocketServer({ server });
@@ -163,6 +196,13 @@ equal('a response of another origin without a policy', 'free', 'opaque');
 equal('Cross-Origin-Resource-Policy: same-origin', 'policy', 'TypeError');
 equal('WebAssembly without wasm-unsafe-eval does not compile', 'strict', 'true,true');
 equal('with it, it does', 'wasm', 'ok,ok');
+equal('of several policies all count', 'policies', 'true,true');
+equal('repeated headers are one list, the last type counts', 'repeated', '<a>,<b>;1,2;text/b');
+check(
+  'every Link header preloads',
+  preloaded.includes('/ahead1') && preloaded.includes('/ahead2'),
+  preloaded.join(),
+);
 equal('a body in chunks that is cut off', 'cut', 'TypeError');
 equal('APIs in a shared worker', 'worker', 'function,function,function');
 equal('bufferedAmount', 'socket', '0,3,70003,70013,70017,then,0');

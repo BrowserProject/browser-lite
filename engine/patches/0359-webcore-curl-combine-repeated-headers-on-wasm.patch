@@ -1,0 +1,43 @@
+diff --git a/Source/WebCore/platform/network/curl/ResourceResponseCurl.cpp b/Source/WebCore/platform/network/curl/ResourceResponseCurl.cpp
+index e76edb7c8..c601f47f4 100644
+--- a/Source/WebCore/platform/network/curl/ResourceResponseCurl.cpp
++++ b/Source/WebCore/platform/network/curl/ResourceResponseCurl.cpp
+@@ -37,6 +37,30 @@ namespace WebCore {
+ 
+ static bool isAppendableHeader(const String &key)
+ {
++#if PLATFORM(WASM)
++    // browser-lite: the values of repeated headers are one list (https://fetch.spec.whatwg.org/#concept-header-list-combine):
++    // Link, Content-Security-Policy, Server-Timing and what else comes. Only of those with a single value the last one counts
++    static constexpr auto singleHeaders = WTF::toArray<ASCIILiteral>({
++        "age"_s,
++        "content-disposition"_s,
++        "content-length"_s,
++        "content-location"_s,
++        "content-range"_s,
++        "content-type"_s,
++        "date"_s,
++        "etag"_s,
++        "expires"_s,
++        "last-modified"_s,
++        "location"_s,
++        "refresh"_s,
++        "retry-after"_s,
++    });
++    for (const auto& header : singleHeaders) {
++        if (equalIgnoringASCIICase(key, header))
++            return false;
++    }
++    return true;
++#else
+     static constexpr auto appendableHeaders = WTF::toArray<ASCIILiteral>({
+         "access-control-allow-headers"_s,
+         "access-control-allow-methods"_s,
+@@ -77,6 +101,7 @@ static bool isAppendableHeader(const String &key)
+     }
+ 
+     return false;
++#endif
+ }
+ 
+ ResourceResponse::ResourceResponse(CurlResponse& response)
