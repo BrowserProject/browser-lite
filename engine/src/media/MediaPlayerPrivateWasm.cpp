@@ -16,15 +16,20 @@
 #include <WebCore/BlobRegistry.h>
 #include <WebCore/BlobRegistryImpl.h>
 #include <WebCore/CachedResourceLoader.h>
+#include <WebCore/CachedResourceRequest.h>
+#include <WebCore/ContentSecurityPolicy.h>
 #include <WebCore/ContentType.h>
 #include <WebCore/CoordinatedPlatformLayerBufferHolePunch.h>
 #include <WebCore/DataURLDecoder.h>
 #include <WebCore/Document.h>
+#include <WebCore/FrameDestructionObserverInlines.h>
 #include <WebCore/GraphicsContext.h>
 #include <WebCore/HTMLMediaElement.h>
+#include <WebCore/LocalFrame.h>
 #include <WebCore/MediaSourcePrivateClient.h>
 #include <WebCore/MediaPlayer.h>
 #include <WebCore/MediaResourceLoader.h>
+#include <WebCore/MixedContentChecker.h>
 #include <WebCore/NativeImage.h>
 #include <WebCore/SharedBuffer.h>
 #include <atomic>
@@ -420,9 +425,21 @@ void MediaPlayerPrivateWasm::sourceNotSupported()
     setNetworkState(MediaPlayer::NetworkState::FormatError);
 }
 
+// http: media in a page of https: loads from https:, like in other browsers and like images
+// (https://www.w3.org/TR/mixed-content/#upgrade-algorithm). Other ports do so in CachedResourceLoader
+static URL withoutMixedContent(const URL& url, Document* document)
+{
+    RefPtr frame = document ? document->frame() : nullptr;
+    if (!frame || !MixedContentChecker::shouldUpgradeInsecureContent(*frame, MixedContentChecker::IsUpgradable::Yes, url, FetchOptions::Destination::Video, Initiator::EmptyString))
+        return url;
+    ResourceRequest request { URL { url } };
+    upgradeInsecureResourceRequestIfNeeded(request, *document, ContentSecurityPolicy::AlwaysUpgradeRequest::Yes);
+    return request.url();
+}
+
 void MediaPlayerPrivateWasm::load(const String& urlString)
 {
-    m_url = URL { urlString };
+    m_url = withoutMixedContent(URL { urlString }, document().get());
     // A load without a type lands here too (the engine stays registered for MediaStream)
     if (!featureEnabled(Feature::Media)) {
         setNetworkState(MediaPlayer::NetworkState::FormatError);

@@ -162,6 +162,14 @@ private:
     bool parseMoov(std::span<const uint8_t> moov, Client& client)
     {
         Vector<Track> tracks;
+        // The defaults of the fragments of a track, which can come before the tracks
+        struct FragmentDefaults {
+            uint32_t trackId;
+            uint32_t duration;
+            uint32_t size;
+            uint32_t flags;
+        };
+        Vector<FragmentDefaults> fragmentDefaults;
         uint32_t movieTimescale = 1000;
         uint64_t movieDuration = 0;
         uint64_t fragmentDuration = 0;
@@ -179,16 +187,8 @@ private:
                 return forEachBox(box, [&](uint32_t type, std::span<const uint8_t> box) {
                     if (type == fourcc("mehd") && box.size() >= 8)
                         fragmentDuration = box[0] == 1 && box.size() >= 12 ? be64(box, 4) : be32(box, 4);
-                    else if (type == fourcc("trex") && box.size() >= 24) {
-                        uint32_t id = be32(box, 4);
-                        for (auto& track : tracks) {
-                            if (track.info.id == id) {
-                                track.defaultDuration = be32(box, 12);
-                                track.defaultSize = be32(box, 16);
-                                track.defaultFlags = be32(box, 20);
-                            }
-                        }
-                    }
+                    else if (type == fourcc("trex") && box.size() >= 24)
+                        fragmentDefaults.append({ be32(box, 4), be32(box, 12), be32(box, 16), be32(box, 20) });
                     return true;
                 });
             }
@@ -197,8 +197,13 @@ private:
         if (!ok)
             return false;
 
-        // With a new init segment (other quality) keep the times
         for (auto& track : tracks) {
+            if (auto index = fragmentDefaults.findIf([&](auto& defaults) { return defaults.trackId == track.info.id; }); index != notFound) {
+                track.defaultDuration = fragmentDefaults[index].duration;
+                track.defaultSize = fragmentDefaults[index].size;
+                track.defaultFlags = fragmentDefaults[index].flags;
+            }
+            // With a new init segment (other quality) keep the times
             if (auto* old = this->track(track.info.id))
                 track.nextDecodeTime = old->nextDecodeTime;
         }

@@ -55,6 +55,7 @@
 #include <WebCore/SecurityOrigin.h>
 #include <WebCore/SharedBuffer.h>
 #include <WebCore/SubresourceLoader.h>
+#include <WebCore/TimingAllowOrigin.h>
 #include <WebCore/UserAgent.h>
 #include <atomic>
 #include <pal/text/DecodeEscapeSequences.h>
@@ -374,6 +375,7 @@ private:
         m_response.setSource(source);
         m_cachedBody = entry->body.copyRef();
         m_responseDelivered = true;
+        checkTimingAccess();
         m_loader->didReceiveResponse(ResourceResponse { m_response }, [this, protectedThis = Ref { *this }] {
             RefPtr body = std::exchange(m_cachedBody, nullptr);
             if (!m_loader || !body)
@@ -385,6 +387,7 @@ private:
                 return;
             finish();
             NetworkLoadMetrics metrics;
+            addTimingAccess(metrics);
             metrics.markComplete();
             loader->didFinishLoading(metrics);
         });
@@ -399,14 +402,52 @@ private:
             done(*this);
     }
 
+    // Whether the document that asked for a resource may read its timing: every response of a chain
+    // of redirects has to be of its origin or to allow it (Timing-Allow-Origin). Like NetworkDataTaskCurl,
+    // but a page always reads that of its own document, as its response is what allows it
+    void checkTimingAccess()
+    {
+        if (m_failsTimingCheck)
+            return;
+        RefPtr<const SecurityOrigin> origin;
+        if (RefPtr frame = m_loader->frame(); frame && m_loader->options().mode == FetchOptions::Mode::Navigate) {
+            RefPtr parent = dynamicDowncast<LocalFrame>(frame->tree().parent());
+            if (RefPtr document = parent ? parent->document() : nullptr)
+                origin = &document->securityOrigin();
+        } else if (auto* resource = m_loader->cachedResource())
+            origin = resource->origin();
+        m_failsTimingCheck = origin && !passesTimingAllowOriginCheck(m_response, *origin);
+    }
+
+    void addTimingAccess(NetworkLoadMetrics& metrics) const
+    {
+        metrics.failsTAOCheck = m_failsTimingCheck;
+        metrics.hasCrossOriginRedirect = m_hasCrossOriginRedirect;
+        metrics.redirectStart = m_redirectStart ? m_redirectStart : metrics.fetchStart;
+        metrics.redirectCount = m_redirects.size();
+        // A document learns of redirects of other origins when all of them allow its origin
+        if (!m_hasCrossOriginRedirect || m_loader->options().mode != FetchOptions::Mode::Navigate)
+            return;
+        Ref origin = SecurityOrigin::create(m_response.url());
+        if (!m_redirects.containsIf([&](auto& response) { return !passesTimingAllowOriginCheck(response, origin); }))
+            return;
+        metrics.redirectStart = metrics.fetchStart;
+        metrics.redirectCount = 0;
+    }
+
     // The ResourceLoader decides about the new target (CORS, CSP, service worker)
     void redirect()
     {
-        auto request = redirectedRequest(m_loader->request(), m_response, ++m_redirectCount);
+        checkTimingAccess();
+        if (auto* metrics = m_response.deprecatedNetworkLoadMetricsOrNull(); metrics && !m_redirectStart)
+            m_redirectStart = metrics->fetchStart;
+        m_redirects.append(m_response);
+        auto request = redirectedRequest(m_loader->request(), m_response, m_redirects.size());
         if (!request) {
             fail(request.error());
             return;
         }
+        m_hasCrossOriginRedirect |= !protocolHostAndPortAreEqual(m_response.url(), request->url());
 
         m_loader->willSendRequest(WTF::move(*request), ResourceResponse { m_response }, [this, protectedThis = Ref { *this }](ResourceRequest&& newRequest) {
             if (auto old = std::exchange(m_curlRequest, nullptr)) {
@@ -540,6 +581,12 @@ private:
         // Cacheable? Then write the content along (HttpCache.cpp)
         m_cacheWriter.start(m_partition, m_loader->request(), m_response);
 
+        checkTimingAccess();
+        if (auto* metrics = m_response.deprecatedNetworkLoadMetricsOrNull()) {
+            auto shown = Box<NetworkLoadMetrics>::create(*metrics);
+            addTimingAccess(*shown);
+            m_response.setDeprecatedNetworkLoadMetrics(WTF::move(shown));
+        }
         m_responseDelivered = true;
         m_loader->didReceiveResponse(ResourceResponse { m_response }, [this, protectedThis = Ref { *this }] {
             if (m_curlRequest && m_loader)
@@ -565,10 +612,11 @@ private:
         noteNetworkActivity();
         if (RefPtr download = m_download)
             return download->curlDidComplete(request, WTF::move(metrics));
-        deliver([this, protectedThis = Ref { *this }, request = Ref { request }, metrics = WTF::move(metrics)] {
+        deliver([this, protectedThis = Ref { *this }, request = Ref { request }, metrics = WTF::move(metrics)]() mutable {
             if (!m_loader || m_curlRequest != request.ptr())
                 return;
             RefPtr loader = m_loader;
+            addTimingAccess(metrics);
             debugLog("done %s", loader->url().string().utf8().data());
             m_cacheWriter.finish();
             finish();
@@ -593,7 +641,10 @@ private:
     RefPtr<CurlRequest> m_curlRequest;
     Function<void(ResourceLoad&)> m_done;
     ResourceResponse m_response;
-    unsigned m_redirectCount { 0 };
+    Vector<ResourceResponse> m_redirects;
+    MonotonicTime m_redirectStart;
+    bool m_failsTimingCheck { false };
+    bool m_hasCrossOriginRedirect { false };
     // 401 answers so far and the prompt this load waits for (HttpAuth.cpp)
     unsigned m_authFailures { 0 };
     uint64_t m_authTicket { 0 };
