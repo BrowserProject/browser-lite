@@ -45,7 +45,8 @@ export class EngineLane {
     }, this.authority);
     await page.exposeFunction('wptMessage', (text) => page === this.page && this.onMessage(text));
     await page.exposeFunction('wptCrash', (text) => page === this.page && this.onCrash(text));
-    await page.goto(stack.app());
+    // With WebRTC, which the host page has off otherwise
+    await page.goto(stack.app({ services: 'default,webrtc' }));
     const ready = await within(
       page.evaluate(() => window.blHost.ready),
       120000,

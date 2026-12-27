@@ -185,6 +185,10 @@ window.mediaLoopback = async () => {
     await second.play();
     await until(() => second.videoWidth > 0, 30000).catch(() => {});
     log('reuse', second.videoWidth + 'x' + second.videoHeight);
+    // Tracks that are being sent, like at the end of a call: once this ended the engine
+    for (const track of local.getTracks()) track.stop();
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    log('sentstop', local.getTracks().map((track) => track.readyState).join());
     c.close();
     d.close();
     clearInterval(timer);
@@ -375,6 +379,11 @@ check(
   'track after close() in a new connection',
   (await result('reuse', 60000)) === '160x120',
   results.get('reuse') || mediaErr(),
+);
+check(
+  'stopping tracks that are being sent',
+  (await result('sentstop')) === 'ended,ended',
+  results.get('sentstop'),
 );
 await result('medialoop', 30000);
 

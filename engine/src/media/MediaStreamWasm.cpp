@@ -1150,9 +1150,9 @@ HashMap<int, Ref<TrackSink>>& sinks()
 
 void TrackSink::sourceStopped()
 {
-    Ref protectedThis { *this };
-    sinks().remove(m_id);
     stop();
+    // The source still goes through its observers and holds a CheckedPtr to this one
+    callOnMainThread([id = m_id] { sinks().remove(id); });
 }
 
 int hostCaptureId(RealtimeMediaSource& source)
