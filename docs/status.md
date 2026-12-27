@@ -179,6 +179,9 @@ engine main had in the night before (WebKit 2.54.1), on two busy machines (load 
   found no link on 65, mostly behind a consent dialog) and a search on 48 (27 with results, no field
   found on 18): no crash. It led to #1026 and #1027, the scroll position after Back. github.com scrolls
   to the top once when its script takes over, here some 7 s after the load, natively in the first second.
+- One session through 60 of them in up to five tabs: no error, engine memory 0.7 to 1 GB from the 14th
+  site on without growing. Four sites opened and closed three times in a row leave 82, 87 and 89 MB
+  (an empty engine 42 MB), with storage only in memory 187, 195 and 196 MB.
 
 ## Verification on 2026-12-13
 
