@@ -1,0 +1,218 @@
+diff --git a/Source/WebCore/platform/graphics/skia/SkiaCompositingLayer.cpp b/Source/WebCore/platform/graphics/skia/SkiaCompositingLayer.cpp
+index e89cb72fb..526c5f35d 100644
+--- a/Source/WebCore/platform/graphics/skia/SkiaCompositingLayer.cpp
++++ b/Source/WebCore/platform/graphics/skia/SkiaCompositingLayer.cpp
+@@ -1719,6 +1719,8 @@ static std::optional<SkMatrix> computeDeviceAlignedSurfaceTransform(const Transf
+ // browser-lite: Frames without movement after which a moved layer returns to device pixels.
+ // Scrolling and animations have single frames without movement in between.
+ static constexpr unsigned s_filterResultSettleFrames = 3;
++// In pixels of the surface, 4 MB
++static constexpr float s_maximumWholeFilterArea = 1024 * 1024;
+ 
+ static bool nearlyEqual(const SkMatrix& a, const SkMatrix& b)
+ {
+@@ -1734,6 +1736,32 @@ static bool hasSameLinearPart(const TransformationMatrix& a, const Transformatio
+     return a.a() == b.a() && a.b() == b.b() && a.c() == b.c() && a.d() == b.d();
+ }
+ 
++// The bounds of the subtree in the plane of its layer, not cut to the clip, where the filter can take all of it: up to
++// a size. Then the filtered image is the same for every clip. So a part of the target can be drawn alone
++// (prepareFrame), and a result that is kept fits the next frame, whose clip follows its damage and scrolling. A
++// small animation next to a shadow had the whole target drawn in every frame.
++std::optional<FloatRect> SkiaCompositingLayer::wholeFilterBounds(const PaintContext& context, const TransformationMatrix& layerTransform, const TransformationMatrix& inverseLayerTransform)
++{
++    if (m_mask || !layerTransform.isAffine() || !context.accumulatedReplicaTransform.isIdentity() || context.paintingBackdropForLayer)
++        return std::nullopt;
++
++    static constexpr int extent = 1 << 24;
++    ComputeOverlapRegionData data {
++        .mode = ComputeOverlapRegionMode::Union,
++        .clipBounds = { -extent, -extent, 2 * extent, 2 * extent },
++        .overlapRegion = { },
++        .nonOverlapRegion = { },
++        .canvasTransform = inverseLayerTransform
++    };
++    computeOverlapRegions(data, context.accumulatedReplicaTransform, IncludesReplica::No, IncludesFilterOutsets::No);
++    const FloatRect bounds(data.overlapRegion.bounds());
++    const auto scale = filterSurfaceScale(context);
++    const FloatSize size(bounds.width() * scale.width(), bounds.height() * scale.height());
++    if (size.maxDimension() > maxFilterSurfaceSize() || size.area() > s_maximumWholeFilterArea)
++        return std::nullopt;
++    return bounds;
++}
++
+ std::optional<SkiaCompositingLayer::FilterResult::Input> SkiaCompositingLayer::filterResultInput(const PaintContext& context) const
+ {
+     // Only layers without children whose content changes only with a new state (not video, canvas, WebGL)
+@@ -1782,15 +1810,25 @@ void SkiaCompositingLayer::paintWithFilter(SkCanvas& canvas, PaintContext& conte
+ 
+ #if PLATFORM(WASM)
+     std::optional<FilterResult::Input> resultInput;
+-    if (reusesFilterResult == ReusesFilterResult::Yes && layerTransform.isAffine())
++    // Only the walk that draws the target keeps a result: the one for the backdrop of another layer in the same
++    // frame would drop it, and the count of the frames since the layer stopped with it
++    const bool keepsFilterResult = reusesFilterResult != ReusesFilterResult::No && !context.paintingBackdropForLayer && !context.onlyLayer;
++    auto forgetFilterResult = [&] {
++        if (keepsFilterResult)
++            m_filterResult = std::nullopt;
++    };
++    if (keepsFilterResult && layerTransform.isAffine())
+         resultInput = filterResultInput(context);
+     if (!resultInput || (m_filterResult && (m_filterResult->input != *resultInput || !hasSameLinearPart(m_filterResult->layerTransform, layerTransform))))
+-        m_filterResult = std::nullopt;
++        forgetFilterResult();
+ 
+     // A layer that only moves filters in its own plane: there the image stays the same.
+     bool moved = false;
+     bool keepsLayerPlane = false;
+-    if (m_filterResult && alignment == FilterSurfaceAlignment::DevicePixels) {
++    const bool sharesFrameResult = keepsFilterResult && reusesFilterResult == ReusesFilterResult::Whole;
++    if (sharesFrameResult && m_frameFilterResult)
++        alignment = m_frameFilterResult->alignment;
++    else if (keepsFilterResult && m_filterResult && alignment == FilterSurfaceAlignment::DevicePixels) {
+         moved = m_filterResult->layerTransform.e() != layerTransform.e() || m_filterResult->layerTransform.f() != layerTransform.f();
+         keepsLayerPlane = moved || (!m_filterResult->deviceAligned && m_filterResult->stillFrames < s_filterResultSettleFrames);
+         if (keepsLayerPlane) {
+@@ -1812,7 +1850,7 @@ void SkiaCompositingLayer::paintWithFilter(SkCanvas& canvas, PaintContext& conte
+     surfaceRect.setHeight(std::min(surfaceRect.height(), maxSurfaceSize));
+     if (surfaceRect.isEmpty()) {
+ #if PLATFORM(WASM)
+-        m_filterResult = std::nullopt;
++        forgetFilterResult();
+ #endif
+         return;
+     }
+@@ -1829,15 +1867,24 @@ void SkiaCompositingLayer::paintWithFilter(SkCanvas& canvas, PaintContext& conte
+     auto clipRect = deviceToLayer ? FloatRect(layerPlaneClipBounds(*deviceToLayer, FloatRect(canvas.getDeviceClipBounds()))) : FloatRect();
+     clipRect = layerToScaled.mapRect(clipRect);
+     clipRect.move(-surfaceRect.x(), -surfaceRect.y());
+-    auto outputRect = intersection(enclosingIntRect(FloatRect(filter->computeFastBounds(sourceBounds))), enclosingIntRect(clipRect));
++    const auto filterBounds = enclosingIntRect(FloatRect(filter->computeFastBounds(sourceBounds)));
++    auto outputRect = intersection(filterBounds, enclosingIntRect(clipRect));
+     outputRect.setWidth(std::min(outputRect.width(), maxSurfaceSize));
+     outputRect.setHeight(std::min(outputRect.height(), maxSurfaceSize));
++#if PLATFORM(WASM)
++    const bool filtersWhole = reusesFilterResult == ReusesFilterResult::Whole && std::max(filterBounds.width(), filterBounds.height()) <= maxSurfaceSize;
++#endif
+     if (outputRect.isEmpty()) {
+ #if PLATFORM(WASM)
+-        m_filterResult = std::nullopt;
++        if (!filtersWhole)
++            forgetFilterResult();
+ #endif
+         return;
+     }
++#if PLATFORM(WASM)
++    if (filtersWhole)
++        outputRect = filterBounds;
++#endif
+ 
+     auto drawFiltered = [&](const FilteredImage& filtered) {
+         SkAutoCanvasRestore autoRestore(&canvas, true);
+@@ -1877,14 +1924,23 @@ void SkiaCompositingLayer::paintWithFilter(SkCanvas& canvas, PaintContext& conte
+     }
+ 
+ #if PLATFORM(WASM)
++    if (sharesFrameResult && m_frameFilterResult && m_frameFilterResult->surfaceSize == surfaceRect.size() && m_frameFilterResult->outputRect == outputRect
++        && nearlyEqual(m_frameFilterResult->layerToSurface, layerToSurface)) {
++        context.imageSetBatch.flushIfNeeded(canvas);
++        drawFiltered(m_frameFilterResult->filtered);
++        return;
++    }
++
+     auto keepFilterResult = [&](const FilteredImage& filtered) {
++        if (sharesFrameResult)
++            m_frameFilterResult = FrameFilterResult { alignment, layerToSurface, surfaceRect.size(), outputRect, filtered };
+         if (!resultInput)
+             return;
+         unsigned stillFrames = m_filterResult && !moved ? m_filterResult->stillFrames + 1 : 0;
+         m_filterResult = FilterResult { WTF::move(*resultInput), layerTransform, !!deviceAlignedTransform, stillFrames, layerToSurface, surfaceRect.size(), outputRect, filtered };
+     };
+ 
+-    if (m_filterResult && m_filterResult->deviceAligned == !!deviceAlignedTransform && m_filterResult->surfaceSize == surfaceRect.size()
++    if (keepsFilterResult && m_filterResult && m_filterResult->deviceAligned == !!deviceAlignedTransform && m_filterResult->surfaceSize == surfaceRect.size()
+         && m_filterResult->outputRect == outputRect && nearlyEqual(m_filterResult->layerToSurface, layerToSurface)) {
+         auto filtered = m_filterResult->filtered;
+         keepFilterResult(filtered);
+@@ -2001,8 +2057,12 @@ void SkiaCompositingLayer::paintWithFilterAndMask(SkCanvas& canvas, PaintContext
+ #if PLATFORM(WASM)
+         // A part of the target that the filtered region overlaps lacks the pixels around it (prepareFrame)
+         auto overlapRects = computeConsolidatedOverlapRegionRects(canvas, context, mode);
+-        for (const auto& rect : overlapRects)
+-            context.collectState->filterRectsInFrame.append(rect);
++        const auto layerTransform = combinedTransform(context);
++        const auto inverseTransform = inverseLayerPlaneTransform(layerTransform);
++        if (!inverseTransform || !wholeFilterBounds(context, layerTransform, *inverseTransform)) {
++            for (const auto& rect : overlapRects)
++                context.collectState->filterRectsInFrame.append(rect);
++        }
+         if (!hasGroupPropertyDamage() && damaged)
+             addGroupDamage(canvas, context, overlapRects);
+ #else
+@@ -2065,6 +2125,14 @@ void SkiaCompositingLayer::paintWithFilterAndMask(SkCanvas& canvas, PaintContext
+         }));
+     }
+ 
++#if PLATFORM(WASM)
++    auto reusesFilterResult = ReusesFilterResult::Yes;
++    if (auto wholeBounds = wholeFilterBounds(context, layerTransform, *inverseTransform)) {
++        localBounds = *wholeBounds;
++        reusesFilterResult = ReusesFilterResult::Whole;
++    }
++#endif
++
+     SkPaint layerPaint;
+     layerPaint.setImageFilter(filter->filter);
+ 
+@@ -2072,7 +2140,7 @@ void SkiaCompositingLayer::paintWithFilterAndMask(SkCanvas& canvas, PaintContext
+         paintWithFilter(canvas, context, layerTransform, *inverseTransform, localBounds, layerPaint, FilterSurfaceAlignment::DevicePixels, [&](SkCanvas& canvas, PaintContext& context) {
+             paintSelfAndChildren(canvas, context);
+ #if PLATFORM(WASM)
+-        }, ShouldReuseFilteredBackdrop::No, ReusesFilterResult::Yes);
++        }, ShouldReuseFilteredBackdrop::No, reusesFilterResult);
+ #else
+         });
+ #endif
+@@ -2417,6 +2485,9 @@ void SkiaCompositingLayer::paintWith3DRenderingContext(SkCanvas& canvas, PaintCo
+ void SkiaCompositingLayer::recursiveCleanUpAfterPaint()
+ {
+ #if ENABLE(DAMAGE_TRACKING)
++#if PLATFORM(WASM)
++    m_frameFilterResult = std::nullopt;
++#endif
+     m_layerDamage = std::nullopt;
+     m_groupPropertyChanged = false;
+ 
+diff --git a/Source/WebCore/platform/graphics/skia/SkiaCompositingLayer.h b/Source/WebCore/platform/graphics/skia/SkiaCompositingLayer.h
+index 0e36c5b34..535024119 100644
+--- a/Source/WebCore/platform/graphics/skia/SkiaCompositingLayer.h
++++ b/Source/WebCore/platform/graphics/skia/SkiaCompositingLayer.h
+@@ -400,7 +400,8 @@ private:
+     void paintSelfAndChildren(SkCanvas&, PaintContext&);
+     void paintWithIntermediateSurface(SkCanvas&, PaintContext&, const IntRect&, SkPaint*, PaintFunction&&);
+ #if PLATFORM(WASM)
+-    enum class ReusesFilterResult : bool { No, Yes };
++    // Whole: the bounds are those of the layer, not cut to the clip, and so is the result
++    enum class ReusesFilterResult : uint8_t { No, Yes, Whole };
+     void paintWithFilter(SkCanvas&, PaintContext&, const TransformationMatrix& layerTransform, const TransformationMatrix& inverseLayerTransform, const FloatRect& localBounds, const SkPaint&, FilterSurfaceAlignment, PaintFunction&&, ShouldReuseFilteredBackdrop = ShouldReuseFilteredBackdrop::No, ReusesFilterResult = ReusesFilterResult::No);
+ #else
+     void paintWithFilter(SkCanvas&, PaintContext&, const TransformationMatrix& layerTransform, const TransformationMatrix& inverseLayerTransform, const FloatRect& localBounds, const SkPaint&, FilterSurfaceAlignment, PaintFunction&&, ShouldReuseFilteredBackdrop = ShouldReuseFilteredBackdrop::No);
+@@ -541,7 +542,18 @@ private:
+         FilteredImage filtered;
+     };
+     std::optional<FilterResult::Input> filterResultInput(const PaintContext&) const;
++    std::optional<FloatRect> wholeFilterBounds(const PaintContext&, const TransformationMatrix& layerTransform, const TransformationMatrix& inverseLayerTransform);
+     std::optional<FilterResult> m_filterResult;
++    // The filtered image of the whole layer in this frame: every part of the target that the embedder draws
++    // alone (drawFrame()) shows the same one
++    struct FrameFilterResult {
++        FilterSurfaceAlignment alignment;
++        SkMatrix layerToSurface;
++        IntSize surfaceSize;
++        IntRect outputRect;
++        FilteredImage filtered;
++    };
++    std::optional<FrameFilterResult> m_frameFilterResult;
+     unsigned m_backingStoreVersion { 0 };
+     // browser-lite: shown by the embedder (setDrawnByEmbedder(), setEmbedderBounds()), the time of the last
+     // animation step and the transform of the parent then

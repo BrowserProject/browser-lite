@@ -2,7 +2,8 @@
 // shows only the tiles it touches, in canvases over the view canvas, and the view canvas keeps
 // its frame; the host browser then repaints only those tiles instead of the whole view. What the
 // tiles show must be what a whole frame shows (0 different pixels, but for a few edge pixels of a
-// rotated layer), and a whole frame empties them again. At device pixel ratio 1 and 2; the spinner crosses tile borders.
+// rotated layer), and a whole frame empties them again. At device pixel ratio 1 and 2, and with filters
+// that reach beyond a tile (patch 0367); the spinner crosses tile borders.
 // Videos the host shows behind the view canvas (VideoOverlay.h) keep the spinner in its tiles when
 // they are elsewhere: playing, paused or far below the view. A tile on a video hole shows a whole
 // frame instead, also when the video is gone from there. A video without a frame yet (an MSE
@@ -73,6 +74,19 @@ window.blink = (times) => {
 };
 console.log('RESULT ready=1');
 </script>`;
+// The spinner in a layer with a shadow and next to a blurred box: both filters read pixels from
+// outside a tile
+const FILTER_PAGE = PAGE.replace(
+  '<div id="spinner"></div>',
+  '<div id="shade"><div id="spinner"></div></div><div id="soft"></div>',
+).replace(
+  '</style>',
+  `#shade { position: absolute; left: 0; top: 0; width: 160px; height: 160px;
+    filter: drop-shadow(3px 3px 4px #888); }
+  #soft { position: absolute; left: 150px; top: 90px; width: 40px; height: 40px; background: #fa0;
+    filter: blur(3px); }
+</style>`,
+);
 // The spinner at 100, 100 again, a playing video at 400, 300 and a paused one at 40, 400, both in
 // other tiles, and a playing one far below the view
 const VIDEO_PAGE = `<!doctype html><title>Tiles and videos</title>
@@ -128,7 +142,12 @@ const PULSE_PAGE = `<!doctype html><title>A pulsing placeholder</title>
 <div class="pulse" id="pulse"></div><div class="pulse" id="spot"></div>
 <p>${'Static text under a pulsing placeholder. '.repeat(20)}</p>`;
 let clip = null;
-const PAGES = { '/video': VIDEO_PAGE, '/empty-video': EMPTY_VIDEO_PAGE, '/pulse': PULSE_PAGE };
+const PAGES = {
+  '/filters': FILTER_PAGE,
+  '/video': VIDEO_PAGE,
+  '/empty-video': EMPTY_VIDEO_PAGE,
+  '/pulse': PULSE_PAGE,
+};
 const { url: siteURL } = await serve((req, res) => {
   if (req.url === '/clip.webm') {
     serveBytes(req, res, clip, 'video/webm');
@@ -277,7 +296,12 @@ const keepFrameLikePhones = () => {
 
 const stack = await startStack();
 const browser = await launch({ args: SWIFTSHADER });
-for (const ratio of [1, 2]) {
+for (const [ratio, path] of [
+  [1, ''],
+  [2, ''],
+  [1, 'filters'],
+]) {
+  const name = `ratio ${ratio}${path && `, ${path}`}`;
   const page = await browser.newPage({
     viewport: { width: 800, height: 600 },
     deviceScaleFactor: ratio,
@@ -285,12 +309,12 @@ for (const ratio of [1, 2]) {
   await inNewWorkers(page, keepFrameLikePhones);
   watchErrors(page);
   const results = collect(page);
-  check(`ratio ${ratio}: page loaded`, await openHost(page, stack.app({ url: siteURL })));
+  check(`${name}: page loaded`, await openHost(page, stack.app({ url: `${siteURL}${path}` })));
   await results.wait('ready');
 
   let tiles = 0;
   await waitFor(async () => (tiles = (await shown(page, false)).tiles) > 0, 15000, 200);
-  check(`ratio ${ratio}: the spinner gets tiles`, tiles >= 1 && tiles <= 9, `${tiles} tiles`);
+  check(`${name}: the spinner gets tiles`, tiles >= 1 && tiles <= 9, `${tiles} tiles`);
 
   const viewBefore = await shown(page, false);
   const allBefore = await shown(page, true);
@@ -302,11 +326,11 @@ for (const ratio of [1, 2]) {
   await page.waitForTimeout(300);
   const viewAfter = await shown(page, false);
   check(
-    `ratio ${ratio}: the view canvas keeps its frame while the spinner turns`,
+    `${name}: the view canvas keeps its frame while the spinner turns`,
     differentPixels(viewBefore, viewAfter) === 0,
     `${differentPixels(viewBefore, viewAfter)} pixels changed`,
   );
-  check(`ratio ${ratio}: the tiles show the spinner turning`, turned);
+  check(`${name}: the tiles show the spinner turning`, turned);
 
   // The spinner stops; the dot redraws the tile of the tilted square a few times
   await evalPage(page, `document.getElementById('spinner').style.animation = 'none'`);
@@ -327,7 +351,7 @@ for (const ratio of [1, 2]) {
   await page.waitForTimeout(300);
   grey = await shown(page, false);
   check(
-    `ratio ${ratio}: a whole frame empties the tiles`,
+    `${name}: a whole frame empties the tiles`,
     differentPixels(grey, await shown(page, true)) === 0,
     `${differentPixels(grey, await shown(page, true))} pixels of the tiles differ`,
   );
@@ -338,14 +362,11 @@ for (const ratio of [1, 2]) {
     differentPixels(whole, fromTiles, { box: TILTED, inside: true, tolerance: 4 });
   await waitFor(async () => !outside((whole = await shown(page, false))), 5000, 200);
   check(
-    `ratio ${ratio}: the tiles showed what a whole frame shows`,
+    `${name}: the tiles showed what a whole frame shows`,
     outside() === 0 && edges() <= 4 * ratio,
     `${outside()} different pixels, ${edges()} edge pixels of the tilted square`,
   );
-  check(
-    `ratio ${ratio}: the tiles stay empty`,
-    differentPixels(whole, await shown(page, true)) === 0,
-  );
+  check(`${name}: the tiles stay empty`, differentPixels(whole, await shown(page, true)) === 0);
   await page.close();
 }
 
