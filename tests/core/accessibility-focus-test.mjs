@@ -2,8 +2,8 @@
 // page does with the element that has the focus, the host's focus stays in the view and keys go on
 // to the page, also between the events of an update with more than 500 changed nodes. The focused
 // button goes with a new route of 50, 300 and 1500 rows, alone, and to another place; the page
-// scrolls away from it; its frame navigates; the page is left; the view is hidden, shown and moved
-// to another container; the page passes a focus of assistive technology on.
+// scrolls away from it; its frame navigates; the page is left; the view is hidden, shown, moved
+// to another container and stands behind one that closes; the page passes a focus of assistive technology on.
 //
 //   node tests/core/accessibility-focus-test.mjs [engine-dir]
 import {
@@ -13,6 +13,7 @@ import {
   launch,
   load,
   openHost,
+  openView,
   pageReader,
   serve,
   startStack,
@@ -183,6 +184,13 @@ await view(() => {
 });
 await focusIs('in another container too', 'button Second');
 await keyboardKept('a moved view');
+
+// The host focuses the view that comes to the front (tests/core/host/host.js)
+await openView(tab, new URL('/frame2', url).href);
+await focusIs('a new view has the focus', 'document Next');
+await view(() => void window.blTest.view().close());
+await focusIs('closed, the focus is in the view behind it', 'button Second');
+await keyboardKept('a closed view');
 
 await watch();
 await load(tab, new URL('/article', url).href);
