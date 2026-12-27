@@ -25,10 +25,17 @@ const pause = () => new Promise((resolve) => setTimeout(resolve, 200));
     return report('tab', 1);
   }
   const seen = [];
+  let gone = 0;
   cookieStore.addEventListener('change', ({ changed, deleted }) => {
     seen.push(...changed.map(({ name, value }) => '+' + name + ':' + value), ...deleted.map(({ name }) => '-' + name));
     if (changed.some(({ name }) => name === 'tab')) report('other', 'heard');
   });
+  // Rounding could put the end of a cookie without time left just ahead (patch 0368)
+  for (let i = 0; i < 2000; i++) {
+    document.cookie = 'gone=1; path=/; max-age=0';
+    if (document.cookie) gone++;
+  }
+  report('gone', gone);
   document.cookie = 'nobody=; path=/; max-age=0';
   document.cookie = 'elsewhere=1; path=/elsewhere';
   document.cookie = 'script=1; path=/';
@@ -68,6 +75,7 @@ await equal(
   '+script:1,+script:2,+store:3,+server:4,-script,-store',
 );
 await equal('what is left', 'left', 'server=4');
+await equal('cookies without time left are never there', 'gone', '0');
 const open = (url) => page.evaluate((url) => void window.blTest.open(url), url);
 await open(`${site.url.replace('127.0.0.1', 'localhost')}?tab`);
 await results.wait('tab');

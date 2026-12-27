@@ -1,0 +1,15 @@
+diff --git a/Source/WebCore/platform/network/curl/CookieUtil.cpp b/Source/WebCore/platform/network/curl/CookieUtil.cpp
+index 0619b0d02..fabf861f9 100644
+--- a/Source/WebCore/platform/network/curl/CookieUtil.cpp
++++ b/Source/WebCore/platform/network/curl/CookieUtil.cpp
+@@ -119,7 +119,9 @@ static void parseCookieAttributes(const String& attribute, bool& hasMaxAge, Cook
+ 
+     } else if (equalLettersIgnoringASCIICase(attributeName, "max-age"_s)) {
+         if (auto maxAgeSeconds = parseIntegerAllowingTrailingJunk<int64_t>(attributeValue)) {
+-            result.expires = (WallTime::now().secondsSinceEpoch().value() + *maxAgeSeconds) * msPerSecond;
++            // browser-lite: a cookie without any time left expired at the earliest time (RFC 6265, 5.2.2). The time
++            // now, rounded on its way through milliseconds, could still lie ahead when the cookie was stored.
++            result.expires = *maxAgeSeconds > 0 ? (WallTime::now().secondsSinceEpoch().value() + *maxAgeSeconds) * msPerSecond : 0;
+             result.session = false;
+ 
+             // If there is a max-age attribute as well as an expires attribute
