@@ -71,6 +71,7 @@
 #include "ScopedArguments.h"
 #include "ScopedArgumentsTable.h"
 #include "ProtoCallFrameInlines.h"
+#include "ProxyObject.h"
 #include "SlowPathCall.h"
 #include "StringConstructorInlines.h"
 #include "StackAlignment.h"
@@ -305,10 +306,10 @@ struct GetByIdSite {
 };
 
 // The distance in bytes from a frame of the CodeBlock to the frame of a getter that compiled code
-// calls, above all of the frame's registers (callGetterFromCompiledCode)
-uint32_t getterFrameDistance(CodeBlock* codeBlock)
+// calls, above all of the frame's registers (callAboveRegisters)
+uint32_t getterFrameDistance(CodeBlock* codeBlock, unsigned argumentCount = 1)
 {
-    return (codeBlock->frameRegisterCount() + WTF::roundUpToMultipleOf(stackAlignmentRegisters(), static_cast<unsigned>(CallFrame::headerSizeInRegisters) + 1)) * sizeof(Register);
+    return (codeBlock->frameRegisterCount() + WTF::roundUpToMultipleOf(stackAlignmentRegisters(), static_cast<unsigned>(CallFrame::headerSizeInRegisters) + argumentCount)) * sizeof(Register);
 }
 
 // A closure made at a new_func or new_func_exp (emitNewFunction): its FunctionExecutable, the
@@ -2051,37 +2052,138 @@ JSValue callCustomGetter(CustomGetterSetter* custom, JSObject* holder, JSObject*
     return JSValue::decode(custom->getter()(holder->realm(), JSValue::encode(object), uid));
 }
 
-// A getter's call from compiled code, `this` its only argument: in a frame above the caller's
-// registers, so a compiled getter runs directly and a host getter (a typed array's `length`) like
-// the interpreter calls host functions, either from the callee table like other calls of compiled
-// code (callTableTarget) or through callInFrame. GetterSetter::callGetter made a VM entry of JSC's
-// generic call for each, about 200 ns in the jsc shell.
-JSValue callGetterFromCompiledCode(VM& vm, JSGlobalObject* globalObject, ThrowScope& scope, CallFrame* callFrame, GetterSetter* getterSetter, JSValue thisValue)
+// The frame above the caller's registers for a call that a helper of compiled code makes
+// (callAboveRegisters), nullptr without room for it
+CallFrame* frameAboveRegisters(VM& vm, CallFrame* callFrame, unsigned argumentCount)
 {
-    CallFrame* calleeFrame = reinterpret_cast<CallFrame*>(reinterpret_cast<uint8_t*>(callFrame) - getterFrameDistance(callFrame->codeBlock()));
-    if (!vm.cloopStack().ensureCapacityFor(reinterpret_cast<Register*>(calleeFrame))) [[unlikely]]
-        RELEASE_AND_RETURN(scope, getterSetter->callGetter(globalObject, thisValue));
-    // The getter's frame is in use from here on: below the stack pointer, an allocation (also of
-    // the compile that callInFrame may start) would clear `this` (CLoopStack::sanitizeStack)
+    auto* calleeFrame = reinterpret_cast<CallFrame*>(reinterpret_cast<uint8_t*>(callFrame) - getterFrameDistance(callFrame->codeBlock(), argumentCount));
+    return vm.cloopStack().ensureCapacityFor(reinterpret_cast<Register*>(calleeFrame)) ? calleeFrame : nullptr;
+}
+
+// A call that a helper of compiled code makes for a getter or a proxy's trap: in a frame above the
+// caller's registers (frameAboveRegisters), so a compiled callee runs directly and a host function
+// (a typed array's `length`) like the interpreter calls it, either from the callee table like
+// other calls of compiled code (callTableTarget) or through callInFrame. JSC's generic call made a
+// VM entry for each, about 200 ns in the jsc shell. Empty after an exception.
+JSValue callAboveRegisters(VM& vm, JSGlobalObject* globalObject, ThrowScope& scope, CallFrame* callFrame, CallFrame* calleeFrame, JSValue callee, std::initializer_list<JSValue> thisAndArguments)
+{
+    // The callee's frame is in use from here on: below the stack pointer, an allocation (also of
+    // the compile that callInFrame may start) would clear it (CLoopStack::sanitizeStack)
     auto* previous = vm.cloopStack().currentStackPointer();
     vm.cloopStack().setCurrentStackPointer(std::min(previous, static_cast<void*>(calleeFrame)));
-    calleeFrame->uncheckedR(virtualRegisterForArgumentIncludingThis(0)) = thisValue;
+    unsigned argumentCount = 0;
+    for (JSValue argument : thisAndArguments)
+        calleeFrame->uncheckedR(virtualRegisterForArgumentIncludingThis(argumentCount++)) = argument;
     // A typed array's `length` that an obfuscated VM reads by key made about 90 % of the calls
     // through callInFrame in Turnstile's challenge
-    JSValue getter = getterSetter->getter();
     JSValue result;
-    switch (callTableTarget(vm, callFrame, calleeFrame, getter, 1, false, result)) {
+    switch (callTableTarget(vm, callFrame, calleeFrame, callee, argumentCount, false, result)) {
     case TableCall::Returned:
         break;
     case TableCall::Threw:
         result = JSValue();
         break;
     case TableCall::NotMade:
-        result = callInFrame<false>(vm, globalObject, scope, callFrame, calleeFrame, getter, 1);
+        result = callInFrame<false>(vm, globalObject, scope, callFrame, calleeFrame, callee, argumentCount);
         break;
     }
     vm.cloopStack().setCurrentStackPointer(previous);
     return result;
+}
+
+JSValue callGetterFromCompiledCode(VM& vm, JSGlobalObject* globalObject, ThrowScope& scope, CallFrame* callFrame, GetterSetter* getterSetter, JSValue thisValue)
+{
+    CallFrame* calleeFrame = frameAboveRegisters(vm, callFrame, 1);
+    if (!calleeFrame) [[unlikely]]
+        RELEASE_AND_RETURN(scope, getterSetter->callGetter(globalObject, thisValue));
+    return callAboveRegisters(vm, globalObject, scope, callFrame, calleeFrame, getterSetter->getter(), { thisValue });
+}
+
+// The property of an access to a proxy: a name or an index, and its JS value where the site has it
+struct ProxyKey {
+    UniquedStringImpl* uid { nullptr };
+    unsigned index { 0 };
+    JSValue value { };
+
+    Identifier name(VM& vm) const { return uid ? Identifier::fromUid(vm, uid) : Identifier::from(vm, index); }
+    JSValue toValue(VM& vm) const
+    {
+        if (value)
+            return value;
+        return uid ? identifierToSafePublicJSValue(vm, name(vm)) : vm.numericStrings.addJSString(vm, static_cast<int>(index));
+    }
+    bool isPrivateName() const { return uid && PropertyName(uid).isPrivateName(); }
+};
+
+ProxyObject* asProxy(JSObject* object)
+{
+    return object->type() == ProxyObjectType ? uncheckedDowncast<ProxyObject>(object) : nullptr;
+}
+
+// A read of a proxy from compiled code like ProxyObject's performProxyGet, whose generic call of
+// the trap made a VM entry (every property a Vue component reads goes through one). Nothing when
+// the interpreter's slow path has to do it (a revoked proxy, no room in a stack), before anything
+// of the page ran; empty after an exception.
+std::optional<JSValue> getFromProxy(VM& vm, JSGlobalObject* globalObject, ThrowScope& scope, CallFrame* callFrame, ProxyObject* proxy, const ProxyKey& key)
+{
+    JSValue handler = proxy->handler();
+    CallFrame* calleeFrame = frameAboveRegisters(vm, callFrame, 4);
+    if (!handler.isObject() || !calleeFrame || key.isPrivateName() || !vm.isSafeToRecurseSoft()) [[unlikely]]
+        return std::nullopt;
+    JSObject* target = proxy->target();
+    CallData callData;
+    JSObject* trap = proxy->getHandlerTrap(globalObject, asObject(handler), callData, vm.propertyNames->get, ProxyObject::HandlerTrap::Get);
+    RETURN_IF_EXCEPTION(scope, JSValue());
+    if (!trap) {
+        PropertySlot slot(proxy, PropertySlot::InternalMethodType::Get);
+        Identifier name = key.name(vm);
+        bool found = target->getPropertySlot(globalObject, name, slot);
+        RETURN_IF_EXCEPTION(scope, JSValue());
+        if (found)
+            RELEASE_AND_RETURN(scope, slot.getValue(globalObject, name));
+        return jsUndefined();
+    }
+    JSValue result = callAboveRegisters(vm, globalObject, scope, callFrame, calleeFrame, trap, { handler, target, key.toValue(vm), proxy });
+    RETURN_IF_EXCEPTION(scope, JSValue());
+    if (target->structure()->hasNonConfigurableReadOnlyOrGetterSetterProperties()) [[unlikely]] {
+        ProxyObject::validateGetTrapResult(globalObject, result, target, key.name(vm));
+        RETURN_IF_EXCEPTION(scope, JSValue());
+    }
+    return result;
+}
+
+// A write to a proxy from compiled code like ProxyObject's performPut, as getFromProxy reads:
+// false when the interpreter's slow path has to do it
+bool putToProxy(VM& vm, JSGlobalObject* globalObject, ThrowScope& scope, CallFrame* callFrame, ProxyObject* proxy, const ProxyKey& key, JSValue value, bool isStrict)
+{
+    JSValue handler = proxy->handler();
+    CallFrame* calleeFrame = frameAboveRegisters(vm, callFrame, 5);
+    if (!handler.isObject() || !calleeFrame || key.isPrivateName() || !vm.isSafeToRecurseSoft()) [[unlikely]]
+        return false;
+    CallData callData;
+    JSObject* trap = proxy->getHandlerTrap(globalObject, asObject(handler), callData, vm.propertyNames->set, ProxyObject::HandlerTrap::Set);
+    RETURN_IF_EXCEPTION(scope, true);
+    JSObject* target = proxy->target();
+    if (!trap) {
+        PutPropertySlot slot(proxy, isStrict);
+        scope.release();
+        target->methodTable()->put(target, globalObject, key.name(vm), value, slot);
+        return true;
+    }
+    JSValue result = callAboveRegisters(vm, globalObject, scope, callFrame, calleeFrame, trap, { handler, target, key.toValue(vm), value, proxy });
+    RETURN_IF_EXCEPTION(scope, true);
+    bool succeeded = result.toBoolean(globalObject);
+    RETURN_IF_EXCEPTION(scope, true);
+    if (!succeeded) {
+        if (isStrict)
+            throwTypeError(globalObject, scope, makeString("Proxy object's 'set' trap returned falsy value for property '"_s, StringView(key.name(vm).impl()), '\''));
+        return true;
+    }
+    if (target->structure()->hasNonConfigurableReadOnlyOrGetterSetterProperties()) [[unlikely]] {
+        scope.release();
+        ProxyObject::validatePositiveSetTrapResult(globalObject, target, key.name(vm), value);
+    }
+    return true;
 }
 
 // A read through a current entry of the megamorphic cache: the property's value, its getter's
@@ -2513,7 +2615,9 @@ UGPRPair getByValFromCompiledCode(CallFrame* callFrame, const JSInstruction* pc)
     JSValue subscript = callFrame->r(bytecode.m_property).jsValue();
     if (logsCompiles()) [[unlikely]]
         countElementMiss(false, base, subscript);
-    if (!(base.isObject() || base.isString()) || !(subscript.isString() || subscript.isSymbol()))
+    auto* proxy = base.isObject() ? asProxy(asObject(base)) : nullptr;
+    bool indexOfProxy = proxy && subscript.isUInt32();
+    if (!(base.isObject() || base.isString()) || !(subscript.isString() || subscript.isSymbol() || indexOfProxy))
         return llint_slow_path_get_by_val(callFrame, pc);
     CodeBlock* codeBlock = callFrame->codeBlock();
     VM& vm = codeBlock->vm();
@@ -2522,6 +2626,24 @@ UGPRPair getByValFromCompiledCode(CallFrame* callFrame, const JSInstruction* pc)
     callFrame->setCurrentVPC(pc);
     {
         auto scope = DECLARE_THROW_SCOPE(vm);
+        if (proxy) {
+            Identifier name;
+            ProxyKey key;
+            if (indexOfProxy)
+                key.index = subscript.asUInt32();
+            else {
+                name = subscript.toPropertyKey(globalObject);
+                RETURN_IF_EXCEPTION(scope, encodeResult(exceptionInstructions(), callFrame));
+                key.uid = name.impl();
+                key.value = subscript;
+            }
+            if (auto value = getFromProxy(vm, globalObject, scope, callFrame, proxy, key)) {
+                RETURN_IF_EXCEPTION(scope, encodeResult(exceptionInstructions(), callFrame));
+                callFrame->uncheckedR(bytecode.m_dst) = *value;
+                return encodeResult(pc, callFrame);
+            }
+            return llint_slow_path_get_by_val(callFrame, pc);
+        }
         // A rope keeps no reference to the atom of its text, and a getter may run
         RefPtr<UniquedStringImpl> key;
         if (subscript.isSymbol())
@@ -2637,6 +2759,23 @@ UGPRPair getByIdFromCompiledCode(CallFrame* callFrame, const JSInstruction* pc, 
     CodeBlock* codeBlock = callFrame->codeBlock();
     VM& vm = codeBlock->vm();
     auto* object = asObject(base);
+    if (auto* proxy = asProxy(object)) {
+        JSGlobalObject* globalObject = codeBlock->globalObject();
+        SlowPathFrameTracer tracer(vm, callFrame);
+        callFrame->setCurrentVPC(pc);
+        auto scope = DECLARE_THROW_SCOPE(vm);
+        ProxyKey key;
+        if constexpr (isGetLength)
+            key.uid = vm.propertyNames->length.impl();
+        else
+            key.uid = codeBlock->identifier(bytecode.m_property).impl();
+        if (auto value = getFromProxy(vm, globalObject, scope, callFrame, proxy, key)) {
+            RETURN_IF_EXCEPTION(scope, encodeResult(exceptionInstructions(), callFrame));
+            callFrame->uncheckedR(bytecode.m_dst) = *value;
+            return encodeResult(pc, callFrame);
+        }
+        return slowPath(callFrame, pc);
+    }
     auto& space = vm.heap.objectSpace();
     if constexpr (!isGetLength) {
         if (site->markingVersion == space.markingVersion() && site->edenVersion == space.edenVersion()) {
@@ -2799,7 +2938,9 @@ UGPRPair putByValFromCompiledCode(CallFrame* callFrame, const JSInstruction* pc)
     JSValue subscript = callFrame->r(bytecode.m_property).jsValue();
     if (logsCompiles()) [[unlikely]]
         countElementMiss(true, base, subscript);
-    if (!base.isObject() || !(subscript.isString() || subscript.isSymbol()))
+    auto* proxy = base.isObject() ? asProxy(asObject(base)) : nullptr;
+    bool indexOfProxy = proxy && subscript.isUInt32();
+    if (!base.isObject() || !(subscript.isString() || subscript.isSymbol() || indexOfProxy))
         return llint_slow_path_put_by_val(callFrame, pc);
     CodeBlock* codeBlock = callFrame->codeBlock();
     VM& vm = codeBlock->vm();
@@ -2808,10 +2949,18 @@ UGPRPair putByValFromCompiledCode(CallFrame* callFrame, const JSInstruction* pc)
     callFrame->setCurrentVPC(pc);
     {
         auto scope = DECLARE_THROW_SCOPE(vm);
-        Identifier name = subscript.toPropertyKey(globalObject);
+        Identifier name;
+        if (!indexOfProxy)
+            name = subscript.toPropertyKey(globalObject);
         if (scope.exception()) [[unlikely]]
             return encodeResult(exceptionInstructions(), callFrame);
         UniquedStringImpl* uid = name.impl();
+        if (proxy) {
+            ProxyKey key { uid, indexOfProxy ? subscript.asUInt32() : 0, indexOfProxy ? JSValue() : subscript };
+            if (putToProxy(vm, globalObject, scope, callFrame, proxy, key, callFrame->r(bytecode.m_value).jsValue(), bytecode.m_ecmaMode.isStrict()))
+                return encodeResult(scope.exception() ? exceptionInstructions() : pc, callFrame);
+            return llint_slow_path_put_by_val(callFrame, pc);
+        }
         JSObject* baseObject = asObject(base);
         if (keyedWriteIsCacheable(vm, uid) && !baseObject->structure()->typeInfo().overridesPut()) {
             JSValue value = callFrame->r(bytecode.m_value).jsValue();
@@ -3002,10 +3151,19 @@ UGPRPair putByIdFromCompiledCode(CallFrame* callFrame, const JSInstruction* pc, 
         countSlowEntry(SlowEntry::PutById, callFrame, pc);
     auto bytecode = pc->as<OpPutById>();
     JSValue base = callFrame->r(bytecode.m_base).jsValue();
-    if (!base.isObject() || site->misses >= GetByIdSite::missesBeforeGivingUp)
-        return llint_slow_path_put_by_id(callFrame, pc);
     CodeBlock* codeBlock = callFrame->codeBlock();
     VM& vm = codeBlock->vm();
+    if (auto* proxy = base.isObject() ? asProxy(asObject(base)) : nullptr; proxy && !bytecode.m_flags.isDirect()) {
+        SlowPathFrameTracer tracer(vm, callFrame);
+        callFrame->setCurrentVPC(pc);
+        auto scope = DECLARE_THROW_SCOPE(vm);
+        ProxyKey key { codeBlock->identifier(bytecode.m_property).impl() };
+        if (putToProxy(vm, codeBlock->globalObject(), scope, callFrame, proxy, key, callFrame->r(bytecode.m_value).jsValue(), bytecode.m_flags.ecmaMode().isStrict()))
+            return encodeResult(scope.exception() ? exceptionInstructions() : pc, callFrame);
+        return llint_slow_path_put_by_id(callFrame, pc);
+    }
+    if (!base.isObject() || site->misses >= GetByIdSite::missesBeforeGivingUp)
+        return llint_slow_path_put_by_id(callFrame, pc);
     JSObject* object = asObject(base);
     Structure* oldStructure = object->structure();
     StructureID held = bytecode.metadata(codeBlock).m_oldStructureID;

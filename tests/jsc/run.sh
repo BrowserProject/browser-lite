@@ -222,6 +222,10 @@ run jit-megamorphic-keyed-gc --slowPathAllocsBetweenGCs=10 "$here/jit-megamorphi
 if [ "$jit" = 0 ]; then run jit-deepmerge "$here/jit-deepmerge.js"; else run jit-deepmerge "$here/jit-deepmerge.js" -- 9; fi
 run jit-custom-getters --useDollarVM=1 "$here/jit-custom-getters.js"
 run jit-custom-getters-gc --useDollarVM=1 --slowPathAllocsBetweenGCs=10 "$here/jit-custom-getters.js"
+# Traps of proxies called from compiled code: what they get, traps of every kind, changed and
+# removed ones, the target's invariants, revoked proxies, recursion
+run jit-proxy "$here/jit-proxy.js"
+run jit-proxy-gc --slowPathAllocsBetweenGCs=10 "$here/jit-proxy.js"
 run jit-deepmerge-gc --slowPathAllocsBetweenGCs=200 "$here/jit-deepmerge.js"
 # Speed of the JIT's fast paths for hashing code against their int32 twins
 [ "$jit" = 0 ] || run jit-hash "$here/jit-hash.js"

@@ -328,6 +328,10 @@ never baked into the code (the GC resets inline caches).
   cache. A direct put (an object literal) takes the same rule, so an entry serves both kinds, and
   a site whose misses found nothing to cache 4 times in a row stops looking. Before, every such
   write took `llint_slow_path_put_by_id`: 15 % of Splay and 10 % of TypeScript.
+- **Proxies**: a read or write of a proxy by name, key or index (`getFromProxy`, `putToProxy`) does
+  in C++ what `ProxyObject` does and calls the `get` or `set` trap in a frame above the caller's
+  registers (`callAboveRegisters`), like a getter, so a compiled trap runs without a VM entry
+  (#1025). `has` and the other traps go through `ProxyObject`.
 - **Property access inline** (`get_by_id`, `get_length`, `put_by_id`): a site whose interpreter
   cache was filled when its function compiled checks that case at the site, like JSC's baseline
   JIT, instead of calling the `getById` helper for every read (a third of Richards' time and a

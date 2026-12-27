@@ -1,0 +1,21 @@
+diff --git a/Source/JavaScriptCore/runtime/JSGlobalObjectFunctions.cpp b/Source/JavaScriptCore/runtime/JSGlobalObjectFunctions.cpp
+index 158fdc69f..e5f6449ce 100644
+--- a/Source/JavaScriptCore/runtime/JSGlobalObjectFunctions.cpp
++++ b/Source/JavaScriptCore/runtime/JSGlobalObjectFunctions.cpp
+@@ -395,6 +395,16 @@ static ALWAYS_INLINE double jsToNumber(std::span<const CharacterType> characters
+         return PNaN;
+     }
+ 
++    // Up to 9 digits: an index as a string, what a proxy's trap gets for an element
++    if (characters.size() <= 9) {
++        int32_t number = 0;
++        size_t i = 0;
++        for (; i < characters.size() && isASCIIDigit(characters[i]); ++i)
++            number = number * 10 + (characters[i] - '0');
++        if (i && i == characters.size())
++            return number;
++    }
++
+     if (characters.size() == 2 && characters.front() == '-') {
+         auto c = characters[1];
+         if (c == '0')
