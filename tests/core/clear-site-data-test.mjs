@@ -68,7 +68,14 @@ const list = async () => {
   if ((await navigator.serviceWorker.getRegistrations()).length) names.push('worker');
   return names.join() || 'nothing';
 };
+if (location.search === '?left')
+  addEventListener('pageshow', ({ persisted }) => report('shown', persisted + ':' + Math.random()));
 (async () => {
+  if (location.search === '?left') return;
+  if (location.search.startsWith('?signed')) {
+    if (location.search === '?signed') await fetch('/signout?cache');
+    return report('signed', Math.random());
+  }
   if (location.search === '?other') {
     localStorage.setItem('local', '1');
     return report('other', 1);
@@ -114,6 +121,12 @@ const results = collect(page);
 const other = site.url.replace('127.0.0.1', 'localhost');
 await openHost(page, stack.app({ url: `${other}?other`, persistent: '1' }));
 await results.wait('other');
+// The value of key once it is another one than before
+const until = async (key, before) => {
+  for (let i = 0; i < 100 && results.get(key) === before; i++)
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  return `${results.get(key)}`;
+};
 const open = (url) => page.evaluate((url) => void window.blTest.open(url), url);
 await open(site.url);
 
@@ -130,6 +143,21 @@ await equal('"cache": the HTTP cache, which goes on afterwards', 'cache', 'true,
 await open(`${other}?still`);
 await equal('another origin keeps its storage', 'still', '1');
 check('nothing broke', !results.get('broken'), results.get('broken'));
+
+// Back to a page left before: from memory, but not once the user has signed out
+const leave = async (query) => {
+  await page.evaluate((url) => window.blTest.view().load(url), `${site.url}?left`);
+  const before = await until('shown', results.get('shown'));
+  await page.evaluate((url) => window.blTest.view().load(url), site.url + query);
+  await until('signed', results.get('signed'));
+  await page.evaluate(() => window.blTest.view().back());
+  return (await until('shown', before)).split(':')[0];
+};
+await open(site.url + '?left');
+const kept = await leave('?signed=no');
+check('back shows a page that was left out of memory', kept === 'true', kept);
+const signedOut = await leave('?signed');
+check('but loads it again after "cache"', signedOut === 'false', signedOut);
 
 await browser.close();
 finish();

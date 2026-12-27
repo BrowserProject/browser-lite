@@ -9,6 +9,7 @@
 #include "Storage.h"
 #include "Strategies.h"
 
+#include <WebCore/BackForwardCache.h>
 #include <WebCore/ClientOrigin.h>
 #include <WebCore/HTTPParsers.h>
 #include <WebCore/MemoryCache.h>
@@ -16,6 +17,7 @@
 #include <WebCore/RegistrableDomain.h>
 #include <WebCore/ResourceResponse.h>
 #include <WebCore/SecurityOrigin.h>
+#include <WebCore/SecurityOriginHash.h>
 
 namespace BrowserLite {
 
@@ -51,6 +53,9 @@ void clearSiteData(const ResourceResponse& response, const URL& firstParty)
     if (types.contains(ClearSiteDataValue::Cache)) {
         HttpCache::clear(client.clientOrigin);
         MemoryCache::singleton().removeResourcesWithOrigin(origin);
+        // Back after signing out loads the page again
+        if (client.topOrigin == client.clientOrigin)
+            BackForwardCache::singleton().clearEntriesForOrigins({ origin.copyRef() });
     }
     if (types.contains(ClearSiteDataValue::Storage)) {
         clearPageStorage(client);
