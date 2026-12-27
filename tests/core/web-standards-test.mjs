@@ -67,7 +67,7 @@ const compiled = (policy) => new Promise((resolve) => {
   await attempt('wasm', () => compiled("script-src 'unsafe-inline' 'wasm-unsafe-eval'"));
   await attempt('cut', async () => (await (await fetch('/cut')).text()).length);
   await attempt('worker', () => new Promise((resolve) => {
-    const source = 'onconnect = ({ ports }) => ports[0].postMessage([typeof CompressionStream, typeof DecompressionStream, typeof FileSystemSyncAccessHandle].join())';
+    const source = 'onconnect = ({ ports }) => ports[0].postMessage([typeof CompressionStream, typeof DecompressionStream, typeof FileSystemFileHandle].join())';
     new SharedWorker(URL.createObjectURL(new Blob([source]))).port.onmessage = ({ data }) => resolve(data);
   }));
   await attempt('socket', () => new Promise((resolve, reject) => {
@@ -82,7 +82,7 @@ const compiled = (policy) => new Promise((resolve) => {
       const end = performance.now() + 5000;
       const wait = () => {
         if (socket.bufferedAmount && performance.now() < end) return setTimeout(wait, 10);
-        resolve(amounts + ' then ' + socket.bufferedAmount);
+        resolve(amounts + ',then,' + socket.bufferedAmount);
       };
       wait();
     };
@@ -165,7 +165,7 @@ equal('WebAssembly without wasm-unsafe-eval does not compile', 'strict', 'true,t
 equal('with it, it does', 'wasm', 'ok,ok');
 equal('a body in chunks that is cut off', 'cut', 'TypeError');
 equal('APIs in a shared worker', 'worker', 'function,function,function');
-equal('bufferedAmount', 'socket', '0,3,70003,70013,70017 then 0');
+equal('bufferedAmount', 'socket', '0,3,70003,70013,70017,then,0');
 equal('prefixes of cookie names count in any case', 'cookies', 'other=1');
 equal('the private part of a JWK has its full length', 'jwk', '88');
 equal('HKDF with an empty salt', 'hkdf', '91e4e0640eb3242eb4ab90de0ba63abb');

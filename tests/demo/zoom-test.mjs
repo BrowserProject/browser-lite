@@ -9,6 +9,7 @@ import {
   check,
   collect,
   finish,
+  hasFullscreen,
   launch,
   serve,
   startStack,
@@ -148,14 +149,18 @@ const until = (fn) =>
     () => true,
     () => false,
   );
-await page.click('#side-panel [data-item="fullscreen"]');
-check('full screen', await until(() => document.fullscreenElement === document.documentElement));
-check('full screen closes the menu', !(await menuOpen()));
-await page.click('#menu-button');
-const label = await page.getAttribute('#side-panel [data-item="fullscreen"]', 'aria-label');
-check('the menu offers to exit full screen', label === 'Exit full screen', label);
-await page.click('#side-panel [data-item="fullscreen"]');
-check('full screen ends', await until(() => !document.fullscreenElement));
+if (await hasFullscreen(browser)) {
+  await page.click('#side-panel [data-item="fullscreen"]');
+  check('full screen', await until(() => document.fullscreenElement === document.documentElement));
+  check('full screen closes the menu', !(await menuOpen()));
+  await page.click('#menu-button');
+  const label = await page.getAttribute('#side-panel [data-item="fullscreen"]', 'aria-label');
+  check('the menu offers to exit full screen', label === 'Exit full screen', label);
+  await page.click('#side-panel [data-item="fullscreen"]');
+  check('full screen ends', await until(() => !document.fullscreenElement));
+} else {
+  await page.keyboard.press('Escape');
+}
 check('the page still shows the zoom of the host', (await width()) === base);
 
 // 6) The zoom of the host stays after the demo opens again
