@@ -1,0 +1,128 @@
+diff --git a/Source/WebCore/Modules/cookie-store/CookieStore.cpp b/Source/WebCore/Modules/cookie-store/CookieStore.cpp
+index 6cec47932..9523b0366 100644
+--- a/Source/WebCore/Modules/cookie-store/CookieStore.cpp
++++ b/Source/WebCore/Modules/cookie-store/CookieStore.cpp
+@@ -591,7 +591,7 @@ void CookieStore::stop()
+     if (!m_hasChangeEventListener)
+         return;
+ 
+-#if HAVE(COOKIE_CHANGE_LISTENER_API)
++#if HAVE(COOKIE_CHANGE_LISTENER_API) || PLATFORM(WASM)
+     if (RefPtr cookieJar = m_cookieJar)
+         cookieJar->removeChangeListener(m_host, *this);
+ #endif
+@@ -628,7 +628,7 @@ void CookieStore::eventListenersDidChange()
+     if (hadChangeEventListener == m_hasChangeEventListener)
+         return;
+ 
+-#if HAVE(COOKIE_CHANGE_LISTENER_API)
++#if HAVE(COOKIE_CHANGE_LISTENER_API) || PLATFORM(WASM)
+     if (m_hasChangeEventListener) {
+         auto host = document->url().host().toString();
+         RefPtr page = document->page();
+diff --git a/Source/WebCore/loader/CookieJar.cpp b/Source/WebCore/loader/CookieJar.cpp
+index b6a18f414..07e8edb99 100644
+--- a/Source/WebCore/loader/CookieJar.cpp
++++ b/Source/WebCore/loader/CookieJar.cpp
+@@ -229,7 +229,7 @@ void CookieJar::setCookieAsync(Document&, const URL&, const Cookie&, CompletionH
+     completionHandler(false);
+ }
+ 
+-#if HAVE(COOKIE_CHANGE_LISTENER_API)
++#if HAVE(COOKIE_CHANGE_LISTENER_API) || PLATFORM(WASM)
+ void CookieJar::addChangeListener(const WebCore::Document&, const CookieChangeListener&)
+ {
+ }
+diff --git a/Source/WebCore/loader/CookieJar.h b/Source/WebCore/loader/CookieJar.h
+index c2f9d5d90..e620ab605 100644
+--- a/Source/WebCore/loader/CookieJar.h
++++ b/Source/WebCore/loader/CookieJar.h
+@@ -73,7 +73,7 @@ public:
+     virtual void getCookiesAsync(Document&, const URL&, const CookieStoreGetOptions&, CompletionHandler<void(std::optional<Vector<Cookie>>&&)>&&) const;
+     virtual void setCookieAsync(Document&, const URL&, const Cookie&, CompletionHandler<void(bool)>&&) const;
+ 
+-#if HAVE(COOKIE_CHANGE_LISTENER_API)
++#if HAVE(COOKIE_CHANGE_LISTENER_API) || PLATFORM(WASM)
+     virtual void addChangeListener(const WebCore::Document&, const CookieChangeListener&);
+     virtual void removeChangeListener(const String& host, const CookieChangeListener&);
+ #endif
+diff --git a/Source/WebCore/platform/network/curl/CookieJarDB.cpp b/Source/WebCore/platform/network/curl/CookieJarDB.cpp
+index 2227100b1..0e0b21d70 100644
+--- a/Source/WebCore/platform/network/curl/CookieJarDB.cpp
++++ b/Source/WebCore/platform/network/curl/CookieJarDB.cpp
+@@ -609,8 +609,18 @@ bool CookieJarDB::canAcceptCookie(const Cookie& cookie, const URL& firstParty, c
+ bool CookieJarDB::setCookie(const Cookie& cookie)
+ {
+     auto expires = cookie.expires.value_or(0.0);
++#if PLATFORM(WASM)
++    // browser-lite: the time is one since 1970, unlike MonotonicTime
++    if (!cookie.session && WallTime::fromRawSeconds(expires / msPerSecond) <= WallTime::now()) {
++        bool result = deleteCookieInternal(cookie.name, cookie.domain, cookie.path);
++        if (result && m_changeObserver && m_database.lastChanges())
++            m_changeObserver(cookie, true);
++        return result;
++    }
++#else
+     if (!cookie.session && MonotonicTime::fromRawSeconds(expires / msPerSecond) <= MonotonicTime::now())
+         return deleteCookieInternal(cookie.name, cookie.domain, cookie.path);
++#endif
+ 
+     auto& statement = preparedStatement(SET_COOKIE_SQL);
+ 
+@@ -625,7 +635,14 @@ bool CookieJarDB::setCookie(const Cookie& cookie)
+     statement.bindInt(8, cookie.httpOnly ? 1 : 0);
+     statement.bindInt(9, cookie.secure ? 1 : 0);
+     statement.bindInt(10, sameSiteToColumn(cookie.sameSite));
++#if PLATFORM(WASM)
++    bool result = checkSQLiteReturnCode(statement.step());
++    if (result && m_changeObserver)
++        m_changeObserver(cookie, false);
++    return result;
++#else
+     return checkSQLiteReturnCode(statement.step());
++#endif
+ }
+ 
+ bool CookieJarDB::setCookie(const URL& firstParty, const SameSiteInfo& sameSiteInfo, const URL& url, const String& body, CookieJarDB::Source source, std::optional<Seconds> cappedLifetime)
+@@ -717,6 +734,14 @@ bool CookieJarDB::deleteCookies(const String&)
+ 
+ bool CookieJarDB::deleteCookiesForHostname(const String& hostname, IncludeHttpOnlyCookies includeHttpOnlyCookies)
+ {
++#if PLATFORM(WASM)
++    if (m_changeObserver) {
++        for (auto& cookie : getAllCookies()) {
++            if (cookie.domain == hostname)
++                m_changeObserver(cookie, true);
++        }
++    }
++#endif
+     auto& statement = preparedStatement(includeHttpOnlyCookies == IncludeHttpOnlyCookies::Yes ? DELETE_COOKIES_BY_DOMAIN_SQL : DELETE_COOKIES_BY_DOMAIN_EXCEPT_HTTP_ONLY_SQL);
+     statement.bindText(1, hostname);
+     return checkSQLiteReturnCode(statement.step());
+diff --git a/Source/WebCore/platform/network/curl/CookieJarDB.h b/Source/WebCore/platform/network/curl/CookieJarDB.h
+index 24a43e549..f1771c7e1 100644
+--- a/Source/WebCore/platform/network/curl/CookieJarDB.h
++++ b/Source/WebCore/platform/network/curl/CookieJarDB.h
+@@ -71,6 +71,12 @@ public:
+     bool deleteCookiesForHostname(const String& hostname, IncludeHttpOnlyCookies);
+     bool deleteAllCookies();
+ 
++#if PLATFORM(WASM)
++    // browser-lite: every cookie that is set or deleted, for cookieStore (engine/src/CookieJarWasm.cpp)
++    using ChangeObserver = Function<void(const Cookie&, bool isDeleted)>;
++    void setChangeObserver(ChangeObserver&& observer) { m_changeObserver = WTF::move(observer); }
++#endif
++
+     WEBCORE_EXPORT CookieJarDB(const String& databasePath);
+     WEBCORE_EXPORT ~CookieJarDB();
+ 
+@@ -107,6 +113,9 @@ private:
+     bool hasCookies(const URL&);
+ 
+     SQLiteDatabase m_database;
++#if PLATFORM(WASM)
++    ChangeObserver m_changeObserver;
++#endif
+     HashMap<String, std::unique_ptr<SQLiteStatement>> m_statements;
+ };
+ 

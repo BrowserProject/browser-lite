@@ -13,6 +13,7 @@
 #include "Strategies.h"
 
 #include <WebCore/Cookie.h>
+#include <WebCore/CookieChangeListener.h>
 #include <WebCore/CookieJar.h>
 #include <WebCore/CookieJarDB.h>
 #include <WebCore/CookieStoreGetOptions.h>
@@ -21,6 +22,7 @@
 #include <WebCore/SameSiteInfo.h>
 #include <WebCore/StorageSessionProvider.h>
 #include <cmath>
+#include <wtf/NeverDestroyed.h>
 #include <wtf/WallTime.h>
 #include <wtf/text/MakeString.h>
 #include <wtf/text/StringBuilder.h>
@@ -90,7 +92,74 @@ public:
         completionHandler(networkStorageSession().cookieDatabase().setCookie(document.firstPartyForCookies(), BrowserLite::sameSiteInfo(document, url), url, line.toString(), CookieJarDB::Source::Script));
     }
 
+    void addChangeListener(const Document& document, const CookieChangeListener& listener) final { ChangeListeners::singleton().add(document, listener); }
+    void removeChangeListener(const String&, const CookieChangeListener& listener) final { ChangeListeners::singleton().remove(listener); }
+
 private:
+    // The change event of cookieStore in the documents that listen to it: every cookie set or deleted that
+    // document.cookie of the document shows, by whomever (its scripts, another tab, a server)
+    class ChangeListeners {
+    public:
+        static ChangeListeners& singleton()
+        {
+            static NeverDestroyed<ChangeListeners> listeners;
+            return listeners;
+        }
+
+        ChangeListeners()
+        {
+            networkStorageSession().cookieDatabase().setChangeObserver([this](const Cookie& cookie, bool isDeleted) {
+                if (!cookie.httpOnly && !m_entries.isEmpty())
+                    notify(cookie, isDeleted);
+            });
+        }
+
+        void add(const Document& document, const CookieChangeListener& listener)
+        {
+            m_entries.append({ document, const_cast<CookieChangeListener&>(listener) });
+        }
+
+        void remove(const CookieChangeListener& listener)
+        {
+            m_entries.removeAllMatching([&](auto& entry) { return !entry.listener || entry.listener.get() == &listener; });
+        }
+
+    private:
+        struct Entry {
+            WeakPtr<const Document, WeakPtrImplWithEventTargetData> document;
+            WeakPtr<CookieChangeListener> listener;
+        };
+
+        static bool isShown(const Cookie& cookie, const URL& url)
+        {
+            auto host = url.host();
+            bool isOfHost = cookie.domain.startsWith('.') ? host == StringView(cookie.domain).substring(1) || host.endsWith(cookie.domain) : host == cookie.domain;
+            if (!isOfHost || (cookie.secure && shouldIncludeSecureCookies(url) == IncludeSecureCookies::No))
+                return false;
+            // https://datatracker.ietf.org/doc/html/rfc6265#section-5.1.4
+            auto path = url.path();
+            return path.startsWith(cookie.path) && (path.length() == cookie.path.length() || cookie.path.endsWith('/') || path[cookie.path.length()] == '/');
+        }
+
+        // The listeners only queue the event
+        void notify(const Cookie& cookie, bool isDeleted)
+        {
+            for (auto& entry : m_entries) {
+                RefPtr document = entry.document.get();
+                RefPtr listener = entry.listener.get();
+                if (!document || !listener || !isShown(cookie, document->url()))
+                    continue;
+                auto host = document->url().host().toString();
+                if (isDeleted)
+                    listener->cookiesDeleted(host, { cookie });
+                else
+                    listener->cookiesAdded(host, { cookie });
+            }
+        }
+
+        Vector<Entry> m_entries;
+    };
+
     CookieJarWasm()
         : CookieJar(SessionProvider::create())
     {
