@@ -39,6 +39,9 @@ store all the time and checks that their databases stay whole (`LEAVES=100` for 
 slow disk: at most the last second is missing. It also counts the commits of `localStorage.clear()` with new
 values in the log: one.
 
+`serviceworker-restart-test.mjs` leaves the host page right after a page registered its service worker or
+deleted what it stored, and looks at the first page of the next start.
+
 `queued-calls-test.mjs` counts events of the engine that come inside a call into it while fingers,
 wheel and changing layers make the threads wait for each other,
 `threads-stop-test.mjs` checks that every engine thread leaves its waits at the end of the

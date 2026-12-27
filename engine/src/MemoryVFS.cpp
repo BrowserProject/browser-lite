@@ -1548,12 +1548,13 @@ int memoryOpen(sqlite3_vfs*, const char* name, sqlite3_file* file, int flags, in
             return content.write(chunk.data(), chunk.size(), content.size());
         }));
         if (result == ReadResult::Failed) {
+            log("Storage: cannot read %s (%s)", path.c_str(), strerror(errno));
             release();
             return SQLITE_IOERR;
         }
         // Commits after the last full write (commit log)
-        std::vector<uint8_t> log;
-        auto logResult = readWholeFile(logPath(path).c_str(), log);
+        std::vector<uint8_t> logged;
+        auto logResult = readWholeFile(logPath(path).c_str(), logged);
         // Commits the host kept that could not be written to the log: the next full write takes them
         std::vector<uint8_t> withKept;
         {
@@ -1562,22 +1563,23 @@ int memoryOpen(sqlite3_vfs*, const char* name, sqlite3_file* file, int flags, in
                 if (commits.path != path)
                     continue;
                 if (withKept.empty())
-                    withKept.assign(log.begin(), log.begin() + logEnd(log));
+                    withKept.assign(logged.begin(), logged.begin() + logEnd(logged));
                 withKept.insert(withKept.end(), commits.log.begin(), commits.log.end());
             }
         }
         uint64_t hash = contentHash(content);
-        auto replay = replayLog(withKept.empty() ? log : withKept, hash, [&](const LogRecord& record) {
+        auto replay = replayLog(withKept.empty() ? logged : withKept, hash, [&](const LogRecord& record) {
             return record.forEachPage([&](uint32_t page, std::span<const uint8_t> data) {
                 return content.write(data.data(), data.size(), static_cast<uint64_t>(page - 1) * record.pageSize);
             }) && content.resize(static_cast<uint64_t>(record.databasePages) * record.pageSize);
         });
         if (logResult == ReadResult::Failed || !replay) {
+            log("Storage: cannot read the log of %s (%s)", path.c_str(), replay ? strerror(errno) : "replay");
             release();
             return SQLITE_IOERR;
         }
         if (!withKept.empty())
-            replay->end = replayLog(log, hash, [](auto&) { return true; })->end;
+            replay->end = replayLog(logged, hash, [](auto&) { return true; })->end;
         bool fromLog = replay->position != replay->base.position;
         std::lock_guard lock(family->mutex);
         auto* node = family->find(path);

@@ -613,11 +613,25 @@ class RegistrationStore final : public SWRegistrationStore {
 public:
     static Ref<RegistrationStore> create(SWServer& server) { return adoptRef(*new RegistrationStore(server)); }
 
+    static WeakPtr<RegistrationStore>& current()
+    {
+        static NeverDestroyed<WeakPtr<RegistrationStore>> store;
+        return store;
+    }
+
+    // The first navigation decides whether a worker controls its page: it does not wait for the task
+    static void readOrigins()
+    {
+        if (RefPtr store = current().get())
+            store->importOrigins();
+    }
+
 private:
     explicit RegistrationStore(SWServer& server)
         : m_server(server)
         , m_database(makeUnique<SWRegistrationDatabase>("/data/serviceworkers"_s))
     {
+        current() = *this;
     }
 
     void clearAll(CompletionHandler<void()>&& callback) final
@@ -634,11 +648,21 @@ private:
             callback(m_database->importRegistrations(topOrigin));
         });
     }
+    // In a task after the start, or at once for a navigation before that (readOrigins)
     void importOriginList(CompletionHandler<void(std::optional<HashSet<ClientOrigin>>&&)>&& callback) final
     {
-        post([this, protectedThis = Ref { *this }, callback = WTF::move(callback)]() mutable {
-            callback(m_database->importOrigins());
-        });
+        m_originsCallback = WTF::move(callback);
+        post([this, protectedThis = Ref { *this }] { importOrigins(); });
+    }
+    void importOrigins()
+    {
+        auto callback = std::exchange(m_originsCallback, { });
+        if (!callback)
+            return;
+        auto origins = m_database->importOrigins();
+        if (!origins)
+            log("Service workers: cannot read the stored registrations");
+        callback(WTF::move(origins));
     }
     void updateRegistration(const ServiceWorkerContextData& data) final
     {
@@ -687,6 +711,7 @@ private:
 
     WeakPtr<SWServer> m_server;
     std::unique_ptr<SWRegistrationDatabase> m_database;
+    CompletionHandler<void(std::optional<HashSet<ClientOrigin>>&&)> m_originsCallback;
     HashMap<ServiceWorkerRegistrationKey, std::optional<ServiceWorkerContextData>> m_updates;
     bool m_writeScheduled { false };
 };
@@ -2118,6 +2143,7 @@ bool startFetch(ResourceLoader& loader, Function<void()>&& networkLoad)
         RefPtr frame = loader.frame();
         RefPtr document = frame && !frame->isMainFrame() ? frame->document() : nullptr;
         auto topOrigin = document ? document->topOrigin().data() : SecurityOriginData::fromURL(url);
+        RegistrationStore::readOrigins();
         if (!clientConnection()->origins.contains(topOrigin))
             return false;
         // Fetch the origin's registrations from disk first (like

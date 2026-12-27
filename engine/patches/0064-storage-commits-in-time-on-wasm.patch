@@ -60,6 +60,41 @@ index 6783ba3df..ced43fa65 100644
  
      // ActiveDOMObject.
      void stop() final;
+diff --git a/Source/WebCore/Modules/indexeddb/server/SQLiteIDBBackingStore.cpp b/Source/WebCore/Modules/indexeddb/server/SQLiteIDBBackingStore.cpp
+index 68d8b1f0b..df25c1ad6 100644
+--- a/Source/WebCore/Modules/indexeddb/server/SQLiteIDBBackingStore.cpp
++++ b/Source/WebCore/Modules/indexeddb/server/SQLiteIDBBackingStore.cpp
+@@ -1066,7 +1066,7 @@ uint64_t SQLiteIDBBackingStore::databaseVersion()
+         return m_databaseInfo->version();
+ 
+     String dbFilename = fullDatabasePath();
+-    if (!FileSystem::fileExists(dbFilename))
++    if (!SQLiteFileSystem::databaseExists(dbFilename))
+         return 0;
+ 
+     auto databaseNameAndVersion = databaseNameAndVersionFromFile(dbFilename);
+@@ -2985,7 +2985,7 @@ void SQLiteIDBBackingStore::deleteBackingStore()
+ 
+     LOG(IndexedDB, "SQLiteIDBBackingStore::deleteBackingStore deleting file '%s' on disk", databasePath.utf8().data());
+ 
+-    if (FileSystem::fileExists(databasePath) && !m_sqliteDB) {
++    if (SQLiteFileSystem::databaseExists(databasePath) && !m_sqliteDB) {
+         m_sqliteDB = makeUnique<SQLiteDatabase>();
+         if (!CheckedRef { *m_sqliteDB }->open(databasePath))
+             closeSQLiteDB();
+diff --git a/Source/WebCore/platform/network/curl/CookieJarDB.cpp b/Source/WebCore/platform/network/curl/CookieJarDB.cpp
+index 640699e2e..59531434e 100644
+--- a/Source/WebCore/platform/network/curl/CookieJarDB.cpp
++++ b/Source/WebCore/platform/network/curl/CookieJarDB.cpp
+@@ -319,7 +319,7 @@ void CookieJarDB::deleteAllDatabaseFiles()
+     if (isOnMemory())
+         return;
+ 
+-    FileSystem::deleteFile(m_databasePath);
++    SQLiteFileSystem::deleteDatabaseFile(m_databasePath);
+     FileSystem::deleteFile(getCorruptionMarkerPath());
+     FileSystem::deleteFile(makeString(m_databasePath, "-shm"_s));
+     FileSystem::deleteFile(makeString(m_databasePath, "-wal"_s));
 diff --git a/Source/WebCore/platform/sql/SQLiteDatabase.cpp b/Source/WebCore/platform/sql/SQLiteDatabase.cpp
 index 90d51dc84..553d30372 100644
 --- a/Source/WebCore/platform/sql/SQLiteDatabase.cpp
@@ -80,6 +115,70 @@ index 90d51dc84..553d30372 100644
      }
  
      closeDatabase.release();
+diff --git a/Source/WebCore/platform/sql/SQLiteFileSystem.cpp b/Source/WebCore/platform/sql/SQLiteFileSystem.cpp
+index 9555c068b..4406b6023 100644
+--- a/Source/WebCore/platform/sql/SQLiteFileSystem.cpp
++++ b/Source/WebCore/platform/sql/SQLiteFileSystem.cpp
+@@ -76,7 +76,18 @@ bool SQLiteFileSystem::ensureDatabaseFileExists(const String& fileName, bool che
+         return ensureDatabaseDirectoryExists(dir);
+     }
+ 
+-    return FileSystem::fileExists(fileName);
++    return databaseExists(fileName);
++}
++
++bool SQLiteFileSystem::databaseExists(const String& path)
++{
++#if PLATFORM(WASM)
++    auto* vfs = sqlite3_vfs_find(nullptr);
++    int exists = 0;
++    return vfs->xAccess(vfs, path.utf8().data(), SQLITE_ACCESS_EXISTS, &exists) == SQLITE_OK && exists;
++#else
++    return FileSystem::fileExists(path);
++#endif
+ }
+ 
+ bool SQLiteFileSystem::deleteEmptyDatabaseDirectory(const String& path)
+@@ -86,6 +97,11 @@ bool SQLiteFileSystem::deleteEmptyDatabaseDirectory(const String& path)
+ 
+ bool SQLiteFileSystem::deleteDatabaseFile(const String& filePath)
+ {
++#if PLATFORM(WASM)
++    // With its log of commits, which would bring it back
++    auto* vfs = sqlite3_vfs_find(nullptr);
++    vfs->xDelete(vfs, filePath.utf8().data(), 0);
++#endif
+     bool fileExists = false;
+     for (auto suffix : databaseFileSuffixes) {
+         auto path = makeString(filePath, suffix);
+diff --git a/Source/WebCore/platform/sql/SQLiteFileSystem.h b/Source/WebCore/platform/sql/SQLiteFileSystem.h
+index 6523056fc..d403630e0 100644
+--- a/Source/WebCore/platform/sql/SQLiteFileSystem.h
++++ b/Source/WebCore/platform/sql/SQLiteFileSystem.h
+@@ -71,6 +71,10 @@ public:
+     //                 If false, we only check if the file exists.
+     static bool ensureDatabaseFileExists(const String& fileName, bool checkPathOnly);
+ 
++    // Whether there is a database, for WebAssembly also one that so far only has a log of commits next to
++    // it (engine/src/MemoryVFS.cpp). From any thread.
++    WEBCORE_EXPORT static bool databaseExists(const String& path);
++
+     // Deletes an empty database directory.
+     //
+     // path - The directory.
+diff --git a/Source/WebCore/workers/service/server/SWRegistrationDatabase.cpp b/Source/WebCore/workers/service/server/SWRegistrationDatabase.cpp
+index 562fad710..e17878739 100644
+--- a/Source/WebCore/workers/service/server/SWRegistrationDatabase.cpp
++++ b/Source/WebCore/workers/service/server/SWRegistrationDatabase.cpp
+@@ -252,7 +252,7 @@ bool SWRegistrationDatabase::prepareDatabase(ShouldCreateIfNotExists shouldCreat
+         return false;
+ 
+     auto databasePath = databaseFilePath(m_directory);
+-    bool databaseExists = FileSystem::fileExists(databasePath);
++    bool databaseExists = SQLiteFileSystem::databaseExists(databasePath);
+     if (shouldCreateIfNotExists == ShouldCreateIfNotExists::No && !databaseExists)
+         return true;
+ 
 diff --git a/Source/WebKitLegacy/Storage/StorageAreaImpl.cpp b/Source/WebKitLegacy/Storage/StorageAreaImpl.cpp
 index 56a6fd81d..3bed508b1 100644
 --- a/Source/WebKitLegacy/Storage/StorageAreaImpl.cpp
@@ -93,10 +192,18 @@ index 56a6fd81d..3bed508b1 100644
      if (m_storageAreaSync)
          m_storageAreaSync->scheduleSync();
 diff --git a/Source/WebKitLegacy/Storage/StorageAreaSync.cpp b/Source/WebKitLegacy/Storage/StorageAreaSync.cpp
-index ebdbff799..ec275b965 100644
+index ebdbff799..8554cd7ae 100644
 --- a/Source/WebKitLegacy/Storage/StorageAreaSync.cpp
 +++ b/Source/WebKitLegacy/Storage/StorageAreaSync.cpp
-@@ -42,11 +42,26 @@ namespace WebKit {
+@@ -29,6 +29,7 @@
+ #include "StorageSyncManager.h"
+ #include "StorageTracker.h"
+ #include <WebCore/SQLiteDatabaseTracker.h>
++#include <WebCore/SQLiteFileSystem.h>
+ #include <WebCore/SQLiteStatement.h>
+ #include <WebCore/SQLiteTransaction.h>
+ #include <WebCore/SuddenTermination.h>
+@@ -42,11 +43,26 @@ namespace WebKit {
  
  // If the StorageArea undergoes rapid changes, don't sync each change to disk.
  // Instead, queue up a batch of items to sync and actually do the sync at the following interval.
@@ -123,7 +230,7 @@ index ebdbff799..ec275b965 100644
  
  inline StorageAreaSync::StorageAreaSync(RefPtr<StorageSyncManager>&& storageSyncManager, Ref<StorageAreaImpl>&& storageArea, const String& databaseIdentifier)
      : m_syncTimer(*this, &StorageAreaSync::syncTimerFired)
-@@ -104,7 +119,7 @@ void StorageAreaSync::scheduleFinalSync()
+@@ -104,7 +120,7 @@ void StorageAreaSync::scheduleFinalSync()
      // FIXME: This is synchronous. We should do it on the background process, but
      // we should do it safely.
      m_finalSyncScheduled = true;
@@ -132,7 +239,7 @@ index ebdbff799..ec275b965 100644
  
      RefPtr<StorageAreaSync> protector(this);
      m_syncManager->dispatch([protector] {
-@@ -112,6 +127,17 @@ void StorageAreaSync::scheduleFinalSync()
+@@ -112,6 +128,17 @@ void StorageAreaSync::scheduleFinalSync()
      });
  }
  
@@ -150,7 +257,7 @@ index ebdbff799..ec275b965 100644
  void StorageAreaSync::scheduleItemForSync(const String& key, const String& value)
  {
      ASSERT(isMainThread());
-@@ -119,7 +145,7 @@ void StorageAreaSync::scheduleItemForSync(const String& key, const String& value
+@@ -119,7 +146,7 @@ void StorageAreaSync::scheduleItemForSync(const String& key, const String& value
  
      m_changedItems.set(key, value);
      if (!m_syncTimer.isActive()) {
@@ -159,7 +266,7 @@ index ebdbff799..ec275b965 100644
  
          // The following is balanced by the call to enableSuddenTermination in the
          // syncTimerFired function.
-@@ -135,7 +161,7 @@ void StorageAreaSync::scheduleClear()
+@@ -135,7 +162,7 @@ void StorageAreaSync::scheduleClear()
      m_changedItems.clear();
      m_itemsCleared = true;
      if (!m_syncTimer.isActive()) {
@@ -168,7 +275,7 @@ index ebdbff799..ec275b965 100644
  
          // The following is balanced by the call to enableSuddenTermination in the
          // syncTimerFired function.
-@@ -163,6 +189,11 @@ void StorageAreaSync::scheduleCloseDatabase()
+@@ -163,6 +190,11 @@ void StorageAreaSync::scheduleCloseDatabase()
  }
  
  void StorageAreaSync::syncTimerFired()
@@ -180,7 +287,7 @@ index ebdbff799..ec275b965 100644
  {
      ASSERT(isMainThread());
  
-@@ -172,7 +203,7 @@ void StorageAreaSync::syncTimerFired()
+@@ -172,7 +204,7 @@ void StorageAreaSync::syncTimerFired()
  
          // Do not schedule another sync if we're still trying to complete the
          // previous one. But, if we're shutting down, schedule it anyway.
@@ -189,7 +296,7 @@ index ebdbff799..ec275b965 100644
              ASSERT(!m_syncTimer.isActive());
              m_syncTimer.startOneShot(StorageSyncInterval);
              return;
-@@ -187,7 +218,7 @@ void StorageAreaSync::syncTimerFired()
+@@ -187,7 +219,7 @@ void StorageAreaSync::syncTimerFired()
          HashMap<String, String>::iterator changed_it = m_changedItems.begin();
          HashMap<String, String>::iterator changed_end = m_changedItems.end();
          for (int count = 0; changed_it != changed_end; ++count, ++changed_it) {
@@ -198,7 +305,7 @@ index ebdbff799..ec275b965 100644
                  partialSync = true;
                  break;
              }
-@@ -204,6 +235,9 @@ void StorageAreaSync::syncTimerFired()
+@@ -204,6 +236,9 @@ void StorageAreaSync::syncTimerFired()
                  m_changedItems.remove(pending_it->key);
          }
  
@@ -208,16 +315,16 @@ index ebdbff799..ec275b965 100644
          if (!m_syncScheduled) {
              m_syncScheduled = true;
  
-@@ -241,7 +275,7 @@ void StorageAreaSync::openDatabase(OpenDatabaseParamType openingStrategy)
+@@ -241,7 +276,7 @@ void StorageAreaSync::openDatabase(OpenDatabaseParamType openingStrategy)
  
      String databaseFilename = m_syncManager->fullDatabaseFilename(m_databaseIdentifier);
  
 -    if (!FileSystem::fileExists(databaseFilename) && openingStrategy == SkipIfNonExistent)
-+    if (openingStrategy == SkipIfNonExistent && !StorageTracker::databaseExists(databaseFilename))
++    if (openingStrategy == SkipIfNonExistent && !SQLiteFileSystem::databaseExists(databaseFilename))
          return;
  
      if (databaseFilename.isEmpty()) {
-@@ -412,6 +446,10 @@ void StorageAreaSync::sync(bool clearItems, const HashMap<String, String>& items
+@@ -412,6 +447,10 @@ void StorageAreaSync::sync(bool clearItems, const HashMap<String, String>& items
      
      SQLiteTransactionInProgressAutoCounter transactionCounter;
  
@@ -228,7 +335,7 @@ index ebdbff799..ec275b965 100644
      // If the clear flag is set, then we clear all items out before we write any new ones in.
      if (clearItems) {
          auto clear = m_database->prepareStatement("DELETE FROM ItemTable"_s);
-@@ -441,8 +479,6 @@ void StorageAreaSync::sync(bool clearItems, const HashMap<String, String>& items
+@@ -441,8 +480,6 @@ void StorageAreaSync::sync(bool clearItems, const HashMap<String, String>& items
  
      HashMap<String, String>::const_iterator end = items.end();
  
@@ -237,7 +344,7 @@ index ebdbff799..ec275b965 100644
      for (HashMap<String, String>::const_iterator it = items.begin(); it != end; ++it) {
          // Based on the null-ness of the second argument, decide whether this is an insert or a delete.
          auto& query = it->value.isNull() ? remove : insert;
-@@ -483,10 +519,16 @@ void StorageAreaSync::performSync()
+@@ -483,10 +520,16 @@ void StorageAreaSync::performSync()
          m_syncInProgress = true;
      }
  
@@ -254,7 +361,15 @@ index ebdbff799..ec275b965 100644
          m_syncInProgress = false;
      }
  
-@@ -533,7 +575,11 @@ void StorageAreaSync::deleteEmptyDatabase()
+@@ -526,14 +569,18 @@ void StorageAreaSync::deleteEmptyDatabase()
+         });
+     } else {
+         String databaseFilename = m_syncManager->fullDatabaseFilename(m_databaseIdentifier);
+-        if (!FileSystem::deleteFile(databaseFilename))
++        if (!SQLiteFileSystem::deleteDatabaseFile(databaseFilename))
+             LOG_ERROR("Failed to delete database file %s\n", databaseFilename.utf8().data());
+     }
+ }
  
  void StorageAreaSync::scheduleSync()
  {
@@ -330,62 +445,79 @@ index c58afab2c..ce296ae20 100644
  
      PAL::SessionID sessionID() const final { return m_sessionID; }
 diff --git a/Source/WebKitLegacy/Storage/StorageTracker.cpp b/Source/WebKitLegacy/Storage/StorageTracker.cpp
-index 500d97bf7..f0adcb20c 100644
+index 500d97bf7..97b12fd39 100644
 --- a/Source/WebKitLegacy/Storage/StorageTracker.cpp
 +++ b/Source/WebKitLegacy/Storage/StorageTracker.cpp
-@@ -39,6 +39,11 @@
+@@ -29,6 +29,7 @@
+ #include "StorageTrackerClient.h"
+ #include "WebStorageNamespaceProvider.h"
+ #include <WebCore/SQLiteDatabaseTracker.h>
++#include <WebCore/SQLiteFileSystem.h>
+ #include <WebCore/SQLiteStatement.h>
+ #include <WebCore/SecurityOrigin.h>
+ #include <WebCore/SecurityOriginData.h>
+@@ -39,6 +40,7 @@
  #include <wtf/TZoneMallocInlines.h>
  #include <wtf/Vector.h>
  #include <wtf/text/CString.h>
 +#include <wtf/text/MakeString.h>
-+
-+#if PLATFORM(WASM)
-+#include <sqlite3.h>
-+#endif
  
  #if PLATFORM(COCOA)
  #include <pal/spi/cocoa/SQLite3SPI.h>
-@@ -121,6 +126,18 @@ static bool ensureDatabaseFileExists(const String& fileName, bool createIfDoesNo
-     return FileSystem::fileExists(fileName);
+@@ -83,7 +85,7 @@ void StorageTracker::internalInitialize()
+     storageTracker->importOriginIdentifiers();
+ 
+     m_thread->dispatch([this] {
+-        FileSystem::deleteFile(FileSystem::pathByAppendingComponent(m_storageDirectoryPath, "StorageTracker.db"_s));
++        SQLiteFileSystem::deleteDatabaseFile(FileSystem::pathByAppendingComponent(m_storageDirectoryPath, "StorageTracker.db"_s));
+     });
  }
  
-+bool StorageTracker::databaseExists(const String& path)
-+{
-+#if PLATFORM(WASM)
-+    // Also one that so far only has a log of commits next to it (engine/src/MemoryVFS.cpp)
-+    auto* vfs = sqlite3_vfs_find(nullptr);
-+    int exists = 0;
-+    return vfs->xAccess(vfs, path.utf8().data(), SQLITE_ACCESS_EXISTS, &exists) == SQLITE_OK && exists;
-+#else
-+    return FileSystem::fileExists(path);
-+#endif
-+}
-+
- void StorageTracker::openTrackerDatabase(bool createIfDoesNotExist)
- {
-     ASSERT(m_isActive);
-@@ -274,6 +291,8 @@ void StorageTracker::syncFileSystemAndTrackerDatabase()
+@@ -274,6 +276,8 @@ void StorageTracker::syncFileSystemAndTrackerDatabase()
          const String& originIdentifier = *it;
          if (foundOrigins.contains(originIdentifier))
              continue;
-+        if (databaseExists(FileSystem::pathByAppendingComponent(m_storageDirectoryPath, makeString(originIdentifier, fileExtension))))
++        if (SQLiteFileSystem::databaseExists(FileSystem::pathByAppendingComponent(m_storageDirectoryPath, makeString(originIdentifier, fileExtension))))
 +            continue;
  
          callOnMainThread([this, originIdentifier = originIdentifier.isolatedCopy()] {
              deleteOriginWithIdentifier(originIdentifier);
-diff --git a/Source/WebKitLegacy/Storage/StorageTracker.h b/Source/WebKitLegacy/Storage/StorageTracker.h
-index 030d6a543..6856a3ae9 100644
---- a/Source/WebKitLegacy/Storage/StorageTracker.h
-+++ b/Source/WebKitLegacy/Storage/StorageTracker.h
-@@ -49,6 +49,8 @@ class StorageTracker {
- public:
-     static void NODELETE initializeTracker(const String& storagePath, WebCore::StorageTrackerClient*);
-     static StorageTracker& tracker();
-+    // From any thread
-+    static bool databaseExists(const String& path);
+@@ -416,7 +420,7 @@ void StorageTracker::syncDeleteAllOrigins()
+         if (!canDeleteOrigin(statement->columnText(0)))
+             continue;
  
-     void setOriginDetails(const String& originIdentifier, const String& databaseFile);
+-        FileSystem::deleteFile(statement->columnText(1));
++        SQLiteFileSystem::deleteDatabaseFile(statement->columnText(1));
+ 
+         {
+             Locker locker { m_clientMutex };
+@@ -436,7 +440,7 @@ void StorageTracker::syncDeleteAllOrigins()
+     }
+ 
+ #if !PLATFORM(IOS_FAMILY)
+-    if (!FileSystem::deleteFile(trackerDatabasePath())) {
++    if (!SQLiteFileSystem::deleteDatabaseFile(trackerDatabasePath())) {
+         // In the case where it is not possible to delete the database file (e.g some other program
+         // like a virus scanner is accessing it), make sure to remove all entries.
+         openTrackerDatabase(false);
+@@ -532,7 +536,7 @@ void StorageTracker::syncDeleteOrigin(const String& originIdentifier)
+         }
+     }
+ 
+-    FileSystem::deleteFile(path);
++    SQLiteFileSystem::deleteDatabaseFile(path);
      
+     bool shouldDeleteTrackerFiles = false;
+     {
+@@ -547,7 +551,7 @@ void StorageTracker::syncDeleteOrigin(const String& originIdentifier)
+ #endif
+         m_database.close();
+ #if !PLATFORM(IOS_FAMILY)
+-        FileSystem::deleteFile(trackerDatabasePath());
++        SQLiteFileSystem::deleteDatabaseFile(trackerDatabasePath());
+         FileSystem::deleteEmptyDirectory(m_storageDirectoryPath);
+ #endif
+     }
 diff --git a/Source/WebKitLegacy/Storage/WebStorageNamespaceProvider.cpp b/Source/WebKitLegacy/Storage/WebStorageNamespaceProvider.cpp
 index fad12202b..32166391e 100644
 --- a/Source/WebKitLegacy/Storage/WebStorageNamespaceProvider.cpp
