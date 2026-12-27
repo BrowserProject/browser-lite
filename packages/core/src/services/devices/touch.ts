@@ -1,4 +1,4 @@
-import { modifierBits } from '../../input.js';
+import { joinedMoves, modifierBits } from '../../input.js';
 import type { ViewImpl } from '../../view.js';
 import type { ServiceContext } from '../service.js';
 import { engineFlingVelocity, VelocityTracker } from './fling.js';
@@ -68,15 +68,28 @@ function attachTouch(
 
   // tap: the end of a tap, the engine clicks there itself (in the same task as the touchend)
   const send = (type: number, changedId: number, state: number, e: PointerEvent, tap = false) => {
-    const points = [...touches.entries()].map(([pointerId, t]) => ({
-      id: t.id,
-      x: t.x,
-      y: t.y,
-      state: pointerId === changedId ? state : 3, // 3: stationary
-      rx: (e.width || 1) / 2,
-      ry: (e.height || 1) / 2,
-      force: e.pressure || 0,
-    }));
+    const finger = (move: PointerEvent) => ({
+      rx: (move.width || 1) / 2,
+      ry: (move.height || 1) / 2,
+      force: move.pressure || 0,
+    });
+    const points = [...touches.entries()].map(([pointerId, t]) => {
+      const changed = pointerId === changedId;
+      const moves = (changed && type === 1 ? joinedMoves(e) : []).map((joined) => ({
+        x: t.x + joined.offsetX,
+        y: t.y + joined.offsetY,
+        age: joined.age,
+        ...finger(joined.move),
+      }));
+      return {
+        id: t.id,
+        x: t.x,
+        y: t.y,
+        state: changed ? state : 3, // 3: stationary
+        ...finger(e),
+        ...(moves.length ? { moves } : {}),
+      };
+    });
     answers.push({ start: type === 0 ? touches.get(changedId) : undefined, gesture, pinch });
     module._bl_touch(view.id, type, ctx.text(JSON.stringify(points)), modifierBits(e), tap ? 1 : 0);
   };

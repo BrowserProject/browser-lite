@@ -51,7 +51,8 @@ it (#103, #483). WebCore calls the Cache API's connection on the thread of the p
 that uses it (WebKit2's only sends messages), so the engine's runs a worker's call on the engine
 thread and settles its promise with a copy for the worker (#567). Like WebKit2's, the page a
 service worker or shared worker runs in has no sandbox, so its placeholder document, which the
-worker's loads are checked against, has the worker's origin (#484). The workers share the engine's process, so a service worker that does
+worker's loads are checked against, has the worker's origin (#484). A service worker gets the
+page's request without the headers the loader added for the network (#982). The workers share the engine's process, so a service worker that does
 not stop within WebKit's 10 s (blocked in the host, in WebAssembly or a RegExp, where termination
 cannot reach it) is given up instead of ending the process: its thread is left to run, the server
 counts the worker as ended and can start it again (patch 0111, #512); its events still pending end
@@ -635,7 +636,8 @@ out in each image's load listener. The events of a page in the back/forward cach
 comes back or goes for good (patch 0230, #821). Hidden
 views wait while the user works in a visible one (#364, see Threads). Waiting mouse moves coalesce (#350)
 into one move whose `PointerEvent.getCoalescedEvents()` lists them all, each with its own position,
-movement and time; every other trusted pointermove lists itself (#492).
+movement and time; every other trusted pointermove, also of a finger, lists the moves the host browser
+had joined in its event (`joinedMoves` in `input.ts`), or itself (#492, #983).
 Mouse events carry the host's pressed buttons (`MouseEvent.buttons`, which also gives
 `PointerEvent.pressure`); a further button pressed or released while one is held (a host
 `pointermove` with a `button`) becomes a mousedown or mouseup (#370).
@@ -705,7 +707,10 @@ Until then the text counts as one that cannot be divided; then it is laid out ag
 On a mobile device (`device.mobile`) the overlay scrollbars of the page and of scrolling boxes
 only show the position, like in mobile Chrome and Safari: they take no hit tests, so taps,
 touches and `elementFromPoint` reach the content under their 21 px. On a desktop, also one with
-a touch screen, they take the press and drag (patch 0082, #413). `::-webkit-scrollbar` gives
+a touch screen, they take the press and drag (`engine/src/Scrollbars.cpp`, #413). Where the host's
+scrollbars are overlays (phones, tablets, most Macs; the core measures it, `bl_set_screen`) they show
+while the content scrolls or the mouse is on them and fade a second later in 8 steps, after which no
+frame comes; where the host has classic ones they stay (#984). `::-webkit-scrollbar` gives
 scrollbars a size and a look on a desktop; on a mobile device it only hides them, each axis by itself
 (patch 0283, #924).
 A long press selects the word under the finger at once and opens the context menu when the
@@ -914,7 +919,9 @@ connection carries only the request that opened it until the server's SETTINGS a
 streams it allows; the waiting requests then take what the limit leaves, the rest open the next
 connection (curl patch `deps/patches/curl/0003`, #479). Requests without a connection wait in a queue
 per host; whenever one may have become free curl tries the first of each queue, and the next one of
-it when that goes on (curl patch 0006, #790). curl decodes gzip, deflate, br and zstd;
+it when that goes on (curl patch 0006, #790). Requests to a server without an open connection wait
+until the first one's handshake tells whether they can share it, then they open their own ones if not
+(0007, #986). curl decodes gzip, deflate, br and zstd;
 like in Chromium a response whose Content-Encoding also names another coding (`UTF-8`, `foo`)
 keeps its body as it is instead of failing (curl patch `deps/patches/curl/0004`, #586),
 and a coded body that ends early shows what it has (0005, #762). The
@@ -980,7 +987,13 @@ whole message is compressed with WebCore's zlib streams, with the client window 
 takeover the server asked for; a received message is decompressed after its last frame. Patch
 0123 fixes WebCore's parser of the `Sec-WebSocket-Extensions` answer (it never moved past a
 token, so every answer with the header failed the connection) and its inflater for a message that
-ends with a final block.
+ends with a final block. All sockets share one thread (`CurlStreamScheduler`, patch 0340, #980). It
+waits in one place, `curl_multi_poll()`, for new work of the engine thread, for the sockets that
+still connect and for data of the open ones, and only while the last read of each stream found
+nothing: OpenSSL reads up to four TLS records ahead, which the socket no longer shows. Each round
+reads one piece of 16 KB per stream, so a flood on one holds up no other. A failed send ends a stream
+only after what the server had sent. Nothing between a page and the relay can pause a server:
+while the engine thread is busy, what arrives waits in the engine's memory.
 
 The favicon of a page is loaded by the engine itself (`WebView::updateFavicon`, `loadIcon` in
 `LoaderStrategy.cpp`, `data:` and `blob:` icons without a request). Like Chrome the best

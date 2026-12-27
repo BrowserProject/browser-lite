@@ -408,7 +408,11 @@ Real devices on BrowserStack, demo builds of the working tree:
   The pages' WebSockets compress their messages like Chrome (permessage-deflate, #529; in
   the test 380 KB of messages take 2 KB on the wire instead of 381 KB). Before, every server that
   answered with a `Sec-WebSocket-Extensions` header failed the connection ("header is invalid":
-  the comments and live feed of blick.ch over viafoura retried every 0.6 s).
+  the comments and live feed of blick.ch over viafoura retried every 0.6 s). Messages over
+  `wss://` arrive at once (#980; before, messages of 16 to 64 KB and those sent with the server's
+  answer often waited for later data, so the live score of uol.com.br stayed empty). The stream of a
+  `fetch()` gives the page the last piece before a pause as well (#981; a slow reader missed it
+  until more came, so answers that come word by word ended too early).
 - **Browsing**: views with popups (opener, name, sandbox; without a user gesture blocked with an
   icon in the demo that opens them or allows the site, #384; like Chrome one popup within 5 s of a
   click, also from a timer, #504), history incl. back/forward cache
@@ -498,9 +502,12 @@ Real devices on BrowserStack, demo builds of the working tree:
   Tab to links (#372) and color inputs (#535), Space, PageDown and PageUp page by 87.5 % of the view like Chrome (#588; before, Safari's 80 %, 565 instead of 617 px in a 706 px view), focus on click of buttons, checkboxes and links like Chrome (#450), mouse leave of the view (`:hover` and link address go away, #381),
   the link address follows a dialog that appears under a still mouse (#481),
   mouseout and mouseleave on the first move after back or forward to a cached page (#398),
-  taps under the overlay scrollbars at the right edge on phones (#413), no hover and mouseover from a
+  taps under the overlay scrollbars at the right edge on phones (#413), scrollbars that fade when
+  they are not used where the host's do (#984), no hover and mouseover from a
   scroll after a tap (#426), no link address bubble after a tap (#515), `PointerEvent.getCoalescedEvents()` with every host move a pointermove
-  stands for (#492; before, empty for every trusted move). WebCore's own pointermove after a
+  stands for (#492; before, empty for every trusted move), of a mouse, a pen or a finger, with the
+  points the host browser had joined (#983; before, empty for fingers, so a stroke in tldraw was a
+  dot). A pen is a mouse for the pages. WebCore's own pointermove after a
   scroll still has an empty list, as in upstream WebKit.
   Input runs before the engine's queued work (#347), waiting mouse moves coalesce (#350), the
   parser yields after 50 ms (#349): on 20min.ch locally the 90th percentile of input latency
@@ -687,7 +694,8 @@ Real devices on BrowserStack, demo builds of the working tree:
   resolves with the active worker set like in Chrome, #483: before, the registration still showed
   only the installing worker and `ready.active.postMessage()` threw; service and shared workers
   fetch `blob:` URLs of their pages like in Chrome, #484: before, every such fetch failed with
-  "Load failed"), Cache API,
+  "Load failed"; a worker that passes requests on reaches other origins with CORS, #982: before,
+  gazzetta.it had no menu from the second visit on), Cache API,
   OPFS, IndexedDB with limit (#179), CryptoKeys in IndexedDB, `structuredClone` and
   `postMessage` like Chrome (#527: before, every one threw `DataCloneError`, so WhatsApp Web
   never showed its QR code and reported a database error), cookies (also of a host that is itself
@@ -2405,7 +2413,7 @@ browser (Safari keeps Cmd+L, T and W for itself).
   host page through its clear parts instead of the page content under it; only copied frames
   keep the alpha (#442). A fix would find the alpha in a decoded frame and refuse the overlay;
   no media API tells it. In Safari hosts VP8 and VP9 with alpha are opaque, as in Safari itself (#939).
-- Service workers: Push, Background Sync, Background Fetch. A worker stops as soon as the last
+- Service workers: Push, Background Sync, Background Fetch, a `fetch` event for `sendBeacon()`. A worker stops as soon as the last
   client of its origin is gone (WebKit's behaviour without its process termination delay, which
   Safari has at 10 s and Chrome keeps a worker 30 s idle), also with a request it just started or
   a message event it extends with `waitUntil()`: a worker that reports after

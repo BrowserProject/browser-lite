@@ -1276,7 +1276,7 @@ void WebView::mouseEvent(int type, int button, int buttons, double x, double y, 
     }
 
     DoublePoint position { x, y };
-    MouseEventWasm event { position, ScreenGeometry::toScreen(m_id, position), mouseButton, static_cast<unsigned short>(buttons), eventType, clickCount, modifiersFromBits(modifiers), { movementX, movementY }, tapPointer };
+    MouseEventWasm event { position, ScreenGeometry::toScreen(m_id, position), mouseButton, static_cast<unsigned short>(buttons), eventType, clickCount, modifiersFromBits(modifiers), { movementX, movementY }, tapPointer, moves.empty() ? MonotonicTime::now() : moves.back().time };
     // A trusted pointermove has at least one coalesced event (Pointer Events 3): the moves it
     // stands for, like WebKit2's WebPageProxy and Blink, else itself
     if (eventType == PlatformEvent::Type::MouseMoved) {
@@ -1627,13 +1627,15 @@ public:
 
 class TouchEventWasm final : public PlatformTouchEvent {
 public:
-    TouchEventWasm(PlatformEvent::Type type, Vector<PlatformTouchPoint>&& points, OptionSet<PlatformEvent::Modifier> modifiers)
+    TouchEventWasm(PlatformEvent::Type type, Vector<PlatformTouchPoint>&& points, OptionSet<PlatformEvent::Modifier> modifiers, MonotonicTime time)
     {
         m_type = type;
         m_touchPoints = WTF::move(points);
         m_modifiers = modifiers;
-        m_timestamp = MonotonicTime::now();
+        m_timestamp = time;
     }
+
+    void setCoalescedEvents(Vector<PlatformTouchEvent>&& events) { m_coalescedEvents = WTF::move(events); }
 };
 
 // CSS touch-action at the point: what the browser may do with the fingers there (scroll along
@@ -1679,7 +1681,8 @@ TouchStart touchStartAt(LocalFrame& frame, DoublePoint point)
 #endif
 
 // Touch (Chromebooks): type 0 start, 1 move, 2 end, 3 cancel. Points as JSON
-// [{id, x, y, state, rx, ry, force}], state like PlatformTouchPoint::State.
+// [{id, x, y, state, rx, ry, force, moves}], state like PlatformTouchPoint::State, moves of a
+// moved point the host's moves it stands for, if several (bl_touch in engine/abi.json).
 // The host learns whether the page handled the event (then no scrolling) and on
 // start whether touch-action at the new points allows pinch zoom. The click of a
 // tap follows the end at once, in the same task like in a browser: otherwise the
@@ -1725,15 +1728,25 @@ void WebView::touchEvent(int type, const String& json, int modifiers, bool tap)
     std::optional<DoublePoint> released;
     std::optional<PointerID> releasedPointer;
     Vector<PointerID> ended;
+    auto touchPoint = [&](JSON::Object& point, unsigned id, PlatformTouchPoint::State state) {
+        DoublePoint position { point.getDouble("x"_s).value_or(0), point.getDouble("y"_s).value_or(0) };
+        return TouchPointWasm(id, state, position, ScreenGeometry::toScreen(m_id, position),
+            { point.getDouble("rx"_s).value_or(1), point.getDouble("ry"_s).value_or(1) },
+            static_cast<float>(point.getDouble("force"_s).value_or(0)));
+    };
+    RefPtr<JSON::Array> moves;
+    std::optional<size_t> movedIndex;
     for (auto& item : *array) {
         auto point = item->asObject();
         if (!point)
             continue;
         auto state = static_cast<PlatformTouchPoint::State>(std::clamp(point->getInteger("state"_s).value_or(0), 0, 4));
         DoublePoint position { point->getDouble("x"_s).value_or(0), point->getDouble("y"_s).value_or(0) };
-        points.append(TouchPointWasm(point->getInteger("id"_s).value_or(0), state, position, ScreenGeometry::toScreen(m_id, position),
-            { point->getDouble("rx"_s).value_or(1), point->getDouble("ry"_s).value_or(1) },
-            static_cast<float>(point->getDouble("force"_s).value_or(0))));
+        if (state == PlatformTouchPoint::State::TouchMoved) {
+            moves = point->getArray("moves"_s);
+            movedIndex = points.size();
+        }
+        points.append(touchPoint(*point, point->getInteger("id"_s).value_or(0), state));
         auto pointerId = PointerEvent::pointerIdForTouchPoint(points.last());
         if (state == PlatformTouchPoint::State::TouchPressed) {
             auto start = touchStartAt(*frame, position);
@@ -1752,7 +1765,24 @@ void WebView::touchEvent(int type, const String& json, int modifiers, bool tap)
             ended.append(pointerId);
     }
     static constexpr PlatformEvent::Type types[] = { PlatformEvent::Type::TouchStart, PlatformEvent::Type::TouchMove, PlatformEvent::Type::TouchEnd, PlatformEvent::Type::TouchCancel };
-    TouchEventWasm event { types[std::clamp(type, 0, 3)], WTF::move(points), modifiersFromBits(modifiers) };
+    auto now = MonotonicTime::now();
+    TouchEventWasm event { types[std::clamp(type, 0, 3)], WTF::move(points), modifiersFromBits(modifiers), now };
+    // The coalesced events of the pointermove: the same points, the moved one where it was
+    if (movedIndex) {
+        Vector<PlatformTouchEvent> coalesced;
+        for (size_t i = 0; moves && i < moves->length(); ++i) {
+            auto move = moves->get(i)->asObject();
+            if (!move)
+                continue;
+            auto movePoints = event.touchPoints();
+            auto& moved = movePoints[*movedIndex];
+            moved = touchPoint(*move, moved.id(), moved.state());
+            coalesced.append(TouchEventWasm { event.type(), WTF::move(movePoints), event.modifiers(), now - Seconds::fromMilliseconds(move->getDouble("age"_s).value_or(0)) });
+        }
+        if (coalesced.isEmpty())
+            coalesced.append(event);
+        event.setCoalescedEvents(WTF::move(coalesced));
+    }
     auto result = frame->eventHandler().handleTouchEvent(event);
     bool consumed = result && *result;
     if (!type)

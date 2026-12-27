@@ -1,0 +1,65 @@
+diff --git a/Source/WebCore/rendering/RenderListBox.cpp b/Source/WebCore/rendering/RenderListBox.cpp
+index c030a0453..cec003af0 100644
+--- a/Source/WebCore/rendering/RenderListBox.cpp
++++ b/Source/WebCore/rendering/RenderListBox.cpp
+@@ -32,6 +32,8 @@
+ #include "RenderListBox.h"
+ 
+ #include "AXObjectCache.h"
++#include "Chrome.h"
++#include "ChromeClient.h"
+ #include <wtf/Borrow.h>
+ #include "CSSFontSelector.h"
+ #include "DocumentInlines.h"
+@@ -592,6 +594,11 @@ int RenderListBox::listIndexAtOffset(const LayoutSize& offset) const
+     int scrollbarHeight = 0;
+     if (RefPtr hBar = horizontalScrollbar())
+         scrollbarHeight = hBar->height();
++#if PLATFORM(WASM)
++    // browser-lite: a scrollbar that takes no hits leaves them to the options below
++    if (RefPtr hBar = horizontalScrollbar(); hBar && !hBar->shouldParticipateInHitTesting())
++        scrollbarHeight = 0;
++#endif
+ 
+     if (offset.height() < borderTop() || offset.height() > borderBoxHeight() - borderBottom() - scrollbarHeight)
+         return -1;
+@@ -599,6 +606,10 @@ int RenderListBox::listIndexAtOffset(const LayoutSize& offset) const
+     int scrollbarWidth = 0;
+     if (RefPtr vBar = verticalScrollbar())
+         scrollbarWidth = vBar->width();
++#if PLATFORM(WASM)
++    if (RefPtr vBar = verticalScrollbar(); vBar && !vBar->shouldParticipateInHitTesting())
++        scrollbarWidth = 0;
++#endif
+ 
+     if (shouldPlaceVerticalScrollbarOnLeft() && (offset.width() < borderLeft() + paddingLeft() + scrollbarWidth || offset.width() > borderBoxWidth() - borderRight() - paddingRight()))
+         return -1;
+@@ -1161,6 +1172,14 @@ bool RenderListBox::styleHidesScrollbarWithOrientation(ScrollbarOrientation orie
+     return RenderScrollbar::isHiddenBy(*this, orientation);
+ }
+ 
++#if PLATFORM(WASM)
++// browser-lite: from the embedder, like that of every other scrollable area (engine/src/Scrollbars.cpp)
++void RenderListBox::createScrollbarsController()
++{
++    page().chrome().client().ensureScrollbarsController(protect(page()), *this);
++}
++#endif
++
+ Ref<Scrollbar> RenderListBox::createScrollbar(ScrollbarOrientation orientation)
+ {
+     RefPtr<Scrollbar> widget;
+diff --git a/Source/WebCore/rendering/RenderListBox.h b/Source/WebCore/rendering/RenderListBox.h
+index 24031f6ab..742c52477 100644
+--- a/Source/WebCore/rendering/RenderListBox.h
++++ b/Source/WebCore/rendering/RenderListBox.h
+@@ -147,6 +147,9 @@ private:
+     Scrollbar* NODELETE verticalScrollbar() const final;
+     Scrollbar* NODELETE horizontalScrollbar() const final;
+     bool styleHidesScrollbarWithOrientation(ScrollbarOrientation) const final;
++#if PLATFORM(WASM)
++    void createScrollbarsController() final;
++#endif
+     IntSize contentsSize() const final;
+     IntSize visibleSize() const final { return IntSize(borderBoxWidth(), borderBoxHeight()); }
+     IntPoint lastKnownMousePositionInView() const final;

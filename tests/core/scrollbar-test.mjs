@@ -1,9 +1,10 @@
-// Overlay scrollbars and taps (patch 0082): on a mobile device the scrollbars of the page and of a
+// Overlay scrollbars and taps (decision 413): on a mobile device the scrollbars of the page and of a
 // scrolling box only show the position and take no hits, so a tap on a button at the right edge
 // clicks it and elementFromPoint finds it, like in mobile Chrome and Safari. With a mouse on a
 // desktop the scrollbar still takes the press and its thumb can be dragged. ::-webkit-scrollbar gives
 // scrollbars a size and a look on a desktop; on a phone they stay overlays, and it only hides them, each
-// axis by itself (patch 0283).
+// axis by itself (patch 0283). Where the host's scrollbars are overlays they show while the content
+// scrolls or the mouse is on them and fade a second later, and no frame follows (decision 984).
 //
 //   node tests/core/scrollbar-test.mjs [engine-dir]
 import {
@@ -37,7 +38,11 @@ const PAGE = `<!doctype html><title>Scrollbar test</title>
   #o { position: fixed; left: 0; top: 100px; width: 100%; height: 200px; overflow-y: scroll; background: #eef; }
   #o div { height: 1000px; position: relative; }
   #c { position: absolute; right: 0; top: 10px; }
+  #l { position: fixed; left: 0; top: 320px; width: 200px; }
 </style>
+<select id="l" multiple size="4" onchange="console.log('RESULT list=' + selectedIndex)">
+  ${'<option>Option</option>'.repeat(12)}
+</select>
 <button id="b">B</button><div id="o"><div><button id="c">C</button></div></div>
 <script>
   const clicks = { b: 0, c: 0 };
@@ -103,9 +108,25 @@ ${AXES.map((_, i) => `<div class="box" id="b${i}"><div></div></div>`).join('')}
 <div class="box late"><div></div></div>
 <textarea>${'x\n'.repeat(50)}</textarea>
 <script>
+  // Scrollbars show while something scrolls
+  setInterval(() => {
+    for (const box of [document.scrollingElement, ...document.querySelectorAll('.box, textarea')]) box.scrollTop = box.scrollTop ? 0 : 1;
+  }, 200);
   const taken = [...document.querySelectorAll('.box, textarea')].filter((box) => box.offsetWidth !== box.clientWidth || box.offsetHeight !== box.clientHeight);
   console.log('RESULT axes=' + (innerWidth - document.documentElement.clientWidth) + ',' + taken.length);
 </script>`;
+
+// The scrollbars of the page and of a box over it, at y 0 to 100 and 100 to 200
+const FADING = `<!doctype html><title>Fading scrollbars</title>
+<meta name="viewport" content="width=device-width">
+<style>
+  html { background: #00c000; }
+  body { margin: 0; height: 1000px; }
+  .box { position: fixed; top: 100px; width: 200px; height: 100px; overflow-y: scroll; background: #00c000; }
+  .box div { height: 200px; }
+</style>
+<div class="box"><div></div></div>
+<script>console.log('RESULT fading=' + innerWidth);</script>`;
 
 const { url: siteURL } = await serve((req, res) =>
   res
@@ -113,9 +134,11 @@ const { url: siteURL } = await serve((req, res) =>
     .end(
       req.url === '/styled'
         ? STYLED
-        : req.url.startsWith('/axes')
-          ? axesPage(HTML_RULES[req.url.slice(5)])
-          : PAGE,
+        : req.url === '/fading'
+          ? FADING
+          : req.url.startsWith('/axes')
+            ? axesPage(HTML_RULES[req.url.slice(5)])
+            : PAGE,
     ),
 );
 const styledURL = new URL('/styled', siteURL).href;
@@ -143,6 +166,43 @@ async function styledScrollbars(page, results) {
     hidden: await shownPixel(page, 194, 180),
   };
 }
+// The page and the box: a scroll shows the scrollbar of what scrolled, then it fades, or stays where
+// the host's do (stays). In the end no frame comes any more.
+async function checkFading(page, results, name, { stays = false } = {}) {
+  results.delete('fading');
+  await page.evaluate((url) => window.blTest.load(url), new URL('/fading', siteURL).href);
+  const width = Number(await results.wait('fading'));
+  await waitFor(async () => near(await shownPixel(page, 100, 50), [0, 192, 0]));
+  await page.waitForTimeout(500);
+  const shown = async () =>
+    [
+      (await showsScrollbar(page, width, 10, 1, 0)) && 'page',
+      (await showsScrollbar(page, 200, 110, 1, 0)) && 'box',
+    ]
+      .filter(Boolean)
+      .join();
+  const rest = stays ? 'page,box' : '';
+  const atFirst = await shown();
+  check(`${name}: before the first scroll`, atFirst === rest, atFirst || 'none');
+  for (const [area, source] of [
+    ['page', 'scrollTo(0, 5)'],
+    ['box', `document.querySelector('.box').scrollTop = 5`],
+  ]) {
+    await evalPage(page, source);
+    const appears = await waitFor(async () => (await shown()).includes(area), 5000, 30);
+    check(`${name}: a scroll shows the scrollbar of the ${area}`, appears);
+    await page.waitForTimeout(2500);
+    const after = await shown();
+    check(`${name}: two seconds after it`, after === rest, after || 'none');
+  }
+  const frames = () => page.evaluate(() => window.blTest.framesShown());
+  const before = await frames();
+  await page.waitForTimeout(1500);
+  const more = (await frames()) - before;
+  check(`${name}: no frame at rest`, more === 0, String(more));
+  return { width, shown };
+}
+
 const stack = await startStack({ token: 'scrollbar-token-0123456789abcdef' });
 const browser = await launch();
 
@@ -172,6 +232,9 @@ for (const [id, y] of [
     check(`phone: a tap at x=${x} clicks #${id} under the scrollbar`, clicked);
   }
 }
+await page.touchscreen.tap(origin.x + 190, origin.y + 332);
+const option = await results.wait('list', 5000);
+check('phone: a tap at the edge of a list box chooses the option there', option === '0', option);
 await evalPage(
   page,
   `console.log('RESULT hits=' + [${xs.map((x) => `document.elementFromPoint(${x}, 40).id, document.elementFromPoint(${x}, 140).id`).join(', ')}].join(','))`,
@@ -230,6 +293,7 @@ for (const [i, rule] of HTML_RULES.entries()) {
   );
   check('phone: hidden in a textarea', (await shownAxes(page, late + 60)) === '');
 }
+await checkFading(page, results, 'phone');
 await phone.close();
 
 // Desktop: the mouse takes the scrollbar of the page over #b, its thumb drags the page
@@ -259,5 +323,34 @@ check(
   String(onDesktop.styled),
 );
 
+// The mouse on a scrollbar keeps it, also when it does not move (headless browsers hide their own
+// scrollbars, which counts as overlays)
+const { width: fadingWidth, shown } = await checkFading(
+  desktop,
+  desktopResults,
+  'desktop, overlays',
+);
+await desktop.mouse.move(desktopOrigin.x + fadingWidth - 5, desktopOrigin.y + 60);
+check(
+  'desktop, overlays: the mouse on the edge shows the scrollbar',
+  await waitFor(async () => (await shown()) === 'page', 5000),
+);
+await desktop.waitForTimeout(2500);
+check('desktop, overlays: and keeps it', (await shown()) === 'page');
+await desktop.mouse.move(desktopOrigin.x + 300, desktopOrigin.y + 60);
+check(
+  'desktop, overlays: without the mouse it fades',
+  await waitFor(async () => (await shown()) === '', 5000),
+);
 await browser.close();
+
+if (BROWSER !== 'webkit') {
+  const classic = await launch({ classicScrollbars: true });
+  const host = await classic.newPage({ viewport: { width: 800, height: 600 } });
+  const hostResults = collect(host);
+  await openHost(host, stack.app({ url: siteURL }));
+  await hostResults.wait('ready');
+  await checkFading(host, hostResults, 'desktop, classic', { stays: true });
+  await classic.close();
+}
 finish();

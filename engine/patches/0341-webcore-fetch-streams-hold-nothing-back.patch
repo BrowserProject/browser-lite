@@ -1,0 +1,16 @@
+diff --git a/Source/WebCore/Modules/fetch/FetchBodySource.cpp b/Source/WebCore/Modules/fetch/FetchBodySource.cpp
+index 9101d5e9f..bb2302c6d 100644
+--- a/Source/WebCore/Modules/fetch/FetchBodySource.cpp
++++ b/Source/WebCore/Modules/fetch/FetchBodySource.cpp
+@@ -75,6 +75,11 @@ Ref<DOMPromise> FetchBodySource::pull(JSDOMGlobalObject& globalObject, ReadableB
+     auto [promise, deferred] = createPromiseAndWrapper(globalObject);
+     m_isPulling = true;
+     m_pullPromise = WTF::move(deferred);
++
++    // browser-lite: what arrived since the last pull (FetchResponse::Loader::didReceiveData) waited in the body for the next
++    // data or the end of the response
++    if (RefPtr bodyOwner = m_bodyOwner.get(); bodyOwner && m_byteController && bodyOwner->body().consumer().hasData())
++        bodyOwner->feedStream();
+     return promise;
+ }
+ 

@@ -27,6 +27,7 @@
 #include "MediaPlayerPrivateWasm.h"
 #include "MemoryVFS.h"
 #include "ScreenGeometry.h"
+#include "Scrollbars.h"
 #include "ScrollingWasm.h"
 #include "Speech.h"
 #include "Spelling.h"
@@ -134,8 +135,8 @@ static void withNavigation(int id, std::optional<uint64_t> request, Function&& f
 // 300 ms and more, and a hovering mouse queued moves faster than they ran. Only on the host's
 // main thread (the bl_* calls) and in the task that handles it.
 struct PendingMove : ThreadSafeRefCounted<PendingMove> {
-    PendingMove(const WebView::MouseMove& move, int modifiers)
-        : moves { move }
+    PendingMove(Vector<WebView::MouseMove>&& moves, int modifiers)
+        : moves(WTF::move(moves))
         , modifiers(modifiers)
     {
     }
@@ -205,19 +206,20 @@ static void dispatchMove(WebView& view, std::span<const WebView::MouseMove> move
     view.mouseEvent(2, dragButton(buttons), buttons, moves.back().x, moves.back().y, 0, modifiers, movementX, movementY, std::nullopt, moves);
 }
 
-static void moveMouse(int id, const WebView::MouseMove& move, int buttons, int modifiers)
+static void moveMouse(int id, Vector<WebView::MouseMove>&& moves, int buttons, int modifiers)
 {
     // With a button pressed every move counts (dragging, selecting, drag and drop fires dragover
     // per move): only hovering coalesces
     if (buttons) {
-        withPointerInput(id, { { move.x, move.y } }, [move, buttons, modifiers](WebView& view) { dispatchMove(view, std::span { &move, 1 }, buttons, modifiers); });
+        WebCore::DoublePoint point { moves.last().x, moves.last().y };
+        withPointerInput(id, { point }, [moves = WTF::move(moves), buttons, modifiers](WebView& view) { dispatchMove(view, moves, buttons, modifiers); });
         return;
     }
-    Ref pending = adoptRef(*new PendingMove(move, modifiers));
+    Ref pending = adoptRef(*new PendingMove(WTF::move(moves), modifiers));
     {
         Locker locker { s_movesLock };
         if (auto it = openMoves().find(id); it != openMoves().end()) {
-            it->value->moves.append(move);
+            it->value->moves.appendVector(pending->moves);
             it->value->modifiers = modifiers;
             return;
         }
@@ -391,10 +393,24 @@ EMSCRIPTEN_KEEPALIVE void bl_mouse(int id, int type, int button, int buttons, do
 }
 
 // Mouse move with movementX/Y (also with pointer lock). buttons: the pressed
-// buttons like in bl_mouse, without one there is no dragging/selecting
-EMSCRIPTEN_KEEPALIVE void bl_mouse_move(int id, double x, double y, double movementX, double movementY, int buttons, int modifiers)
+// buttons like in bl_mouse, without one there is no dragging/selecting. moves: the
+// host's moves it stands for, if several (engine/abi.json)
+EMSCRIPTEN_KEEPALIVE void bl_mouse_move(int id, double x, double y, double movementX, double movementY, int buttons, int modifiers, char* moves)
 {
-    moveMouse(id, { x, y, movementX, movementY, MonotonicTime::now() }, buttons, modifiers);
+    auto now = MonotonicTime::now();
+    Vector<WebView::MouseMove> list;
+    auto value = moves ? JSON::Value::parseJSON(takeString(moves)) : nullptr;
+    if (auto array = value ? value->asArray() : nullptr) {
+        for (auto& item : *array) {
+            if (auto move = item->asObject()) {
+                auto number = [&](ASCIILiteral name) { return move->getDouble(name).value_or(0); };
+                list.append({ number("x"_s), number("y"_s), number("movementX"_s), number("movementY"_s), now - Seconds::fromMilliseconds(number("age"_s)) });
+            }
+        }
+    }
+    if (list.isEmpty())
+        list.append({ x, y, movementX, movementY, now });
+    moveMouse(id, WTF::move(list), buttons, modifiers);
 }
 
 // Dragging from the host over the page: phase 0 = over, 1 = left, 2 = dropped.
@@ -731,7 +747,8 @@ EMSCRIPTEN_KEEPALIVE void bl_set_visible(int id, int visible)
 
 // flags: 1 = dark color scheme (prefers-color-scheme), 2 = touch screen,
 // 4 = mobile device (primary pointer coarse), 8 = reduced motion
-// (prefers-reduced-motion), 16 = more contrast, 32 = less contrast (prefers-contrast)
+// (prefers-reduced-motion), 16 = more contrast, 32 = less contrast (prefers-contrast),
+// 64 = scrollbars only show while they are used, like the overlays of the host
 EMSCRIPTEN_KEEPALIVE void bl_set_screen(int left, int top, int width, int height, int availableLeft, int availableTop, int availableWidth, int availableHeight, int flags)
 {
     runOnEngineThread([=] {
@@ -745,6 +762,7 @@ EMSCRIPTEN_KEEPALIVE void bl_set_screen(int left, int top, int width, int height
         info.preferredContrast = flags & 16 ? WebCore::InterfaceContrastPreference::MoreContrast
             : flags & 32 ? WebCore::InterfaceContrastPreference::LessContrast
             : WebCore::InterfaceContrastPreference::NoPreference;
+        Scrollbars::setHideWhenUnused(flags & 64);
         auto& old = WebCore::WasmPlatform::screenInfo();
         bool darkChanged = info.prefersDarkMode != old.prefersDarkMode;
         bool pointerChanged = info.hasTouch != old.hasTouch || info.mobile != old.mobile;

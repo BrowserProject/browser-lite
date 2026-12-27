@@ -23,6 +23,7 @@
 #include <WebCore/ContentSecurityPolicyResponseHeaders.h>
 #include <WebCore/CookieChangeSubscription.h>
 #include <WebCore/CookieJar.h>
+#include <WebCore/CrossOriginAccessControl.h>
 #include <WebCore/CrossOriginEmbedderPolicy.h>
 #include <WebCore/CurlRequest.h>
 #include <WebCore/CurlRequestClient.h>
@@ -1654,7 +1655,7 @@ public:
     FetchIdentifier identifier() const { return m_identifier; }
     ServiceWorkerIdentifier worker() const { return m_worker; }
     ResourceRequest request() const { return m_request; }
-    FetchOptions options() const { return m_options; }
+    ResourceLoaderOptions options() const { return m_options; }
 
     // Engine thread
     void notHandled();
@@ -1721,7 +1722,7 @@ private:
     ServiceWorkerIdentifier m_worker;
     FetchIdentifier m_identifier { FetchIdentifier::generate() };
     ResourceRequest m_request;
-    FetchOptions m_options;
+    ResourceLoaderOptions m_options;
     Function<void()> m_cancelledCallback;
     Deque<Function<void(FetchTask&)>> m_queue;
     bool m_hasResponse { false };
@@ -2076,6 +2077,9 @@ void ContextConnection::startFetch(FetchTask& task)
     auto request = task.request();
     auto options = task.options();
     auto referrer = request.httpReferrer();
+    // The worker sees the page's request, without the headers the loader added for the network: a worker that passes the
+    // request on would send them as the page's own ones, for another origin after a preflight
+    cleanHTTPRequestHeadersForAccessControl(request, options.httpHeadersToKeep);
     String clientIdentifier;
     if (options.mode != FetchOptions::Mode::Navigate && options.clientIdentifier)
         clientIdentifier = options.clientIdentifier->toString();

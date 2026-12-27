@@ -16,7 +16,8 @@ export interface ScreenPoint {
  * reports hover with it) is a mobile screen, for which the engine also takes WebKitGTK's mobile user
  * agent. A touch laptop's primary pointer is its trackpad or mouse. The screen turns with the host
  * (screen.orientation and its change event). prefers-reduced-motion and prefers-contrast follow
- * the host too.
+ * the host too, and so do the scrollbars: where the host's are overlays (phones, tablets, a Mac
+ * without a mouse) the pages' fade when they are not used, else they stay.
  *
  * Also where the pages lie on the screen: the host window is the window of every page
  * (window.screenX/Y, outerWidth/Height), so the browser UI around a view counts as its window's
@@ -116,7 +117,8 @@ export class Screen {
       (this.coarse.matches ? 4 : 0) |
       (this.reducedMotion.matches ? 8 : 0) |
       (this.moreContrast.matches ? 16 : 0) |
-      (this.lessContrast.matches ? 32 : 0);
+      (this.lessContrast.matches ? 32 : 0) |
+      (overlayScrollbars() ? 64 : 0);
     this.window = '';
     this.sendWindow();
     // left, top (Chromium, Firefox) and availLeft, availTop (also Safari) place the screen among
@@ -148,6 +150,19 @@ export class Screen {
       flags,
     );
   }
+}
+
+// Overlay scrollbars take no room. In a shadow tree, which the styles of the host page do not reach
+function overlayScrollbars(): boolean {
+  const host = document.createElement('div');
+  host.style.cssText = 'all:initial;position:fixed;visibility:hidden';
+  const box = document.createElement('div');
+  box.style.cssText = 'width:100px;height:100px;overflow:scroll';
+  host.attachShadow({ mode: 'closed' }).append(box);
+  document.documentElement.append(host);
+  const overlay = box.offsetWidth === box.clientWidth;
+  host.remove();
+  return overlay;
 }
 
 // Before the first pointer event: Firefox knows its viewport on the screen, other browsers have

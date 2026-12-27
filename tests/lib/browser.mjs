@@ -73,9 +73,21 @@ function launchOptions(args, options) {
   };
 }
 
-/** The browser with an incognito-like default context; args are Chromium switches. */
-export function launch({ args = [], ...options } = {}) {
-  return BROWSERS[BROWSER].launch(launchOptions(args, options));
+/**
+ * The browser with an incognito-like default context; args are Chromium switches. Playwright hides
+ * the scrollbars of Chromium and Firefox has overlays on Linux, so the engine's fade
+ * (engine/src/Scrollbars.cpp); classicScrollbars: the host has classic ones and the engine's stay,
+ * for tests that compare pictures.
+ */
+export function launch({ args = [], classicScrollbars = false, ...options } = {}) {
+  const chosen = launchOptions(args, options);
+  if (classicScrollbars && BROWSER === 'chromium') chosen.ignoreDefaultArgs = ['--hide-scrollbars'];
+  if (classicScrollbars && BROWSER === 'firefox')
+    chosen.firefoxUserPrefs = {
+      ...chosen.firefoxUserPrefs,
+      'widget.gtk.overlay-scrollbars.enabled': false,
+    };
+  return BROWSERS[BROWSER].launch(chosen);
 }
 
 /**
