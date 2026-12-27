@@ -177,7 +177,7 @@ engine main had in the night before (WebKit 2.54.1), on two busy machines (load 
   www.coop.ch show a bot check. The slowest was www.target.com with 13.5 s.
 - What users do next, by script on 143 of these pages (load, scroll, follow a link, Back; the script
   found no link on 65, mostly behind a consent dialog) and a search on 48 (27 with results, no field
-  found on 17): no crash. It led to #1026 and #1027, the scroll position after Back. github.com scrolls
+  found on 18): no crash. It led to #1026 and #1027, the scroll position after Back. github.com scrolls
   to the top once when its script takes over, here some 7 s after the load, natively in the first second.
 
 ## Verification on 2026-12-13
