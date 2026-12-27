@@ -209,7 +209,8 @@ await long.wait('at', '0');
 const longOrigin = await canvasOrigin(long.page);
 await long.page.mouse.move(longOrigin.x + 300, longOrigin.y + 300);
 for (let i = 0; i < 10; i++) await long.page.mouse.wheel(0, 300);
-const scrolled = Number((await long.wait('scrolled'))?.[2]);
+// On a loaded machine the page also reports a stop on the way
+const scrolled = Number((await long.wait('scrolled', '3000'))?.[2]);
 // The engine reports the position at most once a second
 await long.page.waitForTimeout(1500);
 await long.newTab(`${siteURL}empty`);
@@ -253,7 +254,8 @@ await restore.wait('at', '0');
 const restoreOrigin = await canvasOrigin(restore.page);
 await restore.page.mouse.move(restoreOrigin.x + 300, restoreOrigin.y + 300);
 for (let i = 0; i < 10; i++) await restore.page.mouse.wheel(0, 300);
-const restoreScrolled = Number((await restore.wait('scrolled'))?.[2]);
+// On a loaded machine the page also reports a stop on the way
+const restoreScrolled = Number((await restore.wait('scrolled', '3000'))?.[2]);
 await restore.selectTab(1);
 await restore.page.goto(stack.app());
 await restore.page.waitForFunction(() => document.getElementById('boot').hidden, null, {
