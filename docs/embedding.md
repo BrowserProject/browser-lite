@@ -325,7 +325,9 @@ the name of the picture, for example in another language.
 
 - The elements lie in the view's container as `div`s with ARIA attributes, text of a page is only
   ever text there. They take no pointer except on touch devices, where the finger of a user who
-  explores the screen has to find them; touches still go to the page.
+  explores the screen has to find them; fingers, mice and pens still go to the page.
+- The keyboard focus stays in the view whatever the page does. When you close a view that has it,
+  focus another one or your own UI: the browser would leave it with nothing.
 - Your own UI around the view stays yours to label, also the lists and dialogs you show for a page
   (`selectPopup`, `dialog` and the other handlers); those of `@browser-lite/ui` have roles and names.
 - Limits: [status.md](status.md) "Open: features", "Accessibility". Do not make the view the only

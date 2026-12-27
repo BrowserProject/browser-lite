@@ -16,17 +16,26 @@
 #include <WebCore/EventHandler.h>
 #include <WebCore/FocusController.h>
 #include <WebCore/FrameDestructionObserverInlines.h>
+#include <WebCore/HTMLElement.h>
 #include <WebCore/HTMLInputElement.h>
 #include <WebCore/HTMLNames.h>
 #include <WebCore/HTMLSelectElement.h>
+#include <WebCore/HTMLTableCellElement.h>
 #include <WebCore/HTMLTextFormControlElement.h>
 #include <WebCore/HitTestResult.h>
 #include <WebCore/LocalFrameInlines.h>
 #include <WebCore/LocalFrameView.h>
 #include <WebCore/NodeInlines.h>
 #include <WebCore/Page.h>
+#include <WebCore/RenderBoxInlines.h>
+#include <WebCore/RenderElementInlines.h>
+#include <WebCore/RenderInline.h>
+#include <WebCore/RenderLayer.h>
 #include <WebCore/RenderObject.h>
 #include <WebCore/RenderObjectInlines.h>
+#include <WebCore/RenderView.h>
+#include <WebCore/ShadowRoot.h>
+#include <WebCore/StyleComputedStyle+GettersInlines.h>
 #include <wtf/HashSet.h>
 #include <wtf/TZoneMallocInlines.h>
 #include <wtf/text/MakeString.h>
@@ -37,11 +46,18 @@ using namespace WebCore;
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(AccessibilityTree);
 
-// The most nodes the host gets. A page with more is mirrored around the part in view, from three
-// view heights above it to as many below, and follows it as it scrolls; where even that has more
-// nodes, less far. In view itself the first ones count
+// The most nodes the host gets
 static constexpr size_t maximumNodes = 5000;
-static constexpr float windowHeights[] = { 3, 1, 0 };
+
+// The part of a page with more nodes: this many view heights above and below the view. The first
+// part that has few enough is taken, of the last one the first nodes
+struct Part {
+    float heights;
+    // Only what has a size: a page may have thousands of empty elements in the part
+    bool sized;
+};
+static constexpr Part parts[] = { { 3, false }, { 3, true }, { 1, true }, { 0, true } };
+
 // Deeper elements are left out: the walk is recursive
 static constexpr unsigned maximumDepth = 200;
 static constexpr unsigned maximumTextLength = 10000;
@@ -78,11 +94,15 @@ struct Node {
 // One walk over the tree
 class Walk {
 public:
-    // heights: view heights around the view, no value for the whole page
-    Walk(IntSize viewSize, std::optional<float> heights)
-        : m_heights(heights)
-        , m_window(0, -heights.value_or(0) * viewSize.height(), viewSize.width(), (2 * heights.value_or(0) + 1) * viewSize.height())
+    // part: null for the whole page
+    Walk(IntSize viewSize, const Part* part)
+        : m_part(part)
+        , m_isLast(part == std::end(parts) - 1)
     {
+        if (part) {
+            m_top = -part->heights * viewSize.height();
+            m_bottom = (part->heights + 1) * viewSize.height();
+        }
     }
 
     // The id of the root, 0 when that part has more nodes than the host gets
@@ -101,11 +121,24 @@ private:
     void add(AccessibilityObject&, IntPoint parentOrigin, IntPoint documentOrigin, Vector<uint64_t>& siblings, unsigned depth);
     void addChildren(AccessibilityObject&, IntPoint origin, IntPoint documentOrigin, Vector<uint64_t>& siblings, unsigned depth);
 
+    void addOwned(AccessibilityObject&, IntPoint origin, IntPoint documentOrigin, Vector<uint64_t>& siblings, unsigned depth);
+    void addValidationMessage(AccessibilityObject&, IntPoint origin, Vector<uint64_t>& siblings);
+
+    // Of the part of a large page
+    bool isInPart(const FloatRect&, IntPoint documentOrigin) const;
+    bool contentIsInPart(const RenderBox&, IntPoint documentOrigin) const;
+    bool mayHaveContentInPart(AccessibilityObject&, bool isHere, IntPoint documentOrigin) const;
+    void findOutOfFlowBoxes(Document&, IntPoint documentOrigin);
+
     Vector<Node> m_nodes;
     HashSet<uint64_t> m_ids;
     Vector<AccessibilityTree::Document> m_documents;
-    const std::optional<float> m_heights;
-    const FloatRect m_window;
+    const Part* const m_part;
+    const bool m_isLast;
+    float m_top { 0 };
+    float m_bottom { 0 };
+    // Elements around the out-of-flow boxes in the part
+    HashSet<Ref<Element>> m_aroundOutOfFlow;
     bool m_overflow { false };
 };
 
@@ -225,7 +258,7 @@ static String roleOf(const AccessibilityObject& object)
         return "spinbutton"_s;
     // WebKit takes a list without markers for a layout, as Safari's users expect; its items stay
     // items, and Chrome, Firefox and valid ARIA have the list around them
-    if (object.isUnorderedList() || object.isOrderedList())
+    if ((object.isUnorderedList() || object.isOrderedList()) && !object.hasAttribute(HTMLNames::roleAttr))
         return "list"_s;
     auto role = object.computedRoleString();
     if (isEditableRoot(object) && (role.isEmpty() || role == "generic"_s || role == "group"_s))
@@ -326,6 +359,12 @@ static void appendStates(StringBuilder& json, AccessibilityObject& object)
     }
     if (role == AccessibilityRole::Summary || object.supportsExpanded())
         appendFlag(json, "expanded"_s, object.isExpanded());
+    else if (role == AccessibilityRole::PopUpButton || role == AccessibilityRole::ToggleButton) {
+        // WebKit has it only for the other buttons
+        auto& expanded = object.getAttribute(HTMLNames::aria_expandedAttr);
+        if (expanded == "true"_s || expanded == "false"_s)
+            appendFlag(json, "expanded"_s, expanded == "true"_s);
+    }
     if (!object.isEnabled() && takesDisabledState(object))
         appendFlag(json, "disabled"_s, true);
     if (object.supportsRequiredAttribute() && object.isRequired())
@@ -450,6 +489,9 @@ static String appendNames(StringBuilder& json, const AccessibilityObject& object
             break;
         }
     }
+    // Of a frame WebCore only takes the name its element has
+    if (name.isEmpty() && object.isWebArea())
+        name = object.document()->title();
     appendText(json, "name"_s, name);
     appendText(json, "description"_s, description);
     return name.isEmpty() ? content : String();
@@ -470,6 +512,101 @@ void Walk::addChildren(AccessibilityObject& object, IntPoint origin, IntPoint do
         if (m_overflow)
             return;
         add(downcast<AccessibilityObject>(child.get()), origin, documentOrigin, siblings, depth);
+    }
+}
+
+// A field has no children in the host: what it owns through ARIA (the list of a combobox) follows it
+void Walk::addOwned(AccessibilityObject& field, IntPoint origin, IntPoint documentOrigin, Vector<uint64_t>& siblings, unsigned depth)
+{
+    if (depth > maximumDepth)
+        return;
+    for (auto& owned : field.ownedObjects())
+        add(downcast<AccessibilityObject>(owned.get()), origin, documentOrigin, siblings, depth);
+}
+
+// The bubble that says what is wrong with a field, which WebCore has no role for: an alert after it
+void Walk::addValidationMessage(AccessibilityObject& field, IntPoint origin, Vector<uint64_t>& siblings)
+{
+    RefPtr element = dynamicDowncast<HTMLElement>(field.element());
+    RefPtr shadowRoot = element && element->isValidatedFormListedElement() ? element->userAgentShadowRoot() : nullptr;
+    RefPtr bubble = shadowRoot ? shadowRoot->lastElementChild() : nullptr;
+    CheckedPtr cache = field.axObjectCache();
+    if (!bubble || !cache || bubble->userAgentPart() != "-webkit-validation-bubble"_s)
+        return;
+    RefPtr object = cache->getOrCreate(*bubble);
+    if (!object || !m_ids.add(idOf(*object)).isNewEntry)
+        return;
+    siblings.append(idOf(*object));
+    Node node;
+    node.id = idOf(*object);
+    auto rect = placeOf(*object);
+    auto relative = rect.location() - origin;
+    node.json.append("{\"id\":"_s, node.id, ",\"role\":\"alert\",\"rect\":["_s, relative.width(), ',', relative.height(), ',', rect.width(), ',', rect.height(), ']');
+    node.text = bubble->textContent();
+    m_nodes.append(WTF::move(node));
+}
+
+bool Walk::isInPart(const FloatRect& rect, IntPoint documentOrigin) const
+{
+    return rect.maxY() + documentOrigin.y() >= m_top && rect.y() + documentOrigin.y() <= m_bottom;
+}
+
+static bool clipsContent(const RenderBox& box)
+{
+    return box.hasNonVisibleOverflow() && box.style().overflowY() != Overflow::Visible;
+}
+
+// Whether a box or what overflows it lies in the part
+bool Walk::contentIsInPart(const RenderBox& box, IntPoint documentOrigin) const
+{
+    if (isInPart(box.absoluteBoundingBoxRect(), documentOrigin))
+        return true;
+    if (!box.hasRenderOverflow() || clipsContent(box))
+        return false;
+    auto overflow = unionRect(box.layoutOverflowRect(), box.visualOverflowRect());
+    box.flipForWritingMode(overflow);
+    return isInPart(box.localToAbsoluteQuad(FloatRect { overflow }).boundingBox(), documentOrigin);
+}
+
+// Of an object that has no size or is outside the part (isHere false) by its own place: whether
+// something in it may be to see there. True where only a walk over its children can tell
+bool Walk::mayHaveContentInPart(AccessibilityObject& object, bool isHere, IntPoint documentOrigin) const
+{
+    RefPtr element = object.element();
+    if (element && (m_aroundOutOfFlow.contains(*element) || element->hasAttributeWithoutSynchronization(HTMLNames::aria_ownsAttr)))
+        return true;
+    CheckedPtr renderer = object.renderer();
+    if (!renderer)
+        return true;
+    if (renderer->isRenderTableRow() && element) {
+        for (RefPtr child = element->firstElementChild(); child; child = child->nextElementSibling()) {
+            if (RefPtr cell = dynamicDowncast<HTMLTableCellElement>(*child); cell && cell->rowSpan() > 1)
+                return true;
+        }
+    }
+    if (CheckedPtr box = dynamicDowncast<RenderBox>(*renderer))
+        return isHere ? !clipsContent(*box) : contentIsInPart(*box, documentOrigin);
+    // Blocks and floats in an inline element are not part of its lines
+    return is<RenderInline>(*renderer) && element && element->firstElementChild();
+}
+
+// An out-of-flow box may lie far from the elements around it, whose overflow it is no part of
+void Walk::findOutOfFlowBoxes(Document& document, IntPoint documentOrigin)
+{
+    CheckedPtr view = document.renderView();
+    CheckedPtr<RenderLayer> layer = view ? view->layer() : nullptr;
+    while (layer) {
+        CheckedPtr box = dynamicDowncast<RenderBox>(layer->renderer());
+        if (box && box->isOutOfFlowPositioned() && contentIsInPart(*box, documentOrigin)) {
+            for (RefPtr element = box->element(); element && m_aroundOutOfFlow.add(*element).isNewEntry; element = element->parentElementInComposedTree()) { }
+        }
+        CheckedPtr<RenderLayer> next = layer->firstChild();
+        while (layer && !next) {
+            next = layer->nextSibling();
+            if (!next)
+                layer = layer->parent();
+        }
+        layer = next;
     }
 }
 
@@ -500,18 +637,20 @@ void Walk::add(AccessibilityObject& object, IntPoint parentOrigin, IntPoint docu
             rect.setLocation(frameView->frameRect().location());
     } else
         rect = placeOf(object);
-    if (m_heights && depth && !rect.isEmpty()) {
-        FloatRect inView = rect;
-        if (isDocument)
-            inView.setLocation(documentOrigin);
-        else
-            inView.moveBy(documentOrigin);
-        if (inView.maxY() < m_window.y() || inView.y() > m_window.maxY())
+    // Left out again without something in it
+    bool isAround = false;
+    if (m_part && isDocument) {
+        if (depth && !isInPart(IntRect { { }, rect.size() }, documentOrigin))
+            return;
+    } else if (m_part) {
+        bool isHere = isInPart(rect, documentOrigin);
+        isAround = !isHere || (m_part->sized && rect.isEmpty());
+        if (isAround && (object.isStaticText() || !mayHaveContentInPart(object, isHere, documentOrigin)))
             return;
     }
 
     if (m_nodes.size() >= maximumNodes) {
-        m_overflow = m_heights != 0.f;
+        m_overflow = !m_isLast;
         return;
     }
     auto id = idOf(object);
@@ -551,6 +690,8 @@ void Walk::add(AccessibilityObject& object, IntPoint parentOrigin, IntPoint docu
             m_documents.append({ id, *frameView, std::nullopt });
             childOrigin = { };
             childDocumentOrigin = documentOrigin - toIntSize(frameView->scrollPosition());
+            if (m_part)
+                findOutOfFlowBoxes(*object.document(), childDocumentOrigin);
         }
         addChildren(object, childOrigin, childDocumentOrigin, node.children, depth + 1);
         if (!isDocument && node.children.size() == 1 && m_nodes.last().isText && m_nodes.last().id == node.children.first()) {
@@ -560,6 +701,14 @@ void Walk::add(AccessibilityObject& object, IntPoint parentOrigin, IntPoint docu
             node.text = text.text;
             node.children.clear();
         }
+    }
+    if (isAround && node.children.isEmpty() && node.text.isEmpty()) {
+        m_nodes.removeLast();
+        m_ids.remove(id);
+        siblings.removeLast();
+        if (isField)
+            addOwned(object, parentOrigin, documentOrigin, siblings, depth + 1);
+        return;
     }
 
     bool hasContent = !node.children.isEmpty() || !node.text.isEmpty();
@@ -576,6 +725,9 @@ void Walk::add(AccessibilityObject& object, IntPoint parentOrigin, IntPoint docu
     } else if (axRole == AccessibilityRole::Heading)
         appendNumber(node.json, "level"_s, object.headingLevel());
     m_nodes[index] = WTF::move(node);
+    if (isField)
+        addOwned(object, parentOrigin, documentOrigin, siblings, depth + 1);
+    addValidationMessage(object, parentOrigin, siblings);
 }
 
 // The JSON of the nodes of a walk, relations only to nodes the host has
@@ -661,14 +813,31 @@ void AccessibilityTree::timerFired()
     m_timer.startOneShot(due - now);
 }
 
-// The node for the focused element, or the nearest one around it, 0 without a focus
-uint64_t AccessibilityTree::focusedNode() const
+// The page went to a part of itself (a table of contents, a link that skips the navigation)
+void AccessibilityTree::scrolledTo(AccessibilityObject& object)
+{
+    m_target = idOf(object);
+    changed();
+}
+
+// The node for the focused element, or the nearest one around it. Without a focus where a link into
+// the page led to, else the document of the frame that has the keyboard, 0 for the page's own
+uint64_t AccessibilityTree::focusedNode()
 {
     RefPtr frame = m_view.page().focusController().focusedOrMainFrame();
     RefPtr document = frame ? frame->document() : nullptr;
     RefPtr element = document ? document->focusedElement() : nullptr;
-    CheckedPtr cache = element ? document->axObjectCache() : nullptr;
-    RefPtr object = cache ? cache->getOrCreate(*element) : nullptr;
+    CheckedPtr cache = document ? document->axObjectCache() : nullptr;
+    RefPtr<AccessibilityObject> object;
+    if (cache && element) {
+        m_target = 0;
+        object = cache->getOrCreate(*element);
+    } else if (cache) {
+        if (m_target)
+            object = cache->objectForID(AXID { m_target });
+        if (!object && !frame->isMainFrame())
+            object = cache->getOrCreate(document->renderView());
+    }
     while (object && !m_sent.contains(idOf(*object)))
         object = object->parentObject();
     return object ? idOf(*object) : 0;
@@ -679,7 +848,7 @@ String AccessibilityTree::movesJSON()
 {
     StringBuilder json;
     auto focus = focusedNode();
-    if (focus != std::exchange(m_sentFocus, focus))
+    if (std::exchange(m_sentFocus, focus) != focus)
         json.append(",\"focus\":"_s, focus);
     StringBuilder scrolls;
     for (auto& document : m_documents) {
@@ -725,12 +894,12 @@ void AccessibilityTree::update()
     std::optional<Walk> walk;
     uint64_t rootID = 0;
     if (m_largeDocument != documentID)
-        rootID = walk.emplace(m_view.size(), std::nullopt).run(*root);
-    for (float heights : windowHeights) {
+        rootID = walk.emplace(m_view.size(), nullptr).run(*root);
+    for (auto& part : parts) {
         if (rootID)
             break;
         m_largeDocument = documentID;
-        rootID = walk.emplace(m_view.size(), heights).run(*root);
+        rootID = walk.emplace(m_view.size(), &part).run(*root);
     }
 
     HashMap<uint64_t, String> current;
@@ -820,9 +989,16 @@ void AccessibilityTree::perform(uint64_t node, const String& action, double x, d
     if (action == "press"_s)
         press(m_view, *object);
     else if (action == "focus"_s) {
+        // The page may refuse it or move it on: the host gets the outcome in any case
+        m_sentFocus = std::nullopt;
+        changed();
+        m_target = 0;
         if (object->isWebArea()) {
-            if (RefPtr document = object->document())
+            RefPtr document = object->document();
+            if (RefPtr frame = document ? document->frame() : nullptr) {
+                m_view.page().focusController().setFocusedFrame(frame.get());
                 document->setFocusedElement(nullptr);
+            }
         } else if (object->canSetFocusAttribute() && !object->isFocused())
             object->setFocused(true);
     } else if (action == "scroll"_s) {

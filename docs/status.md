@@ -204,8 +204,12 @@ Real devices on BrowserStack, demo builds of the working tree:
 
 - Screen readers and other assistive technology get the pages once their user turned the support on
   (#960 to #965): headings, landmarks, links, lists, tables, fields, widgets, dialogs, live regions
-  and frames, with the focus, the caret, presses and scrolling in both directions. Compared with the
-  same page in Chromium, Firefox and WebKit by `core/accessibility-test.mjs`. On Chrome for Windows,
+  and frames, with the focus, the caret, presses and scrolling in both directions. Roles, names and
+  states of a test page are compared with those Playwright reads from it in Chromium, Firefox and
+  WebKit (`core/accessibility-test.mjs`). With keys and Chromium's accessibility tree alone these
+  worked (2026-12-27): search on Wikipedia, an article by its headings and table of contents, a form
+  with errors, 18 examples of the ARIA Authoring Practices (menus, dialog, comboboxes, tabs, table,
+  grids, tree, listboxes, sliders and others) and two shops up to the cart. On Chrome for Windows,
   Safari on macOS, an iPhone 15 and a Galaxy S25 (2026-12-26) the elements are there in their order,
   Tab moves the focus, bringing an element into view scrolls the page, and a real finger clicks once
   and opens the keyboard of a field.
@@ -2449,7 +2453,10 @@ browser (Safari keeps Cmd+L, T and W for itself).
   the elements take no pointer, so reading what is under it finds the canvas; an element that a
   scroll box inside the page hides comes into view with a press or the focus, not while reading;
   `Element.ariaNotify()`, spelling errors, text selected outside fields and the addresses of links
-  are not passed on; of a page with more than 5000 nodes only the part around the view is there.
+  are not passed on; tooltips do not show over the elements of a touch device; of a page with more
+  than 5000 nodes only the part around the view is there, of a view with more the first 5000, and where
+  the part has too many, elements without a size are left out first; roles and content that WebCore
+  itself keeps too long (seen with random changes on extreme pages) are wrong in the mirror too.
 - Extensions: no blocking or observing of requests (an engine export for WebCore's content
   extensions or a URL filter; for privacy, not speed: refusing the 3500 hosts of an ad server list
   at the relay changed the load times of CNN, weather.com, Spiegel, NZZ, Yahoo and 20min by no

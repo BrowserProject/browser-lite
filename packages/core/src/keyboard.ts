@@ -122,6 +122,9 @@ export function isOnScreenEnter(e: KeyLike): boolean {
   return e.key === 'Enter' && !e.code && !modifierBits(e);
 }
 
+// How long the on-screen keyboard of iOS takes to open
+const KEYBOARD_OPENS_MS = 700;
+
 /**
  * @internal The traits of the IME field (`ImeTraits`). iOS gives its on-screen keyboard the traits
  * and decides the automatic capital from the text before the caret only when an element gains
@@ -131,19 +134,26 @@ export function isOnScreenEnter(e: KeyLike): boolean {
  * and iPad `refresh` moves the focus through a second field and back when the traits or the text
  * differ from those of the last focus, or the user typed since (`typed`). WebKit then starts a new
  * input session with them and keeps the keyboard open, as the focus only moves from one field to
- * another. Changes within one task lead to one such focus at most.
+ * another. Changes within one task lead to one such focus at most. Right after the field got the
+ * focus the keyboard is not open yet and such a move would keep it closed: `opening` puts it off.
  */
 export function imeTraits(
   ime: HTMLTextAreaElement,
   signal: AbortSignal,
-): { set: (traits: ImeTraits) => void; refresh: () => void; typed: () => void } {
+): {
+  set: (traits: ImeTraits) => void;
+  refresh: () => void;
+  typed: () => void;
+  opening: () => void;
+} {
   const apply = (traits: ImeTraits) => {
     ime.enterKeyHint = traits.enterKeyHint;
     ime.setAttribute('autocapitalize', traits.autocapitalize);
     ime.setAttribute('autocorrect', traits.autocorrect ? 'on' : 'off');
     ime.spellcheck = traits.spellcheck;
   };
-  if (!appleMobileHost()) return { set: apply, refresh: () => {}, typed: () => {} };
+  if (!appleMobileHost())
+    return { set: apply, refresh: () => {}, typed: () => {}, opening: () => {} };
   const state = () =>
     [
       ime.enterKeyHint,
@@ -162,6 +172,7 @@ export function imeTraits(
     { signal },
   );
   let pending = false;
+  let openAt = 0;
   const check = () => {
     pending = false;
     if (state() === focused || ime.inputMode === 'none' || document.activeElement !== ime) return;
@@ -178,7 +189,9 @@ export function imeTraits(
   const refresh = () => {
     if (pending) return;
     pending = true;
-    queueMicrotask(check);
+    const wait = openAt - performance.now();
+    if (wait > 0) setTimeout(check, wait);
+    else queueMicrotask(check);
   };
   return {
     set: (traits) => {
@@ -188,6 +201,9 @@ export function imeTraits(
     refresh,
     typed: () => {
       focused = null;
+    },
+    opening: () => {
+      openAt = performance.now() + KEYBOARD_OPENS_MS;
     },
   };
 }
@@ -471,6 +487,8 @@ export function createImeField(
   forget: () => void;
   setContext: (text: FieldText) => void;
   setTraits: (traits: ImeTraits) => void;
+  /** The user's gesture is about to focus the field: its on-screen keyboard opens. */
+  openKeyboard: () => void;
   /** Keys, the menu key and paste of another element go to the page as well. */
   forward: (element: HTMLElement) => void;
 } {
@@ -755,6 +773,10 @@ export function createImeField(
     forget: () => forget(),
     setContext,
     setTraits: traits.set,
+    openKeyboard: () => {
+      traits.opening();
+      if (ime.inputMode === 'none') ime.inputMode = 'text';
+    },
     forward: (element) => {
       for (const listen of forwarded) listen(element);
     },

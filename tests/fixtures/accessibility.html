@@ -39,6 +39,12 @@ Two</textarea>
 <div role="tabpanel" aria-label="List">Panel text</div>
 <div id="menu" role="menu" aria-label="Actions" tabindex="0" aria-activedescendant="m1"><div role="menuitem" id="m1">Cut</div><div role="menuitem" id="m2">Copy</div><div role="menuitemcheckbox" aria-checked="true" id="m3">Wrap</div></div>
 <div role="tree" aria-label="Files"><div role="treeitem" aria-expanded="true" aria-level="1">src<div role="group"><div role="treeitem" aria-level="2">main.c</div></div></div></div>
+<ul role="tree" aria-label="Pages"><li role="none"><a role="treeitem" href="#t1" aria-level="1" aria-expanded="true" aria-owns="below">Parts</a><ul id="below" role="group"><li role="none"><a role="treeitem" href="#t2" aria-level="2">Wheel</a></li></ul></li></ul>
+<ul role="listbox" aria-label="Colours"><li role="option" aria-selected="true">Green</li><li role="option" aria-selected="false">Black</li></ul>
+<button type="button" aria-haspopup="menu" aria-expanded="false">Account</button><button type="button" aria-pressed="false" aria-expanded="true">Pin</button>
+<div hidden><input role="combobox" aria-label="Town" aria-owns="towns"></div>
+<label for="town">Town</label><input id="town" role="combobox" aria-expanded="true" aria-owns="streets"><ul id="towns" role="listbox" aria-label="Towns"><li role="option" aria-selected="false">Bern</li></ul>
+<ul id="streets" role="listbox" aria-label="Streets"><li role="option" aria-selected="false">Main street</li></ul>
 <div id="edit" contenteditable role="textbox" aria-label="Letter">Dear <b>you</b></div>
 <button id="open" type="button" aria-haspopup="dialog">Open dialog</button>
 <dialog id="dialog" aria-label="Sure"><p>Really?</p><button id="yes">Yes</button></dialog>
@@ -47,7 +53,8 @@ Two</textarea>
 <p lang="de">Guten Tag</p>
 <blockquote>Quoted</blockquote><hr>
 <iframe id="frame" title="Inner page" width="300" height="80" srcdoc="<h3>Inside</h3><button onclick='parent.log(1)'>Inner button</button>"></iframe>
-<article class="far" aria-label="Far away"><p id="farText">Far text</p><button id="far">Far button</button></article>
+<form id="check"><input id="must" aria-label="Must" required><button id="try">Try</button></form>
+<article class="far" aria-label="Far away"><p><a id="down" href="#target">Down</a></p><h2 id="target">The part below</h2><p id="farText">Far text</p><button id="far">Far button</button></article>
 </main><footer><p>The end</p></footer>
 <script>
 const events=[]; window.log=(x)=>events.push(x);

@@ -3,7 +3,7 @@
 // plain keys (a hardware keyboard) type beside it.
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { createImeField } from '../dist/keyboard.js';
+import { createImeField, imeTraits } from '../dist/keyboard.js';
 
 /** The hidden text area: value, selection and events are all the field needs of the DOM. */
 class FakeField extends EventTarget {
@@ -382,4 +382,33 @@ test('IME field: a selection of assistive technology moves the one of the page',
     [-6, -5],
     [3, -2],
   ]);
+});
+
+test('iPad: the focus that gives the keyboard new traits waits until it is open', (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { navigator } = globalThis;
+  let now = 5000;
+  t.mock.method(performance, 'now', () => now);
+  Object.defineProperty(globalThis, 'navigator', {
+    configurable: true,
+    value: { userAgent: 'iPad', platform: 'iPad', maxTouchPoints: 5 },
+  });
+  const ime = new FakeField();
+  let moves = 0;
+  const relay = Object.assign(new FakeField(), { focus: () => moves++, remove() {} });
+  ime.focus = () => {};
+  ime.after = () => {};
+  globalThis.document = { createElement: () => relay, activeElement: ime };
+  t.after(() => {
+    Object.defineProperty(globalThis, 'navigator', { configurable: true, value: navigator });
+    delete globalThis.document;
+  });
+  const traits = imeTraits(ime, new AbortController().signal);
+  traits.opening();
+  traits.set({ enterKeyHint: 'go', autocapitalize: 'none', autocorrect: false, spellcheck: false });
+  t.mock.timers.tick(600);
+  assert.equal(moves, 0, 'not while it opens');
+  now += 700;
+  t.mock.timers.tick(200);
+  assert.equal(moves, 1, 'once it is open');
 });

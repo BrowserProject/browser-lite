@@ -18,7 +18,7 @@ new file mode 100644
 index 000000000..56f3ac4b0
 --- /dev/null
 +++ b/Source/WebCore/accessibility/wasm/AXObjectCacheWasm.cpp
-@@ -0,0 +1,77 @@
+@@ -0,0 +1,79 @@
 +/*
 + * Copyright (C) 2026 browser-lite contributors.
 + *
@@ -81,8 +81,10 @@ index 000000000..56f3ac4b0
 +        postPlatformNotification(*object, AXNotification::LoadComplete);
 +}
 +
-+void AXObjectCache::handleScrolledToAnchor(const Node&)
++void AXObjectCache::handleScrolledToAnchor(const Node& node)
 +{
++    if (RefPtr object = AccessibilityObject::firstAccessibleObjectFromNode(&node))
++        postPlatformNotification(*object, AXNotification::ScrolledToAnchor);
 +}
 +
 +void AXObjectCache::platformHandleFocusedUIElementChanged(AccessibilityObject*, AccessibilityObject* newFocus)

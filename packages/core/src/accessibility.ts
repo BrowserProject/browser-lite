@@ -5,6 +5,7 @@
 // with them goes to the engine. Everything of the page arrives as text: names of elements and
 // attributes, roles and tokens come from the fixed lists below.
 
+import type { PointerSurface } from './pointer-surface.js';
 import { appleMobileHost } from './util.js';
 
 /** Values an ARIA attribute takes. */
@@ -106,10 +107,16 @@ export interface MirrorHost {
   isFocused(): boolean;
   /** Sends an action of assistive technology on a node to the engine. */
   act(node: number, action: 'press' | 'focus' | 'scroll' | 'select', x?: number, y?: number): void;
-  /** Asks for the context menu at a point of the view. */
-  contextMenu(x: number, y: number): void;
+  /** Asks for the context menu at a point of the view, touch: for the long press of a finger. */
+  contextMenu(x: number, y: number, touch: boolean): void;
   /** Forwards the keys and the clipboard of an element to the page. */
   forwardInput(element: HTMLElement): void;
+  /** What takes the pointer for the view. */
+  readonly surface: PointerSurface;
+  /** The user pressed a field of the page: the keyboard field may open the on-screen keyboard. */
+  expectField(): void;
+  /** The keyboard field stands for another field of the page: it takes the text of that one. */
+  fieldChanged(): void;
   /** Input of the user in the page. */
   userInput(): void;
 }
@@ -162,7 +169,7 @@ export function attributesOf(node: TreeNode, idOf: (node: number) => string): Ma
 
 // The click of a tap comes within 300 ms after the finger lifted (a double tap could zoom), the
 // context menu of a long press 500 ms after it came down
-const AFTER_TAP_MS = 700;
+const AFTER_POINTER_MS = 700;
 
 const PLACED = 'position:absolute;margin:0;padding:0;border:0;';
 
@@ -174,14 +181,15 @@ export class AccessibilityMirror {
   private root = 0;
   /** Node with the page's focus, 0 without one: the engine's last, or the host's since then. */
   private focus = 0;
-  private engineFocus = 0;
   /** The mirror moves the host's focus itself: no action for the engine. */
   private moving = false;
   /** The keyboard field stands for this node. */
   private fieldNode = 0;
   private fieldAttributes = new Map<string, string>();
-  /** When a finger last came down, moved or lifted. */
-  private touched = Number.NEGATIVE_INFINITY;
+  /** The elements take the pointer instead of the canvas under them. */
+  private takesPointer = false;
+  /** When a pointer was last pressed: its down, up and the moves between them. */
+  private pressedAt = Number.NEGATIVE_INFINITY;
   private readonly lifetime = new AbortController();
 
   constructor(
@@ -190,55 +198,46 @@ export class AccessibilityMirror {
   ) {
     const { layer } = this;
     layer.setAttribute('data-bl-accessibility', String(host.id));
+    // It takes the focus between two events of an update (hold)
+    layer.tabIndex = -1;
     host.field.id ||= this.elementId(0);
     host.forwardInput(layer);
     layer.addEventListener('keydown', (e) => this.key(e), { capture: true });
     layer.addEventListener('focusin', (e) => {
       const id = this.nodeOf(e.target);
-      if (this.moving || !id || id === this.focus) return;
-      this.focus = id;
+      if (this.moving || !id) return;
       host.userInput();
+      if (id === this.focus) return;
+      this.focus = id;
       host.act(id, 'focus');
     });
     layer.addEventListener('click', (e) => this.click(e));
     layer.addEventListener('contextmenu', (e) => this.contextMenu(e), { capture: true });
     layer.addEventListener('scroll', (e) => this.scrolled(e), { capture: true });
-    // Fingers belong to the page like on the canvas, which captures them; iOS leaves a finger with
-    // the element it came down on, so all its events go on from here. Assistive technology
-    // that explores by touch finds the elements only if they take pointers. The mouse events and the
-    // click that follow a tap would be a second one. (A touchstart listener could prevent them, but
-    // iOS then gives VoiceOver's double tap to it instead of a click)
-    for (const type of [
-      'pointerdown',
-      'pointermove',
-      'pointerup',
-      'pointercancel',
-      'wheel',
-    ] as const)
-      layer.addEventListener(
-        type,
-        (e) => {
-          if (e instanceof PointerEvent && e.pointerType !== 'touch') return;
-          const Event = e.constructor as typeof PointerEvent;
-          if (!canvas.dispatchEvent(new Event(e.type, e))) e.preventDefault();
-        },
-        { passive: false },
-      );
+    // Fingers, mice and pens belong to the page like on the canvas. Assistive technology that
+    // explores by touch finds the elements only if they take the pointer, the browser then gives
+    // them all others too. The mouse events and the click that follow a press would be a second
+    // one. (A touchstart listener could prevent them, but iOS then gives VoiceOver's double tap to
+    // it instead of a click)
     const { signal } = this.lifetime;
+    host.surface.cover(layer, {
+      takes: (e) => this.takesPointer && e.type !== 'contextmenu',
+      signal,
+    });
     for (const type of ['pointerdown', 'pointermove', 'pointerup'] as const)
       document.addEventListener(
         type,
         (e) => {
-          if (e.pointerType === 'touch') this.touched = performance.now();
+          if (type !== 'pointermove' || e.buttons) this.pressedAt = performance.now();
         },
         { capture: true, signal },
       );
-    layer.addEventListener('mousedown', (e) => this.fromFinger() && e.preventDefault());
+    layer.addEventListener('mousedown', (e) => this.followsPointer() && e.preventDefault());
   }
 
-  /** An event that follows a tap, which the page has already. */
-  private fromFinger(): boolean {
-    return performance.now() - this.touched < AFTER_TAP_MS;
+  /** An event that follows a press of the pointer, which the page has already. */
+  private followsPointer(): boolean {
+    return this.takesPointer && performance.now() - this.pressedAt < AFTER_POINTER_MS;
   }
 
   private elementId(node: number): string {
@@ -254,7 +253,10 @@ export class AccessibilityMirror {
     return this.layer.contains(element);
   }
 
-  /** Puts the elements over the canvas (also after a resize), or takes them out with it. */
+  /**
+   * Puts the elements over the canvas (also after a resize), or takes them out with it. Hidden
+   * elements cannot have the focus: the keyboard field keeps it for them.
+   */
   place(width: number, height: number): void {
     const { canvas, layer } = this;
     const parent = canvas.parentElement;
@@ -267,15 +269,19 @@ export class AccessibilityMirror {
       (parent.querySelector(`:scope > [data-bl-tiles="${this.host.id}"]`) ?? this.host.field).after(
         layer,
       );
-    const touch = matchMedia('(pointer: coarse)').matches;
+    this.takesPointer = matchMedia('(pointer: coarse)').matches;
+    const hidden = canvas.style.display === 'none';
+    const focused = this.host.isFocused();
+    if (hidden && focused) this.focusOn(this.host.field);
     layer.style.cssText =
       `${PLACED}left:${canvas.offsetLeft}px;top:${canvas.offsetTop}px;` +
       `width:${width}px;height:${height}px;` +
-      `display:${canvas.style.display === 'none' ? 'none' : 'block'};` +
+      `display:${hidden ? 'none' : 'block'};cursor:${this.host.surface.cursor || 'auto'};` +
       'overflow:hidden;contain:strict;opacity:0;user-select:none;-webkit-user-select:none;' +
-      `touch-action:none;pointer-events:${touch ? 'auto' : 'none'};` +
+      `touch-action:none;pointer-events:${this.takesPointer ? 'auto' : 'none'};` +
       'font:16px/1.2 sans-serif;white-space:pre-wrap';
     this.restoreScroll();
+    if (!hidden && focused) this.moveFocus();
   }
 
   /** Changes of the tree (engine event `accessibility`). */
@@ -303,22 +309,27 @@ export class AccessibilityMirror {
       entry.scroll = [x as number, y as number];
       showScroll(entry);
     }
-    // The last event of an update completes it
-    if (data.root === undefined && data.focus === undefined) return;
-    // Only a new focus of the page: an update on the way knows nothing of one that assistive
-    // technology moved meanwhile
-    const focus = data.focus === undefined ? this.engineFocus : Number(data.focus) || 0;
-    const moved = focus !== this.engineFocus;
-    this.engineFocus = focus;
-    if (moved) this.focus = focus;
+    // The last event of an update completes it. Until then the page's focus may be on its way
+    if (data.root === undefined && data.focus === undefined) {
+      if (focused && !this.host.isFocused()) this.focusOn(this.layer);
+      return;
+    }
+    // Without a new one the focus stays where assistive technology may have moved it meanwhile
+    if (data.focus !== undefined) this.focus = Number(data.focus) || 0;
     this.showField();
-    if (focused && (moved || newRoot || !this.host.isFocused())) this.moveFocus();
+    const lost = !this.host.isFocused() || document.activeElement === this.layer;
+    if (focused && (data.focus !== undefined || newRoot || lost)) this.moveFocus();
   }
 
   /** Puts the host's focus where the page's is; before the first tree into the keyboard field. */
   moveFocus(): void {
-    const target =
-      (!this.fieldNode && this.entries.get(this.focus || this.root)?.element) || this.host.field;
+    const target = this.fieldNode
+      ? undefined
+      : (this.entries.get(this.focus) ?? this.entries.get(this.root));
+    this.focusOn(target?.element ?? this.host.field);
+  }
+
+  private focusOn(target: HTMLElement): void {
     if (document.activeElement === target) return;
     this.moving = true;
     // The page decides what scrolls, and a node may have the focus that is not focusable itself
@@ -458,8 +469,12 @@ export class AccessibilityMirror {
     }
     const attributes = this.attributes(node);
     attributes.delete('tabindex');
+    // The keyboard field is a text area, also for a field of one line
+    if (/^(textbox|searchbox)$/.test(attributes.get('role') ?? '') && node.multiline !== true)
+      attributes.set('aria-multiline', 'false');
     this.setFieldAttributes(attributes);
     this.apply(node);
+    if (previous !== fieldNode) this.host.fieldChanged();
   }
 
   private setFieldAttributes(attributes: Map<string, string>): void {
@@ -469,25 +484,28 @@ export class AccessibilityMirror {
     this.fieldAttributes = setAttributes(field, this.fieldAttributes, attributes);
   }
 
-  /** A click without a finger is one of assistive technology. */
+  /** A click without a pointer is one of assistive technology. */
   private click(e: MouseEvent): void {
     const id = this.nodeOf(e.target);
     if (!id) return;
     e.preventDefault();
-    if (this.entries.get(id)?.node?.editable === true) this.focusField();
-    if (this.fromFinger()) return;
+    const node = this.entries.get(id)?.node;
+    if (node?.editable === true && node.readonly !== true) this.focusField();
+    if (this.followsPointer()) return;
     this.host.userInput();
     this.host.act(id, 'press');
   }
 
   /**
    * The keyboard field gets the focus within the user's gesture: iOS opens its keyboard only then,
-   * and not for a field that has the focus already (the page's answer to a tap may come first).
+   * and not for a field that has the focus already (the page's answer to a tap may come first) or
+   * had no keyboard when it got it.
    */
   private focusField(): void {
     const { field } = this.host;
     this.moving = true;
     if (appleMobileHost()) field.blur();
+    this.host.expectField();
     field.focus({ preventScroll: true });
     this.moving = false;
   }
@@ -504,10 +522,12 @@ export class AccessibilityMirror {
   private contextMenu(e: MouseEvent): void {
     const id = this.nodeOf(e.target);
     const element = this.entries.get(id)?.element;
-    // The long press of a finger opened the menu already (services/devices/touch.ts)
-    if (this.fromFinger()) {
+    const layer = this.layer.getBoundingClientRect();
+    if (this.followsPointer()) {
       e.preventDefault();
       e.stopPropagation();
+      const touch = (e as PointerEvent).pointerType === 'touch';
+      this.host.contextMenu(e.clientX - layer.left, e.clientY - layer.top, touch);
       return;
     }
     // The menu key goes to the page (host.forwardInput)
@@ -515,10 +535,10 @@ export class AccessibilityMirror {
     e.preventDefault();
     e.stopPropagation();
     const rect = element.getBoundingClientRect();
-    const layer = this.layer.getBoundingClientRect();
     this.host.contextMenu(
       rect.left - layer.left + rect.width / 2,
       rect.top - layer.top + rect.height / 2,
+      false,
     );
   }
 }

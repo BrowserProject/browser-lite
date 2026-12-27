@@ -127,6 +127,8 @@ const OWN = [
     ['group "Day"', 'spinbutton "month"', 'spinbutton "day"', 'spinbutton "year"'],
   ],
   [/^textbox "Hue"$/, ['button "Hue"']],
+  // WebKit and Chromium tell that a required field is empty, Playwright reads aria-invalid only
+  [/^textbox "Must"$/, ['textbox "Must" [invalid]']],
   [/^option "(Small|Large)"/, []],
 ];
 // The summary of closed details is its text in Playwright's snapshot
@@ -139,7 +141,7 @@ const wanted = elements(snapshot).flatMap(
 );
 // The frame, whose elements the snapshot of the outer page leaves out
 wanted.splice(
-  wanted.indexOf('article "Far away"'),
+  wanted.indexOf('textbox "Must" [invalid]'),
   0,
   'group "Inner page"',
   ...elements(await native.frameLocator('iframe').locator('html').ariaSnapshot()),
@@ -375,6 +377,10 @@ await equal(
   () => page("document.querySelector('#name').value"),
   'Joea',
 );
+check(
+  'one line, although the keyboard field is a text area',
+  (await field.getAttribute('aria-multiline')) === 'false',
+);
 await page("document.querySelector('#edit').focus()");
 await equal('an editable element', async () => (await state()).slice(0, 4), [
   true,
@@ -393,6 +399,17 @@ check(
   (await mirror.locator('[aria-owns]').count()) === 0,
 );
 await equal('the field is hidden again', () => field.getAttribute('aria-hidden'), 'true');
+
+// A combobox that owns its list, which its text field cannot have inside
+await press(by('combobox', 'Town'));
+await appears('the list of a combobox', by('listbox', 'Streets'));
+
+// A form of the page with an error of its fields
+await press(by('button', 'Try'));
+await equal('a form with an error focuses the field', async () => (await state())[1], 'Must');
+await appears('what is wrong is said', mirror.getByRole('alert').filter({ hasText: /\S/ }));
+await tab.keyboard.type('x');
+await equal('and goes with the error', () => mirror.getByRole('alert').count(), 0);
 
 // ------------------------------------------------------------ Changes and scrolling
 
@@ -433,6 +450,14 @@ await equal(
 );
 await press(by('button', 'Far button'));
 await equal('and takes a press', events, ['far']);
+await press(by('link', 'Down'));
+await equal(
+  'a link into the page leads there, for the host too',
+  focused,
+  'heading The part below',
+);
+await tab.keyboard.press('Tab');
+await equal('and Tab goes on from there', focused, 'button Far button');
 await page('scrollTo(0, 0)');
 await equal(
   'a scroll of the page moves the elements',

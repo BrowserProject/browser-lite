@@ -50,6 +50,7 @@ public:
 
     // Something of the page may have changed, or the view became visible
     void changed();
+    void scrolledTo(WebCore::AccessibilityObject&);
     // The host's assistive technology acts on a node (bl_accessibility_action)
     void perform(uint64_t node, const String& action, double x, double y);
 
@@ -58,14 +59,17 @@ private:
     void update();
     void sendMoves();
     String movesJSON();
-    uint64_t focusedNode() const;
+    uint64_t focusedNode();
     RefPtr<WebCore::AccessibilityObject> objectFor(uint64_t node) const;
 
     WebView& m_view;
     RunLoop::Timer m_timer;
     // Node id to its JSON as the host has it
     HashMap<uint64_t, String> m_sent;
-    uint64_t m_sentFocus { 0 };
+    // No value: the host waits for the outcome of its own change
+    std::optional<uint64_t> m_sentFocus { 0 };
+    // Where a link into the page led to, 0 once an element has the focus
+    uint64_t m_target { 0 };
     Vector<Document> m_documents;
     // The root of a document with more nodes than the host gets
     uint64_t m_largeDocument { 0 };

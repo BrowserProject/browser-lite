@@ -1,0 +1,30 @@
+diff --git a/Source/WebCore/accessibility/AccessibilityNodeObject.cpp b/Source/WebCore/accessibility/AccessibilityNodeObject.cpp
+--- a/Source/WebCore/accessibility/AccessibilityNodeObject.cpp
++++ b/Source/WebCore/accessibility/AccessibilityNodeObject.cpp
+@@ -244,7 +244,9 @@ AccessibilityObject* AccessibilityNodeObject::ownerParentObject() const
+ 
+     auto owners = this->owners();
+     AX_ASSERT(owners.size() <= 1);
+-    return owners.size() ? dynamicDowncast<AccessibilityObject>(owners.first().unsafeGet()) : nullptr;
++    // An element that is hidden from all users owns nothing
++    auto* owner = owners.size() ? dynamicDowncast<AccessibilityObject>(owners.first().unsafeGet()) : nullptr;
++    return owner && !owner->isAXHidden() && (owner->renderer() || owner->hasDisplayContents()) ? owner : nullptr;
+ }
+ 
+ AccessibilityObject* AccessibilityNodeObject::parentObject() const
+diff --git a/Source/WebCore/accessibility/AccessibilityObject.cpp b/Source/WebCore/accessibility/AccessibilityObject.cpp
+--- a/Source/WebCore/accessibility/AccessibilityObject.cpp
++++ b/Source/WebCore/accessibility/AccessibilityObject.cpp
+@@ -739,8 +739,10 @@ void AccessibilityObject::insertChild(AccessibilityObject& child, unsigned index
+                 return object.ptr() == this;
+             });
+ 
+-            if (indexOfThis == notFound) {
+-                // The child is aria-owned, and not by us, so we shouldn't insert it.
++            Ref owner = downcast<AccessibilityObject>(owners.first().get());
++            if (indexOfThis == notFound && !owner->isAXHidden() && (owner->renderer() || owner->hasDisplayContents())) {
++                // The child is aria-owned, and not by us, so we shouldn't insert it, unless the owner is
++                // hidden from all users: it owns nothing then.
+                 return;
+             }
+         }
