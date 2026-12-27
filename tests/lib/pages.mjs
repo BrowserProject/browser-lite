@@ -63,6 +63,8 @@ const CLUSTER = Buffer.from('1f43b67501ffffffffffffff', 'hex');
 const TIMECODE = 0xe7;
 const SIMPLE_BLOCK = 0xa3;
 const BLOCK_GROUP = 0xa0;
+/** Bytes of the size of an element, which its first byte tells. */
+const sizeWidth = (clip, at) => Math.clz32(clip[at]) - 23;
 
 /**
  * The bytes of a clip of MediaRecorder as a buffer with all its frames in one cluster. Firefox 162
@@ -81,7 +83,7 @@ export function oneCluster(bytes) {
     if (first === undefined) parts.push(clip.subarray(from, start + CLUSTER.length));
     for (let at = start + CLUSTER.length; at < end; ) {
       const element = at;
-      const width = Math.clz32(clip[at + 1]) - 23;
+      const width = sizeWidth(clip, at + 1);
       const size = clip.readUIntBE(at + 1, width) - 2 ** (7 * width);
       at += 1 + width;
       if (clip[element] === TIMECODE) {
@@ -90,9 +92,9 @@ export function oneCluster(bytes) {
         at += size;
         if (time !== first) continue;
       } else {
-        // The time of a block follows its track number, both one byte into it
-        const block = clip[element] === BLOCK_GROUP ? at + 2 : at;
         if (clip[element] !== SIMPLE_BLOCK && clip[element] !== BLOCK_GROUP) break;
+        // The time of a block follows its track number of one byte, a group begins with its block
+        const block = clip[element] === BLOCK_GROUP ? at + 1 + sizeWidth(clip, at + 1) : at;
         clip.writeInt16BE(clip.readInt16BE(block + 1) + time - first, block + 1);
         at += size;
       }
