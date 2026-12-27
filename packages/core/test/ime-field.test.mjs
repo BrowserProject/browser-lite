@@ -3,7 +3,7 @@
 // plain keys (a hardware keyboard) type beside it.
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { createImeField } from '../dist/keyboard.js';
+import { createImeField, imeTraits } from '../dist/keyboard.js';
 
 /** The hidden text area: value, selection and events are all the field needs of the DOM. */
 class FakeField extends EventTarget {
@@ -15,6 +15,16 @@ class FakeField extends EventTarget {
   }
   getAttribute(name) {
     return this.attributes.get(name) ?? null;
+  }
+}
+
+/** What assistive technology reads as well: a selection, and the focus that it takes. */
+class FakeTextArea extends FakeField {
+  selectionStart = 0;
+  selectionEnd = 0;
+  setSelectionRange(start, end) {
+    this.selectionStart = start;
+    this.selectionEnd = end;
   }
 }
 
@@ -61,10 +71,10 @@ function fieldOver(text) {
     userInput() {},
   };
   const ime = new FakeField();
-  globalThis.document = { createElement: () => ime };
+  globalThis.document = { createElement: () => ime, addEventListener() {} };
   const field = createImeField(view, new AbortController().signal);
   delete globalThis.document;
-  field.setContext(text);
+  field.setContext({ before: text });
   const send = (type, init) => {
     const event = Object.assign(new Event(type, { cancelable: true }), init);
     ime.dispatchEvent(event);
@@ -133,7 +143,7 @@ test('IME field: Enter beside a marked word is the Enter of the page, once', () 
   field.unmark('zuerich');
   assert.equal(field.page.shown, 'wetter zuerich');
   // The field follows the page again (it emptied its field on Enter)
-  field.setContext('');
+  field.setContext({ before: '' });
   assert.equal(field.ime.value, '');
 });
 
@@ -290,4 +300,115 @@ test('IME field: named keys stay keys of the page', () => {
     'AudioVolumeUp',
     'Clear',
   ]);
+});
+
+/** The field with the text around the caret, as while the accessibility tree is on. */
+function fieldInText(before, selected, after) {
+  const calls = [];
+  const module = {
+    _bl_key: (_view, type, key) => type === 0 && calls.push(key),
+    _bl_insert_text: (_view, text) => calls.push(`+${text}`),
+  };
+  const view = {
+    id: 1,
+    alive: true,
+    host: { module, text: (value) => value, watchdog: { inputSent() {} } },
+    keys: { run: (input) => input.page(), sent() {} },
+    userInput() {},
+    moveSelection: (start, end) => calls.push([start, end]),
+  };
+  const ime = new FakeTextArea();
+  const document = new EventTarget();
+  globalThis.document = Object.assign(document, { createElement: () => ime, activeElement: ime });
+  const field = createImeField(view, new AbortController().signal);
+  field.setContext({ before, selected, after });
+  return {
+    calls,
+    ime,
+    setContext: field.setContext,
+    /** Assistive technology selects text in the field. */
+    select(start, end) {
+      ime.setSelectionRange(start, end);
+      document.dispatchEvent(new Event('selectionchange'));
+    },
+    /** The input method changes the field. */
+    input(value) {
+      ime.value = value;
+      ime.dispatchEvent(Object.assign(new Event('input'), { inputType: 'insertText', data: '' }));
+    },
+  };
+}
+
+test('IME field: assistive technology finds the whole text of the field and its selection', (t) => {
+  t.after(() => delete globalThis.document);
+  const { ime, setContext } = fieldInText('Hello ', 'wide', ' World');
+  assert.equal(ime.value, 'Hello wide World');
+  assert.deepEqual([ime.selectionStart, ime.selectionEnd], [6, 10]);
+  // The caret goes to the end of the same text
+  setContext({ before: 'Hello wide World', selected: '', after: '' });
+  assert.deepEqual([ime.selectionStart, ime.selectionEnd], [16, 16]);
+});
+
+test('IME field: text entered before other text reaches the page at the caret', (t) => {
+  t.after(() => delete globalThis.document);
+  const middle = fieldInText('Hello ', '', 'World');
+  middle.input('Hello wide World');
+  assert.deepEqual(middle.calls, ['+wide ']);
+  middle.input('Hello wid World');
+  assert.deepEqual(middle.calls.slice(1), ['Backspace', 'Backspace', '+ ']);
+  const same = fieldInText('a', '', 'aa');
+  same.input('aaaa');
+  assert.deepEqual(same.calls, ['+a']);
+});
+
+test('IME field: a selection is replaced or deleted once', (t) => {
+  t.after(() => delete globalThis.document);
+  const replaced = fieldInText('Hello ', 'wide', ' World');
+  replaced.input('Hello big World');
+  assert.deepEqual(replaced.calls, ['+big']);
+  const deleted = fieldInText('Hello ', 'wide', ' World');
+  deleted.input('Hello  World');
+  assert.deepEqual(deleted.calls, ['Backspace']);
+});
+
+test('IME field: a selection of assistive technology moves the one of the page', (t) => {
+  t.after(() => delete globalThis.document);
+  const { calls, select } = fieldInText('Hello ', 'wide', ' World');
+  select(6, 10);
+  assert.deepEqual(calls, []);
+  select(0, 5);
+  select(3, 3);
+  assert.deepEqual(calls, [
+    [-6, -5],
+    [3, -2],
+  ]);
+});
+
+test('iPad: the focus that gives the keyboard new traits waits until it is open', (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { navigator } = globalThis;
+  let now = 5000;
+  t.mock.method(performance, 'now', () => now);
+  Object.defineProperty(globalThis, 'navigator', {
+    configurable: true,
+    value: { userAgent: 'iPad', platform: 'iPad', maxTouchPoints: 5 },
+  });
+  const ime = new FakeField();
+  let moves = 0;
+  const relay = Object.assign(new FakeField(), { focus: () => moves++, remove() {} });
+  ime.focus = () => {};
+  ime.after = () => {};
+  globalThis.document = { createElement: () => relay, activeElement: ime };
+  t.after(() => {
+    Object.defineProperty(globalThis, 'navigator', { configurable: true, value: navigator });
+    delete globalThis.document;
+  });
+  const traits = imeTraits(ime, new AbortController().signal);
+  traits.opening();
+  traits.set({ enterKeyHint: 'go', autocapitalize: 'none', autocorrect: false, spellcheck: false });
+  t.mock.timers.tick(600);
+  assert.equal(moves, 0, 'not while it opens');
+  now += 700;
+  t.mock.timers.tick(200);
+  assert.equal(moves, 1, 'once it is open');
 });

@@ -1,0 +1,13 @@
+diff --git a/Source/WebCore/accessibility/AccessibilityNodeObject.cpp b/Source/WebCore/accessibility/AccessibilityNodeObject.cpp
+--- a/Source/WebCore/accessibility/AccessibilityNodeObject.cpp
++++ b/Source/WebCore/accessibility/AccessibilityNodeObject.cpp
+@@ -1015,7 +1015,8 @@ bool AccessibilityNodeObject::isValidTree() const
+             continue;
+         if (hasRole(*childElement, "treeitem"_s))
+             continue;
+-        if (!hasAnyRole(*childElement, { "group"_s, "presentation"_s }))
++        // Elements without a role say nothing, like those with none, the other name of presentation
++        if (!childElement->attributeWithoutSynchronization(roleAttr).isEmpty() && !hasAnyRole(*childElement, { "group"_s, "presentation"_s, "none"_s }))
+             return false;
+ 
+         for (RefPtr groupChild = child->firstChild(); groupChild; groupChild = queue.last()->nextSibling())

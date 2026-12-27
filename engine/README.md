@@ -140,6 +140,7 @@ ran before the messages of ports and workers posted before its deadline) comes a
     from `lazy/dictionaries/hyphenation`, patch 0285),
     `SpellingMenu.cpp` (a right click selects a misspelled word; its corrections and Add to
     dictionary of the context menu),
+    `AccessibilityTree.cpp` (the page for screen readers, #960),
     `TouchSelection.cpp` (the edges of a long press selection for the host's selection handles,
     which move its ends; the menu of the selection after a drag),
     `BackForwardList.cpp`,

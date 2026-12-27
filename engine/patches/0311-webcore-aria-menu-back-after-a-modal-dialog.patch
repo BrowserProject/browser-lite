@@ -1,0 +1,24 @@
+diff --git a/Source/WebCore/accessibility/AccessibilityRenderObject.cpp b/Source/WebCore/accessibility/AccessibilityRenderObject.cpp
+index 0e33132de..c50d5220e 100644
+--- a/Source/WebCore/accessibility/AccessibilityRenderObject.cpp
++++ b/Source/WebCore/accessibility/AccessibilityRenderObject.cpp
+@@ -2893,7 +2893,7 @@ void AccessibilityRenderObject::updateRoleAfterChildrenCreation()
+ {
+     // If a menu does not have valid menuitem children, it should not be exposed as a menu.
+     auto role = this->role();
+-    if (role == AccessibilityRole::Menu) {
++    if (role == AccessibilityRole::Menu || ariaRoleAttribute() == AccessibilityRole::Menu) {
+         // Elements marked as menus must have at least one menu item child.
+         bool hasMenuItemDescendant = false;
+         for (const auto& child : unignoredChildren()) {
+@@ -2914,8 +2914,8 @@ void AccessibilityRenderObject::updateRoleAfterChildrenCreation()
+             }
+         }
+ 
+-        if (!hasMenuItemDescendant)
+-            m_role = AccessibilityRole::Generic;
++        // Its items come back when a modal dialog that hid them closes
++        m_role = hasMenuItemDescendant ? AccessibilityRole::Menu : AccessibilityRole::Generic;
+     }
+     if (role == AccessibilityRole::SVGRoot && !hasUnignoredChild())
+         m_role = AccessibilityRole::Image;

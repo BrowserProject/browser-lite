@@ -232,17 +232,23 @@ export interface BrowserOptions {
    * they do not come from the cache), then `phase: 'start'` once they are there.
    */
   onProgress?: (progress: StartProgress) => void;
+  /** Whether screen readers and other assistive technology get the pages, default 'auto'. */
+  accessibility?: AccessibilityState;
   /**
-   * Name of a view for assistive technology, from the title of its page ('' without one). The
-   * canvas is an image for it (role `img`): the content of the pages is not exposed yet, so the
-   * default says that after the title.
+   * Text of the button that turns the support on (`accessibility` 'auto'), default 'Turn on screen
+   * reader support'. Only assistive technology sees it.
+   */
+  accessibilityLabel?: string;
+  /**
+   * Name of a view for assistive technology while {@link BrowserOptions.accessibility} is not
+   * 'on', from the title of its page ('' without one): the canvas is an image for it then (role
+   * `img`). The default says after the title that the support is off.
    */
   viewLabel?: (title: string) => string;
   /** Enables `browser.debug` and the engine test hooks. Never with foreign scripts on the page. */
   debug?: boolean;
 }
 
-/** Color scheme of the pages; 'system' follows the host. */
 /** See {@link BrowserOptions.onProgress}. */
 export interface StartProgress {
   /** 'download' while engine.wasm and engine.data load, 'start' once they are there. */
@@ -253,7 +259,17 @@ export interface StartProgress {
   total: number;
 }
 
+/** Color scheme of the pages; 'system' follows the host. */
 export type ColorScheme = 'light' | 'dark' | 'system';
+
+/**
+ * Whether assistive technology gets the pages. 'on': the engine keeps its accessibility tree and
+ * each view mirrors it as invisible elements over its canvas. 'off': a view is a named picture. No
+ * browser tells a page that a screen reader runs, so with 'auto' each view starts like 'off' behind
+ * a visually hidden button that turns it on for all views; without assistive technology nobody
+ * meets it and the engine does no work for it.
+ */
+export type AccessibilityState = 'off' | 'auto' | 'on';
 
 /** The running engine. One per page at a time. */
 export interface Browser {
@@ -274,6 +290,10 @@ export interface Browser {
     listener: (event: BrowserEvents[K]) => void,
   ): Unsubscribe;
   setColorScheme(scheme: ColorScheme): void;
+  /** Whether assistive technology gets the pages (event `accessibility`). */
+  readonly accessibility: AccessibilityState;
+  /** Changes {@link BrowserOptions.accessibility} for all views, open ones too. */
+  setAccessibility(state: AccessibilityState): void;
   /** navigator.languages and Accept-Language of the pages. */
   setLanguages(languages: string[]): void;
   /**
@@ -367,6 +387,11 @@ export interface BrowserEvents {
    * at most 4096 characters.
    */
   crash: { reason: string };
+  /**
+   * {@link Browser.accessibility} changed, also through the button of a view: keep 'on' for the
+   * next start, the user should not have to find the button again.
+   */
+  accessibility: { state: AccessibilityState };
   /** Network of the pages changed (host online and transport connected), see {@link Browser.online}. */
   network: { connected: boolean };
   /** Something works in a reduced way; also logged to the console. */

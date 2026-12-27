@@ -5,6 +5,7 @@
 
 #include "config.h"
 
+#include "AccessibilityTree.h"
 #include "Choosers.h"
 #include "Compositor.h"
 #include "DeviceClients.h"
@@ -946,6 +947,19 @@ EMSCRIPTEN_KEEPALIVE void bl_set_preferences(int flags)
 {
     runOnEngineThread([flags] {
         WebView::setPreferences(OptionSet<WebView::Preference>::fromRaw(flags & 31));
+    });
+}
+
+EMSCRIPTEN_KEEPALIVE void bl_set_accessibility(int enabled)
+{
+    runOnEngineThread([enabled] { AccessibilityTree::setEnabled(enabled); });
+}
+
+EMSCRIPTEN_KEEPALIVE void bl_accessibility_action(int id, double node, char* action, double x, double y)
+{
+    withInput(id, [node, action = takeString(action), x, y](WebView& view) {
+        if (auto* tree = view.accessibilityTree())
+            tree->perform(static_cast<uint64_t>(node), action, x, y);
     });
 }
 

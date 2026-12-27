@@ -5,7 +5,7 @@ import type { StartProgress, Transport } from './types.js';
 type Export = (...args: number[]) => number;
 
 /** abiVersion of engine/abi.json this core is written for (checked by tests/contract/abi-test.mjs). */
-export const ENGINE_ABI_VERSION = 60;
+export const ENGINE_ABI_VERSION = 61;
 
 /** Public exports of the engine the core calls (engine/abi.json). */
 const ENGINE_EXPORTS = [
@@ -74,6 +74,8 @@ const ENGINE_EXPORTS = [
   '_bl_set_window',
   '_bl_set_view_origin',
   '_bl_set_online',
+  '_bl_set_accessibility',
+  '_bl_accessibility_action',
   '_bl_storage_flush',
   '_bl_storage_leave',
   '_bl_sync_history',

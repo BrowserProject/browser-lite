@@ -818,6 +818,59 @@ HTML of the host clipboard (`readHostClipboard` of `@browser-lite/ui`) and hands
 undo stack of the view's `EditorClient`, whose state comes with `context-menu` (`canUndo`,
 `canRedo`, #562).
 
+## Accessibility
+
+Assistive technology sees a page through WebCore's accessibility tree (`AXObjectCache`), which the
+core mirrors as elements of the host page (#960). It is off until the host turns it on
+(`bl_set_accessibility`): then WebCore keeps no accessibility objects, its hooks find none, and the
+core makes no elements.
+
+**Engine** (`engine/src/AccessibilityTree.cpp`). WebCore's tree has all frames of the page in one
+cache; the port's part of it (patch 0310) hands every notification to the `ChromeClient`. An update
+does not trust them to be complete: a notification or a rendering update only asks for one, and the
+update walks the tree, writes each node as JSON (ARIA role, name, states by their ARIA names, text,
+its place in the parent node) and sends the nodes whose JSON differs from the one sent last, the ids
+that are gone, the root and the node with the focus (event `accessibility`). So the host has the
+tree as WebCore had it at the last walk (#961). After an update the engine thread gets ten times its duration for other
+work before the next one (at most 2 s), so the mirror costs about a tenth of it; the focus and the scroll
+positions of the documents, which need no walk, go to the host 20 ms after they change. Hidden views
+and those below a dialog wait. A place is relative to the parent node, so moving a subtree changes
+one node. A paragraph, link or cell with nothing but text is one node, and elements without
+attributes that name them or give them a state are not asked for any.
+
+A page with more than 5000 nodes comes with the part up to three view heights above and below the
+view (less where that still has more nodes); it moves along when the page scrolls. A node belongs to
+the part with its own box or with what it contains (#965).
+
+Some nodes are not WebCore's children: what a text field owns (`aria-owns`, the list of a combobox)
+follows it, and so does the message about its error, as an alert.
+
+**Core** (`packages/core/src/accessibility.ts`). Each node is a `div` over the canvas with the
+attributes from fixed lists of roles, states and tokens; text and names of the page are only ever
+text nodes and attribute values. The container is transparent and takes no pointers, except on hosts
+with a coarse primary pointer, where a screen reader finds elements under the finger only if they
+do. There they and the canvas are one surface (`pointer-surface.ts`): the listeners of `input.ts` and
+of the touch service get the events of both, and the click that follows a press is dropped. What
+assistive technology does comes back as DOM events of the elements, which nothing else causes:
+
+| Host event | Engine (`bl_accessibility_action`) |
+|---|---|
+| `click` | `press`: a click with all pointer and mouse events where the element shows, scrolled into view; WebCore's click without a place when something covers it |
+| `focusin` | `focus` |
+| `scroll` of a document's element: the browser brings the element a screen reader reads into view | `scroll` |
+| `keydown` of an element without the focus: how browsers let a slider step | `focus`, then the key |
+| `contextmenu` | the context menu at the middle of the element |
+| `selectionchange` in the keyboard field | `select` |
+
+The host's focus follows the page's: it lies on the element of the focused node, whose keys go to
+the page like those of the keyboard field, on the document's element while the page has no focus (or
+where a link into the page led to), and for a text field on the keyboard field ([Input](#input)). That field then takes the attributes of the
+page's field and its place in the tree (`aria-owns`), and holds the field's whole text and selection
+(`caret` with `selected` and `after`) instead of the text before the caret, so a screen reader reads
+what is typed and where the caret goes, and input methods and on-screen keyboards work as always.
+While an update has taken the focused element out and is not complete, the container holds the focus,
+so keys keep going to the page. Live regions need nothing of their own: the host's screen reader follows the mirrored ones.
+
 ## Network
 
 WebCore's curl backend with libcurl, nghttp2 and OpenSSL. curl believes it has normal sockets:

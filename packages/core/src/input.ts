@@ -82,14 +82,14 @@ interface Pinch {
  * Mouse, wheel, touchpad pinch and drag and drop on the canvas of a view. Touch comes first
  * when the devices service handles it (capture listeners).
  */
-export function attachPointerInput(view: ViewImpl, signal: AbortSignal): void {
+export function attachPointerInput(view: ViewImpl): void {
   const canvas = view.canvas;
   const module = view.host.module;
   const on = <K extends keyof HTMLElementEventMap>(
     type: K,
     listener: (event: HTMLElementEventMap[K]) => void,
     passive = true,
-  ) => canvas.addEventListener(type, (event) => view.alive && listener(event), { signal, passive });
+  ) => view.surface.on(type, (event) => view.alive && listener(event), { passive });
 
   // Pixels, and the legacy wheelDelta of the host (120 per notch) that pages read as theirs
   const wheelDelta = (e: WheelEvent): [number, number, number, number] => {
@@ -162,7 +162,7 @@ export function attachPointerInput(view: ViewImpl, signal: AbortSignal): void {
     return outside(point, rect.width, rect.height);
   };
   // A drag of the page may leave the view for the embedding page (drag-out.ts)
-  const dragOut = new DragOut(canvas);
+  const dragOut = new DragOut(view.surface);
   view.onPageDrag = (drag) => (drag ? dragOut.start(drag) : dragOut.end());
 
   // Click count (double/triple click selects word/paragraph, dblclick) counted here:
@@ -265,7 +265,7 @@ export function attachPointerInput(view: ViewImpl, signal: AbortSignal): void {
   // :hover. While a button is held the pointer is the view's: Firefox sends leaves also then when a
   // canvas comes above the view, before the capture begins, and the page took them for a drag (#958).
   on('pointerleave', (e) => {
-    if (e.pointerType === 'touch' || captured) return;
+    if (e.pointerType === 'touch' || captured || view.surface.contains(e.relatedTarget)) return;
     const [x, y] = outsideView(view.position(e));
     module._bl_mouse_move(view.id, x, y, 0, 0, e.buttons, modifierBits(e), 0);
   });

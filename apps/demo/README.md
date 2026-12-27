@@ -199,6 +199,8 @@ select popup) are in the same sheet.
   field saves its edit also when Esc closes the settings or another section is chosen (#548).
   Spell check underlines misspelled words in text fields like Chrome's "Check for spelling
   errors", on by default (`preferences.spellcheck`).
+  Screen reader support is off until the user turns it on here or with the hidden button before
+  the page that only a screen reader sees (`accessibility` 'auto'); it stays on for the next start.
 - **Tabs**: tabs share the width of the strip down to a minimum, then it scrolls like in Chrome
   and Firefox: the active tab stays fully in view when it becomes active (also a new tab, Ctrl+1
   to 9, Ctrl+Tab) and whenever a tab or the strip changes size, a strip the user scrolled stays

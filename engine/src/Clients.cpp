@@ -30,6 +30,7 @@
 #include "wasm/WasmBridge.h"
 
 #include <JavaScriptCore/ConsoleTypes.h>
+#include <WebCore/AXNotifications.h>
 #include <WebCore/PlatformMouseEvent.h>
 #include <WebCore/ScrollingCoordinator.h>
 #include <WebCore/BackForwardController.h>
@@ -601,6 +602,17 @@ void ChromeClient::closeWindow()
 void ChromeClient::triggerRenderingUpdate()
 {
     m_view->scheduleRenderingUpdate();
+}
+
+void ChromeClient::postAccessibilityNotification(AccessibilityObject& object, AXNotification notification)
+{
+    auto* tree = m_view->accessibilityTree();
+    if (!tree)
+        return;
+    if (notification == AXNotification::ScrolledToAnchor)
+        tree->scrolledTo(object);
+    else
+        tree->changed();
 }
 
 GraphicsLayerFactory* ChromeClient::graphicsLayerFactory() const

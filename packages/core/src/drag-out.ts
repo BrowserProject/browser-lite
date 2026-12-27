@@ -1,3 +1,5 @@
+import type { PointerSurface } from './pointer-surface.js';
+
 /** A drag the page of a view started (engine event `page-drag-start`). */
 export interface PageDrag {
   /** The data of its DataTransfer, in the order of setData. */
@@ -51,7 +53,7 @@ export class DragOut {
   private effect: 'copy' | 'link' | 'move' | 'none' = 'none';
   private savedCursor: string | null = null;
 
-  constructor(private readonly canvas: HTMLCanvasElement) {}
+  constructor(private readonly surface: PointerSurface) {}
 
   /** The page started a drag. */
   start(drag: PageDrag): void {
@@ -76,14 +78,14 @@ export class DragOut {
       this.leave();
       if (!target) return false;
       this.target = target;
-      this.savedCursor = this.canvas.style.cursor;
+      this.savedCursor = this.surface.cursor;
       this.fire('dragenter', target, e);
     }
     if (!target) return false;
     const accepted = this.fire('dragover', target, e);
     this.effect = accepted ? accepted : 'none';
     // The pointer is captured by the view canvas, which shows the cursor
-    this.canvas.style.cursor = CURSORS[this.effect] ?? 'no-drop';
+    this.surface.cursor = CURSORS[this.effect] ?? 'no-drop';
     return true;
   }
 
@@ -106,7 +108,7 @@ export class DragOut {
 
   private targetAt(e: PointerEvent): Element | null {
     const element = elementAt(e.clientX, e.clientY);
-    return element === this.canvas ? null : element;
+    return this.surface.contains(element) ? null : element;
   }
 
   private leave(): void {
@@ -120,7 +122,7 @@ export class DragOut {
 
   private restoreCursor(): void {
     if (this.savedCursor === null) return;
-    this.canvas.style.cursor = this.savedCursor;
+    this.surface.cursor = this.savedCursor;
     this.savedCursor = null;
   }
 

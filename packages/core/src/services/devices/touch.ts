@@ -58,7 +58,7 @@ function attachTouch(
   results: WeakMap<ViewImpl, (data: TouchResult) => void>,
 ): void {
   const { module } = ctx;
-  const canvas = view.canvas;
+  const { canvas, surface } = view;
   const touches = new Map<number, Point>();
   let gesture: Gesture | null = null;
   // The two fingers on the view zoom it like Chrome when the page does not take them
@@ -116,9 +116,9 @@ function attachTouch(
   const touchScroll = (g: Gesture, phase: number, dx = 0, dy = 0) =>
     module._bl_touch_scroll(view.id, g.startX, g.startY, dx, dy, phase);
   const isTouch = (e: PointerEvent) => e.pointerType === 'touch';
-  const options = { capture: true, signal };
+  const options = { capture: true };
 
-  canvas.addEventListener(
+  surface.on(
     'pointerdown',
     (e) => {
       if (!isTouch(e) || !view.alive) return;
@@ -171,7 +171,7 @@ function attachTouch(
     options,
   );
 
-  canvas.addEventListener(
+  surface.on(
     'pointermove',
     (e) => {
       if (!isTouch(e)) return;
@@ -234,15 +234,15 @@ function attachTouch(
     touchScroll(g, 3, page.x, page.y);
   };
   // A finger leaves the screen, not the view: no mouse leave for the page
-  canvas.addEventListener(
+  surface.on(
     'pointerleave',
     (e) => {
       if (isTouch(e)) e.stopImmediatePropagation();
     },
     options,
   );
-  canvas.addEventListener('pointerup', (e) => end(e, false), options);
-  canvas.addEventListener('pointercancel', (e) => end(e, true), options);
+  surface.on('pointerup', (e) => end(e, false), options);
+  surface.on('pointercancel', (e) => end(e, true), options);
   signal.addEventListener('abort', () => {
     if (gesture) clearTimeout(gesture.timer);
   });
