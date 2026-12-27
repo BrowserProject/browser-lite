@@ -386,18 +386,19 @@ jobs:
   # Every browser suite runs in Chromium and in Firefox (tests/lib, BL_BROWSER). Firefox runs
   # headed under Xvfb (headless it has no WebGL) and needs an audio output for Web Audio.
   e2e-core:
-    name: End-to-end core (${{ matrix.browser }} + core test host page + relay + engine)
+    name: End-to-end core (${{ matrix.browser }} ${{ matrix.part }}/2 + core test host page + relay + engine)
     needs: [engine]
     runs-on: ubuntu-24.04
-    # Firefox's run takes 45 to over 50 minutes; a timeout cancels the whole run (and the deploy)
-    # even though Firefox may fail
-    timeout-minutes: 70
+    # Two machines per browser, each takes about 35 minutes; a timeout cancels the whole run (and the
+    # deploy) even though Firefox may fail
+    timeout-minutes: 60
     # Firefox reports, but does not block until its open failures are fixed (docs/status.md)
     continue-on-error: ${{ matrix.browser == 'firefox' }}
     strategy:
       fail-fast: false
       matrix:
         browser: [chromium, firefox]
+        part: [1, 2]
     env:
       BL_BROWSER: ${{ matrix.browser }}
     steps:
@@ -426,18 +427,18 @@ jobs:
           pulseaudio --start --exit-idle-time=-1
       # Every test runs even if an earlier one failed (the job stays red then)
       - name: Core suites (tests/core, one after the other)
-        run: PARITY_REPORT="$GITHUB_STEP_SUMMARY" xvfb-run -a node tests/run.mjs core
+        run: PARITY_REPORT="$GITHUB_STEP_SUMMARY" xvfb-run -a node tests/run.mjs core --part=${{ matrix.part }}/2
       - name: DOM tests of the packages (packages/*/test/browser.mjs)
-        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.install.outcome == 'success' && matrix.part == 2 }}
         run: xvfb-run -a node tests/run.mjs packages
       - name: Examples (tests/examples)
-        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.install.outcome == 'success' && matrix.part == 2 }}
         run: xvfb-run -a node tests/run.mjs examples --engine=build/webcore/bin
       - name: Screenshots as artifact
         if: always()
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         with:
-          name: e2e-core-screenshots-${{ matrix.browser }}
+          name: e2e-core-screenshots-${{ matrix.browser }}-${{ matrix.part }}
           path: |
             build/e2e-*.png
             build/e2e-*.trace.json

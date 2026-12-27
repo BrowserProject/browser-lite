@@ -1,6 +1,6 @@
 // Runs every *-test.mjs of a suite folder one after the other and prints a summary.
 //
-//   node tests/run.mjs <suite> [filter] [--engine=<dir>]
+//   node tests/run.mjs <suite> [filter] [--engine=<dir>] [--part=<n>/<of>]
 //
 // suite: contract, engine-js, engine, packages, core, demo, examples, compat. filter: only files
 // whose name contains it. packages runs packages/<name>/test/browser.mjs instead (DOM tests in
@@ -8,6 +8,7 @@
 // demo, examples and compat get the engine folder as first argument (--engine, BL_ENGINE_DIR or
 // build/webcore/bin). For demo the demo is built once into a temporary folder unless E2E_SITE_DIR
 // names one (for example the output of tools/package-demo.sh).
+// --part=1/2 runs every second test, --part=2/2 the others (two machines in CI).
 // In GitHub Actions every test is a collapsible group. Exit code 1 when a test failed.
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -31,9 +32,16 @@ const WITH_ENGINE = new Set(['engine', 'core', 'demo', 'examples', 'compat']);
 
 const args = process.argv.slice(2);
 const engineArg = args.find((arg) => arg.startsWith('--engine='));
+const [part, parts] = (
+  args.find((arg) => arg.startsWith('--part='))?.slice('--part='.length) ?? '1/1'
+)
+  .split('/')
+  .map(Number);
 const [suite, filter = ''] = args.filter((arg) => !arg.startsWith('--'));
 if (!SUITES.includes(suite)) {
-  console.error(`Usage: node tests/run.mjs <${SUITES.join('|')}> [filter] [--engine=<dir>]`);
+  console.error(
+    `Usage: node tests/run.mjs <${SUITES.join('|')}> [filter] [--engine=<dir>] [--part=<n>/<of>]`,
+  );
   process.exit(2);
 }
 const engineDir = path.resolve(
@@ -51,7 +59,8 @@ const tests = fs
   .filter((name) =>
     suite === 'packages' ? fs.existsSync(path.join(folder, name)) : name.endsWith('-test.mjs'),
   )
-  .sort();
+  .sort()
+  .filter((_, index) => index % parts === part - 1);
 if (!tests.length) {
   console.error(`No tests in ${path.relative(root, folder)} match "${filter}"`);
   process.exit(2);

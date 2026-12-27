@@ -68,7 +68,7 @@ npm test                                  # package unit tests and engine-js
 node tests/run.mjs contract
 node tests/run.mjs engine  [filter] [--engine=<dir>]
 node tests/run.mjs packages [package]
-node tests/run.mjs core    [filter] [--engine=<dir>]
+node tests/run.mjs core    [filter] [--engine=<dir>] [--part=1/2]   # every second test, CI uses two machines
 node tests/run.mjs demo    [filter] [--engine=<dir>]
 node tests/run.mjs examples [filter] [--engine=<dir>]
 node tests/core/input-test.mjs [engine-dir]   # a single test
