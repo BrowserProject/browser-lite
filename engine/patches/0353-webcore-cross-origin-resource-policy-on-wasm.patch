@@ -1,24 +1,54 @@
 diff --git a/Source/WebCore/loader/SubresourceLoader.cpp b/Source/WebCore/loader/SubresourceLoader.cpp
-index eb12c5382..da67c467f 100644
+index eb12c5382..fc37da4e2 100644
 --- a/Source/WebCore/loader/SubresourceLoader.cpp
 +++ b/Source/WebCore/loader/SubresourceLoader.cpp
-@@ -666,8 +666,28 @@ static void logResourceLoaded(LocalFrame* frame, CachedResource::Type type)
+@@ -666,8 +666,58 @@ static void logResourceLoaded(LocalFrame* frame, CachedResource::Type type)
      protect(frame->page())->diagnosticLoggingClient().logDiagnosticMessage(DiagnosticLoggingKeys::resourceLoadedKey(), resourceType, ShouldSample::Yes);
  }
  
 +#if PLATFORM(WASM)
 +// browser-lite: Cross-Origin-Resource-Policy of a response the page cannot read, which other ports check in
-+// their network process (NetworkLoadChecker::validateResponse). Redirects do not change the origin here
++// their network process (NetworkLoadChecker::validateResponse), and Cross-Origin-Embedder-Policy of the
++// script of a worker (NetworkResourceLoader::shouldInterruptWorkerLoadForCrossOriginEmbedderPolicy).
++// Redirects do not change the origin here
 +static Expected<void, String> checkCrossOriginResourcePolicy(const SubresourceLoader& loader, const SecurityOrigin* origin, const ResourceResponse& response)
 +{
-+    if (loader.options().mode != FetchOptions::Mode::NoCors || !origin || !response.url().protocolIsInHTTPFamily() || response.source() == ResourceResponse::Source::ServiceWorker)
++    auto& options = loader.options();
++    if (!response.url().protocolIsInHTTPFamily() || response.source() == ResourceResponse::Source::ServiceWorker)
 +        return { };
 +    RefPtr frame = loader.frame();
 +    RefPtr document = frame ? frame->document() : nullptr;
-+    auto coep = document ? document->crossOriginEmbedderPolicy().value : CrossOriginEmbedderPolicyValue::UnsafeNone;
-+    if (auto error = validateCrossOriginResourcePolicy(coep, *origin, response.url(), response, ForNavigation::No, OriginAccessPatternsForWebProcess::singleton()))
-+        return makeUnexpected(error->localizedDescription());
-+    return { };
++    if (!document)
++        return { };
++    // A worker has its own policy
++    auto& policy = options.crossOriginEmbedderPolicy ? *options.crossOriginEmbedderPolicy : document->crossOriginEmbedderPolicy();
++    static constexpr auto requireCORP = CrossOriginEmbedderPolicyValue::RequireCORP;
++    bool isRequired = policy.value == requireCORP;
++    bool isReported = policy.reportOnlyValue == requireCORP;
++    auto& blockedURL = loader.originalRequest().url();
++
++    if (options.destination == FetchOptions::Destination::Worker && (isRequired || isReported) && !response.isRedirection() && obtainCrossOriginEmbedderPolicy(response, nullptr).value != requireCORP) {
++        if (isReported)
++            sendCOEPInheritenceViolation(*document, document->url(), policy.reportOnlyReportingEndpoint, COEPDisposition::Reporting, "worker initialization"_s, blockedURL);
++        if (isRequired) {
++            sendCOEPInheritenceViolation(*document, document->url(), policy.reportingEndpoint, COEPDisposition::Enforce, "worker initialization"_s, blockedURL);
++            return makeUnexpected("Worker load was blocked by Cross-Origin-Embedder-Policy"_s);
++        }
++    }
++
++    if (options.mode != FetchOptions::Mode::NoCors || !origin)
++        return { };
++    auto check = [&](CrossOriginEmbedderPolicyValue value) {
++        return validateCrossOriginResourcePolicy(value, *origin, response.url(), response, ForNavigation::No, OriginAccessPatternsForWebProcess::singleton());
++    };
++    if (isReported && check(requireCORP))
++        sendCOEPCORPViolation(*document, document->url(), policy.reportOnlyReportingEndpoint, COEPDisposition::Reporting, options.destination, blockedURL);
++    auto error = check(policy.value);
++    if (!error)
++        return { };
++    if (isRequired && !check(CrossOriginEmbedderPolicyValue::UnsafeNone))
++        sendCOEPCORPViolation(*document, document->url(), policy.reportingEndpoint, COEPDisposition::Enforce, options.destination, blockedURL);
++    return makeUnexpected(error->localizedDescription());
 +}
 +#endif
 +
@@ -31,7 +61,7 @@ index eb12c5382..da67c467f 100644
      if (!m_resource->isCrossOrigin() || options().mode != FetchOptions::Mode::Cors)
          return { };
  
-@@ -691,6 +711,10 @@ Expected<void, String> SubresourceLoader::checkResponseCrossOriginAccessControl(
+@@ -691,6 +741,10 @@ Expected<void, String> SubresourceLoader::checkResponseCrossOriginAccessControl(
  
  Expected<void, String> SubresourceLoader::checkRedirectionCrossOriginAccessControl(const ResourceRequest& previousRequest, const ResourceResponse& redirectResponse, ResourceRequest& newRequest)
  {

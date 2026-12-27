@@ -35,14 +35,19 @@ template<> struct CrossThreadCopierBase<false, false, WebCore::DOMCacheEngine::C
 #include <WebCore/CacheStorageConnection.h>
 #include <WebCore/CacheStorageProvider.h>
 #include <WebCore/ClientOrigin.h>
+#include <WebCore/CrossOriginAccessControl.h>
 #include <WebCore/DOMCacheEngine.h>
 #include <WebCore/FetchHeaders.h>
 #include <WebCore/FormData.h>
+#include <WebCore/HTTPHeaderNames.h>
+#include <WebCore/OriginAccessPatterns.h>
+#include <WebCore/ResourceError.h>
 #include <WebCore/RetrieveRecordsOptions.h>
 #include <WebCore/SharedBuffer.h>
 #include <WebCore/WebCorePersistentCoders.h>
 #include <wtf/CrossThreadCopier.h>
 #include <wtf/FileSystem.h>
+#include <wtf/HashCountedSet.h>
 #include <wtf/HashMap.h>
 #include <wtf/HashSet.h>
 #include <wtf/MainThread.h>
@@ -68,6 +73,13 @@ struct StoredRecord {
 
 static bool matches(const ResourceRequest& request, const StoredRecord& record, const CacheQueryOptions& options)
 {
+    // The URL first, without a copy of the response: a cache can have thousands of entries
+    if (!queryCacheMatch(request, record.data.request.url(), false, { }, options))
+        return false;
+    // The page cannot read the headers of an opaque response, so Vary does not count (specification)
+    auto type = record.data.response.type;
+    if (options.ignoreVary || type == ResourceResponse::Type::Opaque || type == ResourceResponse::Type::Opaqueredirect)
+        return true;
     auto response = ResourceResponse::fromCrossThreadData(record.data.response.isolatedCopy());
     return queryCacheMatch(request, record.data.request, response, options);
 }
@@ -241,6 +253,8 @@ private:
         String name;
         ClientOrigin origin;
         Vector<StoredRecord> records;
+        // caches.delete(): not in the list any more, but Cache objects still use it
+        bool isDeleted { false };
     };
 
     // Reads the origin's stored caches on the first access. If reading fails,
@@ -278,7 +292,7 @@ private:
             decoder >> recordCount;
             if (!name || !recordCount)
                 return;
-            Cache cache { *name, origin, { } };
+            Cache cache { *name, origin, { }, false };
             for (uint64_t j = 0; j < *recordCount; ++j) {
                 auto record = decodeRecord(decoder);
                 if (!record)
@@ -425,11 +439,11 @@ private:
     {
         ensureLoaded(origin);
         for (auto& [identifier, cache] : m_caches) {
-            if (cache.origin == origin && cache.name == name)
+            if (cache.origin == origin && cache.name == name && !cache.isDeleted)
                 return OpenPromise::createAndResolve(CacheIdentifierOperationResult { identifier, false });
         }
         auto identifier = DOMCacheIdentifier::generate();
-        m_caches.add(identifier, Cache { name, origin, { } });
+        m_caches.add(identifier, Cache { name, origin, { }, false });
         m_order.append(identifier);
         ++m_updateCounter;
         markChanged(origin);
@@ -439,17 +453,25 @@ private:
     Ref<RemovePromise> removeCache(DOMCacheIdentifier identifier)
     {
         auto it = m_caches.find(identifier);
-        bool removed = it != m_caches.end();
+        bool removed = it != m_caches.end() && !it->value.isDeleted;
         if (removed) {
-            auto origin = it->value.origin;
-            for (auto& record : it->value.records)
-                forget(origin, record);
-            m_caches.remove(it);
+            it->value.isDeleted = true;
+            m_order.removeFirst(identifier);
             ++m_updateCounter;
-            markChanged(origin);
+            markChanged(it->value.origin);
+            // Cache objects of pages and workers go on with it until they are gone
+            if (!m_references.contains(identifier))
+                dropCache(identifier);
         }
-        m_order.removeFirst(identifier);
         return RemovePromise::createAndResolve(removed);
+    }
+
+    void dropCache(DOMCacheIdentifier identifier)
+    {
+        auto cache = m_caches.take(identifier);
+        for (auto& record : cache.records)
+            forget(cache.origin, record);
+        markChanged(cache.origin);
     }
 
     Ref<RetrieveCachesPromise> cacheList(const ClientOrigin& origin)
@@ -484,6 +506,10 @@ private:
                 body = WTF::move(*stored);
             }
             auto& data = record.data;
+            // A page or worker with Cross-Origin-Embedder-Policy, like CacheStorageCache::retrieveRecords
+            if (options.shouldProvideResponse && data.response.type == ResourceResponse::Type::Opaque
+                && validateCrossOriginResourcePolicy(options.crossOriginEmbedderPolicy.value, options.sourceOrigin, data.request.url(), false, data.response.url, data.response.httpHeaderFields.get(HTTPHeaderName::CrossOriginResourcePolicy), ForNavigation::No, EmptyOriginAccessPatterns::singleton()))
+                return RetrieveRecordsPromise::createAndReject(Error::CORP);
             result.append(CrossThreadRecord { data.identifier, data.updateResponseCounter, data.requestHeadersGuard, ResourceRequest { data.request },
                 data.options, String { data.referrer }, data.responseHeadersGuard, data.response.isolatedCopy(), WTF::move(body), data.responseBodySize });
         }
@@ -550,12 +576,27 @@ private:
         return BatchPromise::createAndResolve(WTF::move(identifiers));
     }
 
-    void reference(DOMCacheIdentifier) final { }
-    void dereference(DOMCacheIdentifier) final { }
+    void reference(DOMCacheIdentifier identifier) final
+    {
+        ensureOnMainThread([this, identifier] { m_references.add(identifier); });
+    }
+
+    void dereference(DOMCacheIdentifier identifier) final
+    {
+        ensureOnMainThread([this, identifier] {
+            if (!m_references.remove(identifier) || m_references.contains(identifier))
+                return;
+            if (auto it = m_caches.find(identifier); it != m_caches.end() && it->value.isDeleted)
+                dropCache(identifier);
+        });
+    }
+
     void lockStorage(const ClientOrigin&) final { }
     void unlockStorage(const ClientOrigin&) final { }
 
     HashMap<DOMCacheIdentifier, Cache> m_caches;
+    // The Cache objects of pages and workers
+    HashCountedSet<DOMCacheIdentifier> m_references;
     Vector<DOMCacheIdentifier> m_order;
     HashSet<ClientOrigin> m_loadedOrigins;
     HashSet<ClientOrigin> m_changedOrigins;

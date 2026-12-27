@@ -1,7 +1,6 @@
 // Data for the host <video>: the service worker asks for a piece of the file
-// (Range), the engine loads it and hands head and data to the host. HTTP from
-// the HTTP cache of the page's partition or with curl through the transport,
-// with cookies and referrer of the page; blob: and data: from memory
+// (Range), the engine loads it and hands head and data to the host. HTTP like
+// every other load of the page (LoaderStrategy.cpp), blob: and data: from memory
 // (BlobResourceHandle, can do Range). A streaming manifest (HLS, DASH) never reaches the host:
 // the media fails with MEDIA_ERR_SRC_NOT_SUPPORTED.
 #include "config.h"
@@ -9,25 +8,18 @@
 
 #include "Engine.h"
 #include "Host.h"
-#include "HttpCache.h"
 #include "../LoaderStrategy.h"
 #include "MediaPlayerPrivateWasm.h"
 
 #include <WebCore/BlobResourceHandle.h>
 #include <WebCore/ContentType.h>
-#include <WebCore/CrossOriginAccessControl.h>
-#include <WebCore/CurlRequest.h>
-#include <WebCore/CurlRequestClient.h>
-#include <WebCore/CurlResponse.h>
-#include <WebCore/Document.h>
 #include <WebCore/HTTPHeaderNames.h>
 #include <WebCore/NetworkLoadMetrics.h>
-#include <WebCore/OriginAccessPatterns.h>
+#include <WebCore/PlatformMediaResourceLoader.h>
 #include <WebCore/ResourceError.h>
 #include <WebCore/ResourceHandleClient.h>
 #include <WebCore/ResourceRequest.h>
 #include <WebCore/ResourceResponse.h>
-#include <WebCore/SecurityOrigin.h>
 #include <WebCore/SharedBuffer.h>
 #include <wtf/HashMap.h>
 #include <wtf/NeverDestroyed.h>
@@ -126,172 +118,89 @@ private:
     String m_range;
 };
 
-class NetworkMediaFetch final : public MediaFetch, public CurlRequestClient {
+// Through WebCore's loader of the element: with the HTTP cache, the cookies and the service worker of
+// the page, its Content Security Policy, CORS (crossorigin) and the checks of redirects
+class NetworkMediaFetch final : public MediaFetch {
 public:
-    static Ref<NetworkMediaFetch> create(int id, int playerId, double start, double end, const MediaPlayerPrivateWasm& player)
+    static Ref<NetworkMediaFetch> create(int id, int playerId, double start, double end)
     {
-        return adoptRef(*new NetworkMediaFetch(id, playerId, start, end, player));
+        return adoptRef(*new NetworkMediaFetch(id, playerId, start, end));
     }
 
-    void ref() const final { MediaFetch::ref(); }
-    void deref() const final { MediaFetch::deref(); }
-
-    void load(const URL& url)
+    void load(PlatformMediaResourceLoader* loader, const URL& url)
     {
         auto request = this->request(url);
-        request.setFirstPartyForCookies(url);
-        request.setIsSameSite(m_isSameSite);
-        if (!m_referrer.isEmpty())
-            request.setHTTPReferrer(m_referrer);
         // No gzip: the byte positions have to match the file
         request.setHTTPHeaderField(HTTPHeaderName::AcceptEncoding, "identity"_s);
-        setOrigin(request, url);
-        m_cacheRequest = request;
-        HttpCache::lookupForLoad(m_partition, WTF::move(request), false, [this, protectedThis = Ref { *this }](HttpCache::Lookup&& lookup) {
-            if (m_detached)
-                return;
-            // An answer to a request without CORS may not say that it can be shared
-            if (lookup.entry && !mayUse(m_cacheRequest.url(), lookup.entry->response)) {
-                m_request = createCurlRequest(ResourceRequest { m_cacheRequest }, *this);
-                m_request->resume();
-                return;
-            }
-            if (lookup.fresh)
-                return serveFromCache(*lookup.entry);
-            m_cachedEntry = WTF::move(lookup.entry);
-            m_request = createCurlRequest(WTF::move(lookup.request), *this);
-            m_request->resume();
-        });
+        // Every range on its own, the memory cache knows only whole files
+        m_resource = loader ? loader->requestResource(WTF::move(request), PlatformMediaResourceLoader::DisallowCaching) : nullptr;
+        if (!m_resource)
+            return fail(ResourceError(loadErrorDomain, 0, url, "The page may not load the media"_s, ResourceError::Type::AccessControl));
+        m_client = Client::create(*this);
+        m_resource->setClient(m_client);
     }
 
 private:
-    NetworkMediaFetch(int id, int playerId, double start, double end, const MediaPlayerPrivateWasm& player)
+    NetworkMediaFetch(int id, int playerId, double start, double end)
         : MediaFetch(id, playerId, start, end)
-        , m_referrer(player.referrer())
-        , m_partition(player.httpCachePartition())
-        , m_isSameSite(player.isSameSite())
-        , m_crossOriginMode(player.crossOriginMode())
     {
-        if (RefPtr document = player.document())
-            m_origin = &document->securityOrigin();
     }
 
-    bool isForeign(const URL& url) const { return !m_origin || !m_origin->canRequest(url, OriginAccessPatternsForWebProcess::singleton()); }
+    class Client final : public PlatformMediaResourceClient {
+    public:
+        static Ref<Client> create(NetworkMediaFetch& fetch) { return adoptRef(*new Client(fetch)); }
+        void detach() { m_fetch = nullptr; }
 
-    // The headers of a request with CORS (crossorigin attribute) to a server of another origin
-    void setOrigin(ResourceRequest& request, const URL& url) const
-    {
-        if (m_crossOriginMode.isNull() || !isForeign(url))
-            return;
-        request.setHTTPOrigin(m_origin ? m_origin->toString() : "null"_s);
-        request.setAllowCookies(m_crossOriginMode == "use-credentials"_s);
-    }
-
-    // Whether the element may have the response: with CORS the server has to allow it. Without, the
-    // page may not read what the element shows (MediaPlayerPrivateWasm::isCrossOrigin)
-    bool mayUse(const URL& url, const ResourceResponse& response) const
-    {
-        if (!isForeign(url))
-            return true;
-        if (m_crossOriginMode.isNull()) {
-            if (auto* player = this->player())
-                player->didReceiveForeignData();
-            return true;
+    private:
+        explicit Client(NetworkMediaFetch& fetch)
+            : m_fetch(&fetch)
+        {
         }
-        auto credentials = m_crossOriginMode == "use-credentials"_s ? StoredCredentialsPolicy::Use : StoredCredentialsPolicy::DoNotUse;
-        return m_origin && passesAccessControlCheck(response, credentials, *m_origin, nullptr);
-    }
 
-    void detach(bool cancelLoad) final
-    {
-        m_detached = true;
-        if (auto request = std::exchange(m_request, nullptr)) {
-            request->invalidateClient();
-            if (cancelLoad)
-                request->cancel();
+        void responseReceived(PlatformMediaResource&, const ResourceResponse& response, CompletionHandler<void(ShouldContinuePolicyCheck)>&& completion) final
+        {
+            RefPtr fetch = m_fetch;
+            // The page may not read what the element shows
+            if (fetch && response.tainting() == ResourceResponse::Tainting::Opaque) {
+                if (auto* player = fetch->player())
+                    player->didReceiveForeignData();
+            }
+            completion(fetch && fetch->sendHead(response) ? ShouldContinuePolicyCheck::Yes : ShouldContinuePolicyCheck::No);
         }
-    }
-
-    void serveFromCache(const HttpCache::Entry& entry)
-    {
-        if (!sendHead(entry.response))
-            return;
-        entry.body->forEachSegment([&](auto segment) {
-            sendData(segment);
-        });
-        finish("end"_s, { });
-    }
-
-    void curlDidSendData(CurlRequest&, unsigned long long, unsigned long long) final { }
-
-    void curlDidReceiveResponse(CurlRequest& request, CurlResponse&& curlResponse) final
-    {
-        Ref protectedThis { *this };
-        storeCookies(request.resourceRequest(), curlResponse);
-        ResourceResponse response(curlResponse);
-        // Conditional request from the cache: 304 means the stored range is still right
-        if (auto entry = std::exchange(m_cachedEntry, nullptr); entry && response.httpStatusCode() == 304) {
-            HttpCache::didRevalidate(m_partition, m_cacheRequest, *entry, response);
-            detach(true);
-            serveFromCache(*entry);
-            return;
+        void dataReceived(PlatformMediaResource&, const SharedBuffer& buffer) final
+        {
+            if (RefPtr fetch = m_fetch)
+                fetch->sendData(buffer.span());
         }
-        auto url = request.resourceRequest().url();
-        if (!mayUse(url, response)) {
-            detach(true);
-            fail(ResourceError(loadErrorDomain, 0, url, "The server does not share the media with the page (CORS)"_s, ResourceError::Type::AccessControl));
-            return;
+        void accessControlCheckFailed(PlatformMediaResource&, const ResourceError& error) final { fail(error); }
+        void loadFailed(PlatformMediaResource&, const ResourceError& error) final { fail(error); }
+        void loadFinished(PlatformMediaResource&, const NetworkLoadMetrics&) final
+        {
+            if (RefPtr fetch = m_fetch)
+                fetch->finish("end"_s, { });
         }
-        if (isRedirect(response)) {
-            // The target gets no validators of the entry looked up (the media
-            // request never has its own)
-            auto current = request.resourceRequest();
-            HttpCache::removeValidationHeaders(current);
-            // https://fetch.spec.whatwg.org/#concept-http-redirect-fetch, step 11
-            URL target { url, response.httpHeaderField(HTTPHeaderName::Location) };
-            if (isForeign(url) && !protocolHostAndPortAreEqual(url, target))
-                m_origin = SecurityOrigin::createOpaque();
-            if (auto error = followRedirect(m_request, *this, current, response, m_redirectCount, [&](auto& next) { setOrigin(next, next.url()); }); !error.isNull())
-                fail(error);
-            return;
+
+        void fail(const ResourceError& error)
+        {
+            if (RefPtr fetch = m_fetch)
+                fetch->fail(error);
         }
-        // Without the validation headers; the target of a redirect is not stored (its URL differs)
-        if (!sendHead(response))
-            return;
-        m_cacheWriter.start(m_partition, m_cacheRequest, response);
-        request.completeDidReceiveResponse();
-    }
 
-    void curlDidReceiveData(CurlRequest&, Ref<SharedBuffer>&& buffer) final
+        // Until detach()
+        NetworkMediaFetch* m_fetch;
+    };
+
+    void detach(bool) final
     {
-        m_cacheWriter.append(buffer.get());
-        sendData(buffer->span());
+        if (RefPtr client = std::exchange(m_client, nullptr))
+            client->detach();
+        // Cancels a load that is not finished
+        if (RefPtr resource = std::exchange(m_resource, nullptr))
+            resource->shutdown();
     }
 
-    void curlDidComplete(CurlRequest&, NetworkLoadMetrics&&) final
-    {
-        m_cacheWriter.finish();
-        finish("end"_s, { });
-    }
-
-    void curlDidFailWithError(CurlRequest&, ResourceError&& error, CertificateInfo&&) final
-    {
-        fail(error);
-    }
-
-    String m_referrer;
-    unsigned m_redirectCount { 0 };
-    RefPtr<CurlRequest> m_request;
-    bool m_detached { false };
-    // HTTP cache: partition of the page, the request as looked up, entry being
-    // revalidated, and what is stored
-    String m_partition;
-    bool m_isSameSite;
-    String m_crossOriginMode;
-    RefPtr<SecurityOrigin> m_origin;
-    ResourceRequest m_cacheRequest;
-    std::unique_ptr<HttpCache::Entry> m_cachedEntry;
-    HttpCache::Writer m_cacheWriter;
+    RefPtr<PlatformMediaResource> m_resource;
+    RefPtr<Client> m_client;
 };
 
 class BlobMediaFetch final : public MediaFetch, public ResourceHandleClient {
@@ -372,9 +281,9 @@ void startMediaFetch(int playerId, int fetchId, double start, double end)
         fetch->load(*blob, player->url());
         return;
     }
-    Ref fetch = NetworkMediaFetch::create(fetchId, playerId, start, end, *player);
+    Ref fetch = NetworkMediaFetch::create(fetchId, playerId, start, end);
     fetches().set(fetchId, fetch.ptr());
-    fetch->load(player->url());
+    fetch->load(player->resourceLoader().get(), player->url());
 }
 
 void cancelMediaFetch(int fetchId)

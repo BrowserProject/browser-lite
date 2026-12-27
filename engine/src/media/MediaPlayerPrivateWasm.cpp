@@ -5,7 +5,6 @@
 #include "Engine.h"
 #include "EngineConfig.h"
 #include "Host.h"
-#include "HttpCache.h"
 #include "MediaSourceWasm.h"
 #include "VideoFrameWasm.h"
 #include "VideoOverlay.h"
@@ -16,20 +15,15 @@
 #include <WebCore/BlobRegistry.h>
 #include <WebCore/BlobRegistryImpl.h>
 #include <WebCore/CachedResourceLoader.h>
-#include <WebCore/CachedResourceRequest.h>
-#include <WebCore/ContentSecurityPolicy.h>
 #include <WebCore/ContentType.h>
 #include <WebCore/CoordinatedPlatformLayerBufferHolePunch.h>
 #include <WebCore/DataURLDecoder.h>
 #include <WebCore/Document.h>
-#include <WebCore/FrameDestructionObserverInlines.h>
 #include <WebCore/GraphicsContext.h>
 #include <WebCore/HTMLMediaElement.h>
-#include <WebCore/LocalFrame.h>
 #include <WebCore/MediaSourcePrivateClient.h>
 #include <WebCore/MediaPlayer.h>
 #include <WebCore/MediaResourceLoader.h>
-#include <WebCore/MixedContentChecker.h>
 #include <WebCore/NativeImage.h>
 #include <WebCore/SharedBuffer.h>
 #include <atomic>
@@ -363,30 +357,13 @@ MediaPlayerPrivateWasm::~MediaPlayerPrivateWasm()
     send("destroy"_s);
 }
 
-String MediaPlayerPrivateWasm::referrer() const
-{
-    if (RefPtr player = m_player.get())
-        return player->referrer();
-    return { };
-}
-
-RefPtr<Document> MediaPlayerPrivateWasm::document() const
+RefPtr<PlatformMediaResourceLoader> MediaPlayerPrivateWasm::resourceLoader() const
 {
     RefPtr player = m_player.get();
     RefPtr loader = player ? player->cachedResourceLoader() : nullptr;
-    return loader ? loader->document() : nullptr;
-}
-
-String MediaPlayerPrivateWasm::httpCachePartition() const
-{
-    RefPtr document = this->document();
-    return document ? HttpCache::partition(*document) : String { };
-}
-
-bool MediaPlayerPrivateWasm::isSameSite() const
-{
-    RefPtr document = this->document();
-    return document && document->isSameSiteForCookies(m_url);
+    if (!loader || !loader->document())
+        return nullptr;
+    return player->mediaResourceLoader();
 }
 
 void MediaPlayerPrivateWasm::send(ASCIILiteral type, const String& json)
@@ -425,21 +402,9 @@ void MediaPlayerPrivateWasm::sourceNotSupported()
     setNetworkState(MediaPlayer::NetworkState::FormatError);
 }
 
-// http: media in a page of https: loads from https:, like in other browsers and like images
-// (https://www.w3.org/TR/mixed-content/#upgrade-algorithm). Other ports do so in CachedResourceLoader
-static URL withoutMixedContent(const URL& url, Document* document)
-{
-    RefPtr frame = document ? document->frame() : nullptr;
-    if (!frame || !MixedContentChecker::shouldUpgradeInsecureContent(*frame, MixedContentChecker::IsUpgradable::Yes, url, FetchOptions::Destination::Video, Initiator::EmptyString))
-        return url;
-    ResourceRequest request { URL { url } };
-    upgradeInsecureResourceRequestIfNeeded(request, *document, ContentSecurityPolicy::AlwaysUpgradeRequest::Yes);
-    return request.url();
-}
-
 void MediaPlayerPrivateWasm::load(const String& urlString)
 {
-    m_url = withoutMixedContent(URL { urlString }, document().get());
+    m_url = URL { urlString };
     // A load without a type lands here too (the engine stays registered for MediaStream)
     if (!featureEnabled(Feature::Media)) {
         setNetworkState(MediaPlayer::NetworkState::FormatError);
@@ -460,8 +425,8 @@ void MediaPlayerPrivateWasm::load(const String& urlString)
         return;
     }
     RefPtr player = m_player.get();
-    // A player with a document has the loader of its element
-    m_crossOriginMode = document() ? static_cast<MediaResourceLoader&>(player->mediaResourceLoader().get()).crossOriginMode() : String { };
+    RefPtr loader = resourceLoader();
+    m_crossOriginMode = loader ? static_cast<MediaResourceLoader&>(*loader).crossOriginMode() : String { };
     m_hasForeignData = false;
     bool muted = player && player->muted();
     double volume = player ? player->volume() : 1;

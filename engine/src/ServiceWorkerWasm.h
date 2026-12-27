@@ -15,6 +15,7 @@
 
 #include <WebCore/NotificationEventType.h>
 #include <wtf/Function.h>
+#include <wtf/MonotonicTime.h>
 
 namespace WebCore {
 class LocalFrame;
@@ -34,8 +35,12 @@ void enableIn(WebCore::Settings&);
 // LoaderStrategy: hand a request to a service worker if one is responsible.
 // false = load normally, networkLoad is left untouched for the caller. Otherwise
 // it is taken and the worker (or the answer "not handled") later calls it to
-// load normally after all.
-bool startFetch(WebCore::ResourceLoader&, Function<void()>&& networkLoad);
+// load normally after all, with the time at which the worker got the request.
+using NetworkLoad = Function<void(MonotonicTime workerStart)>;
+bool startFetch(WebCore::ResourceLoader&, NetworkLoad&&);
+// After a redirect that asks the service workers again: that of a navigation, or one a worker
+// answered with. networkLoad runs if none is responsible for the new URL.
+void startFetchAfterRedirect(WebCore::ResourceLoader&, NetworkLoad&&);
 // The loader is gone (cancelled or finished): true = it was a worker fetch
 bool cancelFetch(WebCore::ResourceLoader&);
 bool isFetching(const WebCore::ResourceLoader&);

@@ -79,7 +79,7 @@ Expected<WebCore::ResourceRequest, WebCore::ResourceError> redirectedRequest(con
 // For loaders without a ResourceLoader: the running request ends, the next one
 // starts from current, the request that got the redirect (like Chrome, at most
 // 20). An error means it does not continue. prepare: changes the next request
-WebCore::ResourceError followRedirect(RefPtr<WebCore::CurlRequest>&, WebCore::CurlRequestClient&, const WebCore::ResourceRequest& current, const WebCore::ResourceResponse&, unsigned& redirectCount, NOESCAPE const Function<void(WebCore::ResourceRequest&)>& prepare = { });
+WebCore::ResourceError followRedirect(RefPtr<WebCore::CurlRequest>&, WebCore::CurlRequestClient&, const WebCore::ResourceRequest& current, const WebCore::ResourceResponse&, unsigned& redirectCount);
 
 // data: and blob: from the engine itself, without a request
 void loadLocalResource(const URL&, WebCore::ResourceError&, WebCore::ResourceResponse&, Vector<uint8_t>& data);

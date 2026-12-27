@@ -52,7 +52,9 @@ that uses it (WebKit2's only sends messages), so the engine's runs a worker's ca
 thread and settles its promise with a copy for the worker (#567). Like WebKit2's, the page a
 service worker or shared worker runs in has no sandbox, so its placeholder document, which the
 worker's loads are checked against, has the worker's origin (#484). A service worker gets the
-page's request without the headers the loader added for the network (#982). The workers share the engine's process, so a service worker that does
+page's request without the headers the loader added for the network (#982). Redirects ask the
+service workers again (#1010), and a request with a preflight one of them leaves alone goes back to
+WebCore for the preflight (#1011). The workers share the engine's process, so a service worker that does
 not stop within WebKit's 10 s (blocked in the host, in WebAssembly or a RegExp, where termination
 cannot reach it) is given up instead of ending the process: its thread is left to run, the server
 counts the worker as ended and can start it again (patch 0111, #512); its events still pending end
@@ -1195,12 +1197,13 @@ wrapping master key, like the OpenSSL ports of WebKit, Chrome and Firefox (#527)
 
 ```
 page <video src>  -> MediaPlayerPrivateWasm --create--> host <video src=bl-media/...>
-                     MediaFetch (curl, Range) <-------- service worker (media-sw.js, 2 MB chunks)
+                     MediaFetch (Range) <-------------- service worker (media-sw.js, 2 MB chunks)
                      hole in the page (compositor) -place-> host <video> behind the view canvas
                      or paints the frame     <--------- frame copied into engine memory
 ```
 
-`MediaFetch` loads http(s) with the shared loader, `blob:` and `data:` from memory. MSE: WebCore
+`MediaFetch` loads http(s) with the element's `MediaResourceLoader`, like an image of the page (#1009),
+`blob:` and `data:` from memory. MSE: WebCore
 gets tracks and timestamps from own fMP4/WebM parsers (`ContainerParser`) and the same bytes go to
 a host MediaSource that decodes (#48). Which types play is the engine's question only for what
 it does itself (the media feature, the containers of its MSE parsers, no streaming manifest as a

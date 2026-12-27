@@ -24,8 +24,8 @@
 
 namespace WebCore {
 class ContentType;
-class Document;
 class HTMLMediaElement;
+class PlatformMediaResourceLoader;
 }
 
 namespace BrowserLite {
@@ -78,11 +78,10 @@ public:
 #endif
     }
     const URL& url() const { return m_url; }
-    // Bytes of blob: and data:, otherwise nullptr (loaded with curl)
+    // Bytes of blob: and data:, otherwise nullptr
     WebCore::BlobData* blob() const { return m_blob.get(); }
-    String referrer() const;
-    // The document of the element
-    RefPtr<WebCore::Document> document() const;
+    // Loads everything else, like an image of the element's document. Null without a document
+    RefPtr<WebCore::PlatformMediaResourceLoader> resourceLoader() const;
     // HLS playlists and DASH manifests name further resources the player loads itself: the
     // engine plays neither (the host <video> gets exactly one resource through the media
     // service worker)
@@ -90,12 +89,6 @@ public:
     // The response turned out to be a streaming manifest: MEDIA_ERR_SRC_NOT_SUPPORTED, the host
     // <video> goes away
     void sourceNotSupported();
-    // HTTP cache partition of the document of the element
-    String httpCachePartition() const;
-    // Whether url() belongs to the site of that document (SameSite cookies)
-    bool isSameSite() const;
-    // The crossorigin attribute of the element at the load: null without one
-    const String& crossOriginMode() const { return m_crossOriginMode; }
     // A response came from another origin than the page's and without a check
     void didReceiveForeignData() { m_hasForeignData = true; }
 

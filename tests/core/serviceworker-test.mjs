@@ -128,7 +128,9 @@ const CACHE_BIG_PAGE = `<!doctype html><title>Cache large</title><body><script>
 
 const CACHE_CHECK_PAGE = `<!doctype html><title>Cache read</title><body><script>
 (async () => {
-  const cache = await caches.open('big');
+  // Of a frame that goes away: a deleted cache stays as long as a Cache object uses it (#1012)
+  const frame = document.body.appendChild(document.createElement('iframe'));
+  const cache = await frame.contentWindow.caches.open('big');
   const parts = [];
   for (let k = 0; k < 3; k++) {
     const data = new Uint8Array(await (await cache.match('/big' + k)).arrayBuffer());
@@ -136,6 +138,7 @@ const CACHE_CHECK_PAGE = `<!doctype html><title>Cache read</title><body><script>
   }
   console.log('RESULT bigcheck=' + parts.join(','));
   await caches.delete('big');
+  frame.remove();
   console.log('RESULT bigdeleted=' + !(await caches.has('big')));
 })().catch((e) => console.log('RESULT bigcheck=' + e));
 </script>`;

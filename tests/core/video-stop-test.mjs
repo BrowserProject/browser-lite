@@ -35,6 +35,8 @@ const ROUNDS = Number(process.env.VIDEO_ROUNDS || 4);
 // Now and then the browser itself has the last frame, or the time of a pause (Firefox), only a moment
 // after its event
 const FEW = Math.floor(ROUNDS / 4);
+// A frame of the clip lasts 40 ms, a little more when the recording was late
+const FRAME = 0.06;
 
 timeLimit(TIMEOUT + ROUNDS * 120000);
 
@@ -239,7 +241,9 @@ async function scenario(label, search, params) {
     return `${await results.wait(key, 30000)}`;
   };
   // Shown must be the number of the host's <video>, at least `least`
-  const step = async (name, call, least = 1) => {
+  // `rest`: how far the page may be ahead of the host. At the end of Media Source the page is at its
+  // duration, a host that stopped on the last frame by itself still at the time of that frame
+  const step = async (name, call, least = 1, rest = 0) => {
     const [draw, time] = (await ask(call)).split('/');
     // Until both show the same twice in a row: on a loaded machine a frame takes its time
     let expected;
@@ -254,7 +258,8 @@ async function scenario(label, search, params) {
     // Without a time the event of the stop never came
     if (same < 2 || !time) count.wrong++;
     if (draw !== `${expected.number}`) count.wrongDraws++;
-    if (!(Math.abs(pageTime - expected.time) < 0.001)) count.wrongTimes++;
+    const ahead = pageTime - expected.time;
+    if (!(ahead > -0.001 && ahead < rest + 0.001)) count.wrongTimes++;
     count.log.push(
       `${name}: shown ${seen}, drawn ${draw} at ${time}, then at ${pageTime.toFixed(3)}, host ${expected.number} at ${expected.time.toFixed(3)}`,
     );
@@ -274,7 +279,7 @@ async function scenario(label, search, params) {
     // The standstill begins after 22 frames
     for (let i = 0; i < ROUNDS; i++) {
       const standstill = stall(page, 0.9);
-      await step('stalled end', (key) => `end(${key})`, 15);
+      await step('stalled end', (key) => `end(${key})`, 15, FRAME);
       await standstill;
     }
     report('no earlier frame after an end while no frame got to the screen');
@@ -283,12 +288,12 @@ async function scenario(label, search, params) {
   }
   // One frame less looks to the core like a last frame that lasts until the end, and a loaded
   // Chromium may stop there by itself
-  for (let i = 0; i < ROUNDS; i++) await step('end', (key) => `end(${key})`, LAST - 1);
+  for (let i = 0; i < ROUNDS; i++) await step('end', (key) => `end(${key})`, LAST - 1, FRAME);
   report('the last frame after the end', FEW);
   if (stalls) {
     for (let i = 0; i < ROUNDS; i++) {
       const standstill = stall(page, 0.9);
-      await step('stalled end', (key) => `end(${key})`, LAST - 1);
+      await step('stalled end', (key) => `end(${key})`, LAST - 1, FRAME);
       await standstill;
     }
     report('the last frame after an end while no frame got to the screen');

@@ -1,0 +1,18 @@
+diff --git a/Source/WebCore/loader/cache/CachedResourceLoader.cpp b/Source/WebCore/loader/cache/CachedResourceLoader.cpp
+index c9e8873aa..45a3b050b 100644
+--- a/Source/WebCore/loader/cache/CachedResourceLoader.cpp
++++ b/Source/WebCore/loader/cache/CachedResourceLoader.cpp
+@@ -715,6 +715,13 @@ static void updateRequestFetchMetadataHeaders(ResourceRequest& request, const Re
+         destinationString = convertEnumerationToString(options.destination);
+ 
+     request.setHTTPHeaderField(HTTPHeaderName::SecFetchDest, WTF::move(destinationString));
++#if PLATFORM(WASM)
++    // browser-lite: a CORS preflight has options of its own (CrossOriginPreflightChecker), its mode is that of the
++    // request it goes ahead of. Pages cannot set this header
++    if (request.hasHTTPHeaderField(HTTPHeaderName::AccessControlRequestMethod))
++        request.setHTTPHeaderField(HTTPHeaderName::SecFetchMode, "cors"_s);
++    else
++#endif
+     request.setHTTPHeaderField(HTTPHeaderName::SecFetchMode, convertEnumerationToString(options.mode));
+     request.setHTTPHeaderField(HTTPHeaderName::SecFetchSite, convertEnumerationToString(site));
+ }

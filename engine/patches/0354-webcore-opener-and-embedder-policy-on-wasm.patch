@@ -1,0 +1,168 @@
+diff --git a/Source/WebCore/loader/DocumentLoader.cpp b/Source/WebCore/loader/DocumentLoader.cpp
+index ff4a310af..012cddd3c 100644
+--- a/Source/WebCore/loader/DocumentLoader.cpp
++++ b/Source/WebCore/loader/DocumentLoader.cpp
+@@ -37,6 +37,7 @@
+ #include "ContentExtensionError.h"
+ #include "ContentRuleListResults.h"
+ #include "ContentSecurityPolicy.h"
++#include "CrossOriginAccessControl.h"
+ #include "CrossOriginOpenerPolicy.h"
+ #include "CustomHeaderFields.h"
+ #include "DNS.h"
+@@ -415,6 +416,9 @@ void DocumentLoader::commitIfReady()
+     if (!m_committed) {
+         m_committed = true;
+         RefPtr protectedFrame { m_frame.get() };
++#if PLATFORM(WASM)
++        leaveOpenerIfNeeded();
++#endif
+         protect(frameLoader())->commitProvisionalLoad();
+     }
+ }
+@@ -655,6 +659,12 @@ void DocumentLoader::redirectReceived(ResourceRequest&& request, const ResourceR
+         unregisterReservedServiceWorkerClient();
+     }
+ 
++#if PLATFORM(WASM)
++    if (!enforceOpenerPolicy(redirectResponse)) {
++        cancelMainResourceLoad(protect(frameLoader())->blockedError(request));
++        return completionHandler({ });
++    }
++#endif
+     willSendRequest(WTF::move(request), redirectResponse, [completionHandler = WTF::move(completionHandler), protectedThis = Ref { *this }, this] (ResourceRequest&& request) mutable {
+         ASSERT(!m_substituteData.isValid());
+         if (request.isNull() || !m_mainDocumentError.isNull() || !m_frame) {
+@@ -857,6 +867,86 @@ std::optional<CrossOriginOpenerPolicyEnforcementResult> DocumentLoader::doCrossO
+     return newCoopEnforcementResult;
+ }
+ 
++#if PLATFORM(WASM)
++// Cross-Origin-Opener-Policy of every response of a navigation, like
++// NetworkResourceLoader::doCrossOriginOpenerHandlingOfResponse. False: a network error
++bool DocumentLoader::enforceOpenerPolicy(const ResourceResponse& response)
++{
++    RefPtr frame = m_frame.get();
++    RefPtr document = frame && frame->isMainFrame() ? frame->document() : nullptr;
++    if (!document || !document->settings().crossOriginOpenerPolicyEnabled())
++        return true;
++
++    std::unique_ptr<ContentSecurityPolicy> policy;
++    if (!response.httpHeaderField(HTTPHeaderName::ContentSecurityPolicy).isNull()) {
++        policy = makeUnique<ContentSecurityPolicy>(URL { response.url() }, nullptr, document.get());
++        policy->didReceiveHeaders(ContentSecurityPolicyResponseHeaders { response }, m_request.httpReferrer(), ContentSecurityPolicy::ReportParsingErrors::No);
++    }
++    if (!m_openerPolicyEnforcement) {
++        RefPtr openerFrame = dynamicDowncast<LocalFrame>(frame->opener());
++        RefPtr openerDocument = openerFrame ? openerFrame->document() : nullptr;
++        m_openerPolicyEnforcement = CrossOriginOpenerPolicyEnforcementResult::from(document->url(), document->securityOrigin(), document->crossOriginOpenerPolicy(), m_triggeringAction.requester(), openerDocument ? openerDocument->url() : URL { });
++    }
++    m_openerPolicyEnforcement = WebCore::doCrossOriginOpenerHandlingOfResponse(*document, response, m_triggeringAction.requester(), policy.get(), frame->effectiveSandboxFlags(), m_request.httpReferrer(), frameLoader()->stateMachine().isDisplayingInitialEmptyDocument(), *m_openerPolicyEnforcement);
++    return !!m_openerPolicyEnforcement;
++}
++
++// A browsing context group of its own: the page and the pages that opened it, or that it opened, do
++// not reach each other any more. Other ports load it in another process
++void DocumentLoader::leaveOpenerIfNeeded()
++{
++    if (!m_openerPolicyEnforcement || !m_openerPolicyEnforcement->needsBrowsingContextGroupSwitch)
++        return;
++    RefPtr frame = m_frame.get();
++    if (!frame->opener() && !frame->hasOpenedFrames()) {
++        // Nobody else has its window, which stays with the page in the back/forward cache
++        frame->tree().clearName();
++        return;
++    }
++    // Its window goes to nobody
++    if (RefPtr document = frame->document())
++        document->preventEnteringBackForwardCacheForTesting();
++    protect(frameLoader())->switchBrowsingContextsGroup();
++}
++
++// Cross-Origin-Embedder-Policy of the parent document, like
++// NetworkResourceLoader::shouldInterruptNavigationForCrossOriginEmbedderPolicy and
++// NetworkLoadChecker::validateResponse
++bool DocumentLoader::mayDisplayInFrame(const ResourceResponse& response)
++{
++    RefPtr frame = m_frame.get();
++    RefPtr owner = frame ? frame->ownerElement() : nullptr;
++    if (!owner || !response.url().protocolIsInHTTPFamily())
++        return true;
++
++    Ref parent = owner->document();
++    auto& policy = parent->crossOriginEmbedderPolicy();
++    static constexpr auto requireCORP = CrossOriginEmbedderPolicyValue::RequireCORP;
++    if ((policy.value == requireCORP || policy.reportOnlyValue == requireCORP) && obtainCrossOriginEmbedderPolicy(response, nullptr).value != requireCORP) {
++        if (policy.reportOnlyValue == requireCORP)
++            sendCOEPInheritenceViolation(parent.get(), parent->url(), policy.reportOnlyReportingEndpoint, COEPDisposition::Reporting, "navigation"_s, m_originalRequest.url());
++        if (policy.value == requireCORP) {
++            parent->addConsoleMessage(MessageSource::Security, MessageLevel::Error, makeString("Refused to display '"_s, response.url().stringCenterEllipsizedToLength(), "' in a frame because of Cross-Origin-Embedder-Policy."_s));
++            sendCOEPInheritenceViolation(parent.get(), parent->url(), policy.reportingEndpoint, COEPDisposition::Enforce, "navigation"_s, m_originalRequest.url());
++            return false;
++        }
++    }
++    // The answers of service workers: engine/src/ServiceWorkerWasm.cpp
++    if (response.source() == ResourceResponse::Source::ServiceWorker)
++        return true;
++    auto isRefused = [&](CrossOriginEmbedderPolicyValue value) {
++        return !!validateCrossOriginResourcePolicy(value, parent->securityOrigin(), response.url(), response, ForNavigation::Yes, OriginAccessPatternsForWebProcess::singleton());
++    };
++    if (policy.reportOnlyValue == requireCORP && isRefused(requireCORP))
++        sendCOEPCORPViolation(parent.get(), parent->url(), policy.reportOnlyReportingEndpoint, COEPDisposition::Reporting, FetchOptions::Destination::Iframe, m_originalRequest.url());
++    if (!isRefused(policy.value))
++        return true;
++    if (policy.value == requireCORP && !isRefused(CrossOriginEmbedderPolicyValue::UnsafeNone))
++        sendCOEPCORPViolation(parent.get(), parent->url(), policy.reportingEndpoint, COEPDisposition::Enforce, FetchOptions::Destination::Iframe, m_originalRequest.url());
++    return false;
++}
++#endif
++
+ void DocumentLoader::setRedirectionAsSubstituteData(ResourceResponse&& response)
+ {
+     ASSERT(response.isRedirection());
+@@ -1034,6 +1124,18 @@ void DocumentLoader::responseReceived(ResourceResponse&& response, CompletionHan
+                 }
+             }
+         }
++#if PLATFORM(WASM)
++        if (!m_substituteData.isValid()) {
++            if (!mayDisplayInFrame(response)) {
++                stopLoadingAfterXFrameOptionsOrContentSecurityPolicyDenied(identifier, response);
++                return;
++            }
++            if (!enforceOpenerPolicy(response)) {
++                cancelMainResourceLoad(protect(frameLoader())->blockedError(m_request));
++                return;
++            }
++        }
++#endif
+     }
+ 
+     if (m_isLoadingMultipartContent) {
+diff --git a/Source/WebCore/loader/DocumentLoader.h b/Source/WebCore/loader/DocumentLoader.h
+index d3142124a..479469e92 100644
+--- a/Source/WebCore/loader/DocumentLoader.h
++++ b/Source/WebCore/loader/DocumentLoader.h
+@@ -563,6 +563,12 @@ private:
+     void unregisterReservedServiceWorkerClient();
+ 
+     std::optional<CrossOriginOpenerPolicyEnforcementResult> doCrossOriginOpenerHandlingOfResponse(const ResourceResponse&);
++#if PLATFORM(WASM)
++    // browser-lite: what other ports do in their network and UI process
++    bool enforceOpenerPolicy(const ResourceResponse&);
++    void leaveOpenerIfNeeded();
++    bool mayDisplayInFrame(const ResourceResponse&);
++#endif
+ 
+     void loadMainResource(ResourceRequest&&);
+ 
+@@ -698,6 +704,9 @@ private:
+     Vector<ResourceResponse> m_responses;
+ 
+     std::optional<CrossOriginOpenerPolicy> m_responseCOOP;
++#if PLATFORM(WASM)
++    std::optional<CrossOriginOpenerPolicyEnforcementResult> m_openerPolicyEnforcement;
++#endif
+     OriginKeyed m_isOriginKeyedFromUIProcess { OriginKeyed::No };
+     OptionSet<ClearSiteDataValue> m_responseClearSiteDataValues;
+     

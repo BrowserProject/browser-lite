@@ -49,6 +49,22 @@ void applyStoredCredential(CurlRequest& curlRequest, const ResourceRequest& requ
     curlRequest.setUserPass(credential.user(), credential.password());
 }
 
+void rememberCredentialsOfAddress(const ResourceRequest& request)
+{
+    URL url = request.url();
+    if (!url.protocolIsInHTTPFamily() || !request.allowCookies() || !url.hasCredentials())
+        return;
+    Credential credential { url.user(), url.password(), CredentialPersistence::ForSession };
+    // The storage finds them by the directory
+    url.removeCredentials();
+    if (storage().get(partition(), url) == credential)
+        return;
+    // curl sent them without being asked, so the realm is not known
+    auto type = url.protocolIs("https"_s) ? ProtectionSpace::ServerType::HTTPS : ProtectionSpace::ServerType::HTTP;
+    ProtectionSpace space { url.host().toString(), static_cast<int>(url.port().value_or(url.protocolIs("https"_s) ? 443 : 80)), type, emptyString(), ProtectionSpace::AuthenticationScheme::HTTPBasic };
+    storage().set(partition(), credential, space, url);
+}
+
 Credential stored(const ProtectionSpace& space)
 {
     return storage().get(partition(), space);

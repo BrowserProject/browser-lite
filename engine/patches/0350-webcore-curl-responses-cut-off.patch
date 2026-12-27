@@ -1,8 +1,22 @@
 diff --git a/Source/WebCore/platform/network/curl/CurlRequest.cpp b/Source/WebCore/platform/network/curl/CurlRequest.cpp
-index d0a300818..93e58ba30 100644
+index d0a300818..662016a80 100644
 --- a/Source/WebCore/platform/network/curl/CurlRequest.cpp
 +++ b/Source/WebCore/platform/network/curl/CurlRequest.cpp
-@@ -631,6 +631,11 @@ void CurlRequest::didCompleteTransfer(CURLcode result)
+@@ -623,6 +623,13 @@ void CurlRequest::didCompleteTransfer(CURLcode result)
+         return;
+     }
+ 
++#if PLATFORM(WASM)
++    // browser-lite: the server closed the connection right after its headers, without the empty line that ends them.
++    // Without it the page would never hear of the response
++    if (result == CURLE_OK && !m_didReceiveResponse && !m_response.headers.isEmpty())
++        didReceiveHeader("\r\n"_s);
++#endif
++
+     // Newer versions of curl/OpenSSL report CURLE_RECV_ERROR or CURLE_PARTIAL_FILE
+     // when a server closes the connection to signal end-of-body on responses with
+     // no Content-Length and no chunked encoding. This is valid HTTP/1.1 behavior,
+@@ -631,6 +638,11 @@ void CurlRequest::didCompleteTransfer(CURLcode result)
      bool isConnectionCloseEndOfBody = (result == CURLE_RECV_ERROR || result == CURLE_PARTIAL_FILE)
          && m_response.statusCode >= 200 && m_response.statusCode < 400
          && !m_response.expectedContentLength;

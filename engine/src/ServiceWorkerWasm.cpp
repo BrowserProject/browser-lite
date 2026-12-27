@@ -22,9 +22,11 @@
 #include <WebCore/CacheStorageProvider.h>
 #include <WebCore/ContentSecurityPolicyResponseHeaders.h>
 #include <WebCore/CookieChangeSubscription.h>
+#include <WebCore/CachedResource.h>
 #include <WebCore/CookieJar.h>
 #include <WebCore/CrossOriginAccessControl.h>
 #include <WebCore/CrossOriginEmbedderPolicy.h>
+#include <WebCore/OriginAccessPatterns.h>
 #include <WebCore/CurlRequest.h>
 #include <WebCore/CurlRequestClient.h>
 #include <WebCore/CurlResponse.h>
@@ -1342,14 +1344,19 @@ void ContextConnection::installServiceWorkerContext(const ServiceWorkerContextDa
 
 void ContextConnection::fireInstallEvent(ServiceWorkerIdentifier identifier)
 {
-    if (RefPtr proxy = SWContextManager::singleton().serviceWorkerThreadProxy(identifier))
-        proxy->fireInstallEvent();
+    // After the state the server posted before it: the worker sees updatefound first
+    post([identifier] {
+        if (RefPtr proxy = SWContextManager::singleton().serviceWorkerThreadProxy(identifier))
+            proxy->fireInstallEvent();
+    });
 }
 
 void ContextConnection::fireActivateEvent(ServiceWorkerIdentifier identifier)
 {
-    if (RefPtr proxy = SWContextManager::singleton().serviceWorkerThreadProxy(identifier))
-        proxy->fireActivateEvent();
+    post([identifier] {
+        if (RefPtr proxy = SWContextManager::singleton().serviceWorkerThreadProxy(identifier))
+            proxy->fireActivateEvent();
+    });
 }
 
 void ContextConnection::terminateWorker(ServiceWorkerIdentifier identifier)
@@ -1506,7 +1513,7 @@ private:
             stop();
             return useCacheEntry(*entry, ResourceResponse::Source::DiskCacheAfterValidation);
         }
-        if (isRedirect(m_response)) {
+        if (m_response.isRedirection()) {
             m_response.setTainting(ResourceResponse::Tainting::Opaqueredirect);
             stop();
         }
@@ -1635,7 +1642,7 @@ RefPtr<ResourceLoader> PreloadLoad::end()
 // ResourceLoader.
 class FetchTask final : public ServiceWorkerFetch::Client, public NavigationPreloader::Reader {
 public:
-    static Ref<FetchTask> create(ResourceLoader& loader, Function<void()>&& networkLoad, SWServerRegistration& registration, ServiceWorkerIdentifier worker)
+    static Ref<FetchTask> create(ResourceLoader& loader, NetworkLoad&& networkLoad, SWServerRegistration& registration, ServiceWorkerIdentifier worker)
     {
         return adoptRef(*new FetchTask(loader, WTF::move(networkLoad), registration, worker));
     }
@@ -1656,7 +1663,7 @@ public:
     void fetchStarted();
 
 private:
-    FetchTask(ResourceLoader& loader, Function<void()>&& networkLoad, SWServerRegistration& registration, ServiceWorkerIdentifier worker)
+    FetchTask(ResourceLoader& loader, NetworkLoad&& networkLoad, SWServerRegistration& registration, ServiceWorkerIdentifier worker)
         : m_loader(&loader)
         , m_networkLoad(WTF::move(networkLoad))
         , m_registration(registration.identifier())
@@ -1706,7 +1713,10 @@ private:
     class BlobReader;
 
     RefPtr<ResourceLoader> m_loader;
-    Function<void()> m_networkLoad;
+    NetworkLoad m_networkLoad;
+    MonotonicTime m_start { MonotonicTime::now() };
+    uint64_t m_bodySize { 0 };
+    bool m_isOpaque { false };
     ServiceWorkerRegistrationIdentifier m_registration;
     bool m_shouldSoftUpdate;
     ServiceWorkerIdentifier m_worker;
@@ -1749,8 +1759,8 @@ private:
 
     void didReceiveData(const SharedBuffer& buffer) final
     {
-        if (RefPtr loader = m_task.m_loader)
-            loader->didReceiveBuffer(buffer, buffer.size(), DataPayloadBytes);
+        if (m_task.m_loader)
+            m_task.receiveData(buffer);
     }
     void didSucceed(const NetworkLoadMetrics&) final { m_task.finish(); }
     void didFail(const ResourceError& error) final
@@ -1784,21 +1794,49 @@ void FetchTask::receiveRedirect(ResourceResponse&& response)
 {
     RefPtr loader = m_loader;
     auto request = loader->request().redirectedRequest(response, false, ResourceRequest::ShouldSetHash::Yes);
-    // The redirect target loads normally (like WebKit2)
     m_waitingForResponseCompletion = true;
     loader->willSendRequest(WTF::move(request), response, [task = Ref { *this }](ResourceRequest&& newRequest) mutable {
         task->m_waitingForResponseCompletion = false;
         if (newRequest.isNull() || !task->m_loader || !task->markDone())
             return;
-        fetchTasks().remove(std::exchange(task->m_loader, nullptr).get());
+        // A redirect a worker answers with goes through service workers again
+        RefPtr loader = std::exchange(task->m_loader, nullptr);
+        fetchTasks().remove(loader.get());
         if (auto networkLoad = std::exchange(task->m_networkLoad, nullptr))
-            networkLoad();
+            startFetchAfterRedirect(*loader, WTF::move(networkLoad));
     });
+}
+
+// What the page may not use although its worker answered with it: Cross-Origin-Resource-Policy
+// (with Cross-Origin-Embedder-Policy), like ServiceWorkerFetchTask::processResponse
+static std::optional<ResourceError> refusedResponse(ResourceLoader& loader, const ResourceResponse& response)
+{
+    RefPtr frame = loader.frame();
+    auto& options = loader.options();
+    auto& patterns = OriginAccessPatternsForWebProcess::singleton();
+    if (options.mode == FetchOptions::Mode::Navigate) {
+        RefPtr parent = frame ? dynamicDowncast<LocalFrame>(frame->tree().parent()) : nullptr;
+        RefPtr document = parent ? parent->document() : nullptr;
+        if (!document)
+            return std::nullopt;
+        return validateCrossOriginResourcePolicy(document->crossOriginEmbedderPolicy().value, document->securityOrigin(), loader.request().url(), response, ForNavigation::Yes, patterns);
+    }
+    RefPtr resource = loader.cachedResource();
+    RefPtr origin = resource ? resource->origin() : nullptr;
+    if (options.mode != FetchOptions::Mode::NoCors || !origin)
+        return std::nullopt;
+    RefPtr document = frame ? frame->document() : nullptr;
+    auto policy = options.crossOriginEmbedderPolicy ? options.crossOriginEmbedderPolicy->value
+        : document ? document->crossOriginEmbedderPolicy().value : CrossOriginEmbedderPolicyValue::UnsafeNone;
+    return validateCrossOriginResourcePolicy(policy, *origin, loader.request().url(), response, ForNavigation::No, patterns);
 }
 
 void FetchTask::receiveResponse(ResourceResponse&& response)
 {
     m_hasResponse = true;
+    if (auto error = refusedResponse(*m_loader, response))
+        return failWith(*error);
+    m_isOpaque = response.tainting() == ResourceResponse::Tainting::Opaque;
     m_waitingForResponseCompletion = true;
     RefPtr loader = m_loader;
     loader->didReceiveResponse(WTF::move(response), [task = Ref { *this }] {
@@ -1809,6 +1847,7 @@ void FetchTask::receiveResponse(ResourceResponse&& response)
 
 void FetchTask::receiveData(const SharedBuffer& buffer)
 {
+    m_bodySize += buffer.size();
     m_loader->didReceiveBuffer(buffer, buffer.size(), DataPayloadBytes);
 }
 
@@ -1936,7 +1975,7 @@ void FetchTask::didReceiveFormDataAndFinish(Ref<FormData>&& formData)
     callOnMainThread([protectedThis = Ref { *this }, formData = formData->isolatedCopy()] {
         protectedThis->enqueue([formData](FetchTask& task) {
             if (auto buffer = formData->asSharedBuffer()) {
-                task.m_loader->didReceiveBuffer(*buffer, buffer->size(), DataPayloadBytes);
+                task.receiveData(*buffer);
                 task.finish();
                 return;
             }
@@ -1983,6 +2022,12 @@ void FetchTask::finish()
         return;
     fetchTasks().remove(loader.get());
     NetworkLoadMetrics metrics;
+    metrics.workerStart = m_start;
+    metrics.fetchStart = m_start;
+    // What the worker answered with has no other encoding (specification)
+    metrics.responseBodyBytesReceived = m_bodySize;
+    metrics.responseBodyDecodedSize = m_bodySize;
+    metrics.failsTAOCheck = m_isOpaque;
     metrics.markComplete();
     loader->didFinishLoading(metrics);
 }
@@ -2042,7 +2087,7 @@ void FetchTask::notHandled()
     fetchTasks().remove(m_loader.get());
     m_loader = nullptr;
     if (auto networkLoad = std::exchange(m_networkLoad, nullptr))
-        networkLoad();
+        networkLoad(m_start);
 }
 
 void FetchTask::cancelFromLoader()
@@ -2080,12 +2125,18 @@ void ContextConnection::startFetch(FetchTask& task)
     task.fetchStarted();
 }
 
-// Navigation: the new page is controlled by the worker (controlClient in WebKit2)
+// Navigation, or the script of a worker: the new page or worker is controlled by the service
+// worker (controlClient in WebKit2)
 static void controlClient(ResourceLoader& loader, SWServerRegistration& registration, ScriptExecutionContextIdentifier clientIdentifier)
 {
     auto& request = loader.request();
-    RefPtr documentLoader = DocumentLoader::fromScriptExecutionContextIdentifier(clientIdentifier);
-    if (!documentLoader || !documentLoader->setControllingServiceWorkerRegistration(ServiceWorkerRegistrationData { registration.data() }))
+    auto data = registration.data();
+    if (RefPtr documentLoader = DocumentLoader::fromScriptExecutionContextIdentifier(clientIdentifier)) {
+        if (!documentLoader->setControllingServiceWorkerRegistration(WTF::move(data)))
+            return;
+    } else if (RefPtr workerLoader = WorkerScriptLoader::serviceWorkerDataManagerFromIdentifier(clientIdentifier); workerLoader && data.activeWorker)
+        workerLoader->setData(WTF::move(*data.activeWorker));
+    else
         return;
 
     auto destination = loader.options().destination;
@@ -2099,18 +2150,20 @@ static void controlClient(ResourceLoader& loader, SWServerRegistration& registra
         if (RefPtr page = frame->page())
             pageIdentifier = page->identifier();
     }
-    ServiceWorkerClientData data { clientIdentifier, type, ServiceWorkerClientFrameType::None, request.url(), URL { }, pageIdentifier, frameIdentifier, LastNavigationWasAppInitiated::No, { }, false, false, 0, { } };
-    serverConnection()->registerClient(ClientOrigin { registration.key().topOrigin(), SecurityOriginData::fromURLWithoutStrictOpaqueness(request.url()) }, WTF::move(data), registration.identifier(), request.httpUserAgent(), SWServer::IsBeingCreatedClient::Yes);
+    // A redirect: the client changes its registration, perhaps its origin
+    serverConnection()->unregisterClient(clientIdentifier);
+    ServiceWorkerClientData client { clientIdentifier, type, ServiceWorkerClientFrameType::None, request.url(), URL { }, pageIdentifier, frameIdentifier, LastNavigationWasAppInitiated::No, { }, false, false, 0, { } };
+    serverConnection()->registerClient(ClientOrigin { registration.key().topOrigin(), SecurityOriginData::fromURLWithoutStrictOpaqueness(request.url()) }, WTF::move(client), registration.identifier(), request.httpUserAgent(), SWServer::IsBeingCreatedClient::Yes);
 }
 
-// Navigations waiting for the import of their registrations
-static HashSet<const ResourceLoader*>& pendingImports()
+// Loads waiting for the import of their registrations, or for the next step after a redirect
+static HashSet<const ResourceLoader*>& waitingLoads()
 {
     static NeverDestroyed<HashSet<const ResourceLoader*>> set;
     return set;
 }
 
-bool startFetch(ResourceLoader& loader, Function<void()>&& networkLoad)
+bool startFetch(ResourceLoader& loader, NetworkLoad&& networkLoad)
 {
     auto& options = loader.options();
     // The worker fetches the body of its preloadResponse
@@ -2143,12 +2196,12 @@ bool startFetch(ResourceLoader& loader, Function<void()>&& networkLoad)
         // Fetch the origin's registrations from disk first (like
         // NetworkConnectionToWebProcess::scheduleResourceLoad)
         if (!server->isImportCompletedForOrigin(topOrigin)) {
-            pendingImports().add(&loader);
+            waitingLoads().add(&loader);
             server->importRegistrationsForOrigin(topOrigin, [loader = Ref { loader }, networkLoad = WTF::move(networkLoad)]() mutable {
-                if (!pendingImports().remove(loader.ptr()))
+                if (!waitingLoads().remove(loader.ptr()))
                     return;
                 if (!startFetch(loader, WTF::move(networkLoad)))
-                    networkLoad();
+                    networkLoad({ });
             });
             return true;
         }
@@ -2200,6 +2253,18 @@ bool startFetch(ResourceLoader& loader, Function<void()>&& networkLoad)
     return true;
 }
 
+void startFetchAfterRedirect(ResourceLoader& loader, NetworkLoad&& networkLoad)
+{
+    waitingLoads().add(&loader);
+    // Later: the page's loader has posted that the client of the URL before the redirect is gone
+    post([loader = Ref { loader }, networkLoad = WTF::move(networkLoad)]() mutable {
+        if (!waitingLoads().remove(loader.ptr()))
+            return;
+        if (!startFetch(loader, WTF::move(networkLoad)))
+            networkLoad({ });
+    });
+}
+
 void frameLoadEnded(LocalFrame& localFrame, bool committed)
 {
     auto frame = localFrame.frameID();
@@ -2218,7 +2283,7 @@ void frameLoadEnded(LocalFrame& localFrame, bool committed)
 
 bool cancelFetch(ResourceLoader& loader)
 {
-    if (pendingImports().remove(&loader))
+    if (waitingLoads().remove(&loader))
         return true;
     if (auto load = preloadLoads().take(&loader)) {
         load->cancel();
@@ -2233,7 +2298,7 @@ bool cancelFetch(ResourceLoader& loader)
 
 bool isFetching(const ResourceLoader& loader)
 {
-    return fetchTasks().contains(&loader) || pendingImports().contains(&loader) || preloadLoads().contains(&loader);
+    return fetchTasks().contains(&loader) || waitingLoads().contains(&loader) || preloadLoads().contains(&loader);
 }
 
 

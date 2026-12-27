@@ -105,6 +105,9 @@ Ref<CurlRequest> createCurlRequest(ResourceRequest&& request, CurlRequestClient&
         request.setHTTPHeaderField("Sec-GPC"_s, "1"_s);
     if (WebView::preferences().contains(WebView::Preference::SaveData))
         request.setHTTPHeaderField("Save-Data"_s, "on"_s);
+    // The positions of a range are those of the file: https://fetch.spec.whatwg.org/#http-network-or-cache-fetch
+    if (request.hasHTTPHeaderField(HTTPHeaderName::Range))
+        request.setHTTPHeaderField(HTTPHeaderName::AcceptEncoding, "identity"_s);
     if (request.allowCookies())
         addCookieHeader(request);
     Ref curlRequest = CurlRequest::create(request, client);
@@ -216,7 +219,7 @@ Expected<ResourceRequest, ResourceError> redirectedRequest(const ResourceRequest
     return request;
 }
 
-ResourceError followRedirect(RefPtr<CurlRequest>& curlRequest, CurlRequestClient& client, const ResourceRequest& current, const ResourceResponse& response, unsigned& redirectCount, NOESCAPE const Function<void(ResourceRequest&)>& prepare)
+ResourceError followRedirect(RefPtr<CurlRequest>& curlRequest, CurlRequestClient& client, const ResourceRequest& current, const ResourceResponse& response, unsigned& redirectCount)
 {
     auto next = redirectedRequest(current, response, ++redirectCount);
     if (auto old = std::exchange(curlRequest, nullptr)) {
@@ -227,8 +230,6 @@ ResourceError followRedirect(RefPtr<CurlRequest>& curlRequest, CurlRequestClient
         return next.error();
     if (!next->url().protocolIsInHTTPFamily())
         return ResourceError(loadErrorDomain, 0, response.url(), "Redirect to unsupported URL"_s);
-    if (prepare)
-        prepare(*next);
     curlRequest = createCurlRequest(WTF::move(*next), client);
     curlRequest->resume();
     return { };
@@ -253,9 +254,10 @@ void loadLocalResource(const URL& url, ResourceError& error, ResourceResponse& r
 // One load: one ResourceLoader, one CurlRequest (several in turn with redirects)
 class ResourceLoad final : public RefCounted<ResourceLoad>, public CurlRequestClient {
 public:
-    static Ref<ResourceLoad> create(ResourceLoader& loader, Function<void(ResourceLoad&)>&& done)
+    // workerStart: when the service worker got the request, if one had it before
+    static Ref<ResourceLoad> create(ResourceLoader& loader, MonotonicTime workerStart, Function<void(ResourceLoad&)>&& done)
     {
-        return adoptRef(*new ResourceLoad(loader, WTF::move(done)));
+        return adoptRef(*new ResourceLoad(loader, workerStart, WTF::move(done)));
     }
 
     void ref() const final { RefCounted::ref(); }
@@ -337,8 +339,9 @@ public:
     }
 
 private:
-    ResourceLoad(ResourceLoader& loader, Function<void(ResourceLoad&)>&& done)
+    ResourceLoad(ResourceLoader& loader, MonotonicTime workerStart, Function<void(ResourceLoad&)>&& done)
         : m_loader(&loader)
+        , m_workerStart(workerStart)
         , m_done(WTF::move(done))
     {
     }
@@ -422,6 +425,7 @@ private:
     void addTimingAccess(NetworkLoadMetrics& metrics) const
     {
         metrics.failsTAOCheck = m_failsTimingCheck;
+        metrics.workerStart = m_workerStart;
         metrics.hasCrossOriginRedirect = m_hasCrossOriginRedirect;
         metrics.redirectStart = m_redirectStart ? m_redirectStart : metrics.fetchStart;
         metrics.redirectCount = m_redirects.size();
@@ -449,13 +453,22 @@ private:
         }
         m_hasCrossOriginRedirect |= !protocolHostAndPortAreEqual(m_response.url(), request->url());
 
-        m_loader->willSendRequest(WTF::move(*request), ResourceResponse { m_response }, [this, protectedThis = Ref { *this }](ResourceRequest&& newRequest) {
+        m_loader->willSendRequest(WTF::move(*request), ResourceResponse { m_response }, [this, protectedThis = Ref { *this }](ResourceRequest&& newRequest) mutable {
             if (auto old = std::exchange(m_curlRequest, nullptr)) {
                 old->cancel();
                 old->invalidateClient();
             }
             if (newRequest.isNull() || !m_loader) {
                 finish();
+                return;
+            }
+            // The new URL of a navigation can have a service worker of its own
+            if (m_loader->options().mode == FetchOptions::Mode::Navigate) {
+                ServiceWorkers::startFetchAfterRedirect(*m_loader, [this, protectedThis = WTF::move(protectedThis), newRequest = WTF::move(newRequest)](MonotonicTime workerStart) mutable {
+                    m_workerStart = workerStart;
+                    if (m_loader)
+                        start(WTF::move(newRequest));
+                });
                 return;
             }
             start(WTF::move(newRequest));
@@ -506,6 +519,8 @@ private:
             authenticate(AuthenticationChallenge(curlResponse, m_authFailures, m_response));
             return;
         }
+        if (!m_response.isUnauthorized())
+            HttpAuth::rememberCredentialsOfAddress(request.resourceRequest());
 
         // Conditional request from the cache: 304 means the stored content is still right
         if (auto entry = std::exchange(m_cachedEntry, nullptr); entry && m_response.httpStatusCode() == 304) {
@@ -643,6 +658,7 @@ private:
     ResourceResponse m_response;
     Vector<ResourceResponse> m_redirects;
     MonotonicTime m_redirectStart;
+    MonotonicTime m_workerStart;
     bool m_failsTimingCheck { false };
     bool m_hasCrossOriginRedirect { false };
     // 401 answers so far and the prompt this load waits for (HttpAuth.cpp)
@@ -1152,14 +1168,23 @@ private:
             return;
         }
         // A responsible service worker first; it can hand it back to the network
-        if (ServiceWorkers::startFetch(loader, [this, loader = Ref { loader }] { startNetworkLoad(loader); }))
+        if (ServiceWorkers::startFetch(loader, [this, loader = Ref { loader }](MonotonicTime workerStart) { startNetworkLoad(loader, workerStart); }))
             return;
-        startNetworkLoad(loader);
+        startNetworkLoad(loader, { });
     }
 
-    void startNetworkLoad(ResourceLoader& loader)
+    void startNetworkLoad(ResourceLoader& loader, MonotonicTime workerStart)
     {
-        auto load = ResourceLoad::create(loader, [this](ResourceLoad& load) {
+        // A request that needs a preflight goes to the page's service worker first. When that does not
+        // answer it, WebCore sends the preflight (DocumentThreadableLoader::notifyFinished)
+        if (loader.options().serviceWorkersMode == ServiceWorkersMode::Only) {
+            runOnEngineThread([loader = Ref { loader }, error = cancelledError(loader.request())] {
+                if (!loader->reachedTerminalState())
+                    loader->didFail(error);
+            });
+            return;
+        }
+        auto load = ResourceLoad::create(loader, workerStart, [this](ResourceLoad& load) {
             if (auto* loader = load.loader())
                 m_loads.remove(loader);
         });

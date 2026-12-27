@@ -23,6 +23,10 @@ namespace BrowserLite::HttpAuth {
 // URL or an Authorization header of the page.
 void applyStoredCredential(WebCore::CurlRequest&, const WebCore::ResourceRequest&);
 
+// Credentials of an address (https://user:password@host/, open() of XMLHttpRequest) the server
+// took: later requests of the directory send them too
+void rememberCredentialsOfAddress(const WebCore::ResourceRequest&);
+
 // Credential stored for a protection space, empty without one; forget() after it was refused
 WebCore::Credential stored(const WebCore::ProtectionSpace&);
 void forget(const WebCore::ProtectionSpace&);
