@@ -4,6 +4,8 @@
 // ran in the compositor while it waited with the lock of a layer that the event wanted too: the view
 // stood still for good. And the page's answer to the fingers ended a pinch while the page main thread
 // waited for the lock of another call: the engine ended with all tabs, or that thread never came back.
+// A wait of the page main thread for an answer runs the calls that came before it: a scroll position the
+// host asks for while a tab closes is there when the call returns.
 //
 //   node tests/core/queued-calls-test.mjs [engine-dir]
 //   STRESS_SECONDS: how long (default 20)
@@ -12,6 +14,7 @@ import {
   check,
   finish,
   launch,
+  load,
   openHost,
   pageReader,
   serve,
@@ -52,14 +55,45 @@ const PAGE = `<!doctype html><title>Queued calls</title>
   };
   frame();
 </script>`;
-const { url } = await serve((_req, res) =>
-  res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }).end(PAGE),
+const TALL = '<!doctype html><title>Tall</title><body style="height: 9000px">';
+const { url } = await serve((req, res) =>
+  res
+    .writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' })
+    .end(req.url === '/tall' ? TALL : PAGE),
 );
 const stack = await startStack();
 const browser = await launch({ args: SWIFTSHADER });
 const page = await browser.newPage({ viewport: { width: 800, height: 600 } });
-check('host page starts', await openHost(page, stack.app({ url })));
+check('host page starts', await openHost(page, stack.app({ url: `${url}tall` })));
 const read = pageReader(page);
+await waitFor(async () => (await read('document.body.clientHeight')) === 9000, 30000);
+
+// The engine reports a scroll position at most once a second by itself
+const late = await page.evaluate(async (rounds) => {
+  const view = window.blTest.view();
+  let onScroll;
+  view.on('scroll', ({ y }) => onScroll?.(y));
+  const late = [];
+  for (let round = 0; round < rounds; round++) {
+    const target = 100 + round * 10;
+    const scrolled = new Promise((resolve) => {
+      onScroll = (y) => y === target && resolve();
+    });
+    window.blTest.eval(`scrollTo(0, ${target})`);
+    await scrolled;
+    window.blTest.browser.syncHistory(1000);
+    const { entries, index } = view.history;
+    if (entries[index].scrollY !== target) late.push(`${entries[index].scrollY} of ${target}`);
+  }
+  return late;
+}, 400);
+check(
+  'the scroll position is there when the host asked for it',
+  !late.length,
+  `late ${late.length} of 400 times: ${late.slice(0, 5).join(', ')}`,
+);
+
+await load(page, url);
 await waitFor(async () => (await read('frames')) > 5, 30000);
 
 // Fingers and wheel as events of the host page, far more than a user makes

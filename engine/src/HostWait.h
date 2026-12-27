@@ -22,7 +22,8 @@ public:
         emscripten_futex_wake(&m_done, INT_MAX);
     }
 
-    // false: not done in time. The other thread may need the caller for what it does first
+    // false: not done in time. The other thread may need the caller for what it does first, and the
+    // calls it queued for the caller before done() have run when this returns true
     bool waitUntil(MonotonicTime deadline)
     {
         QueuedCallsWhileWaiting takeCalls;
@@ -32,6 +33,7 @@ public:
                 return false;
             emscripten_futex_wait(&m_done, 0, left.milliseconds());
         }
+        emscripten_current_thread_process_queued_calls();
         return true;
     }
 

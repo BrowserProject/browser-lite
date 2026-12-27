@@ -1046,10 +1046,8 @@ EMSCRIPTEN_KEEPALIVE void bl_sync_history(int waitMilliseconds)
         WebView::forEach([](WebView& view) { view.notifyHistoryIfChanged(); });
         wait->done();
     });
-    if (waitMilliseconds <= 0 || !wait->waitUntil(MonotonicTime::now() + Seconds::fromMilliseconds(waitMilliseconds)))
-        return;
-    // The events were queued for this thread before the wake
-    emscripten_current_thread_process_queued_calls();
+    if (waitMilliseconds > 0)
+        wait->waitUntil(MonotonicTime::now() + Seconds::fromMilliseconds(waitMilliseconds));
 }
 
 // Allocated memory (malloc) for tests. mallinfo walks the whole heap (about
