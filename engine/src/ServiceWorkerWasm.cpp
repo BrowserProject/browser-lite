@@ -1393,6 +1393,15 @@ void notificationEvent(NotificationData&& data, NotificationEventType type)
         server->processNotificationEvent(WTF::move(data), type, [](bool) { });
 }
 
+void clear(const ClientOrigin& origin)
+{
+    // Not in the middle of a load one of them may answer
+    post([origin] {
+        if (RefPtr server = ServiceWorkers::server())
+            server->clear(origin, [] { });
+    });
+}
+
 // ------------------------------------------------------------ Navigation Preload
 
 // Loads a navigation while the worker starts (like

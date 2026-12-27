@@ -707,14 +707,16 @@ Real devices on BrowserStack, demo builds of the working tree:
   only the installing worker and `ready.active.postMessage()` threw; service and shared workers
   fetch `blob:` URLs of their pages like in Chrome, #484: before, every such fetch failed with
   "Load failed"; a worker that passes requests on reaches other origins with CORS, #982: before,
-  gazzetta.it had no menu from the second visit on), Cache API,
+  gazzetta.it had no menu from the second visit on; requests of controlled workers, of videos and
+  after redirects reach the service worker, #1009, #1010), Cache API,
   OPFS, IndexedDB with limit (#179), CryptoKeys in IndexedDB, `structuredClone` and
   `postMessage` like Chrome (#527: before, every one threw `DataCloneError`, so WhatsApp Web
   never showed its QR code and reported a database error), cookies (also of a host that is itself
   a public suffix like httpbin.org or github.io, like Chrome, #533: before, all its cookies were
   dropped) and localStorage (5 MiB of UTF-16 code units per origin whatever the characters, like
   Chrome, #556: before, text outside Latin-1 had half the room and Wikipedia's module store was
-  refused), all in an OPFS namespace (#142),
+  refused; other tabs hear its changes, frames of other sites have their own, #1015), all in an
+  OPFS namespace (#142), emptied by `Clear-Site-Data` (#1017),
   HTTP cache in the host Cache API (#70), partitioned by site like Chrome (#213), with ranges
   (206, media pieces) like Chrome's sparse entries (#222).
 - **Robustness**: watchdog for scripts that keep input or a call waiting (#146, #501), crash and hang detection with in-page restart

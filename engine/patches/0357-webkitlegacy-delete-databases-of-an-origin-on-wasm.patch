@@ -1,0 +1,105 @@
+diff --git a/Source/WebCore/Modules/indexeddb/server/IDBServer.cpp b/Source/WebCore/Modules/indexeddb/server/IDBServer.cpp
+index 0cd2a9680..edd06e6bc 100644
+--- a/Source/WebCore/Modules/indexeddb/server/IDBServer.cpp
++++ b/Source/WebCore/Modules/indexeddb/server/IDBServer.cpp
+@@ -703,6 +703,19 @@ static void removeAllDatabasesForOriginPath(const String& originPath, WallTime m
+     removeAllDatabasesForFullOriginPath(originPath, modifiedSince);
+ }
+ 
++#if PLATFORM(WASM)
++// browser-lite: those of one top site only (engine/src/SiteData.cpp)
++void IDBServer::closeAndDeleteDatabases(const ClientOrigin& origin)
++{
++    closeDatabasesForOrigins({ origin.clientOrigin }, [origin](const SecurityOriginData&, const ClientOrigin& databaseOrigin) {
++        return databaseOrigin == origin;
++    });
++    if (m_databaseDirectoryPath.isEmpty())
++        return;
++    removeAllDatabasesForFullOriginPath(IDBDatabaseIdentifier::databaseDirectoryRelativeToRoot(origin, m_databaseDirectoryPath, "v1"_s), -WallTime::infinity());
++}
++#endif
++
+ void IDBServer::removeDatabasesModifiedSinceForVersion(WallTime modifiedSince, const String& version)
+ {
+     String versionPath = FileSystem::pathByAppendingComponent(m_databaseDirectoryPath, version);
+diff --git a/Source/WebCore/Modules/indexeddb/server/IDBServer.h b/Source/WebCore/Modules/indexeddb/server/IDBServer.h
+index a172011e3..aeeca994d 100644
+--- a/Source/WebCore/Modules/indexeddb/server/IDBServer.h
++++ b/Source/WebCore/Modules/indexeddb/server/IDBServer.h
+@@ -101,6 +101,9 @@ public:
+     WEBCORE_EXPORT HashSet<SecurityOriginData> getOrigins() const;
+     WEBCORE_EXPORT void closeAndDeleteDatabasesModifiedSince(WallTime);
+     WEBCORE_EXPORT void closeAndDeleteDatabasesForOrigins(const Vector<SecurityOriginData>&);
++#if PLATFORM(WASM)
++    WEBCORE_EXPORT void closeAndDeleteDatabases(const ClientOrigin&);
++#endif
+     void closeDatabasesForOrigins(const Vector<SecurityOriginData>&, Function<bool(const SecurityOriginData&, const ClientOrigin&)>&&);
+     WEBCORE_EXPORT void renameOrigin(const WebCore::SecurityOriginData&, const WebCore::SecurityOriginData&);
+ 
+diff --git a/Source/WebKitLegacy/Storage/InProcessIDBServer.cpp b/Source/WebKitLegacy/Storage/InProcessIDBServer.cpp
+index ba60929b9..327c9ee44 100644
+--- a/Source/WebKitLegacy/Storage/InProcessIDBServer.cpp
++++ b/Source/WebKitLegacy/Storage/InProcessIDBServer.cpp
+@@ -509,6 +509,16 @@ void InProcessIDBServer::closeAndDeleteDatabasesModifiedSince(WallTime modificat
+     });
+ }
+ 
++#if PLATFORM(WASM)
++void InProcessIDBServer::closeAndDeleteDatabases(const WebCore::ClientOrigin& origin)
++{
++    dispatchTask([this, protectedThis = Ref { *this }, origin = origin.isolatedCopy()] {
++        assertIsCurrent(m_queue.get());
++        m_server->closeAndDeleteDatabases(origin);
++    });
++}
++#endif
++
+ void InProcessIDBServer::dispatchTask(Function<void()>&& function)
+ {
+     ASSERT(isMainThread());
+diff --git a/Source/WebKitLegacy/Storage/InProcessIDBServer.h b/Source/WebKitLegacy/Storage/InProcessIDBServer.h
+index a056f3a74..812f79312 100644
+--- a/Source/WebKitLegacy/Storage/InProcessIDBServer.h
++++ b/Source/WebKitLegacy/Storage/InProcessIDBServer.h
+@@ -131,6 +131,9 @@ public:
+     void didGetAllDatabaseNamesAndVersions(const WebCore::IDBResourceIdentifier&, Vector<WebCore::IDBDatabaseNameAndVersion>&&) final;
+ 
+     void closeAndDeleteDatabasesModifiedSince(WallTime);
++#if PLATFORM(WASM)
++    void closeAndDeleteDatabases(const WebCore::ClientOrigin&);
++#endif
+ 
+     void dispatchTask(Function<void()>&&);
+     void dispatchTaskReply(Function<void()>&&);
+diff --git a/Source/WebKitLegacy/Storage/WebDatabaseProvider.cpp b/Source/WebKitLegacy/Storage/WebDatabaseProvider.cpp
+index eb610e5cd..90f247d3d 100644
+--- a/Source/WebKitLegacy/Storage/WebDatabaseProvider.cpp
++++ b/Source/WebKitLegacy/Storage/WebDatabaseProvider.cpp
+@@ -54,3 +54,13 @@ void WebDatabaseProvider::deleteAllDatabases()
+     for (auto& server : m_idbServerMap.values())
+         server->closeAndDeleteDatabasesModifiedSince(-WallTime::infinity());
+ }
++
++#if PLATFORM(WASM)
++void WebDatabaseProvider::deleteDatabases(const WebCore::ClientOrigin& origin)
++{
++    // Starts the server when no page used it so far: the databases on the disk go too
++    idbConnectionToServerForSession(PAL::SessionID::defaultSessionID());
++    for (auto& server : m_idbServerMap.values())
++        server->closeAndDeleteDatabases(origin);
++}
++#endif
+diff --git a/Source/WebKitLegacy/Storage/WebDatabaseProvider.h b/Source/WebKitLegacy/Storage/WebDatabaseProvider.h
+index b995d034a..e4ff7c63f 100644
+--- a/Source/WebKitLegacy/Storage/WebDatabaseProvider.h
++++ b/Source/WebKitLegacy/Storage/WebDatabaseProvider.h
+@@ -40,6 +40,9 @@ public:
+     WebCore::IDBClient::IDBConnectionToServer& idbConnectionToServerForSession(PAL::SessionID) override;
+ 
+     void deleteAllDatabases();
++#if PLATFORM(WASM)
++    void deleteDatabases(const WebCore::ClientOrigin&);
++#endif
+ 
+ private:
+     explicit WebDatabaseProvider();

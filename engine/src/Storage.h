@@ -26,6 +26,9 @@ WebCore::StorageNamespaceProvider& storageNamespaceProvider();
 // thread of the databases once they are in
 void commitLocalStorage(Function<void()>&& committed);
 WebCore::DatabaseProvider& databaseProvider();
+// Empties localStorage, sessionStorage and IndexedDB of an origin (engine thread). What the pages do
+// with them afterwards finds them empty
+void clearPageStorage(const WebCore::ClientOrigin&);
 
 // IndexedDB limit per origin (BL_INDEXEDDB_QUOTA_MB, otherwise 256 MB) and the
 // space the databases of an origin use for it

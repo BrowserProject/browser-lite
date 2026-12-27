@@ -21,6 +21,7 @@ namespace WebCore {
 class LocalFrame;
 class ResourceLoader;
 class Settings;
+struct ClientOrigin;
 struct NotificationData;
 }
 
@@ -48,6 +49,9 @@ bool isFetching(const WebCore::ResourceLoader&);
 // FrameLoaderClient: loading of a frame ended, committed = with a new document
 // (for WindowClient.navigate())
 void frameLoadEnded(WebCore::LocalFrame&, bool committed);
+
+// Ends the service workers of an origin and deletes their registrations
+void clear(const WebCore::ClientOrigin&);
 
 // Click or close of a notification from showNotification():
 // notificationclick/notificationclose in the worker of the registration

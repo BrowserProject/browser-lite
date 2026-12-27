@@ -109,4 +109,7 @@ void lookupForLoad(const String& partition, WebCore::ResourceRequest&&, bool alw
 // entry gets too (its body stays)
 void didRevalidate(const String& partition, const WebCore::ResourceRequest&, Entry&, const WebCore::ResourceResponse& notModified);
 
+// Deletes what is stored of an origin, under every top site
+void clear(const WebCore::SecurityOriginData&);
+
 } // namespace BrowserLite::HttpCache

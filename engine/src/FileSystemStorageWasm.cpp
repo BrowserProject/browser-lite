@@ -594,6 +594,12 @@ void fileSystemGetDirectory(const ClientOrigin& origin, StorageConnection::GetDi
     completionHandler(FileSystemStorageConnectionWasm::singleton().rootDirectory(origin));
 }
 
+void clearFileSystem(const ClientOrigin& origin)
+{
+    if (auto path = rootPath(origin); FileSystem::fileExists(path))
+        FileSystem::deleteNonEmptyDirectory(path);
+}
+
 uint64_t fileSystemUsage(const ClientOrigin& origin)
 {
     return directorySize(rootPath(origin));

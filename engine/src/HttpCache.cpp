@@ -84,6 +84,10 @@ EM_JS(void, blJsHttpCacheStore, (const char* partition, const char* url, int sta
     partition >>>= 0; url >>>= 0; headers >>>= 0; body >>>= 0; version >>>= 0;
     blHttpCache.store(UTF8ToString(partition), UTF8ToString(url), status, UTF8ToString(headers), HEAPU8.slice(body, body + length), start, total, UTF8ToString(version));
 });
+EM_JS(void, blJsHttpCacheClear, (const char* origin), {
+    origin >>>= 0;
+    blHttpCache.clearOrigin(UTF8ToString(origin));
+});
 
 namespace BrowserLite::HttpCache {
 
@@ -563,6 +567,16 @@ void didRevalidate(const String& partition, const ResourceRequest& request, Entr
     emscripten_proxy_async(emscripten_proxy_get_system_queue(), emscripten_main_runtime_thread_id(), [](void* argument) {
         std::unique_ptr<Job> job(static_cast<Job*>(argument));
         blJsHttpCacheUpdate(job->partition.data(), job->url.data(), job->headers.data(), job->version.data());
+    }, job);
+}
+
+void clear(const SecurityOriginData& origin)
+{
+    // Ordered with the lookups, which go to the main thread as well
+    auto* job = new CString { origin.toString().utf8() };
+    emscripten_proxy_async(emscripten_proxy_get_system_queue(), emscripten_main_runtime_thread_id(), [](void* argument) {
+        std::unique_ptr<CString> origin(static_cast<CString*>(argument));
+        blJsHttpCacheClear(origin->data());
     }, job);
 }
 

@@ -188,6 +188,15 @@ public:
         return connection.get();
     }
 
+    void clear(const ClientOrigin& origin)
+    {
+        ensureLoaded(origin);
+        for (auto identifier : copyToVector(m_order)) {
+            if (auto it = m_caches.find(identifier); it != m_caches.end() && it->value.origin == origin)
+                removeCache(identifier);
+        }
+    }
+
 private:
     // WebCore calls the connection on the thread of the page or worker that uses the Cache API
     // (WebKit2's connection only sends messages to the network process). The caches of all
@@ -617,6 +626,11 @@ public:
 Ref<CacheStorageProvider> createCacheStorageProvider()
 {
     return CacheStorageProviderWasm::create();
+}
+
+void clearCacheStorage(const ClientOrigin& origin)
+{
+    CacheStorageConnectionWasm::singleton().clear(origin);
 }
 
 uint64_t cacheStorageUsage(const ClientOrigin& origin)

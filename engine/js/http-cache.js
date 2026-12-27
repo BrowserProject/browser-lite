@@ -444,6 +444,23 @@ var blHttpCache = {
     });
   },
 
+  // Deletes the entries of an origin ("https://example.com"), of whole responses and ranges
+  clearOrigin: function (origin) {
+    return blHttpCache.open().then(function (cache) {
+      if (!cache || cache !== blHttpCache.cache)
+        return;
+      // The address is the second field of a key. A "&" in the first one is encoded
+      var start = '&' + new URLSearchParams({ u: origin + '/' });
+      var victims = Array.from(blHttpCache.urls.keys()).filter(function (key) { return key.indexOf(start) >= 0; });
+      victims.forEach(function (key) {
+        blHttpCache.deleteKey(key);
+        cache.delete(key).catch(function () { });
+      });
+      if (victims.length)
+        blHttpCache.fillIndex();
+    });
+  },
+
   // Deletes the oldest entries (order of the Cache API = order of storing).
   // force: the quota is full, clean up even below the limit. The size is read
   // per key, so a put in between does not shift the two lists against each

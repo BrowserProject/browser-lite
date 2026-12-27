@@ -237,4 +237,10 @@ WebCore::DatabaseProvider& databaseProvider()
     return WebDatabaseProvider::singleton();
 }
 
+void clearPageStorage(const WebCore::ClientOrigin& origin)
+{
+    WebKit::WebStorageNamespaceProvider::clearStorage(origin);
+    WebDatabaseProvider::singleton().deleteDatabases(origin);
+}
+
 } // namespace BrowserLite

@@ -84,6 +84,7 @@ add_executable(BrowserLiteEngine
     ${BL_ENGINE_SRC}/QueuedCalls.cpp
     ${BL_ENGINE_SRC}/Sockets.cpp
     ${BL_ENGINE_SRC}/SyncLoad.cpp
+    ${BL_ENGINE_SRC}/SiteData.cpp
     ${BL_ENGINE_SRC}/Speech.cpp
     ${BL_ENGINE_SRC}/Spelling.cpp
     ${BL_ENGINE_SRC}/SpellingMenu.cpp

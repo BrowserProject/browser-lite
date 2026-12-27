@@ -19,6 +19,7 @@
 #include "HttpCache.h"
 #include "Preconnect.h"
 #include "Prewarm.h"
+#include "SiteData.h"
 #include "Strategies.h"
 #include "WebView.h"
 
@@ -513,6 +514,7 @@ private:
         m_response = networkResponse(curlResponse);
         debugLog("response %d %s", m_response.httpStatusCode(), m_response.url().string().utf8().data());
         storeCookies(request.resourceRequest(), curlResponse);
+        clearSiteData(m_response, request.resourceRequest().firstPartyForCookies());
 
         // Before the cache: a retry with credentials stays conditional
         if (m_response.isUnauthorized() && curlResponse.availableHttpAuth) {
