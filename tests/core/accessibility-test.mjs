@@ -128,7 +128,7 @@ const OWN = [
   ],
   [/^textbox "Hue"$/, ['button "Hue"']],
   // WebKit and Chromium tell that a required field is empty, Playwright reads aria-invalid only
-  [/^textbox "Must"$/, ['textbox "Must" [invalid]']],
+  [/^textbox "Must" \[required\]$/, ['textbox "Must" [invalid] [required]']],
   [/^option "(Small|Large)"/, []],
 ];
 // The summary of closed details is its text in Playwright's snapshot
@@ -141,7 +141,7 @@ const wanted = elements(snapshot).flatMap(
 );
 // The frame, whose elements the snapshot of the outer page leaves out
 wanted.splice(
-  wanted.indexOf('textbox "Must" [invalid]'),
+  wanted.indexOf('textbox "Must" [invalid] [required]'),
   0,
   'group "Inner page"',
   ...elements(await native.frameLocator('iframe').locator('html').ariaSnapshot()),
