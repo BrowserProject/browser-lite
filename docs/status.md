@@ -172,6 +172,9 @@ engine main had in the night before (WebKit 2.54.1), on two busy machines (load 
 - Profiles of the slowest ones led to #1022 to #1024. www.msn.com then loaded in 11 instead of 18.7 s,
   regexps 0.1 instead of 2.3 s of it (one run each); www.corriere.it, which missed the 60 s in two of
   four runs before, loaded in 15 to 19 s in all three after.
+- 90 further sites (banks, authorities, web apps, shops, games, news of 15 countries): 87 loaded, every
+  screenshot was looked at; www.homedepot.com refuses the address of the server, www.etsy.com and
+  www.coop.ch show a bot check. The slowest was www.target.com with 13.5 s.
 
 ## Verification on 2026-12-13
 
