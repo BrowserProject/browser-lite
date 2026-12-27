@@ -919,7 +919,9 @@ connection carries only the request that opened it until the server's SETTINGS a
 streams it allows; the waiting requests then take what the limit leaves, the rest open the next
 connection (curl patch `deps/patches/curl/0003`, #479). Requests without a connection wait in a queue
 per host; whenever one may have become free curl tries the first of each queue, and the next one of
-it when that goes on (curl patch 0006, #790). curl decodes gzip, deflate, br and zstd;
+it when that goes on (curl patch 0006, #790). Requests to a server without an open connection wait
+until the first one's handshake tells whether they can share it, then they open their own ones if not
+(0007, #986). curl decodes gzip, deflate, br and zstd;
 like in Chromium a response whose Content-Encoding also names another coding (`UTF-8`, `foo`)
 keeps its body as it is instead of failing (curl patch `deps/patches/curl/0004`, #586),
 and a coded body that ends early shows what it has (0005, #762). The

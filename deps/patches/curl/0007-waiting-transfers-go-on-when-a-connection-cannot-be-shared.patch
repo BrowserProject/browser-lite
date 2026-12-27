@@ -1,0 +1,17 @@
+--- a/lib/multi.c
++++ b/lib/multi.c
+@@ -2717,9 +2717,11 @@
+                                 struct Curl_easy *data)
+ {
+   DEBUGASSERT(data->conn);
+-  if(data->conn->bits.multiplex)
+-    /* Check if we can move pending requests to send pipe */
+-    multi_schedule_pending(multi); /* multiplexed */
++  /* browser-lite: transfers wait for this connection (CURLOPT_PIPEWAIT) to
++     learn whether they can share it. When not, they open their own ones now.
++     Upstream tried them only when it can be shared, so they waited for the
++     end of this transfer. */
++  multi_schedule_pending(multi);
+ 
+   /* Only perform the transfer if there is a good socket to work with.
+      Having both BAD is a signal to skip immediately to DONE */
