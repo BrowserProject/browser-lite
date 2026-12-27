@@ -1,11 +1,13 @@
 // Back to a page and its reload scroll to where the page was as soon as it is tall enough, not only
 // at its load event (patch 0365): the page arrives in two parts and an image keeps its load event
-// waiting. A user who scrolls before that stays where they are, and a page with
-// history.scrollRestoration = 'manual' stays at the top.
+// waiting. A page from the back/forward cache is at its place already in pageshow, also with
+// history.scrollRestoration = 'manual' (patch 0366). A user who scrolls before that stays where they are, and a page with
+// 'manual' that loads again stays at the top.
 //
 //   node tests/core/scroll-restore-test.mjs [engine-dir]
 import {
   check,
+  evalPage,
   finish,
   launch,
   openHost,
@@ -27,6 +29,19 @@ const site = await serve((request, response) => {
   const { pathname } = new URL(request.url, 'http://site');
   if (pathname === '/slow.png') {
     images.add(response);
+    return;
+  }
+  if (pathname === '/cached') {
+    response
+      .writeHead(200, { 'Content-Type': 'text/html' })
+      .end(`<!doctype html><title>Cached</title>
+      <script>
+        const mode = new URLSearchParams(location.search).get('mode');
+        history.scrollRestoration = mode;
+        addEventListener('pageshow', ({ persisted }) => {
+          if (persisted) window.shown = scrollY;
+        });
+      </script><body style="margin: 0; height: 5000px">`);
     return;
   }
   if (pathname === '/favicon.ico') {
@@ -104,6 +119,26 @@ const user = await run('page', 'back', async (page) => {
 check('a user who scrolled meanwhile stays there', user.y > 0 && user.y < 600, user.y);
 const manual = await run('manual', 'back');
 check('scrollRestoration manual: at the top', manual.y === 0, manual.y);
+
+for (const mode of ['auto', 'manual']) {
+  const page = await browser.newPage({ viewport: { width: 800, height: 600 } });
+  const read = pageReader(page);
+  await openHost(page, stack.app({ url: `${site.url}cached?mode=${mode}` }));
+  await waitFor(async () => (await read('document.readyState')) === 'complete');
+  await waitFor(() => page.evaluate(() => window.blTest.flags.firstPaint));
+  await page.mouse.move(400, 300);
+  await page.mouse.wheel(0, 2000);
+  await waitFor(async () => (await read('Math.round(scrollY)')) === 2000);
+  await evalPage(page, "location.href = '/other'");
+  await waitFor(async () => (await read('location.pathname')) === '/other');
+  await waitFor(() => page.evaluate(() => window.blTest.view().canGoBack));
+  await page.evaluate(() => window.blTest.view().back());
+  await waitFor(async () => (await read('location.pathname')) === '/cached');
+  await page.waitForTimeout(500);
+  const places = await read('[window.shown ?? null, Math.round(scrollY)]');
+  check(`cached page, ${mode}: in pageshow and after it`, `${places}` === '2000,2000', places);
+  await page.close();
+}
 
 await browser.close();
 for (const response of images) response.destroy();

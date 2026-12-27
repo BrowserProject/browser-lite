@@ -1,0 +1,19 @@
+diff --git a/Source/WebCore/history/CachedPage.cpp b/Source/WebCore/history/CachedPage.cpp
+index e87936a69..d13f760c4 100644
+--- a/Source/WebCore/history/CachedPage.cpp
++++ b/Source/WebCore/history/CachedPage.cpp
+@@ -186,6 +186,14 @@ void CachedPage::restore(Page& page)
+             frameView->updateContentsSize();
+     }
+ 
++    // browser-lite: the view of the main frame lost its contents size when the document entered the cache,
++    // which scrolled it to the top (Document::setBackForwardCacheState). HistoryController restores the
++    // position only after pageshow, and not for a page with history.scrollRestoration = "manual".
++    if (RefPtr view = localMainFrame ? localMainFrame->view() : nullptr; view && !view->cachedScrollPosition().isZero()) {
++        protect(localMainFrame->document())->updateLayout();
++        view->setScrollPosition(view->cachedScrollPosition());
++    }
++
+     firePageShowEvent(page);
+ 
+     // Update Navigation API after pageshow events to ensure correct event ordering.
