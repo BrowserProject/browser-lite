@@ -1,0 +1,196 @@
+diff --git a/Source/WebCore/Modules/url-pattern/URLPatternComponent.cpp b/Source/WebCore/Modules/url-pattern/URLPatternComponent.cpp
+index 97a796e65..0f5183f67 100644
+--- a/Source/WebCore/Modules/url-pattern/URLPatternComponent.cpp
++++ b/Source/WebCore/Modules/url-pattern/URLPatternComponent.cpp
+@@ -35,11 +35,21 @@
+ #include <JavaScriptCore/YarrInterpreter.h>
+ #include <JavaScriptCore/YarrPattern.h>
+ #include <wtf/BumpPointerAllocator.h>
++#include <wtf/NeverDestroyed.h>
++#include <wtf/ThreadSpecific.h>
+ #include <wtf/text/MakeString.h>
+ 
+ namespace WebCore {
+ namespace URLPatternUtilities {
+ 
++// The stack of the regular expression interpreter: matches of a thread never nest, and an allocator
++// keeps a page once it was used, too much for each of the eight components of every pattern
++static WTF::BumpPointerAllocator& matchingAllocator()
++{
++    static NeverDestroyed<ThreadSpecific<WTF::BumpPointerAllocator>> allocator;
++    return *allocator.get();
++}
++
+ URLPatternComponent::URLPatternComponent() = default;
+ 
+ URLPatternComponent::~URLPatternComponent() = default;
+@@ -85,8 +95,7 @@ ExceptionOr<URLPatternComponent> URLPatternComponent::compile(StringView input,
+     if (JSC::Yarr::hasError(errorCode))
+         return Exception { ExceptionCode::TypeError, makeString("Unable to create RegExp object regular expression from provided URLPattern string: "_s, JSC::Yarr::errorMessage(errorCode)) };
+ 
+-    auto allocator = makeUniqueRef<WTF::BumpPointerAllocator>();
+-    auto bytecode = JSC::Yarr::byteCompile(yarrPattern, allocator.ptr(), errorCode, nullptr);
++    auto bytecode = JSC::Yarr::byteCompile(yarrPattern, &matchingAllocator(), errorCode, nullptr);
+     if (JSC::Yarr::hasError(errorCode) || !bytecode)
+         return Exception { ExceptionCode::TypeError, "Unable to compile RegExp bytecode from provided URLPattern string."_s };
+ 
+@@ -98,7 +107,7 @@ ExceptionOr<URLPatternComponent> URLPatternComponent::compile(StringView input,
+         return part.type == PartType::Regexp;
+     });
+ 
+-    CompiledPattern compiled { WTF::move(allocator), makeUniqueRefFromNonNullUniquePtr(WTF::move(bytecode)) };
++    CompiledPattern compiled { makeUniqueRefFromNonNullUniquePtr(WTF::move(bytecode)) };
+ 
+     return URLPatternComponent { WTF::move(patternString), WTF::move(compiled), WTF::move(nameList), hasRegexGroups };
+ }
+diff --git a/Source/WebCore/Modules/url-pattern/URLPatternComponent.h b/Source/WebCore/Modules/url-pattern/URLPatternComponent.h
+index d9e753cc9..4a91042ca 100644
+--- a/Source/WebCore/Modules/url-pattern/URLPatternComponent.h
++++ b/Source/WebCore/Modules/url-pattern/URLPatternComponent.h
+@@ -64,7 +64,6 @@ public:
+ 
+ private:
+     struct CompiledPattern {
+-        UniqueRef<WTF::BumpPointerAllocator> allocator;
+         UniqueRef<JSC::Yarr::BytecodePattern> bytecode;
+     };
+ 
+diff --git a/Source/WebCore/dom/Document.cpp b/Source/WebCore/dom/Document.cpp
+index 38af33302..c2d70ec4c 100644
+--- a/Source/WebCore/dom/Document.cpp
++++ b/Source/WebCore/dom/Document.cpp
+@@ -5068,10 +5068,10 @@ void Document::processSpeculationRules()
+     RefPtr frame = this->frame();
+     ASSERT(frame);
+ 
+-    // Only scan all anchors if there are rules requiring eager matching
+-    // (Immediate/Eager/Moderate). Conservative rules are matched lazily
+-    // on user interaction in HTMLAnchorElement::defaultEventHandler().
+-    if (speculationRules().hasNonConservativePrefetchRules()) {
++    // Only scan all anchors if there are rules that prefetch at once: this runs after every
++    // style resolution. The others are matched lazily on user interaction in
++    // HTMLAnchorElement::defaultEventHandler().
++    if (speculationRules().hasImmediatePrefetchRules()) {
+         auto anchors = links();
+         auto iterator = anchors->createIterator(this);
+         for (RefPtr element = iterator.next(); element; element = iterator.next()) {
+diff --git a/Source/WebCore/dom/SpeculationRulesMatcher.cpp b/Source/WebCore/dom/SpeculationRulesMatcher.cpp
+index 729029a31..93229ee1c 100644
+--- a/Source/WebCore/dom/SpeculationRulesMatcher.cpp
++++ b/Source/WebCore/dom/SpeculationRulesMatcher.cpp
+@@ -67,13 +67,19 @@ static bool matches(const SpeculationRules::DocumentPredicate&, Document&, HTMLA
+ 
+ static bool matches(const SpeculationRules::URLPatternPredicate& predicate, HTMLAnchorElement& anchor)
+ {
+-    for (const auto& patternString : predicate.patterns) {
+-        ExceptionOr<Ref<URLPattern>> exceptionOrPattern = URLPattern::create(patternString, String(anchor.document().baseURL().string()), URLPatternOptions());
+-        if (exceptionOrPattern.hasException())
+-            continue;
++    String baseURL = anchor.document().baseURL().string();
++    if (predicate.compiledBaseURL.isNull() || predicate.compiledBaseURL != baseURL) {
++        predicate.compiledBaseURL = baseURL;
++        predicate.compiledPatterns.clear();
++        for (const auto& patternString : predicate.patterns) {
++            auto pattern = URLPattern::create(patternString, String { baseURL }, URLPatternOptions());
++            if (!pattern.hasException())
++                predicate.compiledPatterns.append(pattern.releaseReturnValue());
++        }
++    }
+ 
+-        Ref<URLPattern> pattern = exceptionOrPattern.returnValue();
+-        auto result = pattern->test(anchor.href().string(), String(anchor.document().baseURL().string()));
++    for (auto& pattern : predicate.compiledPatterns) {
++        auto result = pattern->test(anchor.href().string(), String { baseURL });
+         if (!result.hasException() && result.returnValue())
+             return true;
+     }
+diff --git a/Source/WebCore/html/HTMLAnchorElement.cpp b/Source/WebCore/html/HTMLAnchorElement.cpp
+index 7641a7c02..d1b670a0b 100644
+--- a/Source/WebCore/html/HTMLAnchorElement.cpp
++++ b/Source/WebCore/html/HTMLAnchorElement.cpp
+@@ -783,8 +783,8 @@ void HTMLAnchorElement::checkForSpeculationRules()
+ {
+     if (!document().settings().speculationRulesPrefetchEnabled())
+         return;
+-    // For conservative-only rules, defer matching to interaction time.
+-    if (!document().speculationRules().hasNonConservativePrefetchRules()) {
++    // Only immediate rules prefetch before the user interacts: defer matching the others until then.
++    if (!document().speculationRules().hasImmediatePrefetchRules()) {
+         m_prefetchEagerness = PrefetchEagerness::None;
+         m_speculationRulesTags.clear();
+         m_prefetchReferrerPolicy = std::nullopt;
+diff --git a/Source/WebCore/loader/SpeculationRules.cpp b/Source/WebCore/loader/SpeculationRules.cpp
+index 6749547f7..66c9f5cf1 100644
+--- a/Source/WebCore/loader/SpeculationRules.cpp
++++ b/Source/WebCore/loader/SpeculationRules.cpp
+@@ -28,6 +28,7 @@
+ 
+ #include "Node.h"
+ #include "ReferrerPolicy.h"
++#include "URLPattern.h"
+ #include <algorithm>
+ #include <wtf/HashSet.h>
+ #include <wtf/JSONValues.h>
+@@ -44,6 +45,11 @@ Ref<SpeculationRules> SpeculationRules::create()
+     return adoptRef(*new SpeculationRules);
+ }
+ 
++SpeculationRules::URLPatternPredicate::URLPatternPredicate() = default;
++SpeculationRules::URLPatternPredicate::~URLPatternPredicate() = default;
++SpeculationRules::URLPatternPredicate::URLPatternPredicate(URLPatternPredicate&&) = default;
++SpeculationRules::URLPatternPredicate& SpeculationRules::URLPatternPredicate::operator=(URLPatternPredicate&&) = default;
++
+ SpeculationRules::DocumentPredicate::DocumentPredicate(PredicateVariant&& value)
+     : m_value(WTF::move(value))
+ {
+@@ -384,11 +390,11 @@ bool SpeculationRules::parseSpeculationRules(Node& sourceNode, const StringView&
+     return true;
+ }
+ 
+-bool SpeculationRules::hasNonConservativePrefetchRules() const
++bool SpeculationRules::hasImmediatePrefetchRules() const
+ {
+     for (auto [node, rules] : m_prefetchRulesByNode) {
+         for (const auto& rule : rules) {
+-            if (rule.eagerness != Eagerness::Conservative)
++            if (rule.eagerness == Eagerness::Immediate)
+                 return true;
+         }
+     }
+diff --git a/Source/WebCore/loader/SpeculationRules.h b/Source/WebCore/loader/SpeculationRules.h
+index e8cb14dc2..b1246b44b 100644
+--- a/Source/WebCore/loader/SpeculationRules.h
++++ b/Source/WebCore/loader/SpeculationRules.h
+@@ -38,6 +38,7 @@
+ namespace WebCore {
+ 
+ class Node;
++class URLPattern;
+ enum class ReferrerPolicy : uint8_t;
+ 
+ // https://wicg.github.io/nav-speculation/speculation-rules.html
+@@ -55,7 +56,15 @@ public:
+     struct DocumentPredicate;
+ 
+     struct URLPatternPredicate {
++        URLPatternPredicate();
++        ~URLPatternPredicate();
++        URLPatternPredicate(URLPatternPredicate&&);
++        URLPatternPredicate& operator=(URLPatternPredicate&&);
++
+         Vector<String> patterns;
++        // The patterns compiled for the base URL of the last match: every link is matched against them
++        mutable String compiledBaseURL;
++        mutable Vector<Ref<URLPattern>> compiledPatterns;
+     };
+ 
+     struct CSSSelectorPredicate {
+@@ -110,7 +119,7 @@ public:
+ 
+     const WeakHashMap<Node, Vector<Rule>, WeakPtrImplWithEventTargetData>& prefetchRules() const LIFETIME_BOUND { return m_prefetchRulesByNode; }
+ 
+-    bool NODELETE hasNonConservativePrefetchRules() const;
++    bool NODELETE hasImmediatePrefetchRules() const;
+ 
+ private:
+     SpeculationRules() = default;

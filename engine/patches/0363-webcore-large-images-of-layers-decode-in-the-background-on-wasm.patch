@@ -1,0 +1,18 @@
+diff --git a/Source/WebCore/rendering/RenderLayerBacking.cpp b/Source/WebCore/rendering/RenderLayerBacking.cpp
+index 7aeda963c..458d640f2 100644
+--- a/Source/WebCore/rendering/RenderLayerBacking.cpp
++++ b/Source/WebCore/rendering/RenderLayerBacking.cpp
+@@ -3729,6 +3729,13 @@ bool RenderLayerBacking::isDirectlyCompositedImage() const
+         if (image->currentFrameOrientation() != ImageOrientation::Orientation::None)
+             return false;
+ 
++#if OS(EMSCRIPTEN)
++        // browser-lite: a layer takes the decoded image at once and has it decoded on the main thread.
++        // Painted into the layer instead, a large image decodes on the decoder thread.
++        if (image->isLargeForDecoding() && !image->isAnimated() && renderer().settings().largeImageAsyncDecodingEnabled())
++            return false;
++#endif
++
+         return m_graphicsLayer->shouldDirectlyCompositeImage(image);
+     }
+ 

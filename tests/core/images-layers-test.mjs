@@ -5,6 +5,7 @@
 // last second, and makes every compositing layer update its configuration, which takes the
 // current frame of a layer's image. Before, the pruning dropped the frames the layers still showed
 // and every frame decoded all six images again on the engine thread (about a second per frame).
+// They decode in the background when they arrive (patch 0363), not on the engine thread.
 //
 //   node tests/core/images-layers-test.mjs [engine-dir]
 import {
@@ -70,6 +71,24 @@ body { margin: 0; height: 9000px }
 <div id="mover"><img src="/small.webp" width="64" height="64"></div>
 ${pictures.map((_, i) => `<img class="layer" src="/big-${i}.webp" style="left:${i * 310}px">`).join('\n')}
 <script>
+// The longest time without a turn for the page's timers
+let pause = 0;
+let turn = performance.now();
+setInterval(() => {
+  pause = Math.max(pause, performance.now() - turn);
+  turn = performance.now();
+}, 5);
+window.report = async () => {
+  const longest = pause;
+  const image = new Image();
+  image.src = '/big-1.webp?canvas';
+  await new Promise((resolve) => (image.onload = resolve));
+  const start = performance.now();
+  const context = document.createElement('canvas').getContext('2d');
+  context.drawImage(image, 0, 0);
+  context.getImageData(0, 0, 1, 1);
+  console.log('RESULT pause=' + Math.round(longest) + ',' + Math.round(performance.now() - start));
+};
 let pending = document.images.length;
 for (const img of document.images)
   img.onload = () => {
@@ -112,6 +131,14 @@ check('host page starts', await openHost(page, stack.app({ url: siteURL })));
 check('the page and its images load', (await results.wait('loaded', 60000)) === String(COUNT + 1));
 // Let the first decoding of every layer image and its upload settle
 await page.waitForTimeout(3000);
+// Drawing to a canvas decodes at once: what one of the six images costs
+await page.evaluate(() => window.blTest.eval('report()'));
+const [pause, decode] = ((await results.wait('pause')) ?? '').split(',').map(Number);
+check(
+  'the images do not decode on the engine thread',
+  pause < decode * 3,
+  `longest pause ${pause} ms, one image ${decode} ms`,
+);
 
 await page.evaluate(() => window.blTest.eval('animate()'));
 const [frames, longest] = ((await results.wait('frames', 60000)) ?? '0,0').split(',').map(Number);

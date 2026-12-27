@@ -84,6 +84,35 @@ function regexpCases() {
     return [match.index, match[1].length, match[2]];
   });
   run('cookieMissing', () => cookie.match(/(^|[^;]+)\s*sessionId\s*=\s*([^;]+)/));
+  // Patterns that start with fixed characters (patch 0362 looks for those with vector instructions):
+  // matches at every place of texts of every length around the 16 bytes of a vector
+  run('literals', () => {
+    let seed = 1;
+    const random = (n) => (seed = (seed * 48271) % 2147483647) % n;
+    const text = (letters, n) =>
+      Array.from({ length: n }, () => letters[random(letters.length)]).join('');
+    const escape = (t) => t.replace(/[.*+?/]/g, '\\$&');
+    let sum = 0;
+    let matches = 0;
+    for (const letters of ['abAB.', 'ab\u00e9\u00c9/', 'ab\u00ff\u0178', 'aA\u0436\u0416k\u212a'])
+      for (let i = 0; i < 400; i++) {
+        const input = text(letters, random(70));
+        const start = random(input.length + 1);
+        const literal = escape(
+          random(4) ? input.slice(start, start + 1 + random(20)) : text(letters, 1 + random(3)),
+        );
+        const source = literal + ['', '', '.b?', '(a|b)+', '$'][random(5)];
+        for (const flags of ['g', 'gi', 'gim', 'giu']) {
+          const regexp = new RegExp(source || 'a', flags);
+          regexp.lastIndex = random(5);
+          for (let match; (match = regexp.exec(input)); matches++) {
+            sum = (sum * 31 + match.index * 7 + match[0].length) % 1000000007;
+            if (!match[0]) regexp.lastIndex++;
+          }
+        }
+      }
+    return [matches, sum];
+  });
   run('syntaxError', () => new RegExp('(?<a>x)(?<a>y)'));
   return out.join('\n');
 }
@@ -198,6 +227,30 @@ const { url: releaseURL } = await serve((req, res) => {
   );
   const released = await hostCounts();
   check('the host ran both matches after a release', released?.logger === 5 * 13, released?.logger);
+  await page.close();
+}
+
+// The scanners in ad frames look for some 1400 fixed texts in the 50 KB of each ad, every pattern once
+const SCAN_PAGE = String.raw`<!doctype html><meta charset="utf-8"><title>Scan</title><script>
+const markup = Array.from({ length: 1000 }, (_, i) => '<a href="https://ads.example/c/' + i + '">item\u2026</a>\n').join('');
+const patterns = Array.from({ length: 1400 }, (_, i) => new RegExp('cdn' + i + '\\.example\\u002dads\\.com\\/creative' + i, 'im'));
+const start = performance.now();
+const found = patterns.filter((pattern) => pattern.test(markup)).length;
+console.log('RESULT scan=' + [found, markup.length, Math.round(performance.now() - start)]);
+</script>`;
+const { url: scanURL } = await serve((req, res) => {
+  res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }).end(SCAN_PAGE);
+});
+{
+  const page = await browser.newPage();
+  const results = collect(page);
+  await openHost(page, stack.app({ url: scanURL }));
+  const [found, length, ms] = ((await results.wait('scan')) ?? '').split(',').map(Number);
+  check(
+    '1400 fixed texts in one ad take less than 200 ms',
+    !found && ms < 200,
+    `${length} characters, ${ms} ms`,
+  );
   await page.close();
 }
 

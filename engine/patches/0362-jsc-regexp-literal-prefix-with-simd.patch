@@ -1,0 +1,184 @@
+diff --git a/Source/JavaScriptCore/yarr/YarrInterpreter.cpp b/Source/JavaScriptCore/yarr/YarrInterpreter.cpp
+index 70dfd00cf..fc6ed508a 100644
+--- a/Source/JavaScriptCore/yarr/YarrInterpreter.cpp
++++ b/Source/JavaScriptCore/yarr/YarrInterpreter.cpp
+@@ -39,6 +39,7 @@
+ #include <wtf/CheckedArithmetic.h>
+ #include <wtf/DataLog.h>
+ #include <wtf/MachineStack.h>
++#include <wtf/SIMDHelpers.h>
+ #include <wtf/StackCheck.h>
+ #include <wtf/TZoneMallocInlines.h>
+ #include <wtf/ThreadSafeRefCounted.h>
+@@ -2100,6 +2101,8 @@ public:
+             }
+ 
+             input.next();
++            if (!skipToLiteralPrefix())
++                return JSRegExpResult::NoMatch;
+ 
+             context->matchBegin = input.getPos();
+ 
+@@ -2249,6 +2252,9 @@ public:
+         for (unsigned i = pattern->m_offsetVectorBaseForNamedCaptures; i < pattern->m_offsetsSize; ++i)
+             output[i] = 0;
+ 
++        if (!skipToLiteralPrefix())
++            return offsetNoMatch;
++
+         allocatorPool = pattern->m_allocator->startAllocator(Options::maxRegExpStackSize());
+         RELEASE_ASSERT(allocatorPool);
+ 
+@@ -2278,6 +2284,7 @@ public:
+         , compileMode(pattern->compileMode())
+         , output(output)
+         , input(input, start, pattern->eitherUnicode())
++        , text(input)
+         , startOffset(start)
+         , remainingMatchCount(matchLimit)
+     {
+@@ -2291,16 +2298,101 @@ private:
+ 
+     inline bool isSafeToRecurse() { return m_stackCheck.isSafeToRecurse(); }
+ 
++    // Moves the start of the match to the next place where the pattern's literal prefix stands,
++    // false when there is none
++    bool skipToLiteralPrefix()
++    {
++        auto prefix = pattern->m_literalPrefix.span();
++        if (prefix.empty())
++            return true;
++
++        size_t position = input.getPos();
++        if (text.size() < prefix.size() || position > text.size() - prefix.size())
++            return false;
++
++        auto matchesAt = [&](size_t start) {
++            for (size_t i = 0; i < prefix.size(); ++i) {
++                char16_t character = text[start + i];
++                if (character != prefix[i].lo && character != prefix[i].hi)
++                    return false;
++            }
++            return true;
++        };
++        if (matchesAt(position))
++            return true;
++        ++position;
++
++        // Candidates have the first and the last character of the prefix in place. A character
++        // outside of Latin-1 is cut in an 8 bit text, which only makes more candidates.
++        using Lane = std::conditional_t<sizeof(CharType) == 1, uint8_t, uint16_t>;
++        constexpr size_t stride = SIMD::stride<Lane>;
++        auto lanes = spanReinterpretCast<const Lane>(text);
++        size_t last = prefix.size() - 1;
++        auto firstLo = SIMD::splat<Lane>(static_cast<Lane>(prefix.front().lo));
++        auto firstHi = SIMD::splat<Lane>(static_cast<Lane>(prefix.front().hi));
++        auto lastLo = SIMD::splat<Lane>(static_cast<Lane>(prefix.back().lo));
++        auto lastHi = SIMD::splat<Lane>(static_cast<Lane>(prefix.back().hi));
++        for (; position + last + stride <= text.size(); position += stride) {
++            auto first = SIMD::load(lanes.subspan(position).data());
++            auto end = SIMD::load(lanes.subspan(position + last).data());
++            auto candidates = SIMD::bitAnd(SIMD::bitOr(SIMD::equal(first, firstLo), SIMD::equal(first, firstHi)), SIMD::bitOr(SIMD::equal(end, lastLo), SIMD::equal(end, lastHi)));
++            auto index = SIMD::findFirstNonZeroIndex(candidates);
++            if (!index)
++                continue;
++            for (size_t i = *index; i < stride; ++i) {
++                if (matchesAt(position + i)) {
++                    input.setPos(position + i);
++                    return true;
++                }
++            }
++        }
++        for (; position + last < text.size(); ++position) {
++            if (matchesAt(position)) {
++                input.setPos(position);
++                return true;
++            }
++        }
++        return false;
++    }
++
+     BytecodePattern* pattern;
+     CompileMode compileMode;
+     unsigned* output;
+     InputStream input;
++    std::span<const CharType> text;
+     StackCheck m_stackCheck;
+     WTF::BumpPointerPool* allocatorPool { nullptr };
+     unsigned startOffset;
+     unsigned remainingMatchCount;
+ };
+ 
++void BytecodePattern::collectLiteralPrefix()
++{
++    static constexpr unsigned maximumSize = 16;
++
++    // Only a body with a single alternative that is tried at every position
++    auto& terms = m_body->terms;
++    if (sticky() || eitherUnicode() || terms.size() < 3 || terms[0].type != ByteTerm::Type::BodyAlternativeBegin
++        || terms[0].alternative.next || terms[0].alternative.onceThrough || terms[1].type != ByteTerm::Type::CheckInput)
++        return;
++
++    unsigned checked = terms[1].checkInputCount;
++    for (unsigned i = 0; i < maximumSize && i + 2 < terms.size(); ++i) {
++        auto& term = terms[i + 2];
++        bool cased = term.type == ByteTerm::Type::PatternCasedCharacterOnce;
++        if (!cased && term.type != ByteTerm::Type::PatternCharacterOnce)
++            break;
++        if (term.matchDirection() != Forward || term.inputPosition != checked - i)
++            break;
++        char32_t lo = cased ? term.atom.casedCharacter.lo : term.atom.patternCharacter;
++        char32_t hi = cased ? term.atom.casedCharacter.hi : lo;
++        if (!U_IS_BMP(lo) || !U_IS_BMP(hi))
++            break;
++        m_literalPrefix.append({ static_cast<char16_t>(lo), static_cast<char16_t>(hi) });
++    }
++    m_literalPrefix.shrinkToFit();
++}
++
+ class ByteCompiler {
+     struct ParenthesesStackEntry {
+         unsigned beginTerm;
+@@ -2338,7 +2430,9 @@ public:
+             ByteTermDumper(&m_pattern).dumpDisjunction(m_bodyDisjunction.get());
+ #endif
+ 
+-        return makeUnique<BytecodePattern>(WTF::move(m_bodyDisjunction), m_allParenthesesInfo, m_pattern, allocator, lock, m_pattern.offsetVectorBaseForNamedCaptures(), m_pattern.offsetsSize());
++        auto bytecode = makeUnique<BytecodePattern>(WTF::move(m_bodyDisjunction), m_allParenthesesInfo, m_pattern, allocator, lock, m_pattern.offsetVectorBaseForNamedCaptures(), m_pattern.offsetsSize());
++        bytecode->collectLiteralPrefix();
++        return bytecode;
+     }
+ 
+     void checkInput(unsigned count)
+@@ -2373,7 +2467,9 @@ public:
+ 
+     void atomPatternCharacter(char32_t ch, MatchDirection matchDirection, unsigned inputPosition, unsigned frameLocation, Checked<unsigned> quantityMaxCount, QuantifierType quantityType, OptionSet<Flags> flags)
+     {
+-        if (flags.contains(Flags::IgnoreCase)) {
++        // The pattern makes a class of every other character with cases: one that is left, like the
++        // Kelvin sign without the flag u, matches only itself
++        if (flags.contains(Flags::IgnoreCase) && isASCII(ch)) {
+             char32_t lo = u_tolower(ch);
+             char32_t hi = u_toupper(ch);
+ 
+diff --git a/Source/JavaScriptCore/yarr/YarrInterpreter.h b/Source/JavaScriptCore/yarr/YarrInterpreter.h
+index 3e6b175ab..06f476344 100644
+--- a/Source/JavaScriptCore/yarr/YarrInterpreter.h
++++ b/Source/JavaScriptCore/yarr/YarrInterpreter.h
+@@ -538,7 +538,16 @@ public:
+     bool NODELETE eitherUnicode() const { return unicode() || unicodeSets(); }
+     bool dotAll() const { return m_flags.contains(Flags::DotAll); }
+ 
++    // Characters every match starts with (lo or hi of each): the interpreter looks for them with
++    // vector instructions instead of trying the pattern at every position
++    struct PrefixCharacter {
++        char16_t lo;
++        char16_t hi;
++    };
++    void collectLiteralPrefix();
++
+     std::unique_ptr<ByteDisjunction> m_body;
++    Vector<PrefixCharacter> m_literalPrefix;
+     OptionSet<Flags> m_flags;
+     // Each BytecodePattern is associated with a RegExp, each RegExp is associated
+     // with a VM.  Cache a pointer to our VM's m_regExpAllocator.
