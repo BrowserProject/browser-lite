@@ -1,0 +1,44 @@
+diff --git a/Source/WebCore/loader/SubresourceLoader.cpp b/Source/WebCore/loader/SubresourceLoader.cpp
+index eb12c5382..da67c467f 100644
+--- a/Source/WebCore/loader/SubresourceLoader.cpp
++++ b/Source/WebCore/loader/SubresourceLoader.cpp
+@@ -666,8 +666,28 @@ static void logResourceLoaded(LocalFrame* frame, CachedResource::Type type)
+     protect(frame->page())->diagnosticLoggingClient().logDiagnosticMessage(DiagnosticLoggingKeys::resourceLoadedKey(), resourceType, ShouldSample::Yes);
+ }
+ 
++#if PLATFORM(WASM)
++// browser-lite: Cross-Origin-Resource-Policy of a response the page cannot read, which other ports check in
++// their network process (NetworkLoadChecker::validateResponse). Redirects do not change the origin here
++static Expected<void, String> checkCrossOriginResourcePolicy(const SubresourceLoader& loader, const SecurityOrigin* origin, const ResourceResponse& response)
++{
++    if (loader.options().mode != FetchOptions::Mode::NoCors || !origin || !response.url().protocolIsInHTTPFamily() || response.source() == ResourceResponse::Source::ServiceWorker)
++        return { };
++    RefPtr frame = loader.frame();
++    RefPtr document = frame ? frame->document() : nullptr;
++    auto coep = document ? document->crossOriginEmbedderPolicy().value : CrossOriginEmbedderPolicyValue::UnsafeNone;
++    if (auto error = validateCrossOriginResourcePolicy(coep, *origin, response.url(), response, ForNavigation::No, OriginAccessPatternsForWebProcess::singleton()))
++        return makeUnexpected(error->localizedDescription());
++    return { };
++}
++#endif
++
+ Expected<void, String> SubresourceLoader::checkResponseCrossOriginAccessControl(const ResourceResponse& response)
+ {
++#if PLATFORM(WASM)
++    if (auto result = checkCrossOriginResourcePolicy(*this, m_resource->origin(), response); !result)
++        return result;
++#endif
+     if (!m_resource->isCrossOrigin() || options().mode != FetchOptions::Mode::Cors)
+         return { };
+ 
+@@ -691,6 +711,10 @@ Expected<void, String> SubresourceLoader::checkResponseCrossOriginAccessControl(
+ 
+ Expected<void, String> SubresourceLoader::checkRedirectionCrossOriginAccessControl(const ResourceRequest& previousRequest, const ResourceResponse& redirectResponse, ResourceRequest& newRequest)
+ {
++#if PLATFORM(WASM)
++    if (auto result = checkCrossOriginResourcePolicy(*this, m_resource->origin(), redirectResponse); !result)
++        return result;
++#endif
+     bool crossOriginFlag = m_resource->isCrossOrigin();
+     bool isNextRequestCrossOrigin = m_origin && !protect(m_origin)->canRequest(newRequest.url(), OriginAccessPatternsForWebProcess::singleton());
+ 

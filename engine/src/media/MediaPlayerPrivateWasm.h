@@ -81,6 +81,8 @@ public:
     // Bytes of blob: and data:, otherwise nullptr (loaded with curl)
     WebCore::BlobData* blob() const { return m_blob.get(); }
     String referrer() const;
+    // The document of the element
+    RefPtr<WebCore::Document> document() const;
     // HLS playlists and DASH manifests name further resources the player loads itself: the
     // engine plays neither (the host <video> gets exactly one resource through the media
     // service worker)
@@ -92,6 +94,10 @@ public:
     String httpCachePartition() const;
     // Whether url() belongs to the site of that document (SameSite cookies)
     bool isSameSite() const;
+    // The crossorigin attribute of the element at the load: null without one
+    const String& crossOriginMode() const { return m_crossOriginMode; }
+    // A response came from another origin than the page's and without a check
+    void didReceiveForeignData() { m_hasForeignData = true; }
 
     // From MediaSourcePrivateWasm
     void activeSourceBuffersChanged();
@@ -167,10 +173,11 @@ private:
     // getVideoPlaybackQuality()
     std::optional<WebCore::VideoPlaybackQualityMetrics> videoPlaybackQualityMetrics() final;
 
-    bool didPassCORSAccessCheck() const final { return true; }
+    // With a crossorigin attribute every response has to allow the page to read it, or the load
+    // fails (MediaFetch). Without one, frames and sound of another origin are not the page's to read
+    bool didPassCORSAccessCheck() const final { return !m_crossOriginMode.isNull(); }
+    std::optional<bool> isCrossOrigin(const WebCore::SecurityOrigin&) const final { return m_hasForeignData; }
 
-    // The document of the element
-    RefPtr<WebCore::Document> document() const;
     void send(ASCIILiteral type, const String& json = "{}"_s);
     // play or pause for the host <video>, numbered (m_playCommand)
     void sendPlaying(bool);
@@ -192,6 +199,8 @@ private:
     URL m_url;
     RefPtr<WebCore::BlobData> m_blob;
     WebCore::MediaPlayer::Preload m_preload { WebCore::MediaPlayer::Preload::Auto };
+    String m_crossOriginMode;
+    bool m_hasForeignData { false };
     bool m_isMediaSource { false };
 #if ENABLE(MEDIA_SOURCE)
     RefPtr<MediaSourcePrivateWasm> m_mediaSource;

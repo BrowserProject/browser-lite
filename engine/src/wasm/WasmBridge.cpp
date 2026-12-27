@@ -471,6 +471,24 @@ void RealmOwner::finalize(Handle<Unknown>, void* context)
 
 // ------------------------------------------------------------ Functions for the API
 
+// The operation of wasm-host.js that compiles a module
+constexpr int compileOp = 1;
+
+// Its result with an error, as wasm-guest.js decodes it: status 2, the class and the message
+JSArray* compileError(JSGlobalObject* globalObject, const String& message)
+{
+    VM& vm = globalObject->vm();
+    auto scope = DECLARE_THROW_SCOPE(vm);
+    auto* pairs = constructEmptyArray(globalObject, nullptr);
+    RETURN_IF_EXCEPTION(scope, nullptr);
+    JSValue values[] = { jsNumber(static_cast<int>(Number)), jsNumber(2), jsNumber(static_cast<int>(Text)), jsNontrivialString(vm, "CompileError"_s), jsNumber(static_cast<int>(Text)), jsString(vm, message) };
+    for (unsigned i = 0; i < std::size(values); ++i) {
+        pairs->putDirectIndex(globalObject, i, values[i]);
+        RETURN_IF_EXCEPTION(scope, nullptr);
+    }
+    return pairs;
+}
+
 EncodedJSValue bridgeHost(JSGlobalObject* globalObject, CallFrame* callFrame, uint32_t realmId)
 {
     VM& vm = globalObject->vm();
@@ -480,6 +498,9 @@ EncodedJSValue bridgeHost(JSGlobalObject* globalObject, CallFrame* callFrame, ui
         dropReleased(globalObject, *realm);
     int op = callFrame->argument(0).toInt32(globalObject);
     RETURN_IF_EXCEPTION(scope, { });
+    // The Content Security Policy of the page wants 'wasm-unsafe-eval' or 'unsafe-eval' to compile
+    if (op == compileOp && !globalObject->webAssemblyEnabled())
+        RELEASE_AND_RETURN(scope, JSValue::encode(compileError(globalObject, globalObject->webAssemblyDisabledErrorMessage())));
     // Buffers of its own, not bigger shared ones: a call further up the stack may still use those
     auto* pairs = dynamicDowncast<JSArray>(callFrame->argument(1));
     int argCount = pairs ? static_cast<int>(std::min<unsigned>(pairs->length() / 2, maxSlots)) : 0;

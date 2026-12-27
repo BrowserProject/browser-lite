@@ -1,0 +1,27 @@
+diff --git a/Source/WebCore/crypto/openssl/CryptoAlgorithmHKDFOpenSSL.cpp b/Source/WebCore/crypto/openssl/CryptoAlgorithmHKDFOpenSSL.cpp
+index cef20ab58..c502d5a3d 100644
+--- a/Source/WebCore/crypto/openssl/CryptoAlgorithmHKDFOpenSSL.cpp
++++ b/Source/WebCore/crypto/openssl/CryptoAlgorithmHKDFOpenSSL.cpp
+@@ -58,7 +58,8 @@ int HKDF(unsigned char* output, size_t outSize, const evp_md_st* algorithm,
+         return ret;
+     }
+ 
+-    ret = EVP_PKEY_CTX_set1_hkdf_salt(kctx, inSalt, inSaltSize);
++    // browser-lite: without a salt HKDF takes zeros (RFC 5869, 2.2), OpenSSL 3 refuses an empty one
++    ret = inSaltSize ? EVP_PKEY_CTX_set1_hkdf_salt(kctx, inSalt, inSaltSize) : 1;
+     if (ret <= 0) {
+         EVP_PKEY_CTX_free(kctx);
+         return ret;
+diff --git a/Source/WebCore/crypto/openssl/CryptoKeyECOpenSSL.cpp b/Source/WebCore/crypto/openssl/CryptoKeyECOpenSSL.cpp
+index 0f7ae9f33..e9fff7f06 100644
+--- a/Source/WebCore/crypto/openssl/CryptoKeyECOpenSSL.cpp
++++ b/Source/WebCore/crypto/openssl/CryptoKeyECOpenSSL.cpp
+@@ -414,7 +414,7 @@ bool CryptoKeyEC::platformAddFieldElements(JsonWebKey& jwk) const
+     if (type() == Type::Private) {
+         const BIGNUM* privateKey = EC_KEY_get0_private_key(key);
+         if (privateKey)
+-            jwk.d = base64URLEncodeToString(convertToBytes(privateKey));
++            jwk.d = base64URLEncodeToString(convertToBytesExpand(privateKey, keySizeInBytes));
+     }
+     return true;
+ }

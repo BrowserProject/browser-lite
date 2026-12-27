@@ -1,0 +1,16 @@
+diff --git a/Source/WebCore/platform/network/curl/CurlRequest.cpp b/Source/WebCore/platform/network/curl/CurlRequest.cpp
+index d0a300818..93e58ba30 100644
+--- a/Source/WebCore/platform/network/curl/CurlRequest.cpp
++++ b/Source/WebCore/platform/network/curl/CurlRequest.cpp
+@@ -631,6 +631,11 @@ void CurlRequest::didCompleteTransfer(CURLcode result)
+     bool isConnectionCloseEndOfBody = (result == CURLE_RECV_ERROR || result == CURLE_PARTIAL_FILE)
+         && m_response.statusCode >= 200 && m_response.statusCode < 400
+         && !m_response.expectedContentLength;
++#if PLATFORM(WASM)
++    // browser-lite: a body in chunks says where it ends, one that is cut off is an error for the page
++    if (isConnectionCloseEndOfBody && m_response.headers.containsIf([](auto& header) { return startsWithLettersIgnoringASCIICase(header, "transfer-encoding:"_s) && header.containsIgnoringASCIICase("chunked"_s); }))
++        isConnectionCloseEndOfBody = false;
++#endif
+ 
+     bool isProxyAuthenticationRequired = result == CURLE_RECV_ERROR && m_response.httpConnectCode == 407;
+     if (needToInvokeDidReceiveResponse() && (result == CURLE_OK || isProxyAuthenticationRequired || isConnectionCloseEndOfBody)) {

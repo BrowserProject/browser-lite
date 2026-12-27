@@ -1319,20 +1319,10 @@ static Ref<Page> createWorkerPage(const URL& scriptURL, const SecurityOriginData
     Ref page = Page::create(WTF::move(configuration));
     auto& settings = page->settings();
     settings.setScriptEnabled(true);
-    // OffscreenCanvas like in the views' workers, WebGL only in shared workers (WorkerPageChromeClient)
-#if ENABLE(OFFSCREEN_CANVAS)
-    settings.setOffscreenCanvasEnabled(true);
-#endif
-#if ENABLE(OFFSCREEN_CANVAS_IN_WORKERS)
-    settings.setOffscreenCanvasInWorkersEnabled(true);
-#endif
-#if ENABLE(WEBGL)
-    settings.setWebGLEnabled(true);
-    settings.setAllowWebGLInWorkers(true);
-#endif
+    // The same APIs as in the workers of a page. WebGL only in shared workers (WorkerPageChromeClient)
+    WebView::enableWebFeatures(settings);
     settings.setGlobalPrivacyControlEnabled(WebView::preferences().contains(WebView::Preference::GlobalPrivacyControl));
     settings.setShouldUseServiceWorkerShortTimeout(engineConfig().serviceWorkerShortTimeout);
-    enableIn(settings);
     page->setupForRemoteWorker(scriptURL, topOrigin, referrerPolicy, privacy);
     return page;
 }

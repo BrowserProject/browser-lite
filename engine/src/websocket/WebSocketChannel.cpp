@@ -171,6 +171,7 @@ void WebSocketChannel::send(CString&& message)
         return;
 
     LOG(Network, "WebSocketChannel %p send() Sending String '%s'", this, message.data());
+    m_bufferedAmount += message.length();
     enqueueTextFrame(WTF::move(message));
     processOutgoingFrameQueue();
 }
@@ -181,6 +182,7 @@ void WebSocketChannel::send(const ArrayBuffer& binaryData, unsigned byteOffset, 
         return;
 
     LOG(Network, "WebSocketChannel %p send() Sending ArrayBuffer %p byteOffset=%u byteLength=%u", this, &binaryData, byteOffset, byteLength);
+    m_bufferedAmount += byteLength;
     enqueueRawFrame(WebSocketFrame::OpCodeBinary, binaryData.span().subspan(byteOffset, byteLength));
     processOutgoingFrameQueue();
 }
@@ -191,6 +193,7 @@ void WebSocketChannel::send(Blob& binaryData)
         return;
 
     LOG(Network, "WebSocketChannel %p send() Sending Blob '%s'", this, binaryData.url().string().utf8().data());
+    m_bufferedAmount += binaryData.size();
     enqueueBlobFrame(WebSocketFrame::OpCodeBinary, binaryData);
     processOutgoingFrameQueue();
 }
@@ -201,6 +204,7 @@ void WebSocketChannel::send(std::span<const uint8_t> data)
         return;
 
     LOG(Network, "WebSocketChannel %p send() Sending uint8_t* data=%p length=%zu", this, data.data(), data.size());
+    m_bufferedAmount += data.size();
     enqueueRawFrame(WebSocketFrame::OpCodeBinary, data);
     processOutgoingFrameQueue();
 }
@@ -317,7 +321,7 @@ void WebSocketChannel::didCloseSocketStream(SocketStreamHandle& handle)
     if (m_outgoingFrameQueueStatus != OutgoingFrameQueueClosed)
         abortOutgoingFrameQueue();
     if (m_handle) {
-        m_unhandledBufferedAmount = m_handle->bufferedAmount();
+        m_unhandledBufferedAmount = m_bufferedAmount;
         if (m_suspended)
             return;
         RefPtr client = std::exchange(m_client, nullptr);
@@ -364,10 +368,17 @@ void WebSocketChannel::didFailToReceiveSocketStreamData(SocketStreamHandle& hand
     handle.disconnect();
 }
 
-void WebSocketChannel::didUpdateBufferedAmount(SocketStreamHandle&, size_t bufferedAmount)
+void WebSocketChannel::didUpdateBufferedAmount(SocketStreamHandle&, size_t bytesInSocket)
 {
-    if (RefPtr client = m_client)
-        client->didUpdateBufferedAmount(bufferedAmount);
+    bool sent = false;
+    while (!m_framesInSocket.isEmpty() && m_frameBytesInSocket - m_framesInSocket.first().bytes >= bytesInSocket) {
+        auto frame = m_framesInSocket.takeFirst();
+        m_frameBytesInSocket -= frame.bytes;
+        m_bufferedAmount -= std::min(frame.payload, m_bufferedAmount);
+        sent = true;
+    }
+    if (RefPtr client = m_client; client && sent)
+        client->didUpdateBufferedAmount(m_bufferedAmount);
 }
 
 void WebSocketChannel::didFailSocketStream(SocketStreamHandle& handle, const SocketStreamError& error)
@@ -843,6 +854,8 @@ void WebSocketChannel::sendFrame(WebSocketFrame::OpCode opCode, std::span<const 
     Vector<uint8_t> frameData;
     frame.makeFrameData(frameData);
 
+    m_framesInSocket.append({ frameData.size(), WebSocketFrame::isControlOpCode(opCode) ? 0 : data.size() });
+    m_frameBytesInSocket += frameData.size();
     m_handle->sendData(frameData.span(), WTF::move(completionHandler));
 }
 

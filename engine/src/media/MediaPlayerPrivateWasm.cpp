@@ -24,6 +24,7 @@
 #include <WebCore/HTMLMediaElement.h>
 #include <WebCore/MediaSourcePrivateClient.h>
 #include <WebCore/MediaPlayer.h>
+#include <WebCore/MediaResourceLoader.h>
 #include <WebCore/NativeImage.h>
 #include <WebCore/SharedBuffer.h>
 #include <atomic>
@@ -442,6 +443,9 @@ void MediaPlayerPrivateWasm::load(const String& urlString)
         return;
     }
     RefPtr player = m_player.get();
+    // A player with a document has the loader of its element
+    m_crossOriginMode = document() ? static_cast<MediaResourceLoader&>(player->mediaResourceLoader().get()).crossOriginMode() : String { };
+    m_hasForeignData = false;
     bool muted = player && player->muted();
     double volume = player ? player->volume() : 1;
     // A new host <video>, without a frame and its counts at 0

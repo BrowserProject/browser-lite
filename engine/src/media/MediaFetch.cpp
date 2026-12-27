@@ -15,15 +15,19 @@
 
 #include <WebCore/BlobResourceHandle.h>
 #include <WebCore/ContentType.h>
+#include <WebCore/CrossOriginAccessControl.h>
 #include <WebCore/CurlRequest.h>
 #include <WebCore/CurlRequestClient.h>
 #include <WebCore/CurlResponse.h>
+#include <WebCore/Document.h>
 #include <WebCore/HTTPHeaderNames.h>
 #include <WebCore/NetworkLoadMetrics.h>
+#include <WebCore/OriginAccessPatterns.h>
 #include <WebCore/ResourceError.h>
 #include <WebCore/ResourceHandleClient.h>
 #include <WebCore/ResourceRequest.h>
 #include <WebCore/ResourceResponse.h>
+#include <WebCore/SecurityOrigin.h>
 #include <WebCore/SharedBuffer.h>
 #include <wtf/HashMap.h>
 #include <wtf/NeverDestroyed.h>
@@ -81,7 +85,7 @@ protected:
             sendMediaFetch(m_id, "error"_s, "{\"message\":\"streaming manifest\"}"_s);
             detach(true);
             fetches().remove(m_id);
-            if (auto* player = MediaPlayerPrivateWasm::fromId(m_playerId))
+            if (auto* player = this->player())
                 player->sourceNotSupported();
             return false;
         }
@@ -114,6 +118,8 @@ protected:
         finish("error"_s, makeString("{\"message\":\""_s, jsonEscape(error.localizedDescription()), "\"}"_s));
     }
 
+    MediaPlayerPrivateWasm* player() const { return MediaPlayerPrivateWasm::fromId(m_playerId); }
+
 private:
     const int m_id;
     const int m_playerId;
@@ -139,10 +145,17 @@ public:
             request.setHTTPReferrer(m_referrer);
         // No gzip: the byte positions have to match the file
         request.setHTTPHeaderField(HTTPHeaderName::AcceptEncoding, "identity"_s);
+        setOrigin(request, url);
         m_cacheRequest = request;
         HttpCache::lookupForLoad(m_partition, WTF::move(request), false, [this, protectedThis = Ref { *this }](HttpCache::Lookup&& lookup) {
             if (m_detached)
                 return;
+            // An answer to a request without CORS may not say that it can be shared
+            if (lookup.entry && !mayUse(m_cacheRequest.url(), lookup.entry->response)) {
+                m_request = createCurlRequest(ResourceRequest { m_cacheRequest }, *this);
+                m_request->resume();
+                return;
+            }
             if (lookup.fresh)
                 return serveFromCache(*lookup.entry);
             m_cachedEntry = WTF::move(lookup.entry);
@@ -157,7 +170,36 @@ private:
         , m_referrer(player.referrer())
         , m_partition(player.httpCachePartition())
         , m_isSameSite(player.isSameSite())
+        , m_crossOriginMode(player.crossOriginMode())
     {
+        if (RefPtr document = player.document())
+            m_origin = &document->securityOrigin();
+    }
+
+    bool isForeign(const URL& url) const { return !m_origin || !m_origin->canRequest(url, OriginAccessPatternsForWebProcess::singleton()); }
+
+    // The headers of a request with CORS (crossorigin attribute) to a server of another origin
+    void setOrigin(ResourceRequest& request, const URL& url) const
+    {
+        if (m_crossOriginMode.isNull() || !isForeign(url))
+            return;
+        request.setHTTPOrigin(m_origin ? m_origin->toString() : "null"_s);
+        request.setAllowCookies(m_crossOriginMode == "use-credentials"_s);
+    }
+
+    // Whether the element may have the response: with CORS the server has to allow it. Without, the
+    // page may not read what the element shows (MediaPlayerPrivateWasm::isCrossOrigin)
+    bool mayUse(const URL& url, const ResourceResponse& response) const
+    {
+        if (!isForeign(url))
+            return true;
+        if (m_crossOriginMode.isNull()) {
+            if (auto* player = this->player())
+                player->didReceiveForeignData();
+            return true;
+        }
+        auto credentials = m_crossOriginMode == "use-credentials"_s ? StoredCredentialsPolicy::Use : StoredCredentialsPolicy::DoNotUse;
+        return m_origin && passesAccessControlCheck(response, credentials, *m_origin, nullptr);
     }
 
     void detach(bool cancelLoad) final
@@ -194,12 +236,22 @@ private:
             serveFromCache(*entry);
             return;
         }
+        auto url = request.resourceRequest().url();
+        if (!mayUse(url, response)) {
+            detach(true);
+            fail(ResourceError(loadErrorDomain, 0, url, "The server does not share the media with the page (CORS)"_s, ResourceError::Type::AccessControl));
+            return;
+        }
         if (isRedirect(response)) {
             // The target gets no validators of the entry looked up (the media
             // request never has its own)
             auto current = request.resourceRequest();
             HttpCache::removeValidationHeaders(current);
-            if (auto error = followRedirect(m_request, *this, current, response, m_redirectCount); !error.isNull())
+            // https://fetch.spec.whatwg.org/#concept-http-redirect-fetch, step 11
+            URL target { url, response.httpHeaderField(HTTPHeaderName::Location) };
+            if (isForeign(url) && !protocolHostAndPortAreEqual(url, target))
+                m_origin = SecurityOrigin::createOpaque();
+            if (auto error = followRedirect(m_request, *this, current, response, m_redirectCount, [&](auto& next) { setOrigin(next, next.url()); }); !error.isNull())
                 fail(error);
             return;
         }
@@ -235,6 +287,8 @@ private:
     // revalidated, and what is stored
     String m_partition;
     bool m_isSameSite;
+    String m_crossOriginMode;
+    RefPtr<SecurityOrigin> m_origin;
     ResourceRequest m_cacheRequest;
     std::unique_ptr<HttpCache::Entry> m_cachedEntry;
     HttpCache::Writer m_cacheWriter;

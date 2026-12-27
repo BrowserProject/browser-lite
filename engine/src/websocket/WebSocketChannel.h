@@ -149,6 +149,11 @@ private:
         Vector<uint8_t> vectorData;
         RefPtr<Blob> blobData;
     };
+    // A frame the socket still has to send: its bytes, and those of the page's message in it
+    struct FrameInSocket {
+        size_t bytes;
+        size_t payload;
+    };
     void enqueueTextFrame(CString&&);
     void enqueueRawFrame(WebSocketFrame::OpCode, std::span<const uint8_t> data);
     void enqueueBlobFrame(WebSocketFrame::OpCode, Blob&);
@@ -207,6 +212,10 @@ private:
 
     Deque<std::unique_ptr<QueuedFrame>> m_outgoingFrameQueue;
     OutgoingFrameQueueStatus m_outgoingFrameQueueStatus { OutgoingFrameQueueOpen };
+    Deque<FrameInSocket> m_framesInSocket;
+    size_t m_frameBytesInSocket { 0 };
+    // WebSocket.bufferedAmount: the bytes of the page's messages that are not sent, without the frames
+    size_t m_bufferedAmount { 0 };
 
     RefPtr<FileReaderLoader> m_blobLoader;
     BlobLoaderStatus m_blobLoaderStatus { BlobLoaderNotStarted };

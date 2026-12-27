@@ -1,0 +1,43 @@
+diff --git a/Source/WebCore/platform/network/curl/CookieJarDB.cpp b/Source/WebCore/platform/network/curl/CookieJarDB.cpp
+index 2b654013c..2227100b1 100644
+--- a/Source/WebCore/platform/network/curl/CookieJarDB.cpp
++++ b/Source/WebCore/platform/network/curl/CookieJarDB.cpp
+@@ -32,6 +32,7 @@
+ #include "RegistrableDomain.h"
+ #include "SQLiteFileSystem.h"
+ #include "SameSiteInfo.h"
++#include "SecurityOrigin.h"
+ #include <wtf/DateMath.h>
+ #include <wtf/FileHandle.h>
+ #include <wtf/FileSystem.h>
+@@ -568,13 +569,18 @@ bool CookieJarDB::hasHttpOnlyCookie(const String& name, const String& domain, co
+     return statement.step() == SQLITE_ROW;
+ }
+ 
+-static bool checkSecureCookie(const Cookie& cookie)
++// browser-lite: the prefixes count in any case, and only a secure address sets secure cookies
++// (https://httpwg.org/http-extensions/draft-ietf-httpbis-rfc6265bis.html, 5.7 steps 13, 20 and 21)
++static bool checkSecureCookie(const Cookie& cookie, const URL& url)
+ {
+-    if (cookie.name.startsWith("__Secure-"_s) && !cookie.secure)
++    if (cookie.secure && !url.protocolIs("https"_s) && !url.protocolIs("wss"_s) && !SecurityOrigin::isLocalHostOrLoopbackIPAddress(url.host()))
++        return false;
++
++    if (cookie.name.startsWithIgnoringASCIICase("__Secure-"_s) && !cookie.secure)
+         return false;
+ 
+     // Cookies for __Host must have the Secure attribute, path explicitly set to "/", and no domain attribute
+-    if (cookie.name.startsWith("__Host-"_s) && (!cookie.secure || cookie.path != "/"_s || !cookie.domain.isEmpty()))
++    if (cookie.name.startsWithIgnoringASCIICase("__Host-"_s) && (!cookie.secure || cookie.path != "/"_s || !cookie.domain.isEmpty()))
+         return false;
+ 
+     return true;
+@@ -634,7 +640,7 @@ bool CookieJarDB::setCookie(const URL& firstParty, const SameSiteInfo& sameSiteI
+     if (!cookie || (cookie->name.isEmpty() && cookie->value.isEmpty()))
+         return false;
+ 
+-    if (!checkSecureCookie(*cookie) || !canStoreCookie(cookie->sameSite, sameSiteInfo))
++    if (!checkSecureCookie(*cookie, url) || !canStoreCookie(cookie->sameSite, sameSiteInfo))
+         return false;
+ 
+     // Without a Domain attribute, or with one that names the request host when that host is a

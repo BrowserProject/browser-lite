@@ -12,6 +12,7 @@
 | `examples/` | both [examples](../examples/README.md) in Chromium and Firefox: rendering, relay tokens, own service worker, iframe, strict CSP, Vite build, `npm run relay` | engine build, packages, Playwright | e2e-core |
 | `compat/` | real sites of `sites.txt` (`site-test.mjs`, the check of one site in `site-check.mjs`), informational; `host-crash-test.mjs`: the run goes on after its host browser died; `site-check-test.mjs`: the verdicts of the check and notices for challenges, blocks, site errors and consent screens, also for a page that replaced its console and for a failed host page | engine build, internet | compat |
 | `bench/` | benchmarks to run by hand: `cache-size.html` in the host over HTTPS or localhost (count bytes via keys or individual response lookups), pages for `engine/render.mjs`, `slow-start.mjs` (first and second start of the packaged demo behind a slow link, `shaper.mjs`) | engine build, Playwright | none |
+| `wpt/` | the web platform tests in the engine against native WebKit, by hand ([wpt/README.md](wpt/README.md)) | engine build, Playwright, checkout of WPT | none |
 
 `lib/` is the shared harness of the browser suites, `fixtures/` holds shared test data (WebAssembly
 modules with `wasm/build.sh`, `wasm-bytes.mjs`, `certs.mjs`, `features.html` for the parity test,

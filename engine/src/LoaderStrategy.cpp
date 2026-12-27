@@ -215,7 +215,7 @@ Expected<ResourceRequest, ResourceError> redirectedRequest(const ResourceRequest
     return request;
 }
 
-ResourceError followRedirect(RefPtr<CurlRequest>& curlRequest, CurlRequestClient& client, const ResourceRequest& current, const ResourceResponse& response, unsigned& redirectCount)
+ResourceError followRedirect(RefPtr<CurlRequest>& curlRequest, CurlRequestClient& client, const ResourceRequest& current, const ResourceResponse& response, unsigned& redirectCount, NOESCAPE const Function<void(ResourceRequest&)>& prepare)
 {
     auto next = redirectedRequest(current, response, ++redirectCount);
     if (auto old = std::exchange(curlRequest, nullptr)) {
@@ -226,6 +226,8 @@ ResourceError followRedirect(RefPtr<CurlRequest>& curlRequest, CurlRequestClient
         return next.error();
     if (!next->url().protocolIsInHTTPFamily())
         return ResourceError(loadErrorDomain, 0, response.url(), "Redirect to unsupported URL"_s);
+    if (prepare)
+        prepare(*next);
     curlRequest = createCurlRequest(WTF::move(*next), client);
     curlRequest->resume();
     return { };
