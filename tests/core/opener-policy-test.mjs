@@ -22,6 +22,7 @@ timeLimit();
 
 // Tells the page that opened it what it sees of it
 const POPUP = `<!doctype html><title>Popup</title><script>
+if (location.search === '?free') console.log('RESULT session=' + sessionStorage.getItem('opener'));
 new BroadcastChannel('popup').postMessage([location.search, !!opener, name].join());
 </script>`;
 // Goes on to a page with the policy once its opener has seen it
@@ -72,6 +73,7 @@ const seen = async (url, leave) => {
   report(new URLSearchParams(url.split('?')[1]).keys().next().value, answer + ',' + popup.closed);
 };
 (async () => {
+  sessionStorage.setItem('opener', 1);
   await seen('/popup?free');
   await seen('/popup?own&policy');
   await seen('/leaving?later', true);
@@ -119,6 +121,7 @@ const equal = async (what, key, wanted) => {
 
 await open('');
 await equal('a popup and its opener reach each other', 'free', '?free,true,named,false');
+await equal('and the popup starts with a copy of its sessionStorage', 'session', '1');
 await equal('not with the policy', 'own', '?own&policy,false,,true');
 await equal('nor when the popup goes on to such a page', 'later', '?later&policy,false,,true');
 await equal('nor after a redirect with it', 'redirected', '?redirected,false,,true');

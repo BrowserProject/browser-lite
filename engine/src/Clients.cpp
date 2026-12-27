@@ -90,6 +90,7 @@
 #if ENABLE(FULLSCREEN_API)
 #include <WebCore/DocumentFullscreen.h>
 #include <WebCore/Element.h>
+#include <WebCore/StorageNamespaceProvider.h>
 #endif
 #include <wtf/MainThread.h>
 #include <wtf/RunLoop.h>
@@ -505,6 +506,7 @@ RefPtr<Page> ChromeClient::createWindow(LocalFrame& frame, const String& openedM
         if (opener.groupName().isEmpty())
             opener.setGroupName(makeString("view-"_s, m_view->id()));
         popup.page().setGroupName(opener.groupName());
+        opener.storageNamespaceProvider().cloneSessionStorageNamespaceForPage(opener, popup.page());
     }
     auto sandboxFlags = frame.effectiveSandboxFlags();
     if (!sandboxFlags.contains(SandboxFlag::PropagatesToAuxiliaryBrowsingContexts))

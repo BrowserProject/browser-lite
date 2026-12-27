@@ -36,6 +36,7 @@ if (name === 'writer') {
     localStorage.setItem('key', 'second');
     localStorage.setItem('key', 'second');
     localStorage.removeItem('key');
+    localStorage.setItem('kept', '1');
     sessionStorage.setItem('key', 'session');
     setTimeout(() => {
       told.postMessage('');
@@ -43,7 +44,7 @@ if (name === 'writer') {
     }, 500);
   });
 }
-console.log('RESULT ready_' + name + '=1');
+console.log('RESULT ready_' + name + '=' + localStorage.getItem('kept'));
 </script><body>FRAME`;
 
 const site = await serve((request, response) => {
@@ -54,10 +55,10 @@ const site = await serve((request, response) => {
 });
 const localhost = site.url.replace('127.0.0.1', 'localhost');
 // Another site with a frame of the origin
-const outer = await serve((_request, response) => {
+const outer = await serve((request, response) => {
   response
     .writeHead(200, { 'Content-Type': 'text/html' })
-    .end(`<!doctype html><iframe src="${site.url}?foreign"></iframe>`);
+    .end(`<!doctype html><iframe src="${site.url}${request.url.slice(1)}"></iframe>`);
 });
 
 const stack = await startStack();
@@ -71,10 +72,13 @@ const open = async (url, name) => {
 };
 await results.wait('ready_frame');
 await open(`${localhost}?other`, 'other');
-await open(outer.url.replace('127.0.0.1', 'localhost'), 'foreign');
+const under = outer.url.replace('127.0.0.1', 'localhost');
+await open(`${under}?foreign`, 'foreign');
 await open(`${site.url}?writer`, 'writer');
 
-const all = ['//first', '/first/second', '/second/'].map((change) => `key${change}/?writer/true`);
+const all = ['key//first', 'key/first/second', 'key/second/', 'kept//1'].map(
+  (change) => `${change}/?writer/true`,
+);
 const equal = async (what, name, wanted) => {
   const value = await results.wait(name);
   check(what, value === wanted, value);
@@ -84,6 +88,15 @@ await equal('and a frame in it', 'frame', all.join());
 await equal('the document that made them does not', 'writer', 'nothing');
 check('no other origin hears them', !results.get('other'), results.get('other'));
 check('no frame under another site', !results.get('foreign'), results.get('foreign'));
+
+await open(`${site.url}?later`, 'later');
+check('a later page has the value', results.get('ready_later') === '1', results.get('ready_later'));
+await open(`${under}?under`, 'under');
+check(
+  'a frame under another site does not',
+  results.get('ready_under') === 'null',
+  results.get('ready_under'),
+);
 
 await browser.close();
 finish();

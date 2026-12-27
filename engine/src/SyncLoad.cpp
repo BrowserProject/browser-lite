@@ -9,6 +9,7 @@
 
 #include "Clients.h"
 #include "Engine.h"
+#include "HttpAuth.h"
 #include "HttpCache.h"
 #include "LoaderStrategy.h"
 #include "WebView.h"
@@ -152,6 +153,8 @@ private:
             return;
         m_response = networkResponse(curlResponse);
         storeCookies(request.resourceRequest(), curlResponse);
+        if (!m_response.isUnauthorized())
+            HttpAuth::rememberCredentialsOfAddress(request.resourceRequest());
         // Conditional request from the cache: 304 means the stored content is still right
         if (auto entry = std::exchange(m_cachedEntry, nullptr); entry && m_response.httpStatusCode() == 304) {
             HttpCache::didRevalidate(m_partition, m_request, *entry, m_response);

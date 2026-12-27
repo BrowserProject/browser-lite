@@ -502,7 +502,8 @@ private:
             if (RefPtr worker = server->workerByID(identifier))
                 worker->skipWaiting();
         }
-        callback();
+        // After the activate event, which the server may just have posted
+        post(WTF::move(callback));
     }
     void setScriptResource(ServiceWorkerIdentifier identifier, const URL& url, const ServiceWorkerContextData::ImportedScript& script) final
     {

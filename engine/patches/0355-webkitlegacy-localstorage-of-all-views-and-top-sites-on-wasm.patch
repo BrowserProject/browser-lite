@@ -1,0 +1,281 @@
+diff --git a/Source/WebCore/storage/StorageNamespace.h b/Source/WebCore/storage/StorageNamespace.h
+index 6f53d0e3f..349dd29a2 100644
+--- a/Source/WebCore/storage/StorageNamespace.h
++++ b/Source/WebCore/storage/StorageNamespace.h
+@@ -42,6 +42,10 @@ class StorageNamespace : public RefCounted<StorageNamespace> {
+ public:
+     virtual ~StorageNamespace() = default;
+     virtual Ref<StorageArea> storageArea(const SecurityOrigin&) = 0;
++#if PLATFORM(WASM)
++    // browser-lite: of an origin in frames under another top site
++    virtual Ref<StorageArea> partitionedStorageArea(const SecurityOrigin& origin, const String&) { return storageArea(origin); }
++#endif
+     virtual const SecurityOrigin* topLevelOrigin() const = 0;
+ 
+     // FIXME: This is only valid for session storage and should probably be moved to a subclass.
+diff --git a/Source/WebCore/storage/StorageNamespaceProvider.cpp b/Source/WebCore/storage/StorageNamespaceProvider.cpp
+index d52be5f8b..58764f8b7 100644
+--- a/Source/WebCore/storage/StorageNamespaceProvider.cpp
++++ b/Source/WebCore/storage/StorageNamespaceProvider.cpp
+@@ -31,6 +31,7 @@
+ #include "Page.h"
+ #include "SecurityOriginData.h"
+ #include "StorageArea.h"
++#include "RegistrableDomain.h"
+ #include "StorageNamespace.h"
+ 
+ namespace WebCore {
+@@ -54,6 +55,15 @@ Ref<StorageArea> StorageNamespaceProvider::localStorageArea(Document& document)
+     else
+         storageNamespace = localStorageNamespace(document.page()->sessionID());
+ 
++#if PLATFORM(WASM)
++    // browser-lite: a frame of another site than its page has a storage of its own under each top site, as in the
++    // network process of other ports, Chrome and Firefox
++    Ref topOrigin = document.topOrigin();
++    auto topSite = topOrigin->isOpaque() ? "null"_str : RegistrableDomain { topOrigin->data() }.string();
++    if (topSite != RegistrableDomain { protect(document.securityOrigin())->data() }.string())
++        return storageNamespace->partitionedStorageArea(protect(document.securityOrigin()).get(), topSite);
++#endif
++
+     return storageNamespace->storageArea(protect(document.securityOrigin()).get());
+ }
+ 
+diff --git a/Source/WebKitLegacy/Storage/StorageAreaImpl.cpp b/Source/WebKitLegacy/Storage/StorageAreaImpl.cpp
+index 3bed508b1..4e480952c 100644
+--- a/Source/WebKitLegacy/Storage/StorageAreaImpl.cpp
++++ b/Source/WebKitLegacy/Storage/StorageAreaImpl.cpp
+@@ -49,9 +49,10 @@ StorageAreaImpl::~StorageAreaImpl()
+     ASSERT(isMainThread());
+ }
+ 
+-inline StorageAreaImpl::StorageAreaImpl(StorageType storageType, const SecurityOrigin& origin, RefPtr<StorageSyncManager>&& syncManager, unsigned quota)
++inline StorageAreaImpl::StorageAreaImpl(StorageType storageType, const SecurityOrigin& origin, RefPtr<StorageSyncManager>&& syncManager, unsigned quota, const String& databaseIdentifier)
+     : m_storageType(storageType)
+     , m_securityOrigin(origin)
++    , m_databaseIdentifier(databaseIdentifier.isNull() ? origin.data().databaseIdentifier() : databaseIdentifier)
+     , m_storageMap(quota)
+     , m_storageSyncManager(WTF::move(syncManager))
+     , m_accessCount(0)
+@@ -64,13 +65,13 @@ inline StorageAreaImpl::StorageAreaImpl(StorageType storageType, const SecurityO
+     StorageTracker::tracker();
+ }
+ 
+-Ref<StorageAreaImpl> StorageAreaImpl::create(StorageType storageType, const SecurityOrigin& origin, RefPtr<StorageSyncManager>&& syncManager, unsigned quota)
++Ref<StorageAreaImpl> StorageAreaImpl::create(StorageType storageType, const SecurityOrigin& origin, RefPtr<StorageSyncManager>&& syncManager, unsigned quota, const String& databaseIdentifier)
+ {
+-    Ref<StorageAreaImpl> area = adoptRef(*new StorageAreaImpl(storageType, origin, WTF::move(syncManager), quota));
++    Ref<StorageAreaImpl> area = adoptRef(*new StorageAreaImpl(storageType, origin, WTF::move(syncManager), quota, databaseIdentifier));
+     // FIXME: If there's no backing storage for LocalStorage, the default WebKit behavior should be that of private browsing,
+     // not silently ignoring it. https://bugs.webkit.org/show_bug.cgi?id=25894
+     if (area->m_storageSyncManager) {
+-        area->m_storageAreaSync = StorageAreaSync::create(area->m_storageSyncManager.get(), area.copyRef(), area->m_securityOrigin->data().databaseIdentifier());
++        area->m_storageAreaSync = StorageAreaSync::create(area->m_storageSyncManager.get(), area.copyRef(), area->m_databaseIdentifier);
+         ASSERT(area->m_storageAreaSync);
+     }
+     return area;
+@@ -85,6 +86,7 @@ Ref<StorageAreaImpl> StorageAreaImpl::copy()
+ StorageAreaImpl::StorageAreaImpl(const StorageAreaImpl& area)
+     : m_storageType(area.m_storageType)
+     , m_securityOrigin(area.m_securityOrigin)
++    , m_databaseIdentifier(area.m_databaseIdentifier)
+     , m_storageMap(area.m_storageMap)
+     , m_storageSyncManager(area.m_storageSyncManager)
+ #if ASSERT_ENABLED
+@@ -274,11 +276,21 @@ void StorageAreaImpl::dispatchStorageEvent(const String& key, const String& oldV
+     if (!page)
+         return;
+ 
++#if PLATFORM(WASM)
++    // browser-lite: every view has a page group of its own (its dialogs stop no other view), but the
++    // storage of an origin belongs to all of them. Frames under another top site have another area
++    auto isSourceStorage = [&](Storage& storage) {
++        return storage.frame() == &sourceFrame || &storage.area() != this;
++    };
++    PageGroup* group = nullptr;
++#else
+     auto isSourceStorage = [&sourceFrame](Storage& storage) {
+         return storage.frame() == &sourceFrame;
+     };
++    auto* group = &page->group();
++#endif
+     if (isLocalStorage(m_storageType))
+-        StorageEventDispatcher::dispatchLocalStorageEvents(key, oldValue, newValue, &page->group(), m_securityOrigin, sourceFrame.document()->url().string(), WTF::move(isSourceStorage));
++        StorageEventDispatcher::dispatchLocalStorageEvents(key, oldValue, newValue, group, m_securityOrigin, sourceFrame.document()->url().string(), WTF::move(isSourceStorage));
+     else
+         StorageEventDispatcher::dispatchSessionStorageEvents(key, oldValue, newValue, *page, m_securityOrigin, sourceFrame.document()->url().string(), WTF::move(isSourceStorage));
+ }
+@@ -293,7 +305,7 @@ void StorageAreaImpl::sessionChanged(bool isNewSessionPersistent)
+     m_storageMap.clear();
+ 
+     if (isNewSessionPersistent && !m_storageAreaSync && m_storageSyncManager) {
+-        m_storageAreaSync = StorageAreaSync::create(m_storageSyncManager.get(), *this, m_securityOrigin->data().databaseIdentifier());
++        m_storageAreaSync = StorageAreaSync::create(m_storageSyncManager.get(), *this, m_databaseIdentifier);
+         return;
+     }
+ 
+diff --git a/Source/WebKitLegacy/Storage/StorageAreaImpl.h b/Source/WebKitLegacy/Storage/StorageAreaImpl.h
+index 1a7d7d5cb..76124fa95 100644
+--- a/Source/WebKitLegacy/Storage/StorageAreaImpl.h
++++ b/Source/WebKitLegacy/Storage/StorageAreaImpl.h
+@@ -43,7 +43,7 @@ class StorageAreaSync;
+ 
+ class StorageAreaImpl : public WebCore::StorageArea {
+ public:
+-    static Ref<StorageAreaImpl> create(WebCore::StorageType, const WebCore::SecurityOrigin&, RefPtr<WebCore::StorageSyncManager>&&, unsigned quota);
++    static Ref<StorageAreaImpl> create(WebCore::StorageType, const WebCore::SecurityOrigin&, RefPtr<WebCore::StorageSyncManager>&&, unsigned quota, const String& databaseIdentifier = { });
+     virtual ~StorageAreaImpl();
+ 
+     unsigned length() override;
+@@ -76,7 +76,7 @@ public:
+     void sessionChanged(bool isNewSessionPersistent);
+ 
+ private:
+-    StorageAreaImpl(WebCore::StorageType, const WebCore::SecurityOrigin&, RefPtr<WebCore::StorageSyncManager>&&, unsigned quota);
++    StorageAreaImpl(WebCore::StorageType, const WebCore::SecurityOrigin&, RefPtr<WebCore::StorageSyncManager>&&, unsigned quota, const String& databaseIdentifier);
+     explicit StorageAreaImpl(const StorageAreaImpl&);
+ 
+     void blockUntilImportComplete() const;
+@@ -86,6 +86,7 @@ private:
+ 
+     WebCore::StorageType m_storageType;
+     Ref<const WebCore::SecurityOrigin> m_securityOrigin;
++    const String m_databaseIdentifier;
+     WebCore::StorageMap m_storageMap;
+ 
+     RefPtr<StorageAreaSync> m_storageAreaSync;
+diff --git a/Source/WebKitLegacy/Storage/StorageAreaSync.cpp b/Source/WebKitLegacy/Storage/StorageAreaSync.cpp
+index 8554cd7ae..13df505d1 100644
+--- a/Source/WebKitLegacy/Storage/StorageAreaSync.cpp
++++ b/Source/WebKitLegacy/Storage/StorageAreaSync.cpp
+@@ -266,6 +266,13 @@ void StorageAreaSync::syncChanges(AllAtOnce allAtOnce)
+     }
+ }
+ 
++// browser-lite: the tracker knows a database by its origin, not those of frames under another top site
++// (StorageNamespaceImpl::partitionedStorageArea)
++static bool isTracked(const String& databaseIdentifier)
++{
++    return !databaseIdentifier.contains('^');
++}
++
+ void StorageAreaSync::openDatabase(OpenDatabaseParamType openingStrategy)
+ {
+     ASSERT(!isMainThread());
+@@ -288,7 +295,8 @@ void StorageAreaSync::openDatabase(OpenDatabaseParamType openingStrategy)
+ 
+     // A StorageTracker thread may have been scheduled to delete the db we're
+     // reopening, so cancel possible deletion.
+-    StorageTracker::tracker().cancelDeletingOrigin(m_databaseIdentifier);
++    if (isTracked(m_databaseIdentifier))
++        StorageTracker::tracker().cancelDeletingOrigin(m_databaseIdentifier);
+ 
+     if (!m_database->open(databaseFilename)) {
+         LOG_ERROR("Failed to open database file %s for local storage", databaseFilename.utf8().data());
+@@ -306,7 +314,8 @@ void StorageAreaSync::openDatabase(OpenDatabaseParamType openingStrategy)
+         return;
+     }
+ 
+-    StorageTracker::tracker().setOriginDetails(m_databaseIdentifier, databaseFilename);
++    if (isTracked(m_databaseIdentifier))
++        StorageTracker::tracker().setOriginDetails(m_databaseIdentifier, databaseFilename);
+ }
+ 
+ void StorageAreaSync::migrateItemTableIfNeeded()
+@@ -563,7 +572,7 @@ void StorageAreaSync::deleteEmptyDatabase()
+         return;
+ 
+     m_database->close();
+-    if (StorageTracker::tracker().isActive()) {
++    if (StorageTracker::tracker().isActive() && isTracked(m_databaseIdentifier)) {
+         callOnMainThread([databaseIdentifier = m_databaseIdentifier.isolatedCopy()] {
+             StorageTracker::tracker().deleteOriginWithIdentifier(databaseIdentifier);
+         });
+diff --git a/Source/WebKitLegacy/Storage/StorageNamespaceImpl.cpp b/Source/WebKitLegacy/Storage/StorageNamespaceImpl.cpp
+index db27cd628..61eafa32a 100644
+--- a/Source/WebKitLegacy/Storage/StorageNamespaceImpl.cpp
++++ b/Source/WebKitLegacy/Storage/StorageNamespaceImpl.cpp
+@@ -33,6 +33,7 @@
+ #include <WebCore/StorageType.h>
+ #include <wtf/CheckedPtr.h>
+ #include <wtf/MainThread.h>
++#include <wtf/text/MakeString.h>
+ #include <wtf/NeverDestroyed.h>
+ #include <wtf/text/StringHash.h>
+ 
+@@ -112,6 +113,20 @@ Ref<StorageArea> StorageNamespaceImpl::storageArea(const SecurityOrigin& origin)
+     }).iterator->value;
+ }
+ 
++#if PLATFORM(WASM)
++Ref<StorageArea> StorageNamespaceImpl::partitionedStorageArea(const SecurityOrigin& origin, const String& topSite)
++{
++    ASSERT(isMainThread());
++    ASSERT(!m_isShutdown);
++
++    // Not a character of an origin
++    auto identifier = makeString(origin.data().databaseIdentifier(), '^', topSite);
++    return *m_partitionedStorageAreas.ensure(identifier, [&] {
++        return StorageAreaImpl::create(m_storageType, origin, m_syncManager.get(), m_quota, identifier);
++    }).iterator->value;
++}
++#endif
++
+ void StorageNamespaceImpl::close()
+ {
+     ASSERT(isMainThread());
+@@ -129,6 +144,11 @@ void StorageNamespaceImpl::close()
+     for (StorageAreaMap::iterator it = m_storageAreaMap.begin(); it != end; ++it)
+         it->value->close();
+ 
++#if PLATFORM(WASM)
++    for (auto& area : m_partitionedStorageAreas.values())
++        area->close();
++#endif
++
+     if (m_syncManager)
+         m_syncManager->close();
+ 
+@@ -159,6 +179,10 @@ void StorageNamespaceImpl::sync(Function<void()>&& completionHandler)
+     StorageAreaMap::iterator end = m_storageAreaMap.end();
+     for (StorageAreaMap::iterator it = m_storageAreaMap.begin(); it != end; ++it)
+         it->value->sync();
++#if PLATFORM(WASM)
++    for (auto& area : m_partitionedStorageAreas.values())
++        area->sync();
++#endif
+     if (m_syncManager && !m_isShutdown)
+         m_syncManager->dispatch(WTF::move(completionHandler));
+     else
+@@ -171,6 +195,10 @@ void StorageNamespaceImpl::closeIdleLocalStorageDatabases()
+     StorageAreaMap::iterator end = m_storageAreaMap.end();
+     for (StorageAreaMap::iterator it = m_storageAreaMap.begin(); it != end; ++it)
+         it->value->closeDatabaseIfIdle();
++#if PLATFORM(WASM)
++    for (auto& area : m_partitionedStorageAreas.values())
++        area->closeDatabaseIfIdle();
++#endif
+ }
+ 
+ void StorageNamespaceImpl::setSessionIDForTesting(PAL::SessionID sessionID)
+diff --git a/Source/WebKitLegacy/Storage/StorageNamespaceImpl.h b/Source/WebKitLegacy/Storage/StorageNamespaceImpl.h
+index ce296ae20..c6a0fac60 100644
+--- a/Source/WebKitLegacy/Storage/StorageNamespaceImpl.h
++++ b/Source/WebKitLegacy/Storage/StorageNamespaceImpl.h
+@@ -64,10 +64,16 @@ private:
+     StorageNamespaceImpl(WebCore::StorageType, const String& path, unsigned quota, PAL::SessionID);
+ 
+     Ref<WebCore::StorageArea> storageArea(const WebCore::SecurityOrigin&) final;
++#if PLATFORM(WASM)
++    Ref<WebCore::StorageArea> partitionedStorageArea(const WebCore::SecurityOrigin&, const String& topSite) final;
++#endif
+     Ref<StorageNamespace> copy(WebCore::Page& newPage) final;
+ 
+     typedef HashMap<WebCore::SecurityOriginData, RefPtr<StorageAreaImpl>> StorageAreaMap;
+     StorageAreaMap m_storageAreaMap;
++#if PLATFORM(WASM)
++    HashMap<String, RefPtr<StorageAreaImpl>> m_partitionedStorageAreas;
++#endif
+ 
+     WebCore::StorageType m_storageType;
+ 

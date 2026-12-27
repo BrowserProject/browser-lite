@@ -128,7 +128,8 @@ const CACHE_BIG_PAGE = `<!doctype html><title>Cache large</title><body><script>
 
 const CACHE_CHECK_PAGE = `<!doctype html><title>Cache read</title><body><script>
 (async () => {
-  // Of a frame that goes away: a deleted cache stays as long as a Cache object uses it (#1012)
+  // Of a frame that goes away: a deleted cache stays as long as a Cache object uses it (#1012). The
+  // service worker has one of each cache it knew when it asked last
   const frame = document.body.appendChild(document.createElement('iframe'));
   const cache = await frame.contentWindow.caches.open('big');
   const parts = [];
@@ -139,6 +140,7 @@ const CACHE_CHECK_PAGE = `<!doctype html><title>Cache read</title><body><script>
   console.log('RESULT bigcheck=' + parts.join(','));
   await caches.delete('big');
   frame.remove();
+  navigator.serviceWorker.controller?.postMessage('caches');
   console.log('RESULT bigdeleted=' + !(await caches.has('big')));
 })().catch((e) => console.log('RESULT bigcheck=' + e));
 </script>`;
@@ -231,6 +233,8 @@ const stored = (key) => new Promise((resolve, reject) => {
 self.addEventListener('message', (e) => {
   if (e.data.cryptoKey)
     e.waitUntil(stored(structuredClone(e.data.cryptoKey)).then((cryptoKey) => e.source.postMessage({ cryptoKey }), (error) => e.source.postMessage('key:' + error)));
+  else if (e.data === 'caches')
+    e.waitUntil(caches.keys());
   else if (e.data === 'version')
     e.source.postMessage('version:' + VERSION + ':' + TEXT);
   else if (e.data === 'navigate')

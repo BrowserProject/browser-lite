@@ -97,10 +97,10 @@ const video = (src) => new Promise((resolve) => {
   element.src = src;
   document.body.append(element);
 });
-const login = () => new Promise((resolve) => {
+const login = (path, async) => new Promise((resolve) => {
   const request = new XMLHttpRequest();
   request.onload = () => resolve(request.responseText);
-  request.open('GET', '/private/login', true, 'name', 'secret');
+  request.open('GET', path + 'login', async, 'name', 'secret');
   request.send();
 });
 let shared;
@@ -134,7 +134,8 @@ let shared;
     const found = async (request) => !!(await cache.match(request));
     return [await found('OTHERtext'), await found('/text'), await found(new Request('/text', { headers: { 'X-Own': '1' } }))].join();
   });
-  await attempt('login', async () => [await login(), await text('/private/inner'), await text('/public')].join());
+  await attempt('login', async () => [await login('/private/', true), await text('/private/inner'), await text('/public')].join());
+  await attempt('waiting', async () => [await login('/office/', false), await text('/office/inner')].join());
   navigator.serviceWorker.controller.postMessage('');
   const { seen, types } = await message(navigator.serviceWorker);
   report('seen', [...new Set(seen)].join());
@@ -186,11 +187,7 @@ const site = await serve((request, response) => {
     return response.writeHead(302, { Location: `/${url.searchParams.get('to')}` }).end();
   if (url.pathname === '/clip.webm') return serveBytes(request, response, clip, 'video/webm');
   if (url.pathname === '/text') return body('text/plain', 'network', { Vary: 'X-Own' });
-  if (
-    url.pathname === '/private/login' ||
-    url.pathname === '/private/inner' ||
-    url.pathname === '/public'
-  )
+  if (/^\/(private|office)\/|^\/public$/.test(url.pathname))
     return body('text/plain', request.headers.authorization ? 'known' : 'unknown');
   response.writeHead(404, { 'Content-Type': 'text/plain' }).end('network');
 });
@@ -219,6 +216,7 @@ const EXPECTED = {
   deleted: ['kept,,videos,short', 'a deleted cache stays until its Cache objects are gone'],
   vary: ['true,false,true', 'Vary counts only for responses the page can read'],
   login: ['known,known,unknown', 'credentials of an address hold for its directory'],
+  waiting: ['known,known', 'also those of a synchronous XMLHttpRequest'],
   types: [
     'sharedworker,window,window,window,worker,worker',
     'clients.matchAll() lists the workers',
