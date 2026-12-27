@@ -204,13 +204,21 @@ check(
   crashed.read?.endsWith(`,${n},${n}`) && Number.parseInt(crashed.read, 10) > n - 10,
   `${crashed.read} instead of ${n}, kept ${crashed.kept}`,
 );
-check(
-  'the engine took them over',
-  // Once they are in the logs, on the slow disk
-  await waitFor(() =>
-    page.evaluate(() => !Object.keys(localStorage).some((key) => key.endsWith('-commits'))),
-  ),
-);
+// Once they are in the logs, on the slow disk. A crashed engine can hold its files for longer than the
+// new one waits for them (restoreLimit in engine/src/MemoryVFS.cpp): then the start after it takes them
+const taken = () =>
+  waitFor(
+    () => page.evaluate(() => !Object.keys(localStorage).some((key) => key.endsWith('-commits'))),
+    10000,
+  );
+let takenOver = await taken();
+if (!takenOver && results.logs.some((line) => line.includes('cannot write the last commits'))) {
+  results.clear();
+  await page.goto(slowApp);
+  const read = await results.wait('read');
+  takenOver = read === crashed.read && (await taken());
+}
+check('the engine took them over', takenOver);
 
 // The next start cannot write the kept commits to their logs, here because another tab has the files
 // open. It has them all the same, and so does the one after it
@@ -248,7 +256,7 @@ const held = await other.evaluate(async () => {
     }
   };`;
   window.holder = new Worker(URL.createObjectURL(new Blob([source])));
-  for (const path of paths) {
+  for (const path of new Set(paths)) {
     const error = await new Promise((resolve) => {
       window.holder.onmessage = (event) => resolve(event.data);
       window.holder.postMessage(path);
