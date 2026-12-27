@@ -33,6 +33,8 @@ const ANSWER = 'answer';
 // close: answers in full, then the connection (HTTP/1.1) or stream (HTTP/2) ends, without reading
 const MODES = { 'HTTP/1.1': ['read', 'wait', 'end', 'close'], 'HTTP/2': ['read', 'wait', 'close'] };
 const STATUSES = [413, 503];
+// The server can be gone while curl still sends the first bytes: 1 in 25 lost its answer
+const ROUNDS = 100;
 
 const page = (
   protocol,
@@ -75,6 +77,9 @@ const run = async (kind, url) => {
       for (const status of ${JSON.stringify(STATUSES)})
         results[[kind, mode, status].join(' ')] = await run(kind, '/' + [mode, status, kind].join('/'));
   if (location.hash === '#kept') {
+    results.lost = 0;
+    for (let i = 0; i < ${ROUNDS}; i++)
+      if (!(await run('xhr', '/end/503/again')).startsWith('503 ')) results.lost++;
     results.kept = [];
     for (const size of [10, ${SIZE}]) {
       await fetch('/kept');
@@ -209,6 +214,11 @@ for (const [protocol, server] of [
         );
       }
   if (kept) {
+    check(
+      `the answer comes in all of ${ROUNDS} uploads`,
+      answers.lost === 0,
+      `${answers.lost} lost`,
+    );
     const [small, large] = answers.kept ?? [];
     check('a small upload goes out again when its kept connection closes', small === ANSWER, small);
     check('a large upload goes out again when its kept connection closes', large === ANSWER, large);
