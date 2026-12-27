@@ -1,0 +1,104 @@
+diff --git a/Source/WebCore/loader/FrameLoader.cpp b/Source/WebCore/loader/FrameLoader.cpp
+index ef9a99489..4da7f13e2 100644
+--- a/Source/WebCore/loader/FrameLoader.cpp
++++ b/Source/WebCore/loader/FrameLoader.cpp
+@@ -3230,7 +3230,8 @@ void FrameLoader::didFirstLayout()
+     if (m_frame.ptr() != &m_frame->page()->mainFrame())
+         return;
+ #endif
+-    if (m_frame->page() && isBackForwardLoadType(m_loadType))
++    m_scrollPositionWaitsForContents = false;
++    if (m_frame->page() && (isBackForwardLoadType(m_loadType) || isReload(m_loadType)))
+         restoreScrollPositionAndViewStateSoon();
+ 
+     if (m_stateMachine.committedFirstRealDocumentLoad() && !m_stateMachine.isDisplayingInitialEmptyDocument() && !m_stateMachine.firstLayoutDone())
+@@ -3261,6 +3262,25 @@ void FrameLoader::restoreScrollPositionAndViewStateNowIfNeeded()
+         return;
+     m_shouldRestoreScrollPositionAndViewState = false;
+     history().restoreScrollPositionAndViewState();
++    m_scrollPositionWaitsForContents = m_state != FrameState::Complete && !history().scrollPositionFitsContents();
++}
++
++// browser-lite: a page that is too short for its scroll position at its first layout got it back only
++// with its load event, which can be many seconds later. Like Blink, after the first layout that is
++// tall enough, unless the user scrolled.
++void FrameLoader::restoreScrollPositionIfContentsFitNow()
++{
++    if (!m_scrollPositionWaitsForContents)
++        return;
++    RefPtr view = m_frame->view();
++    if (!view || view->wasScrolledByUser() || m_state == FrameState::Complete) {
++        m_scrollPositionWaitsForContents = false;
++        return;
++    }
++    if (!history().scrollPositionFitsContents())
++        return;
++    m_scrollPositionWaitsForContents = false;
++    restoreScrollPositionAndViewStateSoon();
+ }
+ 
+ void FrameLoader::didReachVisuallyNonEmptyState()
+diff --git a/Source/WebCore/loader/FrameLoader.h b/Source/WebCore/loader/FrameLoader.h
+index 9c5102b3d..aa186bf8e 100644
+--- a/Source/WebCore/loader/FrameLoader.h
++++ b/Source/WebCore/loader/FrameLoader.h
+@@ -222,6 +222,7 @@ public:
+     void didFirstLayout();
+     void restoreScrollPositionAndViewStateSoon();
+     void restoreScrollPositionAndViewStateNowIfNeeded();
++    void restoreScrollPositionIfContentsFitNow();
+     void didReachVisuallyNonEmptyState();
+ 
+     void loadedResourceFromMemoryCache(CachedResource&, ResourceRequest& newRequest, ResourceError&);
+@@ -575,6 +576,7 @@ private:
+     NavigationUpgradeToHTTPSBehavior m_navigationUpgradeToHTTPSBehavior { NavigationUpgradeToHTTPSBehavior::BasedOnPolicy };
+     bool m_shouldSkipHTTPSUpgradeForSameSiteNavigation { false };
+     bool m_shouldRestoreScrollPositionAndViewState { false };
++    bool m_scrollPositionWaitsForContents { false };
+ 
+     bool m_errorOccurredInLoading { false };
+     bool m_doNotAbortNavigationAPI { false };
+diff --git a/Source/WebCore/loader/HistoryController.cpp b/Source/WebCore/loader/HistoryController.cpp
+index 0ea2f9f93..936b9ea06 100644
+--- a/Source/WebCore/loader/HistoryController.cpp
++++ b/Source/WebCore/loader/HistoryController.cpp
+@@ -205,6 +205,15 @@ void HistoryController::restoreScrollPositionAndViewState()
+ #endif
+ }
+ 
++bool HistoryController::scrollPositionFitsContents() const
++{
++    RefPtr currentItem = m_currentItem;
++    RefPtr view = m_frame->view();
++    if (!currentItem || !view || !currentItem->shouldRestoreScrollPosition())
++        return true;
++    return view->adjustScrollPositionWithinRange(currentItem->scrollPosition()) == currentItem->scrollPosition();
++}
++
+ void HistoryController::updateBackForwardListForFragmentScroll(WasCreatedByJSWithoutUserInteraction wasCreatedByJSWithoutUserInteraction)
+ {
+     m_frame->navigationScheduler().adjustPendingHistoryNavigationForNewBackForwardEntry();
+diff --git a/Source/WebCore/loader/HistoryController.h b/Source/WebCore/loader/HistoryController.h
+index 9c42c3f04..daea43736 100644
+--- a/Source/WebCore/loader/HistoryController.h
++++ b/Source/WebCore/loader/HistoryController.h
+@@ -61,6 +61,7 @@ public:
+ 
+     WEBCORE_EXPORT void saveScrollPositionAndViewStateToItem(HistoryItem*);
+     WEBCORE_EXPORT void restoreScrollPositionAndViewState();
++    bool scrollPositionFitsContents() const;
+ 
+     void updateBackForwardListForFragmentScroll(WasCreatedByJSWithoutUserInteraction = WasCreatedByJSWithoutUserInteraction::No);
+     void updateBackForwardListForReplaceState(RefPtr<SerializedScriptValue>&&, const String&, WasCreatedByJSWithoutUserInteraction = WasCreatedByJSWithoutUserInteraction::No);
+diff --git a/Source/WebCore/page/LocalFrameView.cpp b/Source/WebCore/page/LocalFrameView.cpp
+index e2a9e4c5c..f55f8415d 100644
+--- a/Source/WebCore/page/LocalFrameView.cpp
++++ b/Source/WebCore/page/LocalFrameView.cpp
+@@ -4855,6 +4855,7 @@ void LocalFrameView::performPostLayoutTasks()
+ 
+     if (!layoutContext().isLayoutNested() && m_frame->document()->documentElement())
+         fireLayoutRelatedMilestonesIfNeeded();
++    m_frame->loader().restoreScrollPositionIfContentsFitNow();
+ 
+ #if PLATFORM(IOS_FAMILY)
+     // Only send layout-related delegate callbacks synchronously for the main frame to

@@ -1,0 +1,110 @@
+// Back to a page and its reload scroll to where the page was as soon as it is tall enough, not only
+// at its load event (patch 0365): the page arrives in two parts and an image keeps its load event
+// waiting. A user who scrolls before that stays where they are, and a page with
+// history.scrollRestoration = 'manual' stays at the top.
+//
+//   node tests/core/scroll-restore-test.mjs [engine-dir]
+import {
+  check,
+  finish,
+  launch,
+  openHost,
+  pageReader,
+  serve,
+  startStack,
+  timeLimit,
+  waitFor,
+} from '../lib/index.mjs';
+
+timeLimit();
+
+const images = new Set();
+// How often the page was asked for. The first time it comes at once, then its second
+// part waits for release()
+let requests = 0;
+let release = null;
+const site = await serve((request, response) => {
+  const { pathname } = new URL(request.url, 'http://site');
+  if (pathname === '/slow.png') {
+    images.add(response);
+    return;
+  }
+  if (pathname === '/favicon.ico') {
+    response.writeHead(404).end();
+    return;
+  }
+  response.writeHead(200, { 'Content-Type': 'text/html', 'Cache-Control': 'no-store' });
+  if (pathname === '/other') {
+    response.end('<!doctype html><title>Other</title>Other');
+    return;
+  }
+  const manual =
+    pathname === '/manual' ? "<script>history.scrollRestoration = 'manual'</script>" : '';
+  response.write(
+    `<!doctype html><title>Page</title><style>body { margin: 0 }</style>${manual}
+    <a href="/other" style="position: fixed; top: 0; left: 0">Other page</a>
+    <div style="height: 1200px">First part</div><img src="/slow.png">${' '.repeat(4096)}`,
+  );
+  const rest = '<div id="rest" style="height: 5000px">Rest</div>';
+  if (requests++) release = () => response.end(rest);
+  else response.end(rest);
+});
+
+const stack = await startStack();
+const browser = await launch();
+
+// Opens the page, scrolls it down with the wheel, leaves it (or not) and has it load again. Resolves
+// where it is once its second part is there: still without its load event.
+async function run(path, again, meanwhile) {
+  requests = 0;
+  release = null;
+  const page = await browser.newPage({ viewport: { width: 800, height: 600 } });
+  const read = pageReader(page);
+  await openHost(page, stack.app({ url: `${site.url}${path}` }));
+  // Undefined while the page changes
+  const state = async () =>
+    (await read('[!!window.rest, Math.round(scrollY), document.readyState, location.pathname]')) ??
+    [];
+  await waitFor(async () => (await state())[0]);
+  await page.mouse.move(400, 300);
+  await page.mouse.wheel(0, 2000);
+  await waitFor(async () => (await state())[1] === 2000);
+  if (again === 'back') {
+    // By a link: before the load event a script's navigation replaces the entry
+    await page.mouse.click(20, 10);
+    await waitFor(async () => (await state())[3] === '/other');
+    await waitFor(() => page.evaluate(() => window.blTest.view().canGoBack));
+    // Out of the back/forward cache, so that it loads again
+    await page.evaluate(() => window.blTest.memory(3));
+    await page.evaluate(() => window.blTest.view().back());
+  } else await page.evaluate(() => window.blTest.view().reload());
+  await waitFor(() => release);
+  await page.waitForTimeout(800);
+  await meanwhile?.(page);
+  release();
+  await page.waitForTimeout(800);
+  const [rest, y, ready, pathname] = await state();
+  if (!rest) check(`${path}: its second part is there`, false, `${pathname} ${ready}`);
+  await page.close();
+  return { y, ready };
+}
+
+for (const again of ['back', 'reload']) {
+  const { y, ready } = await run('page', again);
+  check(
+    `${again}: at its place before the load event`,
+    y === 2000 && ready !== 'complete',
+    `${y} ${ready}`,
+  );
+}
+const user = await run('page', 'back', async (page) => {
+  await page.mouse.wheel(0, -200);
+  await page.waitForTimeout(300);
+});
+check('a user who scrolled meanwhile stays there', user.y > 0 && user.y < 600, user.y);
+const manual = await run('manual', 'back');
+check('scrollRestoration manual: at the top', manual.y === 0, manual.y);
+
+await browser.close();
+for (const response of images) response.destroy();
+finish();
