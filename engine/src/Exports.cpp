@@ -27,6 +27,7 @@
 #include "MediaPlayerPrivateWasm.h"
 #include "MemoryVFS.h"
 #include "ScreenGeometry.h"
+#include "Scrollbars.h"
 #include "ScrollingWasm.h"
 #include "Speech.h"
 #include "Spelling.h"
@@ -746,7 +747,8 @@ EMSCRIPTEN_KEEPALIVE void bl_set_visible(int id, int visible)
 
 // flags: 1 = dark color scheme (prefers-color-scheme), 2 = touch screen,
 // 4 = mobile device (primary pointer coarse), 8 = reduced motion
-// (prefers-reduced-motion), 16 = more contrast, 32 = less contrast (prefers-contrast)
+// (prefers-reduced-motion), 16 = more contrast, 32 = less contrast (prefers-contrast),
+// 64 = scrollbars only show while they are used, like the overlays of the host
 EMSCRIPTEN_KEEPALIVE void bl_set_screen(int left, int top, int width, int height, int availableLeft, int availableTop, int availableWidth, int availableHeight, int flags)
 {
     runOnEngineThread([=] {
@@ -760,6 +762,7 @@ EMSCRIPTEN_KEEPALIVE void bl_set_screen(int left, int top, int width, int height
         info.preferredContrast = flags & 16 ? WebCore::InterfaceContrastPreference::MoreContrast
             : flags & 32 ? WebCore::InterfaceContrastPreference::LessContrast
             : WebCore::InterfaceContrastPreference::NoPreference;
+        Scrollbars::setHideWhenUnused(flags & 64);
         auto& old = WebCore::WasmPlatform::screenInfo();
         bool darkChanged = info.prefersDarkMode != old.prefersDarkMode;
         bool pointerChanged = info.hasTouch != old.hasTouch || info.mobile != old.mobile;

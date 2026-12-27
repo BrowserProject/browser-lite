@@ -707,7 +707,10 @@ Until then the text counts as one that cannot be divided; then it is laid out ag
 On a mobile device (`device.mobile`) the overlay scrollbars of the page and of scrolling boxes
 only show the position, like in mobile Chrome and Safari: they take no hit tests, so taps,
 touches and `elementFromPoint` reach the content under their 21 px. On a desktop, also one with
-a touch screen, they take the press and drag (patch 0082, #413). `::-webkit-scrollbar` gives
+a touch screen, they take the press and drag (`engine/src/Scrollbars.cpp`, #413). Where the host's
+scrollbars are overlays (phones, tablets, most Macs; the core measures it, `bl_set_screen`) they show
+while the content scrolls or the mouse is on them and fade a second later in 8 steps, after which no
+frame comes; where the host has classic ones they stay (#984). `::-webkit-scrollbar` gives
 scrollbars a size and a look on a desktop; on a mobile device it only hides them, each axis by itself
 (patch 0283, #924).
 A long press selects the word under the finger at once and opens the context menu when the

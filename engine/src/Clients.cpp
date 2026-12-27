@@ -18,6 +18,7 @@
 #include "Host.h"
 #include "LoaderStrategy.h"
 #include "ScreenGeometry.h"
+#include "Scrollbars.h"
 #include "ServiceWorkerWasm.h"
 #include "Spelling.h"
 #include "UserContent.h"
@@ -610,6 +611,12 @@ GraphicsLayerFactory* ChromeClient::graphicsLayerFactory() const
 RefPtr<ScrollingCoordinator> ChromeClient::createScrollingCoordinator(Page& page) const
 {
     return m_view->createScrollingCoordinator(page);
+}
+
+void ChromeClient::ensureScrollbarsController(Page&, ScrollableArea& area, bool update) const
+{
+    if (!update)
+        Scrollbars::install(area);
 }
 
 std::unique_ptr<WorkerClient> ChromeClient::createWorkerClient(SerialFunctionDispatcher&)

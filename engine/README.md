@@ -130,7 +130,8 @@ ran before the messages of ports and workers posted before its deadline) comes a
     address and tooltip of the mouse, none after a tap, the user agent of a site: WebKitGTK's,
     with its per site quirks while site specific quirks are on, patch 0188), `ScreenGeometry.cpp` (the host window as
     every page's window and each view's place on the screen, for `screenX` and `outerWidth` and the
-    screen coordinates of input events), `EditorClient.cpp` (the focused field's
+    screen coordinates of input events), `Scrollbars.cpp` (when the pages' scrollbars show, and that
+    they take no taps on a phone), `EditorClient.cpp` (the focused field's
     input mode and keyboard hints and the text before the caret for the host's IME field),
     `Spelling.cpp` (spell checking like Chrome: Hunspell with the dictionary of the first
     language from `lazy/dictionaries`, loaded on a thread of its own when a field first needs it;

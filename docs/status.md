@@ -490,7 +490,8 @@ Real devices on BrowserStack, demo builds of the working tree:
   Tab to links (#372) and color inputs (#535), Space, PageDown and PageUp page by 87.5 % of the view like Chrome (#588; before, Safari's 80 %, 565 instead of 617 px in a 706 px view), focus on click of buttons, checkboxes and links like Chrome (#450), mouse leave of the view (`:hover` and link address go away, #381),
   the link address follows a dialog that appears under a still mouse (#481),
   mouseout and mouseleave on the first move after back or forward to a cached page (#398),
-  taps under the overlay scrollbars at the right edge on phones (#413), no hover and mouseover from a
+  taps under the overlay scrollbars at the right edge on phones (#413), scrollbars that fade when
+  they are not used where the host's do (#984), no hover and mouseover from a
   scroll after a tap (#426), no link address bubble after a tap (#515), `PointerEvent.getCoalescedEvents()` with every host move a pointermove
   stands for (#492; before, empty for every trusted move), of a mouse, a pen or a finger, with the
   points the host browser had joined (#983; before, empty for fingers, so a stroke in tldraw was a

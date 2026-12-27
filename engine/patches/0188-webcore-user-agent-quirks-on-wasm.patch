@@ -2,8 +2,8 @@ diff --git a/Source/WebCore/PlatformWasm.cmake b/Source/WebCore/PlatformWasm.cma
 index b5b65202a2..3cb997ee2d 100644
 --- a/Source/WebCore/PlatformWasm.cmake
 +++ b/Source/WebCore/PlatformWasm.cmake
-@@ -75,6 +75,8 @@ list(APPEND WebCore_SOURCES
-     platform/wasm/ScrollbarsControllerWasm.cpp
+@@ -74,6 +74,8 @@ list(APPEND WebCore_SOURCES
+     platform/wasm/PlatformSpeechSynthesizerWasm.cpp
      platform/wasm/SystemFontDatabaseWasm.cpp
      platform/wasm/UserAgentWasm.cpp
 +    # WebKitGTK's user agent quirks per site (UserAgentWasm.cpp)

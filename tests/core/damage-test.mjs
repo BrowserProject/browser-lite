@@ -157,7 +157,7 @@ async function colorClip(browser) {
   return Buffer.from(bytes);
 }
 
-const browser = await launch({ args: SWIFTSHADER });
+const browser = await launch({ args: SWIFTSHADER, classicScrollbars: true });
 const CLIP = await colorClip(browser);
 const { url: siteURL } = await serve((req, res) => {
   // With ranges: without them the video cannot seek to its last frame when the host missed it (#937)
