@@ -3,6 +3,76 @@
 Where the project stands, what was measured, what is open. Numbers like #142 refer to
 [decisions.md](decisions.md); real sites are in [compatibility.md](compatibility.md).
 
+## Comparing next73 and next79 (2026-12-28)
+
+[200 public URLs](../tests/compat/sample-2026-12-28.txt) on 197 hosts, 120 URLs
+from the earlier 310 and 80 more. Fresh Chromium contexts at 1280 by 800,
+matching packages, alternating order on two shared machines. Each pair ran on
+one machine. Also loaded directly in Playwright WebKit and Chromium.
+
+| [Site check](../tests/compat/site-check.mjs) | next73 | next79 |
+| --- | ---: | ---: |
+| Loaded without a notice | 187 | 184 |
+| Challenge or consent | 9 | 9 |
+| 60 s limit | 2 | 5 |
+| Navigation error | 2 | 2 |
+| Median first paint on 180 matching loads | 7.93 s | 7.44 s |
+| Median CPU to load on 181 matching loads | 2.77 s | 2.63 s |
+
+195 verdicts agreed. Dropbox, SoundCloud and ANA missed the limit only on
+next79 but loaded on both on repeat. Two challenges also differed. Repeated
+38 URLs including all five differences and found no consistent regression.
+161 of 398 screenshot pairs matched exactly before or after two 800 px wheels.
+Consent, changing content and late images varied. Some visual changes and slow
+loads were only sampled once. CHECK24 screenshots needed a repeat.
+Some native captures needed retries after media library errors or timeouts.
+
+On loads without a notice and with matching titles, the median paired change to
+first paint was -0.8 % (10th to 90th percentile -29 to +40 %). CPU of the busiest
+renderer worker from host navigation to load changed -1.2 % (-17 to +20 %).
+Eight warm profiles on next79 took 2.6 to 17.5 s to first paint. Parsing JS,
+generating bytecode and interpreting JS took 31 to 64 % of busy samples on that
+worker, painting 2 to 8 %. Angular Material, MudBlazor and Swift Forums came
+within 1 % of native WebKit text length after another 7 s on repeat.
+
+- Eight attribute queries agreed with `matches` on 195 initial pages with fewer
+  than 12000 nodes per build. Two controlled runs per build also passed 1372
+  query checks and 50000 branch checks each (#1231, #1240).
+- WebGPU Report and Hello Triangle showed missing WebGPU in both builds and
+  WebKit. Chromium exposed the API but had no adapter. The three.js particle
+  demo drew with the fallback. WebGPU Fundamentals showed a warning.
+- Challenges in browser-lite: Canva, Revolut, Stack Overflow, CodePen, Rome2Rio,
+  npm, ScienceDirect, Lufthansa and phpBB. Both builds and WebKit rejected the
+  Hextris certificate and hit the redirect limit on Typography.com.
+
+### WebAssembly in DartPad
+
+Twice both builds stopped at an imported global where native WebKit and Chromium
+showed the editor. #1290 to #1293 let the editor start. Its worker then ran out of
+memory at 4 GiB. During 3.7 million calls malloc use grew from 249 to 3046 MiB,
+with 19 host references, 282 guest tokens and 28908 cached string units throughout.
+The reported 4 to 8 MiB JS heap covers the main VM only.
+
+A JS import wrote each byte through a module export before JSC could collect
+temporary wrappers and arrays. With #1294 engine memory stayed below 308 MiB
+through 88 million calls. The Flutter counter preview appeared in both runs,
+still minutes after load. Engine memory peaked at 1307 and 1391 MiB during
+preview startup including downloads and text decoding. In the longer observation
+malloc use fell from 1268 to 732 MiB. Native runs showed the preview within
+about 50 s. Whole web process peak RSS was 3274 MiB in WebKit and 1825 MiB in
+Chromium (worker heap sampled up to 945 MiB). RSS includes other memory too.
+
+Two alternating warm Chromium runs walked 1, 64 and 1024 KiB of ASCII via
+`length`, `substring` and one `charCodeAt` per character. All sums matched.
+
+| Elapsed ms | next79 | With #1290 to #1293 |
+| --- | --- | --- |
+| Page callbacks | 10 to 14, 362 to 443, 4205 to 5247 | 6 to 13, 593 to 708, 5996 to 6070 |
+| Requests js-string | 5, 269 to 293, 4684 to 4889 (still callbacks) | below 1, 7 to 10, 73 to 77 (builtins) |
+
+The cache avoids copying the whole string per call. The 1 MiB callback walk
+still took up to 44 % longer. Builtins ran about 60 times as fast.
+
 ## Release rehearsal of 2026-12-28
 
 - An empty engine script after a successful start now rejects instead of taking the previous
