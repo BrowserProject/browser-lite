@@ -102,7 +102,8 @@ select popup) are in the same sheet.
   the phone layout ends an edit with the keyboard). An address that is still
   loading (a slow server, a sign in prompt) stays in the bar and names a tab without a title
   until its page commits, without the indicator of the page being left; Stop goes back to the
-  page's address (the view's `pendingURL`, #382). The suggestions start
+  page's address (the view's `pendingURL`, #382). The field is a combobox. Its active option follows the arrow keys (#1110).
+  The suggestions start
   with what Enter does (open the typed address, `Search Bing for "weather"`; Bing is the default search, #343; like Chrome
   an invalid address such as a port above 65535 is a search, #407, and so is a host without a
   top level domain of IANA's list in `tlds.ts`, like `node.js`, whose address is the row after

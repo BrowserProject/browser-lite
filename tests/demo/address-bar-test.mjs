@@ -247,11 +247,29 @@ check(
 
 // The first Escape after choosing a row with the arrow keys returns to the typed text, the
 // second to the address
+const suggestion = () =>
+  page.getByRole('combobox', { name: 'Address and search bar' }).evaluate((input) => {
+    const list = document.getElementById(input.getAttribute('aria-controls'));
+    const active = document.getElementById(input.getAttribute('aria-activedescendant'));
+    const selected = list.querySelectorAll('[role=option][aria-selected=true]');
+    if (list.hidden)
+      return input.getAttribute('aria-expanded') === 'false' && !active ? 'closed' : 'stale';
+    if (
+      input.getAttribute('aria-expanded') !== 'true' ||
+      selected.length !== 1 ||
+      selected[0] !== active
+    )
+      return 'missing';
+    return [...list.children].indexOf(active);
+  });
 await typeIn('five');
+check('combobox exposes the first suggestion', (await suggestion()) === 0);
 await page.keyboard.press('ArrowDown');
+check('combobox follows the arrow key', (await suggestion()) === 1);
 const chosen = await state();
 await page.keyboard.press('Escape');
 const firstEscape = await state();
+check('closed combobox has no active option', (await suggestion()) === 'closed');
 check(
   'first Escape: the typed text, the suggestions closed, still editing',
   chosen.value === fiveURL &&

@@ -1066,7 +1066,8 @@ svg.favicon {
   height: 18px;
   color: var(--on-surface-variant);
 }
-.suggestion.selected {
+.suggestion[aria-selected="true"] {
+  box-shadow: inset 3px 0 var(--primary);
   --layer: var(--state-hover);
 }
 .suggestion-title {

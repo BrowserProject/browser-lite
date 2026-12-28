@@ -222,6 +222,7 @@ Real devices on BrowserStack, demo builds of the working tree:
 
 ## What works
 
+- The demo exposes its address suggestions and keyboard selection as a combobox (#1110).
 - Screen readers and other assistive technology get the pages once their user turned the support on
   (#960 to #965): headings, landmarks, links, lists, tables, fields, widgets, dialogs, live regions
   and frames, with the focus, the caret, presses and scrolling in both directions. Roles, names and
