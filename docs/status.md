@@ -1136,7 +1136,13 @@ browser (Safari keeps Cmd+L, T and W for itself).
 
 ## Open: performance (by value)
 
-1. JavaScript of a page load, flat (2026-11-01, weather.com, 13 to 21 s of the engine thread):
+1. JavaScript of a page load. Copies of hot functions that run only once can inherit
+   a hot interpreter counter. The JIT now waits for a second fire on the copy (#1040,
+   [jit.md](jit.md)). In Chromium profiles of GitHub, Corriere and NDTV (2026-12-28),
+   JIT compilation and installation together took at most 1.6 % of the busy engine
+   thread. The effect is much larger for repeated `new Function` with the same bodies.
+
+   Earlier, flat (2026-11-01, weather.com, 13 to 21 s of the engine thread):
    parse and bytecode 1.5 to 1.9 s (8 to 11 %), JS runtime about 2 s, interpreter slow paths 1.2
    to 1.5 s, interpreter 0.9 s, compiled code 0.9 s, no function above 0.2 s. A persistent
    bytecode cache hit but brought no measurable gain (#215). The JIT (#322, #324,

@@ -421,6 +421,16 @@ else
     fail=1
 fi
 
+# Two copies of the same function run often. A thousand others run just once.
+copies="$(BL_JIT=2 node "$jsc" "$here/jit-cold-copies.js" 2>&1)"
+count="$(grep -c '^\[jit\] anonymous#.* bytes' <<< "$copies" || true)"
+if grep -q '^OK jit-cold-copies' <<< "$copies" && [ "$count" = 2 ]; then
+    echo "ok    jit-cold-copies (jit)"
+else
+    echo "FAIL  jit-cold-copies (jit): $count compiles (expected 2)"
+    fail=1
+fi
+
 # The realms of jit-shared-code.js share modules: the second realm's compiles of the script's
 # functions reuse the first one's (the JIT logs each reuse)
 reused="$(BL_JIT=2 node "$jsc" "$here/jit-shared-code.js" 2>&1 | grep -c '^\[jit\] .*module reused' || true)"

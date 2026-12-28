@@ -87,10 +87,11 @@ never baked into the code (the GC resets inline caches).
   had kept all of them interpreted. The JIT counts the firings by `UnlinkedCodeBlock` too: a full
   GC throws away a `CodeBlock` that is not compiled and older than 5 s, and counted by
   `CodeBlock` a large function started its warm-up again at every GC (#630). Code that compiled
-  before (by the hash of its script's text, its range in it and its kind) compiles at the first
-  fire of another `UnlinkedCodeBlock` of it, which a script compiled again for the next document
-  or page brings (JSC's code cache had dropped it): its module is likely in the map already
-  (Install), so that compile costs little (#669). The entries age in
+  before (by the hash of its script's text, its range in it and its kind) also starts warm
+  in another `UnlinkedCodeBlock` of it, such as a new document's copy (#669). Once warm, the
+  shared counter can fire on the first call of a fresh `CodeBlock`. The JIT waits for a second
+  fire on that block before compiling it (#1040). The first fire goes in a set until the block
+  goes away. The entries of the shared warm-up map age in
   fires of the thread instead of a clock read at every fire (the host's `performance.now()`, about
   0.7 us in a worker of Chromium), and once the map has 4096 entries those not fired among the
   last 65536 fires go; the next pruning waits until the map doubled. Before, while more than 4096

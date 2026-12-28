@@ -624,7 +624,7 @@ constexpr Seconds sampleInterval = 5_ms;
 // the next call makes a new one of the same code. Counted per CodeBlock, the large functions of an
 // obfuscated VM (Turnstile's challenge) started their warm-up again at every GC and ran interpreted
 // for a minute (#630). The entry stays after a compile, so the next CodeBlock of hot code (another
-// frame's, a builtin's in another realm) compiles at its first fire.
+// frame's, a builtin's in another realm) needs only two fires of its own.
 struct WarmUp {
     unsigned fires { 0 };
     // The thread's fire count at this entry's last fire
@@ -641,6 +641,7 @@ struct WarmUp {
 // took over 1 % of the engine thread while a news site rendered a route (#632).
 struct WarmUps {
     HashMap<UnlinkedCodeBlock*, WarmUp> map;
+    HashSet<CodeBlock*> firedOnce;
     uint64_t fires { 0 };
     size_t pruneAt { 0 };
     // The sample asked for (bl_jsc_jit_sample), when it was asked for
@@ -648,7 +649,7 @@ struct WarmUps {
     bool samplePending { false };
     unsigned sampleChecks { 0 };
     // The code that compiled (compiledCodeKey): another UnlinkedCodeBlock of it (the script
-    // compiled again for another document, its code thrown away) compiles at its first fire, as
+    // compiled again for another document, its code thrown away) skips most of the warm-up, as
     // its module is likely there already (wasmJITInstall)
     HashSet<uint64_t> compiled;
 };
@@ -17820,6 +17821,11 @@ void fireWarmUp(CodeBlock* codeBlock)
     if (enabled() && !otherVM && !compiledCode().contains(codeBlock)) {
         auto& entry = warmUpOf(codeBlock);
         unsigned fires = warmUpFires(codeBlock);
+        // The counter can fire on the first call of a fresh copy of hot code. Even
+        // when the module is shared, emitting it and making an instance cost more
+        // than interpreting a few calls. Wait for this copy to fire again.
+        if (entry.fires >= fires && warmUps().firedOnce.add(codeBlock).isNewEntry)
+            return;
         if (entry.fires < fires)
             ++entry.fires;
         unsigned fired = entry.fires;
@@ -17831,7 +17837,7 @@ void fireWarmUp(CodeBlock* codeBlock)
                     requestSample(codeBlock->vm(), warmUps());
                 return;
             }
-            // Warm by its time: the next CodeBlock of this code compiles at its first fire too
+            // Warm by its time: the next CodeBlock shares the warm-up too
             entry.fires = fires;
         }
         compileWarm(codeBlock, fired, interpreted);
@@ -17885,6 +17891,7 @@ GenericEntry::~GenericEntry()
 
 void wasmJITForget(CodeBlock* codeBlock)
 {
+    warmUps().firedOnce.remove(codeBlock);
     auto it = compiledCode().find(codeBlock);
     if (it == compiledCode().end())
         return;
