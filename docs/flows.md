@@ -42,6 +42,12 @@ captured. Some final captures timed out.
 3. OpenStreetMap, MDN Document and GitHub sent a CSP with `manifest-src`. WebCore
    reported it as unknown because the port does not fetch application manifests.
    Patch 0470 parses its source list. A duplicate still gets a diagnostic.
+4. Space left the direct MDN MP4 and MP3 playing with the body focused. The original
+   check accepted ended playback too. In a local comparison with a generated WAV and
+   WebM, Chromium paused both and changed volume by 0.05. On the 30 s WAV the arrows
+   sought by 0.30 s. Playwright WebKitGTK downloaded the WAV and did not change the
+   WebM's paused flag or volume. Its clock stalled, so seeking was inconclusive.
+   With #1131 the engine passed the same pause, volume and WAV seek checks.
 
 ## Open observations by affected site count
 
@@ -62,11 +68,6 @@ captured. Some final captures timed out.
   the selected date at 26.0 s from navigation. The table keeps the original wait.
   Kayak used localized controls or a challenge. Rome2Rio showed a verification page,
   Trainline an overlay. No reservations were made.
-- Two standalone media files on one MDN host. Open the MP4 or MP3 below, focus the media
-  element and send Space during playback. In a separate check for paused and not ended,
-  Lite kept playing with BODY focused. Chromium paused. A local WebKit retry started a
-  download. The server WebKit run reached the end of the files, so it did not establish
-  keyboard pause. The table uses the first check for paused, which also accepts ended.
 - One map site. On Google Maps London with touch enabled, scroll down and reject
   optional cookies. The Lite run initially stopped at consent. A retry reached
   Google's browser update notice, consistent with the known mobile identity issue

@@ -1329,7 +1329,8 @@ so the controls show their fullscreen button inline and the exit button in fulls
 `webkitEnterFullscreen()` works (#476). Patch 0135 gives them the keys and the double click of
 Chrome's controls: on the focused element Space and Enter play or pause, the arrows left and right
 step by a hundredth of the duration, Home and End seek to the ends, up and down change the volume,
-and a double click on the video toggles fullscreen (#552). Patch 0142 keeps the focus in a
+and a double click on the video toggles fullscreen (#552). In a standalone media document
+the body also takes these keys through the window listener (#1131). Patch 0142 keeps the focus in a
 layout of the controls: a control already in its place stays in the tree, a moved control gets its
 focus back (the start button is the play button, which moves into the bar when playback starts),
 and the media element gets it when the control is gone; a control shows its focus only after the

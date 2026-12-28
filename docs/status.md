@@ -823,6 +823,7 @@ to 3.78 s on). The Guardian did not scroll in the cost run. The live runs did no
   `<audio controls>` Space and Enter play or pause without scrolling the page, the arrows, Home and
   End seek and change the volume, and a double click on the video enters or leaves fullscreen
   (before, the keys only worked in fullscreen and a double click just paused and played).
+  The keys also work on a direct audio or video link while the body has focus (#1131).
   A click on the start button in the middle of a `<video controls>` leaves the video focused, so
   Space pauses it (#569; the button moves into the controls bar when playback starts, which
   dropped the focus to the body, and Space scrolled the page instead).
