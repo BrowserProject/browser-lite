@@ -108,6 +108,17 @@ export function createBridgeSim() {
           break;
         }
         case 10: {
+          if (value.length > 64 && value.length <= 1024 * 1024) {
+            const index = realm.strings.indexOf(value);
+            if (index >= 0) {
+              U[p >> 2] = 11;
+              U[(p + 4) >> 2] = index;
+              continue;
+            }
+            realm.strings[realm.nextString] = value;
+            U[(p + 12) >> 2] = realm.nextString + 1;
+            realm.nextString = (realm.nextString + 1) % 4;
+          }
           const ptr2 = malloc(value.length * 2);
           const text = new Uint16Array(wasmMemory.buffer, ptr2, value.length);
           for (let k = 0; k < value.length; k++) text[k] = value.charCodeAt(k);
@@ -122,7 +133,7 @@ export function createBridgeSim() {
     }
     return n;
   }
-  function readPairs(ptr, n) {
+  function readPairs(ptr, n, realm) {
     const pairs = [];
     for (let i = 0; i < n; i++) {
       const p = ptr + i * SLOT;
@@ -161,6 +172,13 @@ export function createBridgeSim() {
           break;
         case 10:
           pairs.push(10, Buffer.from(wasmMemory.buffer, lo, a * 2).toString('utf16le'));
+          if (hi) {
+            realm.strings[hi - 1] = pairs.at(-1);
+            realm.nextString = hi % 4;
+          }
+          break;
+        case 11:
+          pairs.push(10, realm.strings[a]);
           break;
         default:
           throw new Error('tag ' + tag);
@@ -180,7 +198,7 @@ export function createBridgeSim() {
       if (callDepth >= MAX_CALL_DEPTH) throw new RangeError('Maximum call stack size exceeded.');
       callDepth++;
       try {
-        result = fn(readPairs(args, n));
+        result = fn(readPairs(args, n, realm));
       } finally {
         callDepth--;
       }
@@ -253,6 +271,8 @@ export function createBridgeSim() {
     const realm = {
       id,
       guests,
+      strings: [],
+      nextString: 0,
       released,
       register(value) {
         const guest = nextGuest++;
@@ -272,7 +292,7 @@ export function createBridgeSim() {
         const out = results > CAP ? malloc(results * SLOT) : outBuffer;
         const n = writePairs(args, pairs, realm);
         const count = hostApi.dispatch(id, op, args, n, out, Math.max(results, CAP));
-        return readPairs(out, count);
+        return readPairs(out, count, realm);
       },
       memoryCreate: (initial, maximum) => memoryCreate(id, initial, maximum),
       // No alias possible in node: a copy

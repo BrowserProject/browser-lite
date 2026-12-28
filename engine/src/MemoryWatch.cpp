@@ -47,6 +47,7 @@
 #include "Host.h"
 #include "HttpCache.h"
 #include "WebView.h"
+#include "wasm/WasmBridge.h"
 
 #include <algorithm>
 #include <atomic>
@@ -154,6 +155,7 @@ static void releaseCaches(uint64_t footprint, bool memoryShort)
 {
     auto start = WTF::MonotonicTime::now();
     size_t usedBefore = debugEnabled() ? mallinfo().uordblks : 0;
+    clearWebAssemblyStrings();
     // Before the release, so that its GC collects the pruned pages
     WebCore::BackForwardCache::singleton().pruneToSizeNow(memoryShort ? 0 : 1, WebCore::PruningReason::MemoryPressure);
     WebCore::releaseMemory(WTF::Critical::Yes, WTF::Synchronous::Yes, WebCore::MaintainBackForwardCache::Yes, WebCore::MaintainMemoryCache::No,

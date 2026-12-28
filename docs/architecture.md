@@ -1419,6 +1419,13 @@ The host's import list tells the bridge which names still need values from the p
 The rewrite keeps the original memory imports in the page API and puts its own imports
 in a separate namespace. Strings cross as UTF-16 code units, including the results of
 imported functions. An import keeps its result buffers until the host has read them.
+For a string polyfill that calls JavaScript once per character, both ends remember the
+same four strings per realm, each 65 to 1048576 code units (#1291). A repeat sends
+the slot number. JSC compares StringImpl pointers and skips substrings that could
+keep a much larger buffer alive. Memory release clears the caches on the engine
+thread. Realm teardown drops them in pages and workers.
+The page gets the host's `WebAssembly.JSTag` when available. A module that catches
+a JavaScript exception with it can return the original value to the page (#1292).
 Like the engine's polyfills (`callEngineFunction`), the API is evaluated with the source URL
 `browser-lite`, whose functions print as `[native code]` like JSC's builtins (patch 0169, #634).
 

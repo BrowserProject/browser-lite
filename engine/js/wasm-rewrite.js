@@ -71,7 +71,8 @@ var blWasmRewrite = (function () {
       return out;
     }
     name() {
-      return new TextDecoder().decode(this.bytesN(this.u32()));
+      // A leading U+FEFF is part of the name, even when it is the entire name.
+      return new TextDecoder('utf-8', { ignoreBOM: true }).decode(this.bytesN(this.u32()));
     }
   }
 

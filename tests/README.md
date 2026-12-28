@@ -157,7 +157,9 @@ a wheel and compares the host, page and pixels. `core/scroll-restore-test.mjs` h
 part of the document and an image separately to check restoration before load.
 
 `core/wasm-strings-test.mjs` checks WebAssembly string imports in the host and in the
-engine, on a page and in a worker. `engine-js/api-test.mjs` runs the same cases in Node.
+engine, on a page and in a worker, including JS exceptions caught by a module.
+`engine-js/api-test.mjs` runs the same cases in Node. The browser test also compares
+the time for 1024 imported character reads on strings of 1024 and 65536 code units.
 
 `core/stress.mjs` is not part of a suite: it uses several views at random (navigation, gestures,
 forms, find, dialogs, fullscreen, printing, opening and closing) on the changing pages of

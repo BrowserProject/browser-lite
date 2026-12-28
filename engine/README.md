@@ -118,7 +118,8 @@ See the [build notes](../docs/build.md#engine) for the generated CSS setter grou
     numeric modules release memory with the last guest wrapper when no reference escaped (#723).
     `wasm-guest.js` is the `WebAssembly` API for the pages and runs in JSC (data package).
     The [bridge](../docs/architecture.md#webassembly-of-the-pages) passes compilation options
-    and string values to the host (#1290).
+    and string values to the host (#1290), caches long strings (#1291) and
+    exposes the host JS exception tag (#1292).
   - `wasmfs-opfs.js` (`--js-library`): OPFS root of `/data` and `ENOSPC` for a full OPFS
 - `src/`: C++ of the engine
   - Start and loop: `main.cpp`, `EngineConfig.cpp` (every `BL_*` value), `EngineLoop.cpp`

@@ -520,7 +520,7 @@
         const end = pos + size;
         if (id === 0) {
           const length = u32();
-          const name = new TextDecoder().decode(bytes.subarray(pos, pos + length));
+          const name = new TextDecoder('utf-8', { ignoreBOM: true }).decode(bytes.subarray(pos, pos + length));
           if (name === wanted)
             result.push(bytes.slice(pos + length, end).buffer);
         }
@@ -678,6 +678,9 @@
     define(WebAssembly, name, value);
     Object.defineProperty(value.prototype, Symbol.toStringTag, { value: 'WebAssembly.' + name, configurable: true });
   }
+  const [jsTag] = run(21, []);
+  if (jsTag)
+    Object.defineProperty(WebAssembly, 'JSTag', { value: hostObject(Tag, 'tag', internals.get(jsTag).id, { parameters: ['externref'] }), configurable: true });
   for (const name of ['validate', 'compile', 'instantiate', 'compileStreaming', 'instantiateStreaming'])
     Object.defineProperty(WebAssembly, name, { enumerable: false });
   Object.defineProperty(WebAssembly, Symbol.toStringTag, { value: 'WebAssembly', configurable: true });

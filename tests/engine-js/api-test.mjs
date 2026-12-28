@@ -9,6 +9,7 @@ import {
   MEMORY64_RESULT,
   MULTI_MEMORY_RESULT,
   code,
+  jsTagRun,
   manyRun,
   memory64Module,
   memory64Run,
@@ -459,6 +460,8 @@ check(
 const strings = createBridgeSim();
 check('native string imports', (await stringRun(WebAssembly)) === 'ok');
 check('bridged string imports', (await stringRun(strings.WebAssembly)) === 'ok');
+check('native JS exception tag', jsTagRun(WebAssembly) === 'ok');
+check('bridged JS exception tag', jsTagRun(strings.WebAssembly) === 'ok');
 strings.releaseRealm();
 
 console.log(failed ? `${failed} check(s) failed` : 'All checks ok');
