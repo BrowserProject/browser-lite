@@ -58,6 +58,8 @@ values in the log: one.
 `serviceworker-restart-test.mjs` leaves the host page right after a page registered its service worker or
 deleted what it stored, and looks at the first page of the next start.
 
+`input-order-test.mjs` sends a click during a network callback with a timer already due.
+
 `queued-calls-test.mjs` counts events of the engine that come inside a call into it while fingers,
 wheel and changing layers make the threads wait for each other,
 `threads-stop-test.mjs` checks that every engine thread leaves its waits at the end of the

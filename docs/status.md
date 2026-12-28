@@ -1012,7 +1012,8 @@ to 3.78 s on). The Guardian did not scroll in the cost run. The live runs did no
   points the host browser had joined (#983; before, empty for fingers, so a stroke in tldraw was a
   dot). A pen is a mouse for the pages. WebCore's own pointermove after a
   scroll still has an empty list, as in upstream WebKit.
-  Input runs before the engine's queued work (#347), waiting mouse moves coalesce (#350), the
+  Input runs before the engine's queued work (#347), including a timer already due when a
+  network callback started (#1270). Waiting mouse moves coalesce (#350). The
   parser yields after 50 ms (#349): on 20min.ch locally the 90th percentile of input latency
   during the load went from 3.5 to 0.8 s; a Moto G71 before the change: median 6 s, up to 23 s.
   Hidden views wait while the user types or taps in a visible one (#364), through the pauses of a

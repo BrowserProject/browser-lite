@@ -1,0 +1,27 @@
+diff --git a/Source/WTF/wtf/generic/RunLoopGeneric.cpp b/Source/WTF/wtf/generic/RunLoopGeneric.cpp
+--- a/Source/WTF/wtf/generic/RunLoopGeneric.cpp
++++ b/Source/WTF/wtf/generic/RunLoopGeneric.cpp
+@@ -227,12 +227,22 @@
+         performWork();
+         if (bl_wtf_take_inherited_dispatch() && !bl_wtf_input_waiting())
+             performWork();
++
++        // browser-lite: a function (for example a network callback) may have run script
++        // while input arrived. Put due timers back with their original deadlines. Let
++        // them run at least every other pass even under continuous input.
++        static thread_local bool deferredLastPass;
++        const bool deferTimers = !deferredLastPass && !firedTimers.isEmpty() && bl_wtf_input_waiting();
++        deferredLastPass = deferTimers;
+ #endif
+
+         // Dispatch scheduled timers.
+         while (!firedTimers.isEmpty()) {
+             auto task = firedTimers.takeFirst();
+-            task->fired();
++#if OS(EMSCRIPTEN)
++            if (!deferTimers)
++#endif
++                task->fired();
+
+             Locker locker { m_loopLock };
+             // It is possible the task is already scheduled while executing fired().
