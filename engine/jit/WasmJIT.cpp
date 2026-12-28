@@ -233,6 +233,11 @@ struct CallTargets final : HeapObserver {
     // CodeBlocks with compiled code: the table goes with the last one (at the latest when the VM
     // ends, which finalizes every CodeBlock)
     unsigned compiledCodeBlocks { 0 };
+
+    // Most interpreter entries still have no compiled function. A zero count
+    // skips both the callee table and the map, even after the first compile.
+    unsigned& compiledInBucket(CodeBlock* block) { return compiledByIndex[index(reinterpret_cast<uintptr_t>(block))]; }
+    std::array<unsigned, count> compiledByIndex { };
 };
 
 // Compiled code runs on the thread of its VM (WASM tables are per thread), one VM per thread
@@ -17741,12 +17746,13 @@ bool ensureRuntime(VM& vm)
 
 const JSInstruction* wasmJITEnter(CallFrame* callFrame, CodeBlock* codeBlock)
 {
-    if (!enabled())
+    auto* table = threadCallTargets().get();
+    if (!table || !table->compiledInBucket(codeBlock))
         return nullptr;
     // Through the callee table like calls in compiled code: the interpreter's calls of compiled
     // functions (and JSC's generic call) come here for each call
     VM& vm = codeBlock->vm();
-    if (!existingCallTargets(vm))
+    if (&table->vm != &vm)
         return nullptr;
     bool isConstruct = codeBlock->specializationKind() == CodeSpecializationKind::CodeForConstruct;
     auto* target = cachedCallTarget(vm, codeBlock->ownerExecutable(), isConstruct);
@@ -17835,6 +17841,7 @@ void compileWarm(CodeBlock* codeBlock, unsigned fired, Seconds interpreted)
                 compiledKeys.clear();
             compiledKeys.add(compiledCodeKey(codeBlock));
             ++table->compiledCodeBlocks;
+            ++table->compiledInBucket(codeBlock);
             for (unsigned i = 0; i < compiled.context->inlinedCount; ++i) {
                 auto* inlined = compiled.context->inlined() + i;
                 inlinedCallees().add(inlined->codeBlock, Vector<InlinedCallee*> { }).iterator->value.append(inlined);
@@ -17967,6 +17974,7 @@ void wasmJITForget(CodeBlock* codeBlock)
         auto& target = table.slot(CallTargets::key(codeBlock->ownerExecutable(), codeBlock->specializationKind() == CodeSpecializationKind::CodeForConstruct));
         if (target.codeBlock == codeBlock)
             target = { };
+        --table.compiledInBucket(codeBlock);
         if (!--table.compiledCodeBlocks)
             threadCallTargets() = nullptr;
         wasmJITRelease(it->value.function);

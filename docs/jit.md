@@ -58,7 +58,11 @@ never baked into the code (the GC resets inline caches).
   types, the shapes of reads by name): other profiles write other bytes, which miss the map, never
   wrong ones.
 - **Entry**: the compiled function is `(cfr, block) -> status` and starts at a basic block.
-  `slow_path_enter` runs it from the first block and hands the C loop an `op_ret` of the `this`
+  The callee table counts live compiled blocks in 2048 buckets by `CodeBlock`
+  address. At a zero count `slow_path_enter` skips the executable lookup and
+  the compiled code map. Collisions only cause an extra lookup. Counts change
+  on successful install and release, independently of the callee table's GC
+  epoch (#1232). For a hit `slow_path_enter` runs the function from the first block and hands the C loop an `op_ret` of the `this`
   slot, where compiled code leaves the return value. A hot loop (`llint_loop_osr`) compiles the
   function and runs the rest of the call from the block after its `op_loop_hint`, then points the
   frame's bytecode offset (which the C loop reloads) at that `op_ret`.
@@ -1892,6 +1896,12 @@ on undefined and an object (0.58 to 0.77), 799 and 492 on null and an array
 (0.59 to 0.80). Booleans took 549 and 513 ms (0.83 to 1.02), strings 845 and
 723 (0.70 to 1.17). `tests/jsc/llint-branches.js` compares mixed conditions
 with booleans and checks values that still need the general conversion.
+
+Entry (#1232). With a compiled function keeping the table alive, an interpreted
+dispatcher called 1536 different functions 1280 times each after 128 initial
+calls. Thread CPU in the shell fell from 381 to 319 ms (six alternating pairs
+on the server, ratios 0.75 to 0.93). With 512 functions it took 211 and 188 ms
+(0.67 to 1.54). `tests/jsc/jit-entry.js` also checks the calls after a full GC.
 
 ## Phases
 

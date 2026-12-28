@@ -239,6 +239,7 @@ run jit-deepmerge-gc --slowPathAllocsBetweenGCs=200 "$here/jit-deepmerge.js"
 [ "$jit" = 0 ] || run jit-tierup "$here/jit-tierup.js"
 # Calls: many callees at one site, compiled and host callees in WASM
 [ "$jit" = 0 ] || run jit-calls "$here/jit-calls.js"
+[ "$jit" = 0 ] || run jit-entry "$here/jit-entry.js"
 # Keyed reads of holes and beyond the length, getters found by key, and typed arrays' `length` by key
 # and by name (views of every kind, detached and resized buffers, getters redefined)
 run jit-keyed "$here/jit-keyed.js"
