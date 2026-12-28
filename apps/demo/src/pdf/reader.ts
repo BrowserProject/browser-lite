@@ -105,6 +105,7 @@ export function open(port: MessagePort, worker: string): void {
   });
   linkService.setViewer(viewer);
   let pdf: PDFDocumentProxy | undefined;
+  let printPending = false;
   let zoom = 1;
   let hash = '';
   const fit = () => {
@@ -115,6 +116,7 @@ export function open(port: MessagePort, worker: string): void {
     if (zoom !== 1) viewer.currentScale *= zoom;
     if (hash) linkService.setHash(hash);
     message('');
+    if (printPending) element('print').click();
   });
   eventBus.on('pagechanging', () => {
     page.value = String(viewer.currentPageNumber);
@@ -144,6 +146,7 @@ export function open(port: MessagePort, worker: string): void {
   element('out').onclick = () => viewer.decreaseScale();
   element('save').onclick = () => port.postMessage({ type: 'save' });
   element('print').onclick = () => {
+    printPending = !pdf;
     if (pdf) void printPages(pdf);
   };
   let distance = 0;

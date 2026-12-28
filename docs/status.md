@@ -73,6 +73,7 @@ Moto G71, Galaxy S25, Pixel 9, macOS Safari, Windows Firefox, Chrome and Edge. I
 With the engine of #1031 and the viewer of #1061, https://arxiv.org/pdf/1706.03762 (15 pages) opened on
 an iPhone 15 (Safari), a Pixel 9 (Chrome) and macOS (Safari) with sharp text, its links and the controls of the
 viewer in reach. Not tried on a device: printing, passwords, files of 50 MB.
+The desktop test requests Print before a password retry and checks the pages prepared after unlock (#1172).
 
 ## Animation and scrolling on phones (2026-12-28)
 
