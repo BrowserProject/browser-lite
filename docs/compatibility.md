@@ -13,6 +13,18 @@ A completed navigation can still be a challenge, a block, a site error or a cons
 The summary and `WARN` lines flag known titles and the untitled network block message (#719).
 These hints do not change the engine verdict. Check the screenshot and interactions separately.
 
+## Copy in editors on 2026-12-28
+
+[ProseMirror](https://prosemirror.net/examples/basic/), [Lexical](https://playground.lexical.dev/)
+and [Monaco](https://microsoft.github.io/monaco-editor/) put both text and HTML on the host
+clipboard with patch 0430 (#1100). In Chromium, allow the host to write the clipboard. In the
+editor type Zebra, select the last two letters with Shift+Left twice, copy, press Right and
+paste. On the engine of eafafd19 the clipboard lacked plain text after copying from ProseMirror
+and Lexical. Pasting back into the rich editor could hide that loss. Monaco received empty text
+and did not insert the copy. With the patch Monaco showed Zebrara, also two copies of the
+selected text after a Japanese composition. CodeMirror's plain text copy worked in both runs.
+[The clipboard test](../tests/core/clipboard-test.mjs) checks both orders of the formats.
+
 ## Device checks 2026-12-13
 
 Serve [device.html](../tests/fixtures/device.html) and
