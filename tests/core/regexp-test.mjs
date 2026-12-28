@@ -58,6 +58,13 @@ function regexpCases() {
   run('dotAll', () => [/line.(\w+)$/s.test(s), /fox.*Second/s.test(s), /fox.*Second/.test(s)]);
   run('unicode', () => s.match(/\p{L}+/gu).slice(0, 8));
   run('surrogate', () => /(.)\s+the/u.exec(s));
+  run('insidePair', () =>
+    ['gu', 'iyu', 'gv', 'yv', 'g', 'y'].map((flags) => {
+      const regexp = new RegExp('\ud83d\ude00x', flags);
+      regexp.lastIndex = 1;
+      return [regexp.exec('\ud83d\ude00x')?.index, regexp.lastIndex];
+    }),
+  );
   run('surrogateLegacy', () => /(.)\s+the/.exec(s));
   run('unicodeSets', () => s.match(/[\p{L}--[a-z]]+/gv));
   run('lookbehind', () => s.match(/(?<=foo=)\w+/)[0]);

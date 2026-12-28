@@ -1,0 +1,14 @@
+diff --git a/Source/JavaScriptCore/runtime/RegExpObjectInlines.h b/Source/JavaScriptCore/runtime/RegExpObjectInlines.h
+index f25498b..d2e889d 100644
+--- a/Source/JavaScriptCore/runtime/RegExpObjectInlines.h
++++ b/Source/JavaScriptCore/runtime/RegExpObjectInlines.h
+@@ -207,5 +207,9 @@ ALWAYS_INLINE unsigned getRegExpObjectLastIndexAsUnsigned(JSGlobalObject* global
+             return UINT_MAX;
+         lastIndex = (doubleLastIndex < 0) ? 0 : static_cast<unsigned>(doubleLastIndex);
+     }
++    // RegExpBuiltinExec starts at the code point containing the code unit at lastIndex.
++    if (lastIndex && lastIndex < input.length() && !input.is8Bit() && regExpObject->regExp()->eitherUnicode()
++        && U16_IS_TRAIL(input[lastIndex]) && U16_IS_LEAD(input[lastIndex - 1]))
++        --lastIndex;
+     return lastIndex;
+ }

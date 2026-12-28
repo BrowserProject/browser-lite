@@ -25,6 +25,17 @@ assert(new Intl.Segmenter("ja", { granularity: "word" }).segment("日本語の�
 // A language outside the list: falls back to root, must not crash
 assert(typeof new Intl.DisplayNames("yo", { type: "region" }).of("CH") === "string", "intl fallback");
 assert(/(\d+)-(\d+)/.exec("10-20")[2] === "20", "regexp");
+// A Unicode lastIndex inside a surrogate pair starts at its first code unit (patch 0450).
+for (const flags of ["gu", "iyu", "gv", "yv"]) {
+    const regexp = new RegExp("\\u{1f600}x", flags);
+    const text = "ab\ud83d\ude00x";
+    regexp.lastIndex = 3.2;
+    assert(regexp.exec(text)?.index === 2 && regexp.lastIndex === 5, flags + " exec");
+    regexp.lastIndex = 3;
+    assert(regexp.test(text) && regexp.lastIndex === 5, flags + " test");
+    regexp.lastIndex = 4;
+    assert(!regexp.test(text) && regexp.lastIndex === 0, flags + " after pair");
+}
 assert(new Map([[1, 2]]).get(1) === 2, "map");
 assert(typeof Symbol.iterator === "symbol", "symbol");
 assert(10n ** 20n === 100000000000000000000n, "bigint");
