@@ -62,6 +62,11 @@ malloc use fell from 1268 to 732 MiB. Native runs showed the preview within
 about 50 s. Whole web process peak RSS was 3274 MiB in WebKit and 1825 MiB in
 Chromium (worker heap sampled up to 945 MiB). RSS includes other memory too.
 
+On devices the editor started on a Pixel 9, and Run was enabled about two minutes
+later. On an iPhone 15 (Safari 27.2) only the cookie bar showed after 2.5 minutes, with
+nothing in the console, while Safari itself showed the editor. In Playwright WebKit
+27.2, also with the size and user agent of the iPhone, it started. Open.
+
 Two alternating warm Chromium runs walked 1, 64 and 1024 KiB of ASCII via
 `length`, `substring` and one `charCodeAt` per character. All sums matched.
 
