@@ -14,6 +14,8 @@ services:
       ALLOWED_HOSTS: ${DOMAIN:?DOMAIN missing}
       RELAY_TOKEN: ${RELAY_TOKEN:?RELAY_TOKEN missing}
       RELAY_TRUST_PROXY: "1"
+      # Sites on other ports work like in any browser: only the tailnet reaches this relay
+      RELAY_PORTS: browser
     read_only: true
     volumes:
       - profile:/data

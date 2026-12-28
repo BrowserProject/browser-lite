@@ -21,6 +21,11 @@ test('only configured credentials default to a network listener', () => {
   assert.equal(readConfig({ RELAY_TOKEN: TOKEN }).host, '0.0.0.0');
   assert.equal(readConfig({ RELAY_SECRET: SECRET }).host, '0.0.0.0');
   assert.equal(readConfig({ HOST: '::1', RELAY_TOKEN: TOKEN }).host, '::1');
+  assert.deepEqual(readConfig({}).limits.ports, [80, 443, 8080, 8443]);
+  assert.deepEqual(readConfig({ RELAY_PORTS: '443, 9222' }).limits.ports, [443, 9222]);
+  assert.equal(readConfig({ RELAY_PORTS: 'browser' }).limits.ports, 'browser');
+  for (const RELAY_PORTS of ['any', '0', '70000', '80,x', '1e2'])
+    assert.throws(() => readConfig({ RELAY_PORTS }), /RELAY_PORTS/);
 });
 
 describe('configuration errors end with code 1', () => {

@@ -62,6 +62,17 @@ function address(name: string, value: string | undefined): { host: string; port:
   return { host: (match[1] ?? match[2]) as string, port };
 }
 
+function ports(value: string | undefined): RelayPolicy['ports'] {
+  if (!value) return DEFAULT_POLICY.ports;
+  if (value === 'browser') return value;
+  return list(value).map((entry) => {
+    const port = Number(entry);
+    if (!/^\d+$/.test(entry) || port < 1 || port > 65535)
+      throw new Error(`RELAY_PORTS must be 'browser' or ports from 1 to 65535: ${entry}`);
+    return port;
+  });
+}
+
 /** Reads the configuration; throws an Error with a message for the user on invalid values. */
 export function readConfig(env: NodeJS.ProcessEnv): CliConfig {
   const port = integer('PORT', env.PORT, 5001, 0);
@@ -88,6 +99,7 @@ export function readConfig(env: NodeJS.ProcessEnv): CliConfig {
     allowLocal: env.RELAY_ALLOW_LOCAL === '1',
     metrics: address('METRICS_ADDRESS', env.METRICS_ADDRESS),
     limits: {
+      ports: ports(env.RELAY_PORTS),
       connectionsPerIp: limit('RELAY_CONNECTIONS_PER_IP', DEFAULT_POLICY.connectionsPerIp),
       streamsPerConnection: limit(
         'RELAY_STREAMS_PER_CONNECTION',

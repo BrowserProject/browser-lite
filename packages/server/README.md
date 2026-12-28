@@ -68,7 +68,7 @@ process):
 | Field | Default | |
 | --- | --- | --- |
 | `allowPrivateAddresses` | `false` | allow loopback, private and other non-public addresses (tests) |
-| `ports` | `[80, 443, 8080, 8443]` | allowed target ports, or `'any'` |
+| `ports` | `[80, 443, 8080, 8443]` | allowed target ports. `'browser'`: all but those the [Fetch standard](https://fetch.spec.whatwg.org/#port-blocking) blocks (mail, SSH, DNS and so on), like any browser; only for users you trust, because a client with a token speaks plain TCP, not just HTTP. `'any'`: no rule, for tests |
 | `streamsPerConnection` | 256 | open streams per WebSocket |
 | `streamsPerHost` | 64 | open streams per WebSocket to one host name and port |
 | `lookupsPerConnection` | 64 | names one WebSocket may look up with DNS queries at the same time (cached ones do not count) |
@@ -113,6 +113,7 @@ image (`SERVER_IMAGE:<version>` of `versions.env`, `Dockerfile` target `server`)
 | `RELAY_TRUST_PROXY` | number of reverse proxies in front; the client address is read from `X-Forwarded-For` |
 | `RELAY_CONNECTIONS_PER_IP`, `RELAY_STREAMS_PER_CONNECTION`, `RELAY_STREAMS_PER_HOST`, `RELAY_LOOKUPS_PER_CONNECTION` | limits of `RelayPolicy`, same defaults |
 | `RELAY_EXPIRY_GRACE`, `RELAY_IDLE_TIMEOUT` | `expiryGraceMs` and `idleTimeoutMs` in seconds, default 600 and 0 (never) |
+| `RELAY_PORTS` | `ports` of `RelayPolicy`: `browser` or a comma separated list, default `80,443,8080,8443` |
 | `RELAY_ALLOW_LOCAL` | `1`: local addresses and all ports, for tests only |
 | `METRICS_ADDRESS` | `<host>:<port>` that serves `/metrics`, default none; without a token, so only an internal address |
 

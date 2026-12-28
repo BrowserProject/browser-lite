@@ -300,7 +300,8 @@ page (#227).
 - `clientAddress(req)`: behind a reverse proxy return the client address from the proxy's header
   (the command: `RELAY_TRUST_PROXY`), otherwise all clients share the limit `connectionsPerIp`.
 - The relay connects only to public addresses and the ports 80, 443, 8080 and 8443 by default
-  (`policy`).
+  (`policy`). A few sites use others, for example for WebSockets; `ports: 'browser'` opens all that
+  browsers open, for users you trust.
 
 ## Storage
 

@@ -6,6 +6,7 @@ import assert from 'node:assert/strict';
 import dgram from 'node:dgram';
 import { after, before, describe, test } from 'node:test';
 import { createRelay } from '../dist/index.js';
+import { portAllowed, resolvePolicy } from '../dist/policy.js';
 import {
   closedPort,
   documentationPrefixUnreachable,
@@ -549,6 +550,29 @@ describe('policy', () => {
       assert.equal(await client.closeReason(id), BLOCKED, 'port 22');
       client.connectTCP(++id, '', 0);
       assert.equal(await client.closeReason(id), INVALID, 'probe passes the port rule');
+    } finally {
+      await client.close();
+      await stack.close();
+    }
+  });
+
+  test("ports: 'browser' blocks the ports of other services like a browser", async () => {
+    const stack = await startRelays([{ authorize: () => true, policy: { ports: 'browser' } }]);
+    const client = await open(stack.url());
+    try {
+      let id = 1;
+      for (const port of [22, 25, 53, 465, 587, 6667, 10080]) {
+        client.connectTCP(id, '1.1.1.1', port);
+        assert.equal(await client.closeReason(id), BLOCKED, `port ${port}`);
+        id++;
+      }
+      client.connectTCP(id, '127.0.0.1', 9222);
+      assert.equal(await client.closeReason(id), BLOCKED, 'only public addresses');
+      const policy = resolvePolicy({ ports: 'browser' });
+      assert.deepEqual(
+        [80, 443, 3000, 8443, 9222, 0, 22, 25, 6000].filter((port) => portAllowed(policy, port)),
+        [80, 443, 3000, 8443, 9222],
+      );
     } finally {
       await client.close();
       await stack.close();
