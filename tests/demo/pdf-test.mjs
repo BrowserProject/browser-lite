@@ -158,6 +158,28 @@ await tab.setViewportSize({ width: 390, height: 844 });
 await tab.waitForTimeout(800);
 await screenshot(tab, `pdf-phone-${BROWSER}`);
 const scale = await frame.locator('#scale').textContent();
+const afterPinch = await frame.locator('#scroll').evaluate((scroll) => {
+  const touch = (type, span) => {
+    const event = new Event(type, { bubbles: true, cancelable: true });
+    event.touches = span
+      ? [
+          { clientX: 30, clientY: 200 },
+          { clientX: 30 + span, clientY: 200 },
+        ]
+      : [];
+    scroll.dispatchEvent(event);
+  };
+  touch('touchstart', 200);
+  for (let i = 1; i <= 40; i++) touch('touchmove', 200 + i);
+  touch('touchend', 0);
+  return document.querySelector('#scale').textContent;
+});
+check(
+  'small pinch steps accumulate through lift',
+  Math.abs(Number.parseInt(afterPinch, 10) - Number.parseInt(scale, 10) * 1.2) <= 1,
+  [scale, afterPinch].join(' to '),
+);
+await frame.locator('#scale').click();
 await frame.locator('#in').click();
 check('zoom', scale !== (await frame.locator('#scale').textContent()));
 await frame.locator('#scale').click();

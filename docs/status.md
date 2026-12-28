@@ -72,7 +72,11 @@ Moto G71, Galaxy S25, Pixel 9, macOS Safari, Windows Firefox, Chrome and Edge. I
 
 With the engine of #1031 and the viewer of #1061, https://arxiv.org/pdf/1706.03762 (15 pages) opened on
 an iPhone 15 (Safari), a Pixel 9 (Chrome) and macOS (Safari) with sharp text, its links and the controls of the
-viewer in reach. Not tried on a device: printing, passwords, files of 50 MB.
+viewer in reach. Printing was not tried on a device.
+
+On next67 with #1190 a scripted pinch on page 19 of a generated 500 page file took the Moto
+from 54% to 62%, and on page 17 the iPhone from 51% to 59%. Both stayed at the starting scale
+before. The test dispatched 24 one pixel moves inside the viewer, not a physical gesture.
 
 ## Animation and scrolling on phones (2026-12-28)
 
