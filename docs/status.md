@@ -1698,19 +1698,25 @@ last check. The numbers measure the test button only.
 
 On NDTV the 90th percentile went from 1586 to 2165 ms in one pair and from 1268
 to 1163 in the other. Engine thread CPU from sending to receiving the answer
-had medians of 68 and 71 ms, 90th percentiles of 429 and 441. The two clicks
-at 2.7 CPU seconds above do not predict a consistent slowdown.
+had medians of 68 and 71 ms, 90th percentiles of 429 and 441. The clicks
+nearest 2.7 CPU seconds took 16 and 447 ms on next75, 496 and 150 on next79.
+
+Two more alternating pairs compared next75 with the original #1240 build alone.
+On NDTV the same statistics were 392/1686/5087 (409) and 301/1262/2700 (342).
+The first next75 load reached the 55 s cutoff. The clicks nearest 2.7 CPU
+seconds took 1020 and 123 ms before, 112 and 273 after. No consistent slowdown.
 
 In separate traces of each page, Chromium recorded 92, 34, 22 and 8
 worker tasks over 100 ms on the next79 engine thread in table order, of which
 30, 7, 11 and 6 used over 100 ms of CPU. One task can contain several callbacks.
 The Lite Allbirds trace ran without clicks. The longest tasks included the following.
 
-- NDTV spent 5916 ms (1724 CPU) dispatching DOMContentLoaded. The longest
-  event dispatch in Chromium took 405 ms and in WebKit 781 ms. In a second
-  Lite trace a 2905 ms dispatch was followed by a missed frame that ran page
-  callbacks before the waiting clicks. The worker task with that frame took
-  1817 ms (1100 CPU).
+- NDTV's longest task (5916 ms, 1724 CPU) was almost all DOMContentLoaded.
+  The two native replays alongside the #1240 comparison reported 486 and
+  1747 ms for that event in Chromium, 805 and 1141 in WebKit (Navigation
+  Timing). In a second Lite trace a 2905 ms dispatch was followed by a
+  missed frame that ran page callbacks before the waiting clicks. The worker
+  task with that frame took 1817 ms (1100 CPU).
 - On Corriere style and layout ran both in the rendering update and in the
   mouse hit test. The longest worker task with a frame took 1904 ms (579 CPU).
   Chromium spent up to 79 ms updating style and WebKit 542 ms in layout.
@@ -1730,6 +1736,13 @@ in Chromium, four trials per case and run, from sending to the handler:
   515 ms on next79 (312 to 518), 294 ms with both fixes (164 to 340).
 - Key sent about 120 ms into a 450 ms script that requested a frame (#1271).
   Median 527 ms on next79 (508 to 547), 319 ms with both fixes (248 to 326).
+
+Two further pairs in opposite orders compared next79 with both fixes.
+NDTV went from 261/1135/3104 (361) to 237/1093/6039 (322), Corriere from
+234/667/876 (82) to 194/774/1083 (57). The 90th percentile fell in one pair
+and rose in the other on both sites. The first NDTV baseline hit the 55 s
+cutoff. The run with the 6039 ms click reported 6121 ms in DOMContentLoaded.
+A running event handler still has to finish before the page can take input.
 
 ### First layout of the cards
 
