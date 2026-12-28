@@ -1635,6 +1635,91 @@ from 355 to 365 px and back took 30 (29 to 36) and 25 (23 to 32) ms per layout
 For 960 generated cases at two widths the line and range geometry matched. The images
 after resizing and the complex text page were byte identical.
 
+### Compiling the first page (2026-12-28)
+
+On next67 the first height read of the cards in Chromium at 4 times CPU throttling
+spent 39 of 163 engine thread CPU ms in 875 lazy compilations, the second 0 of 63.
+After the idle warm-up (#932) another first read spent 0.46 of 49 ms in 18.
+On that thread 676 first calls before the read still took 21 ms (including the
+resource and document loaders), 386 in the next 250 wall ms took 10 ms (including
+text painting and display lists). The warm-up page has no network or view.
+After a complete warm-up, through first paint on Wikipedia (Switzerland) and MDN
+(CSS), the busiest thread by first calls still compiled 3441 and 2890 functions
+in 141 and 129 CPU ms (one load each). Both traces included the resource loader
+and parsing 16-bit URLs, MDN also WOFF2. The network thread compiled 1753 and
+1695 functions in 55 and 48 ms, including HTTP/2 and TLS.
+
+We tried the [compilation hints](https://github.com/WebAssembly/compilation-hints)
+`metadata.code.compilation_priority`, `instr_freq` and `call_targets` on 128 functions
+with an indirect call to one more. In Playwright 1.66 Chromium 161 traced 129 lazy
+compilations with and without hints in all three rounds. With
+`--wasm-compilation-hints` only the unhinted target compiled lazily. Adding optimization
+priority 0 started 15 to 16 top tier compilations during the probe against 1 to 2
+without it. Frequencies and targets guide inlining in that tier.
+Calling 64 functions in a worker first, then in another instance of the same module
+on the main thread took 0 to 0.2 ms there against 1.4 to 2.5 ms for the other 64
+at default settings. Firefox 162 and WebKit 27.2 took 0 to 1 ms for either half
+with or without hints. Their Linux libraries contained the branch hint section
+name but none of the three new names. The JIT creates its own runtime module
+(29187 bytes) at its first compile. Copy, module and instance took 0.65 CPU ms
+in one Chromium trace of the cards, 2.34 to 3.26 wall ms in Firefox and 0.28 to
+0.34 in WebKit (three starts each).
+
+On the Moto G71 (Chrome 152) even with both priorities set to 0 the calls to
+the other 64 took 3.6 to 8.8 ms against 0.2 to 0.5 after the worker. On the
+iPhone 15 (Safari 27.2) both halves took 0.3 to 1 ms across all variants.
+
+In four alternating rounds the cards opened with the engine. We grouped 10816
+functions in first call order within each index width, or had one reserve worker
+call the 1449 functions of at least 512 bytes from an earlier page trace with an
+early return (#933, #967). Median CPU ms and range in Chromium at 4 times throttling:
+
+| Work | next67 | Grouped | Worker |
+| --- | --- | --- | --- |
+| Engine thread through first layout | 796 (628 to 833) | 728 (651 to 778) | 646 (528 to 682) |
+| First layout alone | 170 (128 to 179) | 148 (143 to 152) | 133 (122 to 142) |
+| Lazy compilation during layout | 40 (36 to 42) | 38 (36 to 39) | 11 (10 to 11) |
+
+The worker spent 134 (103 to 142) CPU ms on the calls. For the [500 rows](../tests/fixtures/scroll-list.html) in
+three more rounds, first layout took 163 (159 to 216), 162 (159 to 176)
+and 141 (127 to 157) CPU ms respectively. The heap stayed at 256 MiB.
+
+On BrowserStack we fetched the main Wasm and data files first and gave the module different
+bytes each time with a custom section to avoid code reuse. The cards opened as
+a data URL at startup. Median wall ms and range, eight starts each on Android,
+four each on iOS, alternating the order:
+
+| Phone and checkpoint | next67 | Worker |
+| --- | --- | --- |
+| Moto G71, engine ready | 2891 (2343 to 5606) | 2695 (2349 to 3713) |
+| Moto G71, first layout alone | 1058 (953 to 1199) | 1011 (839 to 1355) |
+| Moto G71, start through paint and load | 6587 (5941 to 10304) | 6195 (5899 to 7181) |
+| iPhone 15, engine ready | 1231 (717 to 1680) | 835 (747 to 1001) |
+| iPhone 15, first layout alone | 125 (124 to 140) | 131 (119 to 140) |
+| iPhone 15, start through paint and load | 1773 (1175 to 2621) | 1289 (1227 to 1487) |
+
+From ready to paint and load the iPhone took 459 (449 to 1118) and 470 (448 to
+486) ms. On the Moto the 500 rows took
+6120 (5823 to 6701) and 5901 (5728 to 6112) ms from start in four pairs.
+Android reported network errors during teardown in both variants, after timing.
+
+In one trace from start through layout, 45 functions of at least 16 KiB took
+75 of 347 CPU ms of lazy compilation. We split the 316 KB CSS property switch
+into 28 functions for groups of 16 IDs. The build inlined the groups again, so
+we separated them in the final module, without a branch profile for the groups.
+The first of four more pairs at 4 times throttling spent 23 and 5 CPU ms
+compiling the switch (ten groups called). Median engine thread time through
+layout was 670 (599 to 752) and 701 (645 to 719) ms.
+
+On the Moto G71 in eight pairs, splitting reduced first layout from 1054
+(936 to 1097) to 913 (840 to 1045) ms and the time from ready to paint and
+load from 3640 (3566 to 3831) to 3181 (3046 to 3320) ms. But the engine was
+ready after 2718 (2354 to 3521) and 3020 (2549 to 4385) ms. Including startup,
+paint and load took 6397 (5960 to 7194) and 6177 (5709 to 7705) ms.
+On the 500 rows the split won all four pairs including startup, 5499 (5335 to
+5926) against 6110 (5844 to 7091) ms. This was a trial on one binary. A split
+that survives the build and keeps startup time down on both phones is open.
+
 ## Open: performance (by value)
 
 1. JavaScript of a page load. Chromium profiles before #1040 to #1042 (2026-12-28),
