@@ -82,6 +82,8 @@ failures and capture shutdown before a device opens.
 `early-answer-test.mjs` lets servers answer uploads with 4xx and 5xx before they have everything, read on,
 half close, close or reset, over HTTP/1.1 and HTTP/2.
 
+The [style builder test](core/style-builder-test.mjs) also checks the sizes of the generated CSS setters in a build with function names.
+
 ## Run
 
 ```bash

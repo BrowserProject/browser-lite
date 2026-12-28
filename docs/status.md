@@ -1650,6 +1650,8 @@ after resizing and the complex text page were byte identical.
 
 ### Compiling the first page (2026-12-28)
 
+For the follow-up on next71 see the [large functions by page and compiler tier](first-page.md).
+
 On next67 the first height read of the cards in Chromium at 4 times CPU throttling
 spent 39 of 163 engine thread CPU ms in 875 lazy compilations, the second 0 of 63.
 After the idle warm-up (#932) another first read spent 0.46 of 49 ms in 18.
@@ -1730,8 +1732,106 @@ load from 3640 (3566 to 3831) to 3181 (3046 to 3320) ms. But the engine was
 ready after 2718 (2354 to 3521) and 3020 (2549 to 4385) ms. Including startup,
 paint and load took 6397 (5960 to 7194) and 6177 (5709 to 7705) ms.
 On the 500 rows the split won all four pairs including startup, 5499 (5335 to
-5926) against 6110 (5844 to 7091) ms. This was a trial on one binary. A split
-that survives the build and keeps startup time down on both phones is open.
+5926) against 6110 (5844 to 7091) ms. This was a trial on one binary.
+
+### CSS setter groups (2026-12-28)
+
+Keep the split for its lower setter compilation cost in all 12 Chromium
+pairs and faster height read in all eight Android pairs on the 500 rows.
+The effect on startup is unclear, with a possible cost on iPhone.
+
+In next71 the [largest compiled function](first-page.md) handled all CSS
+properties. With patch 0560, 14 groups ran by the first layout of the cards,
+19 on the rows. The main module with names and updated branch hints grew from
+64457492 to 64494646 bytes. Its 24 chunks grew from 37006744 to 37008030
+bytes in total. Stack guards fell from 10594 to 10567. Both builds called
+SQLite in chunk 17 and HarfBuzz in chunk 18 before the height read with
+the existing hot list. With chunks held back, the deferred and warm-up
+tests failed in Chromium and Firefox on next71 and on the grouped build
+before refreshing hints.
+
+Six alternating pairs per fixture, new Chromium and a unique custom section
+each time, 4 times throttling. Median CPU ms (range) by thread. Ready is on
+the host main thread, layout and load on the engine thread, first paint on
+the compositor. These clocks overlap. The read is part of layout. The setter
+compilation covers all threads through the read.
+
+| Checkpoint | Cards next71 | Cards grouped | Rows next71 | Rows grouped |
+| --- | --- | --- | --- | --- |
+| Ready | 1380 (1272 to 1451) | 1385 (1294 to 1490) | 1415 (1355 to 1426) | 1397 (1295 to 1511) |
+| Lazy compilation of setters | 17 (13 to 21) | 3 (2 to 3) | 17 (12 to 21) | 4 (3 to 4) |
+| Height read | 126 (118 to 135) | 121 (116 to 141) | 139 (131 to 145) | 132 (131 to 140) |
+| First layout | 545 (516 to 617) | 547 (532 to 583) | 541 (516 to 571) | 519 (470 to 564) |
+| First paint | 102 (93 to 110) | 99 (92 to 116) | 110 (97 to 115) | 101 (94 to 116) |
+| Load | 580 (560 to 658) | 591 (573 to 633) | 578 (556 to 605) | 566 (513 to 601) |
+
+On BrowserStack, eight pairs per page on each phone, reversing order each
+round. Each run reloaded the host, prefetched the main Wasm and data,
+and appended a random custom section before compilation. The test opened
+a data URL immediately when the engine was ready. Median wall ms from
+start (range) except the height read and the time from ready until both
+paint and load. The last column counts pairs with a lower grouped time.
+
+| Device and checkpoint | next71 | Grouped | Wins |
+| --- | --- | --- | ---: |
+| Moto G71, ready | 2855 (2387 to 3443) | 2863 (2530 to 3306) | 9/16 |
+| Cards, height read | 1353 (1135 to 2199) | 1313 (1064 to 1626) | 4/8 |
+| Cards, first layout | 6664 (6075 to 8583) | 6203 (5553 to 7316) | 6/8 |
+| Cards, first paint | 7314 (6771 to 9190) | 7070 (6276 to 7881) | 5/8 |
+| Cards, load | 6834 (6272 to 8750) | 6448 (5748 to 7517) | 6/8 |
+| Cards, from ready | 4410 (4229 to 5905) | 4248 (3644 to 4839) | 6/8 |
+| Rows, height read | 1434 (1362 to 1542) | 1345 (1218 to 1404) | 8/8 |
+| Rows, first layout | 6269 (5819 to 6798) | 6116 (5582 to 6468) | 5/8 |
+| Rows, first paint | 6751 (6284 to 7253) | 6608 (6177 to 6932) | 5/8 |
+| Rows, load | 6433 (5999 to 6968) | 6298 (5875 to 6652) | 5/8 |
+| Rows, from ready | 3964 (3810 to 4216) | 3598 (3440 to 3648) | 8/8 |
+| iPhone 15, ready | 842 (744 to 2931) | 942 (716 to 1232) | 6/16 |
+| Cards, height read | 277 (236 to 1557) | 286 (218 to 618) | 6/8 |
+| Cards, first layout | 1497 (1305 to 6284) | 1481 (1365 to 2643) | 3/8 |
+| Cards, first paint | 1655 (1478 to 6945) | 1643 (1526 to 2796) | 3/8 |
+| Cards, load | 1544 (1354 to 6336) | 1527 (1413 to 2685) | 3/8 |
+| Cards, from ready | 760 (688 to 4014) | 754 (687 to 1564) | 6/8 |
+| Rows, height read | 259 (229 to 277) | 254 (222 to 323) | 4/8 |
+| Rows, first layout | 1376 (1256 to 1510) | 1587 (1184 to 1655) | 2/8 |
+| Rows, first paint | 1469 (1363 to 1602) | 1689 (1277 to 1764) | 2/8 |
+| Rows, load | 1405 (1288 to 1539) | 1616 (1212 to 1689) | 2/8 |
+| Rows, from ready | 618 (581 to 661) | 679 (561 to 757) | 3/8 |
+
+On the Moto the split saved 209 to 568 ms from ready to paint and load on
+all eight pairs of rows. Ready itself was slower on four of them and faster
+on four. Across the two fixtures the paired change in ready time was a median
+54 ms earlier (424 earlier to 764 later). The first layout and paint of the
+cards varied more. Including startup, first paint was earlier in five of
+eight pairs on each page.
+
+On iPhone the first start was the slowest in both variants. Repeating with
+the opposite starting order gave 30 ms later to ready in the median pair
+(137 earlier to 255 later), after 86 ms later (1699 earlier to 208 later).
+Across the 32 pairs, the main module finished compiling at 320 (315 to
+339) and 319 (301 to 328) ms. Ready came later with groups in 19 pairs.
+First paint on the rows took 1471 (1299 to 1898) and 1685 (1277 to 1817) ms.
+
+In eight more iPhone pairs per page a service worker cached `engine.js`
+and chunks 17 and 18 before the clock started. The main module still had
+fresh bytes. Ready came a median 37 ms later (289 earlier to 150 later).
+First paint took 1272 (1190 to 1402) and 1272 (1174 to 1378) ms on the
+cards, 1197 (1021 to 1376) and 1131 (1074 to 1361) on the rows. The gap
+after ready on the rows shrank from 629 (553 to 774) against 684 (553 to 817)
+to 400 (391 to 474) against 392 (387 to 414) ms. No clear win on iPhone.
+
+On the iPhone the grouped engine ran the recursion fixture to 5000 levels
+and 40 through C++, passed nested layout and remained responsive after the
+stack cases. The style builder, deep recursion, nested layout and stack
+tests passed in Chromium, Firefox and WebKit. WebKit used 512 KiB stacks.
+
+The WebCore change leaves the JSC shell identical. Three runs of Octane
+in that shell scored 3020 (2852 to 3294). A Vue table of 500 rows
+created, edited, sorted and cleared five times after a warm pass took 919
+(881 to 988) and 903 (887 to 1079) CPU ms in Chromium, four alternating pairs.
+In seven alternating pairs of nine warm tasks, the geometric mean of the
+ratios of median CPU times was 0.966. Style took 88.8 (74.4 to 106.6) and
+89.3 (66.1 to 102.9) ms, layout 83.4 (65.9 to 108.0) and 87.2 (74.0 to
+114.9) ms. The spread leaves small throughput changes unresolved.
 
 ## Open: performance (by value)
 
