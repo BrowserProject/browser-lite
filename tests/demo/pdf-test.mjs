@@ -76,7 +76,8 @@ const { url } = await serve((req, res) => {
     return res
       .writeHead(200, { 'Content-Type': 'text/html' })
       .end(`<style>body{margin:0}iframe,embed,object{display:block;border:0;width:400px;height:190px}</style>
-      <iframe src="/one.pdf"></iframe><embed type="application/pdf" src="/two.pdf"><object type="application/pdf" data="/three.pdf">fallback</object>`);
+      <iframe src="/one.pdf"></iframe><embed type="application/pdf" src="/two.pdf"><object type="application/pdf" data="/three.pdf">fallback</object>
+      <div style="height:900px"></div><iframe src="/below.pdf"></iframe>`);
   if (!req.url.endsWith('.pdf') && req.url !== '/guide') return res.writeHead(404).end();
   res.writeHead(200, {
     'Content-Type': 'application/pdf',
@@ -90,7 +91,7 @@ const pdf = guide(`${url}end`);
 const stack = await startStack({ app: 'demo', token: 'pdf-viewer-0123456789abcdef' });
 const browser = await launch();
 const context = await browser.newContext({
-  viewport: { width: 1240, height: 1020 },
+  viewport: { width: 1440, height: 1200 },
   acceptDownloads: true,
 });
 await context.addInitScript(() =>
@@ -205,6 +206,20 @@ check(
       ).every(Boolean)
     );
   }),
+);
+await tab.evaluate(() => window.blTest.eval('scrollTo(0,document.body.scrollHeight)'));
+check(
+  'scroll reveals the last PDF and clips those above',
+  await waitFor(
+    async () =>
+      (await tab.locator(selector).count()) === 4 &&
+      (await tab.locator(`${selector}:visible`).count()) === 1,
+  ),
+);
+await tab.evaluate(() => window.blTest.eval('document.querySelectorAll("iframe")[1].remove()'));
+check(
+  'removing a frame tears down its viewer',
+  await waitFor(async () => (await tab.locator(selector).count()) === 3),
 );
 await load('bad.pdf');
 check(

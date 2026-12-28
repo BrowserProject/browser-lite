@@ -39,6 +39,7 @@ export function mount(
   request: Parameters<PdfViewer>[0],
   port: MessagePort,
   peer: MessagePort,
+  fail: () => void,
 ): void {
   const { container, view, signal, file, save, found } = request;
   const frame = document.createElement('iframe');
@@ -52,13 +53,6 @@ export function mount(
     .slice(0, html.indexOf('<body>'))
     .replace('HASH', "'sha256-QJrJHtRHBE51/gVzYArm6biNzE7GQqh8Y2ay/GR9BLY='");
   frame.srcdoc = `${policy}<body>${template.innerHTML}<script>${boot}</script></body></html>`;
-  const fail = () => {
-    container.textContent = 'Cannot open this PDF. ';
-    const button = document.createElement('button');
-    button.textContent = 'Download';
-    button.onclick = save;
-    container.append(button);
-  };
   const timeout = setTimeout(fail, 30000);
   signal.addEventListener('abort', () => clearTimeout(timeout), { once: true });
   port.onmessage = ({ data, ports }) => {
@@ -92,7 +86,7 @@ export function mount(
     'load',
     () => {
       frame.contentWindow?.postMessage(
-        { library, viewer, reader, worker, css: styles + '\n' + theme },
+        { library, viewer, reader, worker, css: `${styles}\n${theme}` },
         '*',
         [peer],
       );
