@@ -378,7 +378,7 @@ if (menuShown) {
     (await page.evaluate(() => document.querySelectorAll('#tab-list .tab').length)) === 3,
   );
   const selected = await page.evaluate(() =>
-    [...document.querySelectorAll('#tab-list .tab')].map((tab) => tab.ariaSelected),
+    [...document.querySelectorAll('#tab-list [role=tab]')].map((tab) => tab.ariaSelected),
   );
   check(
     'link from the menu opened in the background like Chrome',
