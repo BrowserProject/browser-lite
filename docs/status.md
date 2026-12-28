@@ -1348,6 +1348,9 @@ CPU times are medians of three alternating runs in Node on a shared machine. The
    | Second page, throttled | -11.0 (-35 to +37) | -4.4 (-20 to +1) | 12/20 |
 
    Only 4 of 10 fresh engines saved CPU to load, 5 of 10 throttled.
+   The throttled check on a second machine gave -3.3 % to load (-11 to +38)
+   and -1.6 % to cutoff (-8 to +7). None reached idle. One pair was repeated
+   after a timeout starting the host.
    Even with no previous page and no VM hits, keeping JSC's code cache
    changed CPU by -6.6 % to load (-22 to +55) and -8.5 % to cutoff
    (-24 to +2). No reliable 5 % saving across engine starts (#1151).
