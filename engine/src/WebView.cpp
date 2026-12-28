@@ -1204,7 +1204,9 @@ void WebView::presentIfNeeded()
         presentFrameOnCompositor(m_id, pixels(), m_pixelSize.width(), m_pixelSize.height(), dirty.x(), dirty.y(), dirty.width(), dirty.height());
         return;
     }
-    if (presentFrameInWorker(m_id, pixels(), m_pixelSize.width(), m_pixelSize.height(), dirty.x(), dirty.y(), dirty.width(), dirty.height()))
+    // The worker may already have the canvas while canvasAttached() still waits
+    // behind this frame. A 2D context now would rule out the GPU for good.
+    if (m_canvasAttached && presentFrameInWorker(m_id, pixels(), m_pixelSize.width(), m_pixelSize.height(), dirty.x(), dirty.y(), dirty.width(), dirty.height()))
         return;
     m_frameInFlight = true;
     presentFrameToHost(m_id, pixels(), m_pixelSize.width(), m_pixelSize.height(), dirty.x(), dirty.y(), dirty.width(), dirty.height());

@@ -74,9 +74,8 @@ numbers are in decisions 931 to 933, 953, 954 and 966 to 969.
   script, up to the last one, some of it after the load event). Only keeping bytecode between loads
   would save that; a cache of it brought nothing on GitHub's runners (#215) and was never measured on a
   phone.
-- Open: with the warm-up on and `engine.compositing: false` the view often paints on the CPU after the
-  start (5 of 6 runs of `core/compositing-test.mjs`): its first frame seems to come before the WebGL
-  context. The suites run without the warm-up, so CI does not show it.
+- Fixed since: with the warm-up on and `engine.compositing: false`, the first CPU frame could
+  take the view canvas before GPU setup and keep it on the CPU until the view closed (#1080).
 - Open: a page that called `querySelectorAll` on an element outside its document keeps that document
   after it is left, until the next memory release (`Document::m_querySelectorAllResults`). Found with the
   warm-up, which clears it for its own page.

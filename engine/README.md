@@ -254,7 +254,8 @@ The full list is `abi.json`; the rules behind it:
 - Frames: the host transfers each view canvas with `transferControlToOffscreen` to
   `Module.blPresenterWorker()` (`{ blCanvas, viewId }`); the engine shows its frames there on the
   compositor thread, also without WebGL 2 (only `compositing: false` leaves them to the engine
-  thread, #635). Without that canvas, `onEngineFrame` hands
+  thread, #635). The engine worker uses a canvas only after `WebView::canvasAttached` has
+  chosen the painting mode (#1080). Without that canvas, `onEngineFrame` hands
   RGBA pixels in shared memory and `bl_frame_presented` returns the buffer. `onEngineNeedsFrame`
   asks for `bl_frame` at the next animation frame. Both presenters use `blPutFrame` for CPU frames.
   It reuses one `ImageData` per thread while the damage size stays the same, drops it after

@@ -364,7 +364,8 @@ puts the frames the engine thread painted on the CPU into the view canvas (#635)
 reads a view canvas (a screenshot, a tab preview, `drawImage` on the main thread) without waiting
 for page script on the engine thread; Firefox held its main thread up to 10 s on such a read of
 a canvas whose worker was busy and then got an empty canvas. Only `engine.compositing: false`
-leaves the canvases to the engine worker.
+leaves the canvases to the engine worker. There a frame waits to use the canvas until the view
+has handled its arrival and chosen GPU or CPU painting (#1080).
 For CPU frames both the worker and the host fallback use `Module.blPutFrame` (#710). Each
 thread reuses one `ImageData` of the damage size for up to 500 ms between frames and copies
 full rows in one operation from shared memory.

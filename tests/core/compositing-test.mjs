@@ -358,13 +358,16 @@ check(
 await screenshot(page, 'compositing');
 await page.close();
 
-// Without the compositor: GPU lost, then restored. Afterwards the view paints on the GPU again
-// (not just somehow), without falling back to the CPU.
+// Warm-up can leave a frame ahead of canvas attachment on the engine thread. That frame must
+// not claim the canvas for CPU painting. After GPU loss and restore it paints on the GPU again.
 const gpuPage = await browser.newPage({ viewport: { width: 600, height: 400 } });
 const gpuResults = collect(gpuPage);
 const gpuLogs = gpuResults.logs;
 const gpuLog = (pattern) => gpuLogs.some((line) => pattern.test(line));
-await openHost(gpuPage, stack.app({ url: `${siteURL}gpu`, compositing: '0', log: '1' }));
+await openHost(
+  gpuPage,
+  stack.app({ url: `${siteURL}gpu`, compositing: '0', log: '1', env: 'BL_WARM_UP=1' }),
+);
 check('loaded without the compositor', (await gpuResults.wait('gpuready')) === '1');
 const boxColor = (rgb) =>
   gpuPage.evaluate(
@@ -383,6 +386,7 @@ check(
   'without the compositor: the engine worker paints on the GPU',
   near(box, [255, 0, 0]) &&
     gpuLog(/GPU: Skia paints through WebGL 2/) &&
+    !gpuLog(/frame not brought to the GPU/) &&
     !gpuLog(/Compositor: own thread/),
   JSON.stringify(box),
 );
