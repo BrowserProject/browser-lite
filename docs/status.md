@@ -1836,6 +1836,91 @@ the first check with a canvas and search field went from 8.4 to 7.3 s
 and from 9.4 to 11.2 s. No consistent improvement in readiness. All four
 reached the search results and the hiking layer.
 
+### Four live application loads
+
+2026-12-28, Playwright 1.66.1 on Linux, English, 1200 by 780, three CPU
+quota. Three pairs per site, reversing order in the middle pair. Each pair
+started within 8 s on the same server (16 CPUs, one minute load 5.8 to
+12.0). New context, profile and browser per visit. Direct WebKit with
+Inspector Timeline and Network, next84 with timing probes in Chromium
+with task and lazy compilation tracing. Time from issuing navigation,
+including any unfinished view creation, after the core host started with
+idle warm-up off. Polls spaced 100 ms after each reply. The checks can
+force layout and include the wait for a busy thread.
+
+Seconds, median (range). CPU is the busiest browser thread at the check.
+Gap counts only time between Lite engine steps with a request in flight.
+Compilation is V8 lazy Wasm compilation on the engine thread, part of CPU.
+
+| First observation | Lite | WebKit | CPU Lite / WebKit | Gap | Compilation |
+| --- | --- | --- | --- | --- | --- |
+| Swiss map, visible canvas and input | 4.19 (4.10 to 4.78) | 1.08 (1.07 to 1.40) | 3.03 / 0.87 | 0.29 (0.18 to 0.84) | 0.48 (0.47 to 0.50) |
+| OpenStreetMap London, search and six loaded tiles | 2.58 (2.27 to 2.96) | 0.70 (0.61 to 0.71) | 1.09 / 0.32 | 0.24 (0.14 to 0.25) | 0.50 (0.49 to 0.59) |
+| Angular overview, complete with button and Search docs | 3.77 (3.66 to 4.14) | 1.03 (0.90 to 1.07) | 1.87 / 0.72 | 0.12 (0.04 to 0.15) | 0.54 (0.53 to 0.73) |
+| Lexical playground, visible populated editable | 2.08 (1.88 to 2.09) | 0.72 (0.65 to 0.80) | 1.22 / 0.46 | 0.14 (0.12 to 0.19) | 0.45 (0.41 to 0.55) |
+
+In table order, extra CPU on the busiest thread amounted to 59 to 69,
+41 to 43, 38 to 43 and 56 to 58 percent of each pair's wall time
+difference. Even counting the whole Lite gap with an outstanding request
+gave only 6 to 25, 8 to 13, 1 to 6 and 9 to 14 percent. These are
+comparisons of durations, not independent causes. The first connection
+through Wisp took 81 to 186 ms up to the end of TLS across the twelve
+Lite loads. The three London workers took 52 to 179 ms each from thread
+creation to entering script evaluation, in parallel.
+
+In the first Swiss pair the document, entry script, OpenLayers script
+and catalog began at 239, 452, 1691 and 2015 ms in Lite, 4, 109, 573
+and 676 in WebKit. Curl finished them at 415, 606, 1743 and 2037 ms.
+The engine thread delivered completion at 495, 607, 1760 and 2793 ms.
+The catalog waited through a 724 ms task, then its delivery
+fell in a 1152 ms step (1098 ms CPU). Three preview images finished at
+2313 to 2320 ms and reached the loader at 3931 to 3932 ms. The next
+compositor submission after the check came at 4117 ms. A worker started
+near the check or later. The second visit's entry script alone took
+759 ms from request to last byte, against 154 and 137 in the others.
+
+Angular's first small chunk started at 1.18 to 1.86 s against 0.27 to
+0.33 in WebKit. Lexical requested the main bundle and its module preloads
+together, then the save icon at 1.43 to 1.74 s against 0.43 to 0.53.
+The London tile requests began at 1.90 to 2.32 s against 0.44 to 0.53.
+Three workers started before that map was ready. Observed image decodes
+took 6 to 91 ms in total on its engine thread. No page worker started
+before the checks on Angular or Lexical.
+
+All four used HTTP/2. The first two Swiss modules shared the document
+connection. Both engines saw four modulepreload links on that map, one
+on Angular and thirteen on Lexical by collection time. The trace cannot
+separate server, relay and priority effects within a stream, attribute
+a fetch to the preload scanner, or tell when the pixels first appeared.
+The gap is an upper bound on idle time spent waiting for those requests.
+Delivery delay overlaps script and rendering. Within a step, wall time
+minus CPU includes descheduling and synchronous waits.
+
+In separate sampled Lite profiles the engine thread spent about 60, 32,
+37 and 47 percent of busy samples respectively in script, parsing and
+bytecode, 27, 43, 44 and 38 in DOM, style and layout, and 2, 2, 5 and 1
+in painting. Other threads paint too. Sampling changed the workload and
+the server was busy (load 40 to 56 at start). These fractions cannot be
+subtracted from native timings. The earlier 15 to 21 s Swiss loads did
+not recur in the quieter pairs.
+
+In the Swiss catalog task, passing names to proxy traps allocated the same
+strings over and over. With #1311, one million named reads through a class
+handler calling `Reflect.get` took 269 (230 to 318) instead of 320 (274 to
+362) ms of engine thread CPU. Node on the server, four alternating pairs,
+seven samples after warm-up per run. All four run medians fell.
+On the live map in Chromium the same change had no clear effect. Eight
+alternating pairs against next84 without tracing, server load 17 to 40.
+The check went from 7.03 (4.90 to 10.03) to 6.99 (5.68 to 9.70) s.
+Paired changes ranged from 856 ms faster to 1873 ms slower (median 7 ms
+faster). The busiest thread took 5.34 and 5.32 s CPU at the medians.
+
+Delaying the background fetches of the deferred engine chunks for 3 s did
+not consistently help. On next84 the Swiss map took 4.31 to 5.41 s before
+and 4.26 to 6.47 after. Angular took 3.74 to 9.28 and 4.75 to 9.67,
+Lexical 2.50 to 6.37 and 2.20 to 6.83, London 2.65 to 3.09 and 2.33 to
+3.63. Three pairs each under varying server load. Kept #238.
+
 ### First layout of the cards
 
 We loaded the [300 cards](../tests/fixtures/scroll-cards.html) at 390 by 844 in Chromium
