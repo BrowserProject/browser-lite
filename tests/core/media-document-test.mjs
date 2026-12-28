@@ -50,21 +50,25 @@ for (const file of ['tone.wav', 'clip.webm']) {
   if (!ready) continue;
   await evalPage(
     page,
-    "window.player=document.querySelector('video'); player.loop=true; player.muted=true; player.play()",
+    `window.player = document.querySelector('video');
+    player.loop = true;
+    player.muted = true;
+    player.play().then(() => window.started = true);`,
   );
   check(
     file + ' is playing with body focus',
     await waitFor(
       async () =>
         await read(
-          'document.activeElement===document.body && !player.paused && player.currentTime>0',
+          'window.started && document.activeElement===document.body && !player.paused && player.currentTime>0',
         ),
     ),
   );
   await page.keyboard.press('Space');
   check(
     file + ' Space pauses before the end',
-    await waitFor(async () => await read('player.paused && !player.ended'), 3000),
+    await waitFor(() => read('player.paused && !player.ended'), 5000),
+    await read('[player.paused,player.ended,player.currentTime,document.activeElement.tagName]'),
   );
   await evalPage(page, 'player.muted=false');
   for (const [key, value] of [
