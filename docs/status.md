@@ -2410,7 +2410,8 @@ CPU times are medians of three alternating runs in Node on a shared machine. The
   (#671) have no entry for Maps; Maps loads with a `Chrome` token, the Mac platform or the desktop
   form, and refuses every phone user agent that names Android without Chrome (also WebKitGTK's
   `Android 12.0.0` quirk form). Accepted (owner decision): no rule of our own, the same as GNOME
-  Web on a Linux phone.
+  Web on a Linux phone. The [mobile WebKitGTK comparison](flows.md#open-observations-by-affected-site-count)
+  reproduced the notice with the same user agent on 2026-12-28.
 - Google Maps on a host without a GPU (SwiftShader): with WebKit's "Apple GPU" (#667) Maps draws
   with WebGL again and the readback of its frames holds the engine thread, as before #496
   (2026-11-27, local, core host with SwiftShader, 3 interleaved runs each, after the consent page:

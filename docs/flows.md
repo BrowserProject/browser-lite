@@ -72,8 +72,12 @@ captured. Some final captures timed out.
   Trainline an overlay. No reservations were made.
 - One map site. On Google Maps London with touch enabled, scroll down and reject
   optional cookies. The Lite run initially stopped at consent. A retry reached
-  Google's browser update notice, consistent with the known mobile identity issue
-  (#670). Both native browsers reached London. A separate Lite desktop run without
+  Google's browser update notice (#670). Both native browsers reached London
+  with their usual identities. In a repeat with the WebKitGTK mobile user agent,
+  390 by 844 and touch, Playwright WebKitGTK reached the map controls with
+  `isMobile` off. With it on, the map returned HTTP 200 after consent, then
+  navigated to the same update notice as Lite. WebKit's list has no Maps
+  exception and #671 excludes local additions. A separate Lite desktop run without
   touch reached the map at 10.0 s. Drag from (730,415) to (885,373), then wheel
   up 300 px. The map reached zoom 13 from 12 at 14.4 s, with no further change
   in the URL zoom after synthetic touch input.
