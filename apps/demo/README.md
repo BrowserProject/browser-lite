@@ -149,7 +149,7 @@ select popup) are in the same sheet.
   (closing its own dialog), the address bar (restores the address) or the find bar (#437).
 - **Keyboard focus** (`focus-order.ts`): like Chrome Tab and Shift+Tab go through the controls
   of the top bar in their order (Shift+Tab from the address bar to Reload, Forward, Back, Tab to
-  the star and the menu), Tab from the last control enters the page at its first element,
+  the star and the menu, in the compact layout back to Back or on to Tabs and Menu), Tab from the last control enters the page at its first element,
   Shift+Tab before the page's first element comes back to that control and Tab past its last
   element goes to the address bar. F6 and Shift+F6 go from the top bar to the page, where its
   focus was, and from anywhere else to the address bar (#593).

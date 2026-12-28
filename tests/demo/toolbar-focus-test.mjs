@@ -156,5 +156,16 @@ check(
 await page.keyboard.press('Escape');
 check('closing History returns to the menu button', (await focus()) === 'menu-button');
 
+// The available CSS pixels of a 1280 by 800 viewport at 400% zoom.
+await page.setViewportSize({ width: 320, height: 200 });
+await page.focus('#address');
+await page.keyboard.press('Shift+Tab');
+check('compact: Back before the address', (await focus()) === 'back');
+await page.focus('#address');
+await page.keyboard.press('Tab');
+check('compact: Tabs after the address', (await focus()) === 'tab-count');
+await page.keyboard.press('Tab');
+check('compact: Menu after Tabs', (await focus()) === 'menu-button');
+
 await browser.close();
 finish();
