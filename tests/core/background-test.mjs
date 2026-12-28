@@ -345,9 +345,14 @@ async function visibility(label, params) {
   const loaded = await app.wait('loaded');
   check(`${label}: page in front visible`, loaded?.[2] === 'visible', JSON.stringify(loaded));
   const viewId = loaded?.[0];
-  await countFrames(app.page);
+  // The page script runs before the engine has painted its first frame.
+  check(
+    `${label}: first frame shows the box`,
+    await waitFor(async () => (await boxRow(app.page)) >= 0, 10000),
+  );
+  const start = (await countFrames(app.page))[viewId] || 0;
   await app.page.waitForTimeout(1000);
-  const visibleFrames = (await countFrames(app.page))[viewId] || 0;
+  const visibleFrames = ((await countFrames(app.page))[viewId] || 0) - start;
   check(
     `${label}: visible, the engine paints`,
     visibleFrames > 5,
@@ -487,6 +492,7 @@ await typing.newTab(`${siteURL}typing`);
 await typing.wait('loaded', 'typing');
 const typingOrigin = await canvasOrigin(typing.page);
 await typing.page.mouse.click(typingOrigin.x + 100, typingOrigin.y + 25);
+check('typing: the click reached the page', !!(await typing.wait('mousedown', null, 10000)));
 // The click is input too: after the pause the hidden view is busy again
 await typing.page.waitForTimeout(2500);
 const chunkTimes = () => typing.results.filter((r) => r[1] === 'chunk').map((r) => Number(r[2]));
