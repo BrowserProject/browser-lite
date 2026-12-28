@@ -144,7 +144,22 @@ check(
   `${(await titles()).join('')}, ${await overviewOpen()}, ${await activeTitle()}`,
 );
 
-// A short fast fling to the right closes
+// A short fast fling to the right closes. Playwright's mouse has no timestamp option.
+// Give its real moves the same spacing as the touch events, even on a busy runner.
+if (!cdp)
+  await page.evaluate(() => {
+    const events = new AbortController();
+    let time = performance.now();
+    const stamp = (event) => {
+      if (event.type === 'pointermove' && !event.buttons) return;
+      if (event.type === 'pointerup') events.abort();
+      else time += 10;
+      Object.defineProperty(event, 'timeStamp', { value: time });
+    };
+    const options = { capture: true, signal: events.signal };
+    window.addEventListener('pointermove', stamp, options);
+    window.addEventListener('pointerup', stamp, options);
+  });
 await swipe('C', 0.3 * width, { steps: 3, ms: 10 });
 check('a fling closes the tab', await titlesAre('ADE'));
 
