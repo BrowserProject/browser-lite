@@ -325,7 +325,8 @@ extension with the global `extension`), `onMessage` and `postMessage`, `storage`
 `defaultServices()` is `[audio(), media(), capture(), devices()]`.
 
 - `audio()`: Web Audio through an AudioWorklet (`dist/audio-worklet.js`, export
-  `@browser-lite/core/audio-worklet.js`).
+  `@browser-lite/core/audio-worklet.js`). The views share one host audio context.
+  It suspends when the last output stops and resumes when a page plays again.
 - `media({ pictureInPicture })`: `<video>`/`<audio>` through hidden media elements of the host;
   media files need the service worker ([Service worker](../../docs/embedding.md#service-worker)).
   Without it a `warning` event with code `sw-missing` follows. In a hidden view media that

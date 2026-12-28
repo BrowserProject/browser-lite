@@ -1381,8 +1381,11 @@ pixels go to page script. A MediaStream has no such host video.
 Web Audio renders on the engine thread "WebAudio Wasm" about 64 ms ahead into a ring buffer in
 shared memory; the core's AudioWorklet (`audio-worklet.js`) reads it without locks and plays it
 (#41). Until the first user gesture the engine keeps rendering at clock speed and drops the
-sound, so `currentTime` advances like in a normal browser. `decodeAudioData` uses the host
-decoder (#42). The ring layout is in [engine/README.md](../engine/README.md).
+sound, so `currentTime` advances like in a normal browser. The first gesture unlocks a shared
+host context. With no outputs it suspends after the worklet's 500 ms stop delay, even when
+it started running on that gesture. A new output cancels the timer or resumes the context
+if suspension is underway (#1203). `decodeAudioData` uses the host decoder (#42). The ring
+layout is in [engine/README.md](../engine/README.md).
 
 ## WebAssembly of the pages
 

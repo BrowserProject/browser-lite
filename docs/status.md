@@ -246,6 +246,12 @@ both went from zero to 3001.
 The core test host kept a blob URL for every favicon. In Chromium and Firefox the favicon
 test left 13 of 13 URLs live, now zero in both (#1200). This was in the test host only.
 
+After closing the only view playing Web Audio, the host audio clock advanced 3.49 to
+3.54 s in each of three 3.5 s intervals in both hosts on next53 and next67. With #1203
+it stopped in every interval. On next67 the Chromium worklet and output threads together
+used 21 ms of CPU per interval and the Firefox audio callback 9 to 11 ms, now each below
+1 ms. Both played a new tone level after a pause without another click.
+
 ## WebGL on phones (2026-12-26)
 
 - WebGL frames no longer go through `readPixels` in Chromium with a GPU (#920), a call into WebGL takes

@@ -7,6 +7,8 @@ interface Output {
 
 /** The engine renders all sound at this rate (AudioDestinationWasm). */
 const ENGINE_SAMPLE_RATE = 48000;
+// Let a disconnected worklet receive its stop message before suspending or freeing its ring.
+const STOP_DELAY_MS = 500;
 
 /**
  * Web Audio of the pages through an AudioWorklet of the host: the engine renders into a ring
@@ -37,18 +39,31 @@ export class AudioService extends Service {
       return context;
     };
 
-    // The context ran once: from now on it may start without a gesture
+    let idleTimer: ReturnType<typeof setTimeout> | undefined;
+    const suspendWhenIdle = () => {
+      if (outputs.size || ctx.signal.aborted) return;
+      clearTimeout(idleTimer);
+      idleTimer = setTimeout(async () => {
+        const audio = context;
+        if (audio?.state !== 'running') return;
+        await audio.suspend().catch(() => {});
+        // An output may have connected while the context still reported running.
+        if (outputs.size && !ctx.signal.aborted) resume(audio);
+      }, STOP_DELAY_MS);
+    };
+
+    // A new context can already be running when the first gesture creates it.
     let started = false;
+    const resumed = () => {
+      started = true;
+      suspendWhenIdle();
+    };
+    const resume = (audio: AudioContext) => {
+      if (audio.state === 'running') resumed();
+      else if (audio.state === 'suspended') audio.resume().then(resumed, () => {});
+    };
     const gesture = () => {
-      const audio = audioContext(ENGINE_SAMPLE_RATE);
-      if (audio.state !== 'suspended' || (started && !outputs.size)) return;
-      audio.resume().then(
-        () => {
-          started = true;
-          if (!outputs.size && audio.state === 'running') audio.suspend().catch(() => {});
-        },
-        () => {},
-      );
+      if (!started || outputs.size) resume(audioContext(ENGINE_SAMPLE_RATE));
     };
 
     const stopOutput = (id: number) => {
@@ -60,6 +75,7 @@ export class AudioService extends Service {
         output.node.disconnect();
       }
       outputs.delete(id);
+      suspendWhenIdle();
     };
 
     const startOutput = async (
@@ -70,6 +86,7 @@ export class AudioService extends Service {
       sampleRate: number,
     ) => {
       stopOutput(id);
+      clearTimeout(idleTimer);
       const output: Output = { node: null, stopped: false };
       outputs.set(id, output);
       try {
@@ -86,7 +103,7 @@ export class AudioService extends Service {
           lastPeak = event.data.peak;
         };
         output.node.connect(audio.destination);
-        if (audio.state === 'suspended') audio.resume().catch(() => {});
+        resume(audio);
       } catch (error) {
         console.warn('[browser-lite] audio not available:', error);
       }
@@ -100,7 +117,7 @@ export class AudioService extends Service {
         // The worklet may still be reading
         setTimeout(() => {
           if (!ctx.signal.aborted) ctx.module._free(ptr);
-        }, 500);
+        }, STOP_DELAY_MS);
       }
     };
     ctx.onUserGesture(gesture);
@@ -110,6 +127,7 @@ export class AudioService extends Service {
       peak: lastPeak,
     }));
     ctx.signal.addEventListener('abort', () => {
+      clearTimeout(idleTimer);
       for (const id of [...outputs.keys()]) stopOutput(id);
       (context as AudioContext | null)?.close().catch(() => {});
     });
