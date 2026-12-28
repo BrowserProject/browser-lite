@@ -243,8 +243,40 @@ both went from zero to 3001.
 
 ## Long sessions on Linux (2026-12-28)
 
+One next67 engine per host ran for two hours on different shared machines. Ten views
+at a time mixed eight public sites and local fixtures, links, Back, reload, forms,
+downloads, PDF handoff, background timers, animation, video, audio, WebGL, workers
+and sockets. Stopping and restarting the relays restored connectivity. Switching
+host tabs did not hide the page under automation, so the host sent visibility changes
+as in `core/background-test.mjs`. No engine crashed.
+
+| Measurement | Chromium | Firefox |
+| --- | ---: | ---: |
+| Ten-view cycles, including a 20 minute stretch without forced collection | 79 | 77 |
+| Key delivery, median / p95 / max in ms | 6 / 30 / 88 | 13 / 53 / 128 |
+| Click delivery, median / p95 / max in ms | 7 / 23 / 38 | 32.5 / 84 / 370 |
+| Navigation away from an endless script, 39 times, ms | 25 to 145 | 70 to 171 |
+| Peak sampled malloc / JS heap / GPU layer textures, MB | 261 / 11 / 21 | 266 / 11 / 21 |
+| Documents at peak / after closing and GC / after cache release | 85 / 0 to 65 / 0 | 84 / 0 to 64 / 0 |
+| Final malloc in use / WASM memory, MB | 74 / 324 | 73 / 326 |
+| CPU seconds of the whole container in four idle waits of 65 s each | 3.2 to 4.7 | 2.3 to 6.3 |
+
+Input times include Playwright and the console reply (100 and 98 clicks, five keys
+each). Two early Chromium cycles missed the visibility step and the actions after
+it. One Firefox cycle lost its closing log. After closing, the JS heap and layer
+textures measured below 1 MB. No media player, view canvas, worker canvas with
+pixels or page socket stayed. After a minute 20 host workers and five relay
+connections remained. Both ended with zero streams. From cycle seven on, releases
+every third cycle left 68 to 76 MB of malloc in use.
+
+In both hosts on next53 and next67, 50 cacheable SVG images left 50 documents with
+a frame and no URL after closing and GC. Releasing the cache dropped all 50.
+Five batches of ten local views left 43 to 44 MB of malloc after each release.
+
 The core test host kept a blob URL for every favicon. In Chromium and Firefox the favicon
-test left 13 of 13 URLs live, now zero in both (#1200). This was in the test host only.
+test left 13 of 13 URLs live, now zero in both (#1200). The long runs ended with 1052
+and 1032 blob URLs. On next53 and next67, opening and closing 40 tabs with one icon
+each left 40 URLs, now zero on next67. This was in the test host only.
 
 After closing the only view playing Web Audio, the host audio clock advanced 3.49 to
 3.54 s in each of three 3.5 s intervals in both hosts on next53 and next67. With #1203
