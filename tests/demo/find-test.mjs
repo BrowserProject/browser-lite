@@ -127,7 +127,9 @@ check(
   'keyboard focus on the find field has a visible outline',
   await page.evaluate(() => getComputedStyle(document.activeElement).outlineStyle !== 'none'),
 );
-await page.keyboard.type('qwx');
+// Each word in a single input. A pause of 150 ms between Playwright key presses
+// correctly searches the prefix and would count as another search here.
+await page.keyboard.insertText('qwx');
 check('first search counts', await countIs(/^\d+ of 100$/), await count());
 const first = await count();
 await page.keyboard.press('Enter');
@@ -150,7 +152,7 @@ check(
   reopened.count === '' && reopened.searches === 2,
   JSON.stringify(reopened),
 );
-await page.keyboard.type('jvz');
+await page.keyboard.insertText('jvz');
 check('second search counts', await countIs(/^\d+ of 150$/), await count());
 const searches = await page.evaluate(() => window.searches.slice(2));
 check('opened again: only the new text searched', searches.join() === 'jvz', searches.join());
@@ -175,8 +177,20 @@ check(
   JSON.stringify(stale.slice(0, 5)),
 );
 
+// Close with a search still waiting for typing to pause, in the same task as the input.
+const beforeClose = await page.evaluate(() => {
+  const before = window.searches.length;
+  const input = document.getElementById('find-input');
+  input.value = 'qwx';
+  input.dispatchEvent(new InputEvent('input', { bubbles: true }));
+  document.getElementById('find-close').click();
+  return before;
+});
+await page.waitForTimeout(500);
+const late = await page.evaluate((before) => window.searches.slice(before), beforeClose);
+check('closing the bar cancels a pending search', late.length === 0, late.join());
+
 // The highlight of a match that is not selected is yellow, the selected one green to blue
-await page.keyboard.press('Escape');
 await page.evaluate((url) => window.blTest.load(url), new URL('/high', siteURL).href);
 check('page with high lines loaded', (await results.wait('high', 20000)) === '1');
 await page.waitForTimeout(500);

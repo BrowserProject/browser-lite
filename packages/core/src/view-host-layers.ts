@@ -66,9 +66,15 @@ export function hostLayerRequests(value: unknown): HostLayerRequest[] | null {
   return requests;
 }
 
+interface LayerCanvas {
+  canvas: HTMLCanvasElement;
+  motion?: { animation: Animation; start: number };
+}
+
 /** The canvases of the host layers of one view, in the layer of its damage tiles. */
 export class HostLayers {
-  private readonly canvases = new Map<number, HTMLCanvasElement>();
+  private readonly canvases = new Map<number, LayerCanvas>();
+  private visible = true;
 
   constructor(
     private readonly parent: HTMLElement,
@@ -81,17 +87,24 @@ export class HostLayers {
     return this.canvases.size;
   }
 
+  /** Hold the current sample while hidden. Resume on the original timeline of the page. */
+  setVisible(visible: boolean): void {
+    this.visible = visible;
+    for (const { motion } of this.canvases.values())
+      if (motion) motion.animation.startTime = visible ? motion.start : null;
+  }
+
   /** Keeps the canvases of `keep`, makes those of `add` and removes all others. */
   update(keep: readonly number[], add: readonly HostLayerRequest[]): void {
     const wanted = new Set(keep);
     for (const layer of add) wanted.add(layer.key);
-    for (const [key, canvas] of this.canvases) {
+    for (const [key, { canvas }] of this.canvases) {
       if (wanted.has(key)) continue;
       canvas.remove();
       this.canvases.delete(key);
     }
     for (const layer of add) {
-      this.canvases.get(layer.key)?.remove();
+      this.canvases.get(layer.key)?.canvas.remove();
       const canvas = document.createElement('canvas');
       canvas.width = layer.width;
       canvas.height = layer.height;
@@ -102,8 +115,15 @@ export class HostLayers {
         `width:${layer.width}px;height:${layer.height}px;object-fit:none;object-position:0 0;` +
         'transform-origin:0 0;';
       this.parent.append(canvas);
-      this.canvases.set(layer.key, canvas);
-      if (isAnimated(layer)) animate(canvas, layer);
+      const entry: LayerCanvas = { canvas };
+      this.canvases.set(layer.key, entry);
+      if (isAnimated(layer)) {
+        const animation = animate(canvas, layer);
+        const start = layer.start - performance.timeOrigin;
+        animation.startTime = start;
+        if (!this.visible) animation.startTime = null;
+        entry.motion = { animation, start };
+      }
       const offscreen = canvas.transferControlToOffscreen();
       this.worker.postMessage({ blLayer: offscreen, viewId: this.viewId, key: layer.key }, [
         offscreen,
@@ -113,7 +133,7 @@ export class HostLayers {
 
   /** Draws the layers as they show now over a copy of the view drawn at `1 / ratio`. */
   drawOver(context: CanvasRenderingContext2D, ratio: number): void {
-    for (const canvas of this.canvases.values()) {
+    for (const { canvas } of this.canvases.values()) {
       const style = getComputedStyle(canvas);
       context.save();
       context.globalAlpha = Number(style.opacity);
@@ -127,7 +147,7 @@ export class HostLayers {
 
   /** The view is closed. */
   remove(): void {
-    for (const canvas of this.canvases.values()) canvas.remove();
+    for (const { canvas } of this.canvases.values()) canvas.remove();
     this.canvases.clear();
   }
 }
@@ -137,9 +157,9 @@ function isAnimated(layer: HostLayerRequest): layer is HostLayerRequest & HostLa
 }
 
 /** Runs the layer's animation on its canvas (empty until the engine draws into it, so it may run before). */
-function animate(canvas: HTMLCanvasElement, layer: HostLayerAnimation): void {
+function animate(canvas: HTMLCanvasElement, layer: HostLayerAnimation): Animation {
   const { transform } = layer;
-  const animation = canvas.animate(
+  return canvas.animate(
     layer.opacity.map((opacity, index) => ({
       opacity,
       offset: Math.min(1, (layer.times[index] ?? 0) / layer.period),
@@ -151,7 +171,6 @@ function animate(canvas: HTMLCanvasElement, layer: HostLayerAnimation): void {
       fill: 'forwards',
     },
   );
-  animation.startTime = layer.start - performance.timeOrigin;
 }
 
 /** CSS transform of sample `index` (four numbers per sample). */

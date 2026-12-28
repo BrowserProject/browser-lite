@@ -106,6 +106,7 @@ async function run(label, params) {
   check(`${label}: page A shows`, await shows(tab, YELLOW));
 
   // B commits and waits for its stylesheet: A stays in view
+  const beforeB = await tab.evaluate(() => window.blHost.events.length);
   await navigate(tab, '/b');
   check(
     `${label}: page B asks for its stylesheet`,
@@ -118,7 +119,18 @@ async function run(label, params) {
     JSON.stringify(whileHeld),
   );
   release('/slow.css');
-  check(`${label}: page B shows once its stylesheet arrived`, await shows(tab, BLUE, 10000));
+  // A Firefox screenshot can block the worker during CPU paint for 10 s.
+  // Wait for B's paint within the same deadline before reading the displayed pixels.
+  check(
+    `${label}: page B shows once its stylesheet arrived`,
+    await waitFor(async () => {
+      const painted = await tab.evaluate(
+        (from) => window.blHost.events.slice(from).includes('first-paint'),
+        beforeB,
+      );
+      return painted && near(await pixel(tab), BLUE);
+    }, 10000),
+  );
 
   // A stylesheet that never comes: the new page shows after the limit of 4 s
   await navigate(tab, '/never');

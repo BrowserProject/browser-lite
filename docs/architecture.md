@@ -384,7 +384,8 @@ puts the frames the engine thread painted on the CPU into the view canvas (#635)
 reads a view canvas (a screenshot, a tab preview, `drawImage` on the main thread) without waiting
 for page script on the engine thread; Firefox held its main thread up to 10 s on such a read of
 a canvas whose worker was busy and then got an empty canvas. Only `engine.compositing: false`
-leaves the canvases to the engine worker.
+leaves the canvases to the engine worker. There a frame waits to use the canvas until the view
+has handled its arrival and chosen GPU or CPU painting (#1080).
 For CPU frames both the worker and the host fallback use `Module.blPutFrame` (#710). Each
 thread reuses one `ImageData` of the damage size for up to 500 ms between frames and copies
 full rows in one operation from shared memory.
@@ -403,7 +404,9 @@ a small canvas of its own over the view canvas, which keeps its last frame (`Dam
 whole view per frame before). Damage that keeps coming at one place over two tiles or more a frame
 (a pulsing ad placeholder over 12 tiles, a spinner on the corner of 4) gets a region instead, one
 canvas fitted to the damage of its last 16 frames, since every canvas costs the host about the
-same per frame however small it is (#574). The compositor draws all tiles and regions in one
+same per frame however small it is (#574). Only places damaged in this frame ask for one of
+the eight regions. A canvas requested or used in the last 12 frames keeps its slot so a pending
+request can reach the host and come back. The compositor draws all tiles and regions in one
 size of its WebGL canvas, the bounding size of the tiles of the last 2 to 4 seconds, each in the
 top left corner, which is what its host canvas shows (`object-fit: none`): every new size of the
 WebGL canvas reallocates its drawing buffer, which two regions of other sizes did twice a frame
@@ -436,7 +439,9 @@ pulsating dot) is shown by the host browser itself once it stood still for about
 over the view canvas and the tiles, drawn once by the compositor (a scaling layer at the largest
 scale of its animation, like Chromium rasterizes it), whose opacity and transform the host runs as
 a Web Animation sampled from the engine's animation and started at the same time, so its animation
-needs no frame of the engine. Only leaves without effects under ancestors without effects, drawn
+needs no frame of the engine. When the view becomes hidden, setting the animation's start time to
+`null` holds its current sample. Showing it restores the original start time to stay in step with
+the page (#1081). Only leaves without effects under ancestors without effects, drawn
 axis aligned, whose animations run on one timeline, qualify (WebKit adds one animation per property
 of a CSS animation; patch 0132 starts those a layer gets in one commit on one clock reading); a
 transform only if it scales and moves without leaving the layer's clip.
@@ -1316,7 +1321,10 @@ still pauses it (#555). Sound needs a user activation like Chrome's autoplay pol
 that is not muted and Web Audio start only once the user activated the page, which stays so for
 that document (WebCore's `RequiresUserGestureForAudioPlayback` and
 `MediaUserGestureInheritsFromDocument`, patch 0147); without it `play()` rejects with
-`NotAllowedError`, `autoplay` waits and an `AudioContext` stays suspended. The engine numbers its play and pause commands for the host `<video>` and takes the host's `paused` only from a report that names the last of them (#590), so a report still on its way does not undo a newer command. WebCodecs, MediaStream, MediaRecorder, WebRTC and Picture-in-Picture use the host's
+`NotAllowedError`, `autoplay` waits and an `AudioContext` stays suspended. The engine numbers its play and pause commands for the host `<video>` and takes the host's `paused` only from a report that names the last of them (#590), so a report still on its way does not undo a newer command.
+The core reports the end only once the host is paused. In Playwright's WebKit the provisional
+duration of a recording can set `ended` long before playback stops (#1084).
+WebCodecs, MediaStream, MediaRecorder, WebRTC and Picture-in-Picture use the host's
 implementations (#107, #113, #114, #117 to #119); the corresponding services must be enabled.
 The pages see only the cameras and microphones the host has (#647): the capture service sends
 their numbers (`bl_set_capture_devices`, at start, on `devicechange` and after a device opened;

@@ -118,15 +118,18 @@ const hostLayers = (page) =>
  * Frame pixels of the view (base64 RGBA) as the host shows them: the view canvas, the damage tiles
  * and the host layers at their current opacity.
  */
-const shown = (page) =>
-  page.evaluate(() => {
+const shown = (page, pause = false) =>
+  page.evaluate((pause) => {
     const canvas = document.querySelector('canvas[data-bl-view]');
     const probe = document.createElement('canvas');
     probe.width = canvas.width;
     probe.height = canvas.height;
     const context = probe.getContext('2d', { willReadFrequently: true });
     context.drawImage(canvas, 0, 0);
-    for (const over of document.querySelectorAll('[data-bl-tiles] canvas')) {
+    // Damage tiles can arrive after the host layers. Their z-index puts them below.
+    const canvases = [...document.querySelectorAll('[data-bl-tiles] canvas')];
+    canvases.sort((a, b) => Number(a.style.zIndex) - Number(b.style.zIndex));
+    for (const over of canvases) {
       const style = getComputedStyle(over);
       context.save();
       context.globalAlpha = Number(style.opacity);
@@ -141,12 +144,14 @@ const shown = (page) =>
       context.drawImage(over, 0, 0, width, height, 0, 0, width, height);
       context.restore();
     }
+    // Stop the page clock before encoding the picture and sending it through Playwright.
+    if (pause) window.blTest.eval('document.getAnimations().forEach((a) => a.pause())');
     const data = context.getImageData(0, 0, probe.width, probe.height).data;
     let text = '';
     for (let i = 0; i < data.length; i += 0x8000)
       text += String.fromCharCode.apply(null, data.subarray(i, i + 0x8000));
     return { width: probe.width, data: btoa(text) };
-  });
+  }, pause);
 
 // Pixels more than `tolerance` apart in a channel, and the largest difference
 const compare = (a, b, tolerance) => {
@@ -199,12 +204,25 @@ const framesIn = async (page, ms) => {
   return (await page.evaluate(() => window.blTest.framesShown())) - before;
 };
 
+// The layer that stays in the engine must actually have stopped before counting frames.
+async function pauseLayer(page, results, id) {
+  await evalPage(
+    page,
+    `{
+    const animation = document.getElementById('${id}').getAnimations()[0];
+    animation.pause();
+    animation.ready.then(() => console.log('RESULT paused=' + animation.playState));
+  }`,
+  );
+  check(`${id} paused in the page`, (await results.wait('paused', 10000)) === 'paused');
+}
+
 const stack = await startStack();
 const browser = await launch({ args: SWIFTSHADER });
 
 for (const ratio of [1, 2]) {
   const label = `ratio ${ratio}`;
-  const open = async (env) => {
+  const open = async (env, url = siteURL) => {
     const page = await browser.newPage({
       viewport: { width: 800, height: 600 },
       deviceScaleFactor: ratio,
@@ -214,22 +232,22 @@ for (const ratio of [1, 2]) {
     const results = collect(page);
     check(
       `${label}${env ? ` ${env}` : ''}: page loaded`,
-      await openHost(page, stack.app({ url: siteURL, env })),
+      await openHost(page, stack.app({ url, env })),
     );
     await results.wait('ready');
-    return { page, heldCanvases };
+    return { page, heldCanvases, results };
   };
 
   // The reference: every tick of the fading boxes is a frame
-  const { page: reference } = await open('BL_HOST_LAYERS=0');
+  const { page: reference, results: referenceResults } = await open('BL_HOST_LAYERS=0');
   await reference.waitForTimeout(1500);
-  await evalPage(reference, `document.getElementById('veiled').getAnimations()[0].pause()`);
+  await pauseLayer(reference, referenceResults, 'veiled');
   await reference.waitForTimeout(300);
   const referenceFrames = await framesIn(reference, 2000);
   const referenceLayers = (await hostLayers(reference)).length;
   await reference.close();
 
-  const { page, heldCanvases } = await open('');
+  const { page, heldCanvases, results } = await open('');
   let layers = [];
   await waitFor(async () => (layers = await hostLayers(page)).length >= BOXES + 1, 15000, 200);
   await page.waitForTimeout(500);
@@ -243,7 +261,7 @@ for (const ratio of [1, 2]) {
     `${layers.length} host layers, ${covers} covers, the reference ${referenceLayers}`,
   );
   // The placeholder under the translucent layer stays in the frames: paused, nothing else changes them
-  await evalPage(page, `document.getElementById('veiled').getAnimations()[0].pause()`);
+  await pauseLayer(page, results, 'veiled');
   await page.waitForTimeout(300);
   const frames = await framesIn(page, 2000);
   check(
@@ -253,8 +271,7 @@ for (const ratio of [1, 2]) {
   );
 
   // Paused, the layers go back into the frames at the opacity they have now
-  const withLayers = await shown(page);
-  await evalPage(page, 'document.getAnimations().forEach((a) => a.pause())');
+  const withLayers = await shown(page, true);
   await waitFor(async () => (await hostLayers(page)).length === 0, 5000, 100);
   await page.waitForTimeout(500);
   const paused = await shown(page);
@@ -297,6 +314,37 @@ for (const ratio of [1, 2]) {
     JSON.stringify({ before, after }),
   );
 
+  // The first blue box moved up by 30 px. It must be there as soon as the view returns,
+  // before the engine has a chance to send another frame.
+  const resumed = await page.evaluate(async () => {
+    const view = window.blTest.view();
+    const layer = document.querySelector(`[data-bl-tiles="${view.id}"]`);
+    const animation = layer?.querySelector('[data-bl-layer]')?.getAnimations()[0];
+    const start = animation?.startTime;
+    view.setVisible(false);
+    const held = animation?.currentTime;
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    const stopped = held != null && held === animation.currentTime;
+    view.setVisible(true);
+    return {
+      stopped,
+      resumed: start != null && start === animation.startTime,
+      visible: !!layer?.getClientRects().length,
+      pixel: window.blTest.pagePixel(80, 40),
+    };
+  });
+  check(
+    `${label}: a hidden layer stops and returns to the original timeline`,
+    resumed.stopped && resumed.resumed,
+    JSON.stringify(resumed),
+  );
+  const [red, green, blue] = resumed.pixel;
+  check(
+    `${label}: the first picture after showing the view includes its host layers`,
+    resumed.visible && red <= 128 && green <= 160 && blue === 255,
+    JSON.stringify(resumed),
+  );
+
   // An animation that ends puts its layer back for good
   await evalPage(page, `document.querySelector('.box').style.animation = 'none'`);
   await waitFor(async () => (await hostLayers(page)).length === BOXES, 5000, 100);
@@ -313,8 +361,7 @@ for (const ratio of [1, 2]) {
     `${label}: new contents keep the host layers`,
     (await hostLayers(page)).map((layer) => layer.key).join() === keys,
   );
-  const settled = await shown(page);
-  await evalPage(page, 'document.getAnimations().forEach((a) => a.pause())');
+  const settled = await shown(page, true);
   await waitFor(async () => (await hostLayers(page)).length === 0, 5000, 100);
   await page.waitForTimeout(500);
   const end = compare(settled, await shown(page), 3);
@@ -326,8 +373,11 @@ for (const ratio of [1, 2]) {
   await page.close();
 
   // Layers that scale and move: the host runs their transform too
-  const { page: transformReference } = await open('BL_HOST_LAYERS=0');
-  await evalPage(transformReference, `document.getElementById('grows').getAnimations()[0].pause()`);
+  const { page: transformReference, results: transformReferenceResults } = await open(
+    'BL_HOST_LAYERS=0',
+    transformURL,
+  );
+  await pauseLayer(transformReference, transformReferenceResults, 'grows');
   await transformReference.waitForTimeout(1500);
   const transformReferenceFrames = await framesIn(transformReference, 2000);
   await transformReference.close();
@@ -354,7 +404,7 @@ for (const ratio of [1, 2]) {
     moving.length === 2 && moving.every((layer) => layer.transform) && movingCovers === 2,
     JSON.stringify({ moving, covers: movingCovers }),
   );
-  await evalPage(transformed, `document.getElementById('grows').getAnimations()[0].pause()`);
+  await pauseLayer(transformed, transformResults, 'grows');
   await transformed.waitForTimeout(300);
   const transformFrames = await framesIn(transformed, 2000);
   check(
@@ -366,8 +416,7 @@ for (const ratio of [1, 2]) {
   await evalPage(transformed, `document.querySelector('.mw-pulsating-dot').remove()`);
   await waitFor(async () => (await hostLayers(transformed)).length === 1, 5000, 100);
   await transformed.waitForTimeout(300);
-  const hosted = await shown(transformed);
-  await evalPage(transformed, `document.getElementById('disc').getAnimations()[0].pause()`);
+  const hosted = await shown(transformed, true);
   await waitFor(async () => (await hostLayers(transformed)).length === 0, 5000, 100);
   await transformed.waitForTimeout(500);
   const framed = await shown(transformed);

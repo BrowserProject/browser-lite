@@ -53,6 +53,11 @@ export class ViewTiles {
     this.hostLayers = new HostLayers(this.layer, worker, viewId);
   }
 
+  /** The visibility of the view in the engine also controls its host animations. */
+  setVisible(visible: boolean): void {
+    this.hostLayers.setVisible(visible);
+  }
+
   /** The host layers the engine wants now (event `layers`). */
   setHostLayers(keep: readonly number[], add: readonly HostLayerRequest[]): void {
     this.hostLayers.update(keep, add);

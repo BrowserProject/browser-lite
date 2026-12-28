@@ -345,9 +345,14 @@ async function visibility(label, params) {
   const loaded = await app.wait('loaded');
   check(`${label}: page in front visible`, loaded?.[2] === 'visible', JSON.stringify(loaded));
   const viewId = loaded?.[0];
-  await countFrames(app.page);
+  // The page script runs before the engine has painted its first frame.
+  check(
+    `${label}: first frame shows the box`,
+    await waitFor(async () => (await boxRow(app.page)) >= 0, 10000),
+  );
+  const start = (await countFrames(app.page))[viewId] || 0;
   await app.page.waitForTimeout(1000);
-  const visibleFrames = (await countFrames(app.page))[viewId] || 0;
+  const visibleFrames = ((await countFrames(app.page))[viewId] || 0) - start;
   check(
     `${label}: visible, the engine paints`,
     visibleFrames > 5,
@@ -371,30 +376,18 @@ async function visibility(label, params) {
     hiddenFrames === 0,
     `${hiddenFrames} frames in 2.5 s`,
   );
-  // Show the canvas of the hidden view only in the host page: the compositor does not move the
-  // box any more either (animation on the GPU)
+  // Read the complete frame, including the damage tiles. Only give the canvas a size in the
+  // host page so debug.pageRow can read it. The view stays hidden in the engine.
   const hiddenRows = await app.page.evaluate(async () => {
-    const canvas = document.querySelectorAll('canvas[data-bl-view]')[0];
-    canvas.style.display = 'block';
+    const view = window.blTest.views()[0];
+    view.canvas.style.display = 'block';
     const rows = [];
     for (let i = 0; i < 6; i++) {
       await new Promise((resolve) => setTimeout(resolve, 150));
-      const probe = new OffscreenCanvas(canvas.width, canvas.height);
-      const ctx = probe.getContext('2d', { willReadFrequently: true });
-      ctx.drawImage(canvas, 0, 0);
-      const data = ctx.getImageData(
-        0,
-        Math.round((50 * canvas.height) / canvas.getBoundingClientRect().height),
-        canvas.width,
-        1,
-      ).data;
-      let x = -1;
-      for (let p = 0; p < data.length && x < 0; p += 4) {
-        if (data[p] > 200 && data[p + 1] < 80 && data[p + 2] < 80) x = p / 4;
-      }
-      rows.push(x);
+      const row = window.blTest.browser.debug.pageRow(view, 50);
+      rows.push(row.findIndex(([r, g, b]) => r > 200 && g < 80 && b < 80));
     }
-    canvas.style.display = 'none';
+    view.canvas.style.display = 'none';
     return rows;
   });
   check(
@@ -499,6 +492,7 @@ await typing.newTab(`${siteURL}typing`);
 await typing.wait('loaded', 'typing');
 const typingOrigin = await canvasOrigin(typing.page);
 await typing.page.mouse.click(typingOrigin.x + 100, typingOrigin.y + 25);
+check('typing: the click reached the page', !!(await typing.wait('mousedown', null, 10000)));
 // The click is input too: after the pause the hidden view is busy again
 await typing.page.waitForTimeout(2500);
 const chunkTimes = () => typing.results.filter((r) => r[1] === 'chunk').map((r) => Number(r[2]));

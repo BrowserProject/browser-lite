@@ -323,7 +323,9 @@ export class Player {
       paused: video.paused,
       command: this.playCommand,
       stop: this.stop,
-      ended: video.ended,
+      // WebKit can report ended at a provisional WebM duration while still playing.
+      // Passing that on would make the page pause the host before the actual end.
+      ended: video.paused && video.ended,
       readyState: this.readyState(),
       frame: video.readyState >= 2,
       loading: video.networkState === HTMLMediaElement.NETWORK_LOADING,

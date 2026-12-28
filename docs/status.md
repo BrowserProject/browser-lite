@@ -161,9 +161,78 @@ numbers are in decisions 931 to 933, 953, 954 and 966 to 969.
   script, up to the last one, some of it after the load event). Only keeping bytecode between loads
   would save that; a cache of it brought nothing on GitHub's runners (#215) and was never measured on a
   phone.
-- Open: with the warm-up on and `engine.compositing: false` the view often paints on the CPU after the
-  start (5 of 6 runs of `core/compositing-test.mjs`): its first frame seems to come before the WebGL
-  context. The suites run without the warm-up, so CI does not show it.
+- Fixed since: with the warm-up on and `engine.compositing: false`, the first CPU frame could
+  take the view canvas before GPU setup and keep it on the CPU until the view closed (#1080).
+  Chromium fell back in 5 of 12 starts and then none of 12, Firefox in neither set. With an
+  800 ms delay before attachment both took the 2D context in all three starts and after the
+  fix the bitmap renderer in all three.
+
+## Host browsers on Linux (2026-12-28)
+
+`tests/bench/hosts.mjs` (#1088), three rounds of Chromium, Firefox and Playwright's WebKit in
+turn on the same shared machine, 3 CPUs, 4 GB, Xvfb. Median ms of CPU time on the busiest
+browser thread still there at the end of each step. Each run starts a fresh browser, without
+a cached engine. Software graphics, no Apple devices.
+
+| Work | Chromium | Firefox | WebKit |
+|---|---:|---:|---:|
+| Start to engine ready | 549 | 1300 | 938 |
+| First page, 500 rows, to first paint | 532 | 263 | 301 |
+| 30 animation frames scrolling 50 px each | 87 | 100 | 104 |
+| 30000 canvas fills and a read | 87 | 125 | 106 |
+| WebGL 2 context, 3000 scissored clears and a read | 19 | 95 | unavailable |
+| Same again on that context | 10 | 59 | unavailable |
+| A 3 s VP8 clip to the end | 154 | 91 | 168 |
+| Warm JS loop, 3 million integer steps | 68 | 71 | 63 |
+
+- A control without the engine running, three rounds on another Linux machine: reading the
+  64 MB Wasm file on localhost took 300, 685 and 1165 ms of CPU time, then compiling its bytes
+  took 156, 470 and 150 ms. The engine streams the compilation. Wall times on both machines
+  moved with load (Firefox start 2.7 to 5.4 s on the first machine).
+- Firefox spent the WebGL time on its CanvasRenderer thread. In one control the same clears on
+  the host page with the context already made took 70 ms there and 10 in Chromium. WebKit has
+  WebGL on that page but none in the engine worker. The clip reached 74 frames in WebKit after
+  #1084. Before it stopped too early in all five runs.
+- Host keydown to page keydown, median of 15, wall ms at 1 ms resolution. Right after first
+  paint 1, 885 and 178 ms (Firefox 167 to 1197). A second burst after 1.2 s, 50 ms apart,
+  took 0, 1 and 1 ms. The first keys could wait for deferred code (#1089). In a further
+  three rounds alternating the original split with one including the keyboard recording, the
+  first burst in Firefox went from 292 to 388 ms to 1 ms in each run, WebKit from 183 to
+  399 ms to 0 or 1 ms. Chromium stayed at 0 or 1 ms.
+- Back to the first page in Firefox also waited for chunks (#1089). Three alternating runs
+  of `hover-history` on the same machine, from the call to the first persisted `pageshow`,
+  took 782, 229 and 11 ms with the keyboard recording alone. Including Back took 8, 13 and
+  16 ms. The second Back in each run took 6 to 10 ms.
+
+## Firefox sweeps on Linux (2026-12-28)
+
+Three runs under Xvfb of each of 155 core and 48 demo scripts, including their usual skips.
+The runs used shared machines, with different builds as fixes landed. Of 609 runs,
+57 failed in 41 scripts. The counts below include failures before a fix.
+
+- Demo failed once in `download-stream`, `find`, `input`, `keyboard-menu`, `shortcut-keys`, `tab-swipe`,
+  `toolbar-focus`, `ui`.
+- Core failed three times in `background`, `host-layers`.
+- Core failed twice in `accessibility-pointer`, `audio`, `hover-history`, `images`, `media`,
+  `memory-release`, `navigation-stops-script`, `network`, `paint-holding`, `request-start`, `smoke`,
+  `websocket-tls`.
+- Core failed once in `abort-signal-gc`, `capture-devices`, `clipboard`, `compositing`, `damage`,
+  `dialogs`, `frame-pause`, `hidden-page-paint`, `images-layers`, `left-page-gc`, `regexp`,
+  `scroll-anchoring`, `scrollbar`, `stack`, `stuck-tile`, `warm-up`, `webgl-frames`, `webrtc`,
+  `worker-load`.
+
+The focused runs of the corrected demo tests and of `accessibility-pointer`, `clipboard`,
+`compositing`, `media`, `network`, `paint-holding`, `smoke` and `websocket-tls` passed in Firefox.
+A container without sound failed `audio`, `webrtc` and one `smoke`. All passed with a sound
+output. One `warm-up` fetched two emoji shards.
+
+The local load average reached 117 on ten CPUs. In one run a 3 s image animation took 20 s.
+In `hover-history` the first restore came after the 10 s limit twice. On a quieter machine
+with the trial split, `background`, `host-layers`, `hover-history`, `memory-release`,
+`navigation-stops-script` and `request-start` passed. Requests arrived in 2 to 6 ms (limit 50).
+The runs do not establish the cause of every failure. In `damage` one comparison after wheel
+input differed from the full frame in the blurred box by at most two levels per channel
+(4420 pixels).
 
 ## WebGL on phones (2026-12-26)
 
@@ -830,7 +899,8 @@ to 3.78 s on). The Guardian did not scroll in the cost run. The live runs did no
   at about half the rate in that case, since they now share the GPU process with the host's own
   frames; the copy is still as large as the video on screen, not as the reader needs (open). A video
   that ended or paused shows the frame of that time (#903), and `drawImage(video)` in its `seeked` or
-  `ended` event draws it (#904). On an iPhone a page may seek before the first `play()`, as players do to
+  `ended` event draws it (#904). A WebM recording also plays to the end in Playwright's WebKit
+  when the first duration is only an estimate (#1084). On an iPhone a page may seek before the first `play()`, as players do to
   go on at a stored position (#914; before, the video stood still for good), also with Media Source
   (#915), a video that ended plays again from its start, and a playlist with sound goes on by itself
   (#916). A video in fullscreen shows its whole picture like
@@ -2818,6 +2888,8 @@ after resizing and the complex text page were byte identical.
   The tests in Firefox therefore need memory: `storage-test.mjs` ends at its second tab with 3 GB and
   peaks at 3.2 to 3.8 GB with 4 GB, and `demo/ui-test.mjs` runs out of 4 GB near its end, with the
   engines from before and after #890.
+- `demo/zoom-test.mjs` sent an entire view back through Playwright when opening a tab. Firefox
+  used over 6 GB in one content process. The test now returns only the view id (#1082).
 - `storage-test.mjs` in Firefox: `clearStorage()` right after `destroy()` was refused once in 16 runs
   (`NoModificationAllowedError`, 2026-12-25), also seen before #890. Not analysed; probably a file handle
   of a worker that is just ending.
@@ -3056,9 +3128,17 @@ after resizing and the complex text page were byte identical.
   update the widget positions and lay out a frame again, whose `performLayout` aborts on its
   first release assert (the document is in a render tree update). Not reproduced in Chromium, not
   in 6 runs on an iPhone 16 on 2026-11-01 (3 of them with the JIT and the slabs, scrolling).
-- `background-test.mjs` in Firefox with the compositor, "the compositor frame stands still too": the
-  canvas of a hidden view, which nobody sees, is white without the box in about 1 of 30 runs (2 and 3 of 72 in
-  two engines on 2026-12-27). The view is right again when it is shown. Not looked into.
+- Damage regions (#574): moving five animated squares between rows five times left 206 region
+  canvases in Firefox and 1118 in Chromium. A request could include the same key among new and
+  dropped regions. Only current damage asks for a canvas now and recent allocations keep their
+  slots. The same runs stayed at or below the limit of eight.
+- Hidden views in Firefox (#1081): in 5 of 103 runs of the moving box the base canvas alone
+  was white. The box was in the complete frame every time, but in 80 runs its host animation
+  still moved. With the animation held, all six samples of each of 105 hidden frames showed
+  the box at the same position. In the same run all 105 moved after showing the view again
+  (six samples starting after 500 ms). An earlier probe starting after 110 ms missed the box
+  in the first sample of one of 105 runs. The next sample showed it. Disabling host layers
+  did not prevent such misses. The check reads the complete frame including tiles and layers.
 - `background-test.mjs` in Firefox with the compositor: the frames per second of a visible view
   vary between CI runs (4, 13, 27, 37, 47; without the compositor about 50), once below the limit.
   Locally (Firefox 155 under Xvfb, 2026-11-02) 39, 56, 59 and 58 with the compositor against 46 to

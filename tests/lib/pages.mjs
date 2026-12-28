@@ -70,8 +70,10 @@ const sizeWidth = (clip, at) => Math.clz32(clip[at]) - 23;
  * The bytes of a clip of MediaRecorder as a buffer with all its frames in one cluster. Firefox 162
  * begins a new one each second, mostly without a key frame: with Media Source it then drops the rest
  * when the first frame of a cluster comes a little late, also in pages of its own.
+ * For a video without audio, durationMs spaces the frames evenly over that time.
  */
-export function oneCluster(bytes) {
+export function oneCluster(bytes, durationMs) {
+  const times = [];
   const clip = Buffer.from(bytes);
   const parts = [];
   let start = clip.indexOf(CLUSTER);
@@ -95,7 +97,8 @@ export function oneCluster(bytes) {
         if (clip[element] !== SIMPLE_BLOCK && clip[element] !== BLOCK_GROUP) break;
         // The time of a block follows its track number of one byte, a group begins with its block
         const block = clip[element] === BLOCK_GROUP ? at + 1 + sizeWidth(clip, at + 1) : at;
-        clip.writeInt16BE(clip.readInt16BE(block + 1) + time - first, block + 1);
+        if (durationMs) times.push(block + 1);
+        else clip.writeInt16BE(clip.readInt16BE(block + 1) + time - first, block + 1);
         at += size;
       }
       parts.push(clip.subarray(element, at));
@@ -103,6 +106,8 @@ export function oneCluster(bytes) {
     from = end;
     start = next;
   }
+  for (const [index, offset] of times.entries())
+    clip.writeInt16BE(Math.round((index * durationMs) / times.length), offset);
   return parts.length ? Buffer.concat(parts) : clip;
 }
 

@@ -10,6 +10,7 @@
 import {
   BROWSER,
   SWIFTSHADER,
+  TIMEOUT,
   check,
   chromiumOnly,
   collect,
@@ -26,6 +27,7 @@ import {
   timeLimit,
   waitFor,
 } from '../lib/index.mjs';
+import { decodePNG } from '../lib/png.mjs';
 
 timeLimit();
 
@@ -108,13 +110,23 @@ await openHost(
 );
 check('page loaded', (await result('ready')) === '1');
 
+// The script reports ready before WebKit has laid out and painted the page.
+await page.waitForFunction(() => window.blTest.flags.firstPaint, null, { timeout: TIMEOUT });
 const pixelAt = (x, y, target = page) => pagePixel(target, x, y);
+// Read all the colors from a single frame. Like shownPixel, avoid waiting for the
+// worker to answer drawImage in hosts where it may be waiting for us.
+async function rows(target, ys) {
+  if (BROWSER === 'chromium')
+    return target.evaluate((ys) => ys.map((y) => window.blTest.pageRow(y)), ys);
+  const image = decodePNG(await target.screenshot());
+  return ys.map((y) => Array.from({ length: image.width }, (_, x) => image.pixel(x, y)));
+}
+
 // Wait for a frame with content (tiles are painted in the background)
-await waitFor(async () => near(await pixelAt(50, 90), [255, 0, 0]));
+await waitFor(async () => near(await shownPixel(page, 50, 90), [255, 0, 0]));
 await screenshot(page, 'compositing-top');
-const red = await pixelAt(50, 90),
-  green = await pixelAt(130, 90),
-  blue = await pixelAt(210, 90);
+const [colors] = await rows(page, [90]);
+const [red, green, blue] = [50, 130, 210].map((x) => colors[x]);
 check(
   'colors right (red, green, blue)',
   near(red, [255, 0, 0]) && near(green, [0, 255, 0]) && near(blue, [0, 0, 255]),
@@ -358,13 +370,16 @@ check(
 await screenshot(page, 'compositing');
 await page.close();
 
-// Without the compositor: GPU lost, then restored. Afterwards the view paints on the GPU again
-// (not just somehow), without falling back to the CPU.
+// Warm-up can leave a frame ahead of canvas attachment on the engine thread. That frame must
+// not claim the canvas for CPU painting. After GPU loss and restore it paints on the GPU again.
 const gpuPage = await browser.newPage({ viewport: { width: 600, height: 400 } });
 const gpuResults = collect(gpuPage);
 const gpuLogs = gpuResults.logs;
 const gpuLog = (pattern) => gpuLogs.some((line) => pattern.test(line));
-await openHost(gpuPage, stack.app({ url: `${siteURL}gpu`, compositing: '0', log: '1' }));
+await openHost(
+  gpuPage,
+  stack.app({ url: `${siteURL}gpu`, compositing: '0', log: '1', env: 'BL_WARM_UP=1' }),
+);
 check('loaded without the compositor', (await gpuResults.wait('gpuready')) === '1');
 const boxColor = (rgb) =>
   gpuPage.evaluate(
@@ -383,6 +398,7 @@ check(
   'without the compositor: the engine worker paints on the GPU',
   near(box, [255, 0, 0]) &&
     gpuLog(/GPU: Skia paints through WebGL 2/) &&
+    !gpuLog(/frame not brought to the GPU/) &&
     !gpuLog(/Compositor: own thread/),
   JSON.stringify(box),
 );
@@ -473,14 +489,12 @@ async function openFilterPage(query, compositing, env = '') {
     (await filterResults.wait('filterready')) === '1',
   );
   // Tiles painted, transition done, moved layers back on the device pixels
-  await waitFor(async () =>
-    ((await pixelAt(80, 70, filterTab)) || [255]).some((value) => value < 200),
-  );
+  // The middle of the first gradient. An empty read also has channels below 200.
+  await waitFor(async () => near(await shownPixel(filterTab, 80, 70), [128, 140, 128]));
   await filterTab.waitForTimeout(2500);
   return filterTab;
 }
-const filterRows = (target) =>
-  target.evaluate((ys) => ys.map((y) => window.blTest.pageRow(y)), FILTER_ROWS);
+const filterRows = (target) => rows(target, FILTER_ROWS);
 const rowDiff = (a, b) => {
   let max = 0,
     sum = 0,

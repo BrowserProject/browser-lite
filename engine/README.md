@@ -164,7 +164,7 @@ ran before the messages of ports and workers posted before its deadline) comes a
     WebGL 2, the stall log's state; a closing view's host waits for its
     tile jobs and detaches every layer that names it; a view hidden for 10 s releases its tiles), `DamageTiles.cpp` (a frame with a
     small change goes only into the host canvases of the tiles it touches, none on a video hole
-    of `VideoOverlay.cpp`, or of a region fitted to damage that keeps coming there; all drawn in
+    of `VideoOverlay.cpp`, or of one of up to eight regions fitted to recurring damage; all drawn in
     one framebuffer size, `Gpu::FrameSize::SharedByTiles`, each in its top left corner; emptied with a
     transparent bitmap of the canvas's size, `Module.blEmptyCanvas` in `engine-pre.js`, since Safari
     18 keeps showing a canvas after `transferFromImageBitmap(null)` and Samsung Internet the pixels
@@ -261,7 +261,8 @@ The full list is `abi.json`; the rules behind it:
 - Frames: the host transfers each view canvas with `transferControlToOffscreen` to
   `Module.blPresenterWorker()` (`{ blCanvas, viewId }`); the engine shows its frames there on the
   compositor thread, also without WebGL 2 (only `compositing: false` leaves them to the engine
-  thread, #635). Without that canvas, `onEngineFrame` hands
+  thread, #635). The engine worker uses a canvas only after `WebView::canvasAttached` has
+  chosen the painting mode (#1080). Without that canvas, `onEngineFrame` hands
   RGBA pixels in shared memory and `bl_frame_presented` returns the buffer. `onEngineNeedsFrame`
   asks for `bl_frame` at the next animation frame. Both presenters use `blPutFrame` for CPU frames.
   It reuses one `ImageData` per thread while the damage size stays the same, drops it after

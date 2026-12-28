@@ -15,6 +15,7 @@ import {
   serve,
   startStack,
   timeLimit,
+  waitFor,
   watchErrors,
 } from '../lib/index.mjs';
 
@@ -62,6 +63,14 @@ async function focus() {
   );
   return `page:${await results.wait(key, 5000)}`;
 }
+// A Tab out of the page has to reach WebKit and come back to the toolbar first.
+const toolbarFocused = (id) =>
+  waitFor(
+    () =>
+      page.evaluate((id) => !window.blTest.view().focused && document.activeElement?.id === id, id),
+    5000,
+  );
+
 /** The keyboard positions after each of at most `count` presses of key, until the page has it. */
 async function walk(key, count) {
   const seen = [];
@@ -95,7 +104,7 @@ check('Tab from the last button: the first element of the page', forward[entered
 
 // Shift+Tab before the page's first element: back to the menu button
 await page.keyboard.press('Shift+Tab');
-check('Shift+Tab before the first element: the menu button', (await focus()) === 'menu-button');
+check('Shift+Tab before the first element: the menu button', await toolbarFocused('menu-button'));
 
 // The page's last element: Tab goes to the address bar
 await page.keyboard.press('Tab');
@@ -105,7 +114,7 @@ check('Tab: the next element of the page', (await focus()) === 'page:submit');
 await page.keyboard.press('Tab');
 check('Tab: the last element of the page', (await focus()) === 'page:last');
 await page.keyboard.press('Tab');
-check('Tab past the last element: the address bar', (await focus()) === 'address');
+check('Tab past the last element: the address bar', await toolbarFocused('address'));
 
 // F6: from the address bar to the page where its focus was, from the page to the address bar
 const box = await canvasOrigin(page);

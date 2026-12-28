@@ -463,6 +463,7 @@ export class ViewImpl implements View {
     const visible = this.visible && !!this.container && !this.host.pageHidden();
     if (visible === this.engineVisible || !this.alive) return;
     this.engineVisible = visible;
+    this.tiles?.setVisible(visible);
     this.host.module._bl_set_visible(this.id, visible ? 1 : 0);
     if (!visible) this.dropLeftVideos?.();
   }

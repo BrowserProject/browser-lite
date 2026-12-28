@@ -786,15 +786,27 @@ try {
   // of them, not after the whole queue (about 10 locally before)
   await page.evaluate((url) => window.blTest.load(url), `${PAGE_URL}busy-input`);
   const busyStarted = await waitFor(() => /^busy:[2-9]$/.test(window.blTest.view()?.title ?? ''));
-  const doneAtClick = Number(
-    (await page.evaluate(() => window.blTest.view()?.title)).split(':')[1],
-  );
+  // Work keeps running between Playwright commands. Count it at the actual press.
+  await page.evaluate(() => {
+    window.busyAtPress = null;
+    window.addEventListener(
+      'pointerdown',
+      () => {
+        window.busyAtPress = window.blTest.view()?.title;
+      },
+      { capture: true, once: true },
+    );
+  });
   await page.mouse.click(150, 50);
+  const atPress = await page.evaluate(() => window.busyAtPress);
+  const doneAtClick = Number(atPress?.split(':')[1]);
   await waitFor(() => /^clicked:/.test(window.blTest.view()?.title ?? ''));
   const clickedAfter = await page.evaluate(() => window.blTest.view()?.title);
   check(
     'input runs before queued work',
     busyStarted &&
+      /^busy:\d+$/.test(atPress) &&
+      doneAtClick <= 35 &&
       /^clicked:\d+$/.test(clickedAfter) &&
       Number(clickedAfter.split(':')[1]) - doneAtClick <= 4,
     `${doneAtClick} -> ${clickedAfter}`,
@@ -1034,7 +1046,7 @@ try {
   const trapReason = (await crashReasons())[1] ?? '';
   check(
     'crash reason of a trap: error and WebAssembly stack',
-    trapReason.includes('unreachable') && /wasm-function\[\d+\]/.test(trapReason),
+    /\bunreachable\b/i.test(trapReason) && /wasm-function\[\d+\]/.test(trapReason),
     trapReason.slice(0, 600),
   );
   // A crashed browser is destroyed and replaced in the same page, this time with handlers of

@@ -13,7 +13,7 @@
 | `demo/` | the demo UI (`apps/demo`) in Chromium and Firefox: tabs (also the icons of narrow tabs, the remembered icon of each page in the history and the restored tabs, a click in the middle of a narrow tab and the menu of the tab strip, the lists of Back and Forward, single entries removed from the history panel, links dragged out of the page onto the strip and the address bar), cards of the phone layout's tab overview swiped away, the find bar on a long page, Tab and F6 between the toolbar and the page, the context menu from the menu key and Shift+F10, Copy image and Copy video frame at natural size on the host clipboard, spell checking of text fields with its menu items, keys typed right after Ctrl+L or Ctrl+F on a busy page, prompts, dialogs, settings, profile, the host's back and forward, code cache after a restart, restoring without loading, Reload, + and a typed address after an engine crash, a page's fullscreen on a host without element fullscreen like iPhone Safari, downloads that stream into the host browser's downloads, inline PDF and the sandbox (`pdf-test.mjs`, set `BL_PDF_LARGE=1` to also open a 50 MiB file), a start that fails (Try again with the progress of the download, a missing engine folder, a server that accepts no connection), the demo under the documented Content Security Policy | engine build, packages, Playwright | e2e-demo |
 | `examples/` | both [examples](../examples/README.md) in Chromium and Firefox: rendering, relay tokens, own service worker, iframe, strict CSP, Vite build, `npm run relay` | engine build, packages, Playwright | e2e-core |
 | `compat/` | real sites of `sites.txt` (`site-test.mjs`, the check of one site in `site-check.mjs`), informational; `host-crash-test.mjs`: the run goes on after its host browser died; `site-check-test.mjs`: the verdicts of the check and notices for challenges, blocks, site errors and consent screens, also for a page that replaced its console and for a failed host page | engine build, internet | compat |
-| `bench/` | benchmarks to run by hand: `cache-size.html` in the host over HTTPS or localhost (count bytes via keys or individual response lookups), pages for `engine/render.mjs`, `slow-start.mjs` (first and second start of the packaged demo behind a slow link, `shaper.mjs`) | engine build, Playwright | none |
+| `bench/` | benchmarks to run by hand: `cache-size.html` in the host over HTTPS or localhost (count bytes via keys or individual response lookups), pages for `engine/render.mjs`, `slow-start.mjs` (first and second start of the packaged demo behind a slow link, `shaper.mjs`), `hosts.mjs` (the same work in Chromium, Firefox and WebKit on Linux, [measurements](../docs/status.md#host-browsers-on-linux-2026-12-28)) | engine build, Playwright | none |
 | `wpt/` | the web platform tests in the engine against native WebKit, by hand ([wpt/README.md](wpt/README.md)) | engine build, Playwright, checkout of WPT | none |
 
 `lib/` is the shared harness of the browser suites, `fixtures/` holds shared test data (WebAssembly
@@ -71,6 +71,9 @@ starts the engine on a site whose own service worker adds the isolation headers.
 
 The HTTP cache tests simulate clearing during a read, store, open or cleanup, a 304
 racing a replacement and a delayed or failed deletion. Range tests count host reads.
+
+Use `openView` from `lib/host.mjs` to open a tab in a browser test. Returning the view itself
+through Playwright can copy the engine heap (#1082).
 
 The demo session suite checks unchanged snapshots, damaged history and quota pressure.
 Core package tests cover worker handoff and cancellation, video frame pacing, transfer

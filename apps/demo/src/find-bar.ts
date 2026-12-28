@@ -19,9 +19,13 @@ export function initFindBar(options: typeof api): void {
   api = options;
 }
 
-function run(backwards: boolean, again: boolean, view = api.view()): void {
+function cancelPendingSearch(): void {
   clearTimeout(timer);
   timer = undefined;
+}
+
+function run(backwards: boolean, again: boolean, view = api.view()): void {
+  cancelPendingSearch();
   view?.find(input.value, { backwards, again });
 }
 
@@ -65,6 +69,7 @@ export function findAgain(backwards: boolean): void {
 /** Closes the bar and ends the find; the page gets the keyboard unless another field takes it. */
 export function closeFind(focusPage = true): void {
   if (bar.hidden) return;
+  cancelPendingSearch();
   bar.hidden = true;
   count.textContent = '';
   api.view()?.stopFind();
@@ -107,8 +112,7 @@ export function showFindOf(view: View): void {
 export function endFind(view: View): void {
   sessions.delete(view);
   if (view === shown && !bar.hidden) {
-    clearTimeout(timer);
-    timer = undefined;
+    cancelPendingSearch();
     hide();
   }
 }
