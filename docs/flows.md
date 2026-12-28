@@ -48,17 +48,24 @@ captured. Some final captures timed out.
    sought by 0.30 s. Playwright WebKitGTK downloaded the WAV and did not change the
    WebM's paused flag or volume. Its clock stalled, so seeking was inconclusive.
    With #1131 the engine passed the same pause, volume and WAV seek checks.
-5. The [Wikipedia search](#wikipedia-search) check wheeled 625 px at (630,550)
-   as soon as the article heading matched and the body exceeded 800 characters.
-   Seven hosts missed the scroll. On Arabic the host had reported 625 while
-   the article still had zero. After commit the previous scrolling tree could
-   still receive input. Without layers the wheel reached the page before it
-   had any scroll range. With a stylesheet held across the wheel, Chromium
-   and Playwright WebKitGTK reached 625. The engine stayed at zero with either
-   text direction. With #1132 the host, document and visible band agree at
-   625 with and without layers. A separate test after paint found no direction
-   difference before or after the change. The horizontal offset was -230 on
-   a wide right-to-left page and 230 on a left-to-right page in both runs.
+5. [Wikipedia search](#wikipedia-search). Insert the city in local script on the
+   home page, wait 700 ms and press Enter. Wheel 625 px at (630,550) as soon as
+   the heading matches and the body has over 800 characters. Seven hosts missed
+   the scroll. On Arabic the host reported 625 while the article still had zero.
+
+   Repeat in Chromium at 1200 by 780, navigating directly to each article and
+   dispatching one wheel on the canvas at commit. On Arabic, Hebrew, Hindi,
+   Thai, Persian, Korean and Chinese the old scrolling tree received it. The
+   unchanged engine reported 625 before first paint on all seven, but 4 s after
+   paint the articles were at zero. With #1132 both the host and the article
+   reached 625 on all seven. One run per article and engine.
+
+   Without layers the event reached the new page before it had a scroll range.
+   With a stylesheet held across the wheel, Chromium and Playwright WebKitGTK
+   reached 625. The engine stayed at zero with either text direction. With #1132
+   the host, document and visible band agree at 625 with and without layers.
+   After paint a wide page scrolled to -230 horizontally in right-to-left text
+   and 230 in left-to-right text, before and after the change.
 
 ## Open observations by affected site count
 
