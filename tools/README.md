@@ -31,7 +31,7 @@ Scripts for build, packaging and release. The shell scripts load `env.sh` (paths
 | `icu-word-rules.cpp` | ICU's word break rules with Chromium's change, compiled for the engine's ICU data (build step, run in node, #572) |
 | `stack-guards.mjs` | puts a guard into every recursive function of the linked engine that looks for machine stack (build step, #815), with `call-graph.mjs` (calls and vtables of a module) and `recursion.mjs` (functions that every cycle goes through) |
 | `split-engine.mjs` | splits the linked `engine.wasm` into `engine.wasm` and chunks `engine.deferred-<n>.wasm` (build step, #238) |
-| `hot-functions.mjs` | records the engine functions of common pages, including the first keystrokes, into `engine/hot-functions.txt` |
+| `hot-functions.mjs` | records the engine functions of common pages, including the first keystrokes and Back, into `engine/hot-functions.txt` |
 | `hot-functions-file.mjs` | reads and writes `engine/hot-functions.txt` and `engine/frequent-functions.txt` |
 | `branch-hints.mjs` | counts the engine's branches on common pages (`branch-counts.mjs`) and the calls of its functions into `engine/branch-hints.txt` and `engine/frequent-functions.txt` |
 | `branch-hints-file.mjs` | reads, writes and applies `engine/branch-hints.txt` |

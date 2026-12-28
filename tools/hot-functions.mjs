@@ -8,7 +8,8 @@
 // needing a chunk: functions newer than the list stay in engine.wasm. The start includes a page
 // with text in Arial and other scripts whose fonts come late (#255: the text goes on without them)
 // and a host with cameras, a microphone and a voice. Also a host without WebGL, which shows the frames
-// of the CPU, and there the end of a page with a form. The desktop presses keys on the local page.
+// of the CPU, and there the end of a page with a form. The desktop types on that page
+// and returns to it with Back.
 // Each part also runs on an emulated iPhone (touch, mobile pages, the demo's iPhone identity),
 // whose code a desktop never runs: without it an iPhone's first start waited 1.3 s for a chunk (#342).
 // The start also includes a page that runs the libraries of the network thread and the image
@@ -131,6 +132,7 @@ const LOCAL = `<!doctype html><title>Local</title><style>body{font:16px sans-ser
 <h1>Local page</h1><p>${'Some text for the first paint of a simple page. '.repeat(30)}</p>
 <img src="image.svg" width="200" height="100"><form><input name="q" value="text"><select><option>a</option></select><button>Go</button></form>
 <table><tr><th>a</th><td>1</td></tr></table>
+<iframe srcdoc="<p>Frame</p>"></iframe>
 <script>
 document.addEventListener('keydown', e => {
   if (e.key === 'a') document.querySelector('input').focus();
@@ -138,6 +140,9 @@ document.addEventListener('keydown', e => {
 document.querySelector('input').oninput = e => {
   if (e.target.value.includes('b')) console.log('Local input received');
 };
+addEventListener('pageshow', e => {
+  if (e.persisted) console.log('Local page restored');
+});
 console.log('Local page %s', 'ready', 1, { a: 1 });
 </script>`;
 // Text in a family and in scripts whose fonts are lazy, in a grid (measured more than once)
@@ -154,7 +159,9 @@ const local = await serve((req, res) => {
       ? '<svg xmlns="http://www.w3.org/2000/svg" width="200" height="100"><rect width="200" height="100" fill="teal"/></svg>'
       : req.url === '/fonts'
         ? FONTS
-        : LOCAL,
+        : req.url === '/away'
+          ? '<!doctype html><script>onpageshow = () => console.log("Local page away")</script>'
+          : LOCAL,
   );
 });
 const fontsPage = new URL('fonts', local.url).href;
@@ -341,13 +348,22 @@ async function record(context, stack, pages, { lateFonts = false, phone = false 
       // The first key reaches the page, the second edits a field. Both have to work
       // before the host has downloaded the deferred chunks.
       await page.evaluate(() => window.blTest.view().focus());
-      const typed = page.waitForEvent('console', {
-        predicate: (msg) => msg.text().includes('Local input received'),
-        timeout: TIMEOUT,
-      });
+      const reported = (text) =>
+        page.waitForEvent('console', {
+          predicate: (msg) => msg.text().includes(text),
+          timeout: TIMEOUT,
+        });
+      const typed = reported('Local input received');
       await page.keyboard.press('a');
       await page.keyboard.press('b');
       await typed;
+      // Back can come before deferred code too. Exercise the cache with a child frame.
+      const away = reported('Local page away');
+      await page.evaluate((url) => window.blTest.load(url), new URL('away', local.url).href);
+      await away;
+      const restored = reported('Local page restored');
+      await page.evaluate(() => window.blTest.view().back());
+      await restored;
     }
     // Scrolling runs the code of lazy content and of the scrolling thread; a tap the touch code
     if (phone) {

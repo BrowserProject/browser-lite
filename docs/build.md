@@ -138,7 +138,8 @@ a thread only waits for its chunk when it needs one
 before that download is through. Whatever the sites run, OpenSSL, curl, nghttp2, SQLite and the
 JPEG, PNG and WebP decoders and the painting on the CPU of hosts without WebGL 2 count as part of the
 start: a local page of the tool uses them (#787). The desktop also sends the first keys to a
-page and edits a field (#1089). Leaving the host page counts too, as no chunk can load then (#907).
+page, edits a field and returns from another page with Back (#1089). Leaving the host page
+counts too, as no chunk can load then (#907).
 Functions no larger than a trampoline (24 bytes) always stay. `--add` only marks what a scenario
 ran as hot in the existing list (the page with text in other scripts whose fonts are held back,
 the page of the libraries, and given addresses):
