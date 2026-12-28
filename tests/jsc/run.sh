@@ -31,6 +31,7 @@ compiles() {
 
 for jit in 0 1; do
 run basics "$here/basics.js"
+run primary-expression "$here/primary-expression.js"
 run calls "$here/calls.js"
 run resizable "$here/resizable.js"
 run calls-gc --slowPathAllocsBetweenGCs=10 "$here/calls.js"

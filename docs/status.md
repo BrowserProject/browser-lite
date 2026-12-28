@@ -1141,6 +1141,10 @@ browser (Safari keeps Cmd+L, T and W for itself).
    [jit.md](jit.md)). In Chromium profiles of GitHub, Corriere and NDTV (2026-12-28),
    JIT compilation and installation together took at most 1.6 % of the busy engine
    thread. The effect is much larger for repeated `new Function` with the same bodies.
+   On those loads, parsing took 10 to 14 %, bytecode generation 6 %, linking 1 to 2 %,
+   the interpreter loop including its inline operations 1 to 7 %, property slow paths 1 to
+   4 % and GC 1 to 5 %. Single tokens ending an expression now take a shorter path in
+   both syntax checking and building the syntax tree (#1041).
 
    Earlier, flat (2026-11-01, weather.com, 13 to 21 s of the engine thread):
    parse and bytecode 1.5 to 1.9 s (8 to 11 %), JS runtime about 2 s, interpreter slow paths 1.2
