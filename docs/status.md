@@ -5,6 +5,17 @@ Where the project stands, what was measured, what is open. Numbers like #142 ref
 
 ## Compatibility checks of 2026-12-28
 
+- In Chromium, next53 and next67 with their matching packages gave the same
+  [site check](../tests/compat/site-check.mjs) verdict on 304 of 310 live URLs
+  (271 hosts, alternating order, median 12 s between starts). Neither crashed.
+  Next53 had 291 loads without a notice and next67 had 287. Four more URLs
+  showed a challenge on next67. Each missed the 60 s limit on three URLs.
+  The `manifest-src` warning disappeared on 28 URLs (#1130).
+- On 281 loads without a notice and with matching titles, median paired CPU
+  change to load was -0.1 % (10th to 90th percentile -18 to +27 %). This counts
+  the busiest renderer worker from host navigation. Of 620 screenshot pairs
+  after load or timeout and after two 800 px wheels, 231 matched exactly.
+  Consent, changing content and late images also changed the pictures.
 - Firefox scroll restoration (#1133). Under load the former test on next61 passed the
   first Back check in 37 of 37 runs. In the 36 with request logs the second request
   for the page came 0.34 to 15.36 s after the request for the other page (median 2.16 s).
