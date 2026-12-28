@@ -46,6 +46,8 @@ const pause = () => new Promise((resolve) => setTimeout(resolve, 200));
   await pause();
   await fetch('/set');
   await pause();
+  await fetch('/unset');
+  await pause();
   document.cookie = 'script=; path=/; expires=Thu, 01 Jan 2015 00:00:00 GMT';
   await pause();
   await cookieStore.delete('store');
@@ -57,6 +59,8 @@ const pause = () => new Promise((resolve) => setTimeout(resolve, 200));
 const site = await serve((request, response) => {
   if (request.url === '/set')
     response.setHeader('Set-Cookie', ['server=4; path=/', 'hidden=5; path=/; HttpOnly']);
+  // The line that deletes a cookie does not say that it was HttpOnly
+  if (request.url === '/unset') response.setHeader('Set-Cookie', 'hidden=; path=/; max-age=0');
   response.writeHead(200, { 'Content-Type': 'text/html' }).end(PAGE);
 });
 

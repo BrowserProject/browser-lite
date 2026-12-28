@@ -274,7 +274,7 @@ index c2ca3443f2..22a03f00e5 100644
 -#endif // PLATFORM(GTK) || PLATFORM(WPE)
 +#endif // PLATFORM(GTK) || PLATFORM(WPE) || PLATFORM(WASM)
 diff --git a/Source/WebCore/html/PermissionsPolicy.cpp b/Source/WebCore/html/PermissionsPolicy.cpp
-index 5417f27897..45d5593ab3 100644
+index ab6cc8cbb..da1e338dd 100644
 --- a/Source/WebCore/html/PermissionsPolicy.cpp
 +++ b/Source/WebCore/html/PermissionsPolicy.cpp
 @@ -51,6 +51,10 @@ static ASCIILiteral toFeatureNameForLogging(PermissionsPolicy::Feature feature)
@@ -288,29 +288,17 @@ index 5417f27897..45d5593ab3 100644
      case PermissionsPolicy::Feature::SpeakerSelection:
          return "SpeakerSelection"_s;
      case PermissionsPolicy::Feature::DisplayCapture:
-@@ -108,6 +112,9 @@ static std::pair<PermissionsPolicy::Feature, StringView> readFeatureIdentifier(S
- 
-     constexpr auto cameraToken { "camera"_s };
-     constexpr auto microphoneToken { "microphone"_s };
+@@ -103,6 +107,9 @@ static const HashMap<String, PermissionsPolicy::Feature>& featureTokenMap()
+     static NeverDestroyed<HashMap<String, PermissionsPolicy::Feature>> featureTokenMap = HashMap<String, PermissionsPolicy::Feature> {
+         { "camera"_s, PermissionsPolicy::Feature::Camera },
+         { "microphone"_s, PermissionsPolicy::Feature::Microphone },
 +#if PLATFORM(WASM)
-+    constexpr auto clipboardReadToken { "clipboard-read"_s };
++        { "clipboard-read"_s, PermissionsPolicy::Feature::ClipboardRead },
 +#endif
-     constexpr auto speakerSelectionToken { "speaker-selection"_s };
-     constexpr auto displayCaptureToken { "display-capture"_s };
-     constexpr auto gamepadToken { "gamepad"_s };
-@@ -138,6 +145,11 @@ static std::pair<PermissionsPolicy::Feature, StringView> readFeatureIdentifier(S
-     } else if (value.startsWith(microphoneToken)) {
-         feature = PermissionsPolicy::Feature::Microphone;
-         remainingValue = value.substring(microphoneToken.length());
-+#if PLATFORM(WASM)
-+    } else if (value.startsWith(clipboardReadToken)) {
-+        feature = PermissionsPolicy::Feature::ClipboardRead;
-+        remainingValue = value.substring(clipboardReadToken.length());
-+#endif
-     } else if (value.startsWith(speakerSelectionToken)) {
-         feature = PermissionsPolicy::Feature::SpeakerSelection;
-         remainingValue = value.substring(speakerSelectionToken.length());
-@@ -215,6 +227,9 @@ static ASCIILiteral defaultAllowlistValue(PermissionsPolicy::Feature feature)
+         { "speaker-selection"_s, PermissionsPolicy::Feature::SpeakerSelection },
+         { "display-capture"_s, PermissionsPolicy::Feature::DisplayCapture },
+         { "gamepad"_s, PermissionsPolicy::Feature::Gamepad },
+@@ -197,6 +204,9 @@ static ASCIILiteral defaultAllowlistValue(PermissionsPolicy::Feature feature)
          return "*"_s;
      case PermissionsPolicy::Feature::Camera:
      case PermissionsPolicy::Feature::Microphone:

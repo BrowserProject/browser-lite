@@ -1,0 +1,113 @@
+diff --git a/Source/WebCore/platform/network/curl/CookieJarDB.cpp b/Source/WebCore/platform/network/curl/CookieJarDB.cpp
+index 0e0b21d7088..511c81fb6d3 100644
+--- a/Source/WebCore/platform/network/curl/CookieJarDB.cpp
++++ b/Source/WebCore/platform/network/curl/CookieJarDB.cpp
+@@ -86,6 +86,8 @@ WTF_MAKE_TZONE_ALLOCATED_IMPL(CookieJarDB);
+     "SELECT domain FROM Cookie WHERE ((domain = ?) OR (domain GLOB ?));"_s
+ #define CHECK_EXISTS_HTTPONLY_COOKIE_SQL \
+     "SELECT name FROM Cookie WHERE (name = ?) AND (domain = ?) AND (path = ?) AND (httponly = 1);"_s
++#define SELECT_SECURE_COOKIES_SQL \
++    "SELECT domain, path FROM Cookie WHERE (name = ?) AND (secure = 1);"_s
+ #define SET_COOKIE_SQL \
+     "INSERT OR REPLACE INTO Cookie (name, value, domain, path, expires, size, session, httponly, secure, samesite) "\
+     "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?);"_s
+@@ -201,6 +203,7 @@ bool CookieJarDB::openDatabase()
+     createPrepareStatement(SET_COOKIE_SQL);
+     createPrepareStatement(CHECK_EXISTS_COOKIE_SQL);
+     createPrepareStatement(CHECK_EXISTS_HTTPONLY_COOKIE_SQL);
++    createPrepareStatement(SELECT_SECURE_COOKIES_SQL);
+     createPrepareStatement(DELETE_COOKIE_BY_NAME_DOMAIN_PATH_SQL);
+     createPrepareStatement(DELETE_COOKIE_BY_NAME_DOMAIN_SQL);
+     createPrepareStatement(DELETE_COOKIES_BY_DOMAIN_SQL);
+@@ -569,11 +572,20 @@ bool CookieJarDB::hasHttpOnlyCookie(const String& name, const String& domain, co
+     return statement.step() == SQLITE_ROW;
+ }
+ 
+-// browser-lite: the prefixes count in any case, and only a secure address sets secure cookies
+-// (https://httpwg.org/http-extensions/draft-ietf-httpbis-rfc6265bis.html, 5.7 steps 13, 20 and 21)
++static bool isSecureAddress(const URL& url)
++{
++    return url.protocolIs("https"_s) || url.protocolIs("wss"_s) || SecurityOrigin::isLocalHostOrLoopbackIPAddress(url.host());
++}
++
++// browser-lite: the prefixes count in any case, also at the start of a cookie without a name, which is sent as its value
++// alone, and only a secure address sets secure cookies
++// (https://httpwg.org/http-extensions/draft-ietf-httpbis-rfc6265bis.html, 5.7 steps 13 and 20 to 22)
+ static bool checkSecureCookie(const Cookie& cookie, const URL& url)
+ {
+-    if (cookie.secure && !url.protocolIs("https"_s) && !url.protocolIs("wss"_s) && !SecurityOrigin::isLocalHostOrLoopbackIPAddress(url.host()))
++    if (cookie.secure && !isSecureAddress(url))
++        return false;
++
++    if (cookie.name.isEmpty() && (cookie.value.startsWithIgnoringASCIICase("__Secure-"_s) || cookie.value.startsWithIgnoringASCIICase("__Host-"_s)))
+         return false;
+ 
+     if (cookie.name.startsWithIgnoringASCIICase("__Secure-"_s) && !cookie.secure)
+@@ -586,6 +598,31 @@ static bool checkSecureCookie(const Cookie& cookie, const URL& url)
+     return true;
+ }
+ 
++// browser-lite: an address without TLS leaves secure cookies alone, so nobody on the way replaces them or puts one of the
++// same name before them (the same draft, 5.7 step 16)
++bool CookieJarDB::hidesSecureCookie(const Cookie& cookie)
++{
++    auto withoutDot = [](const String& domain) {
++        return StringView(domain).substring(domain.startsWith('.') ? 1 : 0);
++    };
++    auto covers = [](StringView domain, StringView other) {
++        return other == domain || (other.endsWith(domain) && other[other.length() - domain.length() - 1] == '.');
++    };
++    auto domain = withoutDot(cookie.domain);
++    auto& statement = preparedStatement(SELECT_SECURE_COOKIES_SQL);
++    statement.bindText(1, cookie.name);
++    while (statement.step() == SQLITE_ROW) {
++        auto secureDomain = statement.columnText(0).convertToASCIILowercase();
++        auto securePath = statement.columnText(1);
++        auto other = withoutDot(secureDomain);
++        if (!covers(domain, other) && !covers(other, domain))
++            continue;
++        if (cookie.path.startsWith(securePath) && (cookie.path.length() == securePath.length() || securePath.endsWith('/') || cookie.path[securePath.length()] == '/'))
++            return true;
++    }
++    return false;
++}
++
+ bool CookieJarDB::canAcceptCookie(const Cookie& cookie, const URL& firstParty, const URL& url, CookieJarDB::Source source)
+ {
+     // A public suffix is no cookie domain, except as the host-only domain of the host that is
+@@ -603,6 +640,9 @@ bool CookieJarDB::canAcceptCookie(const Cookie& cookie, const URL& firstParty, c
+     if (!checkCookieAcceptPolicy(firstParty, url))
+         return false;
+ 
++    if (!isSecureAddress(url) && hidesSecureCookie(cookie))
++        return false;
++
+     return true;
+ }
+ 
+@@ -612,9 +652,12 @@ bool CookieJarDB::setCookie(const Cookie& cookie)
+ #if PLATFORM(WASM)
+     // browser-lite: the time is one since 1970, unlike MonotonicTime
+     if (!cookie.session && WallTime::fromRawSeconds(expires / msPerSecond) <= WallTime::now()) {
++        // The line that deletes a cookie need not say that pages never saw it
++        auto deleted = cookie;
++        deleted.httpOnly |= hasHttpOnlyCookie(cookie.name, cookie.domain, cookie.path);
+         bool result = deleteCookieInternal(cookie.name, cookie.domain, cookie.path);
+         if (result && m_changeObserver && m_database.lastChanges())
+-            m_changeObserver(cookie, true);
++            m_changeObserver(deleted, true);
+         return result;
+     }
+ #else
+diff --git a/Source/WebCore/platform/network/curl/CookieJarDB.h b/Source/WebCore/platform/network/curl/CookieJarDB.h
+index f1771c7e182..9bf1237d4a3 100644
+--- a/Source/WebCore/platform/network/curl/CookieJarDB.h
++++ b/Source/WebCore/platform/network/curl/CookieJarDB.h
+@@ -107,6 +107,7 @@ private:
+     bool executeSQLStatement(std::unique_ptr<SQLiteStatement>&&);
+ 
+     bool deleteCookieInternal(const String& name, const String& domain, const String& path);
++    bool hidesSecureCookie(const Cookie&);
+     bool hasHttpOnlyCookie(const String& name, const String& domain, const String& path);
+     bool canAcceptCookie(const Cookie&, const URL& firstParty, const URL&, CookieJarDB::Source);
+     bool checkCookieAcceptPolicy(const URL& firstParty, const URL&);

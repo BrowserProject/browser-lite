@@ -1,6 +1,6 @@
 // Runs the native WTF tests (wtf-tests.cpp, built next to the engine as wtf-tests.js and
-// wtf-tests.wasm) in node. They check fixes of WTF in engine/patches that no page can
-// reach deterministically, for example patch 0046 (RunLoop timer schedule).
+// wtf-tests.wasm) in node. They check what no page can reach deterministically: fixes of WTF, for
+// example the schedule of RunLoop timers (#219), and our own paths.
 //   node tests/engine/wtf-test.mjs [engine-dir]
 import { spawnSync } from 'node:child_process';
 import { existsSync } from 'node:fs';

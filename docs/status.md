@@ -5,7 +5,7 @@ Where the project stands, what was measured, what is open. Numbers like #142 ref
 
 ## Security update of 2026-12-22
 
-- WebKit 2.54.5 (#760), the libraries with security fixes (#761, #762), SameSite cookies (#785) and
+- WebKit 2.54.5 (#760, since 2026-12-28 2.54.6, #1031), the libraries with security fixes (#761, #762), SameSite cookies (#785) and
   BroadcastChannel (#793). The first engine with them sent only one header per request, because curl
   8.24 copies the list WebKit appends to (#784, fixed). The measurements below are from the engines
   before it.
@@ -14,8 +14,8 @@ Where the project stands, what was measured, what is open. Numbers like #142 ref
 - A start without WebGL waited for a chunk with the renewed list of hot functions, main's did not.
   The recorder now starts such a host too, and knows what only a slow start runs (#814).
 - The update drops the stored cookies once: the cookie database has a new schema (#785).
-- Open: the update targets in [security.md](security.md#security-updates) are proposed, not
-  confirmed (#763), and the gaps of SameSite cookies [below](#open-features).
+- The update targets in [security.md](security.md#security-updates) are confirmed (#763). Open: the
+  gaps of SameSite cookies [below](#open-features).
 
 ## Device checks of 2026-12-24
 

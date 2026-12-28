@@ -59,7 +59,7 @@ private:
     int m_key;
 };
 
-// Patch 0046: RedBlackTree::remove() clears the links of the removed node, so it
+// #219: RedBlackTree::remove() clears the links of the removed node, so it
 // holds no CheckedPtr to its former child (which may be deleted before it is
 // inserted again).
 void removedNodeKeepsNoLinks()

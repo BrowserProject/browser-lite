@@ -60,7 +60,7 @@ tools/apply-patches.sh     # reset, then apply engine/patches/*.patch
 
 Rules: small patches, one topic each, the number gives the order. What does not have to be in
 WebKit belongs in `engine/`. Mark changes in WebKit with `PLATFORM(WASM)` or `__EMSCRIPTEN__`;
-fixes of WebKit bugs apply to every platform (patches 0022, 0046) and get a test, in
+fixes of WebKit bugs apply to every platform (for example patch 0022) and get a test, in
 `tests/engine/wtf-tests.cpp` or `skia-tests.cpp` when no page reaches the bug deterministically.
 Porting traps worth knowing: the `EmptyFrameLoaderClient` defaults block everything (policies
 dropped, `canHandleRequest()` false), so the engine has a full client; `ENABLE_FTPDIR=ON` breaks
