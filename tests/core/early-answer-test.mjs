@@ -7,11 +7,10 @@
 //
 //   node tests/core/early-answer-test.mjs [engine-dir]
 import http2 from 'node:http2';
-import path from 'node:path';
 import tls from 'node:tls';
 import { makeCerts } from '../fixtures/certs.mjs';
 import {
-  buildDir,
+  tempDir,
   check,
   collect,
   finish,
@@ -92,7 +91,7 @@ const run = async (kind, url) => {
 })();
 </script>`;
 
-const certs = makeCerts(path.join(buildDir, 'e2e-certs'));
+const certs = makeCerts(tempDir('certs'));
 /** Bytes the server got per upload, by its path. */
 const received = new Map();
 let keptUploads = 0;

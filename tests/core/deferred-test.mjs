@@ -10,11 +10,10 @@
 //   node tests/core/deferred-test.mjs [engine-dir]
 import fs from 'node:fs';
 import http2 from 'node:http2';
-import path from 'node:path';
 import { makeCerts } from '../fixtures/certs.mjs';
 import {
   BROWSER,
-  buildDir,
+  tempDir,
   check,
   chromiumOnly,
   collect,
@@ -80,7 +79,7 @@ const { url: siteURL } = await serve((req, res) => {
   res.writeHead(page ? 200 : 404, { 'Content-Type': 'text/html; charset=utf-8' }).end(page ?? '');
 });
 
-const certs = makeCerts(path.join(buildDir, 'e2e-certs'));
+const certs = makeCerts(tempDir('certs'));
 const secure = http2.createSecureServer(certs.good, (_req, res) =>
   res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }).end(PAGES.simple),
 );

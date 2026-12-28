@@ -14,12 +14,11 @@
 //
 //   node tests/demo/tabs-test.mjs [engine-dir]
 import https from 'node:https';
-import path from 'node:path';
 import { makeCerts } from '../fixtures/certs.mjs';
 import {
   SWIFTSHADER,
   TIMEOUT,
-  buildDir,
+  tempDir,
   canvasOrigin,
   check,
   collect,
@@ -117,7 +116,7 @@ const { url: siteURL } = await serve((req, res) => {
   res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }).end(page);
 });
 // A server with a self-signed certificate: the engine shows its certificate error page
-const certs = makeCerts(path.join(buildDir, 'e2e-certs'));
+const certs = makeCerts(tempDir('certs'));
 const selfSigned = https.createServer(certs.selfSigned, (req, res) =>
   res.writeHead(200).end('never'),
 );

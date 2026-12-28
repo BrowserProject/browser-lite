@@ -8,13 +8,12 @@
 //
 //   node tests/core/http2-stream-limit-test.mjs [engine-dir]
 import http2 from 'node:http2';
-import path from 'node:path';
 import { duplexPair, Transform } from 'node:stream';
 import tls from 'node:tls';
 import { makeCerts } from '../fixtures/certs.mjs';
 import {
   TIMEOUT,
-  buildDir,
+  tempDir,
   check,
   collect,
   finish,
@@ -87,7 +86,7 @@ function envoyResets() {
   });
 }
 
-const certs = makeCerts(path.join(buildDir, 'e2e-certs'));
+const certs = makeCerts(tempDir('certs'));
 const front = tls.createServer({ ...certs.good, ALPNProtocols: ['h2'] }, (socket) => {
   server.connections++;
   const [innerSide, frontSide] = duplexPair();

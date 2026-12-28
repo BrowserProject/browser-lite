@@ -5,10 +5,9 @@
 //
 //   node tests/core/speculation-rules-test.mjs [engine-dir]
 import https from 'node:https';
-import path from 'node:path';
 import { makeCerts } from '../fixtures/certs.mjs';
 import {
-  buildDir,
+  tempDir,
   check,
   collect,
   finish,
@@ -84,7 +83,7 @@ const changes = async () => {
 const prefetched = [];
 const later = [];
 // Only https pages are prefetched
-const certs = makeCerts(path.join(buildDir, 'e2e-certs'));
+const certs = makeCerts(tempDir('certs'));
 const site = https.createServer(certs.good, (request, response) => {
   if (request.headers['sec-purpose'] === 'prefetch') {
     if (request.url.startsWith('/later/'))

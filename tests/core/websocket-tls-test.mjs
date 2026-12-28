@@ -12,13 +12,12 @@ import { subscribe } from 'node:diagnostics_channel';
 import http2 from 'node:http2';
 import https from 'node:https';
 import net from 'node:net';
-import path from 'node:path';
 import { createRelay } from '@browser-lite/server';
 import { authorizeToken } from '@browser-lite/server/token';
 import { WebSocketServer } from 'ws';
 import { makeCerts } from '../fixtures/certs.mjs';
 import {
-  buildDir,
+  tempDir,
   check,
   collect,
   finish,
@@ -212,7 +211,7 @@ function respond(request, response) {
 
 const listen = (server) =>
   new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve(server.address().port)));
-const certs = makeCerts(path.join(buildDir, 'e2e-certs-streams'));
+const certs = makeCerts(tempDir('certs'));
 const http1Server = https.createServer(certs.good, respond).on('upgrade', upgrade);
 http1Server.on('connection', (socket) => connections.set(socket.remotePort, socket));
 const http2Server = http2.createSecureServer(certs.good, respond);

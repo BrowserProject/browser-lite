@@ -6,12 +6,11 @@
 //
 //   node tests/core/performance-timing-test.mjs [engine-dir]
 import http2 from 'node:http2';
-import path from 'node:path';
 import { makeCerts } from '../fixtures/certs.mjs';
 import {
   SWIFTSHADER,
   TIMEOUT,
-  buildDir,
+  tempDir,
   check,
   finish,
   launch,
@@ -36,7 +35,7 @@ addEventListener('load', () => setTimeout(async () => {
 }, 100));
 </script>`;
 
-const certs = makeCerts(path.join(buildDir, 'e2e-certs'));
+const certs = makeCerts(tempDir('certs'));
 // HTTP/2: the fetch after the load goes over the connection of the page
 const server = http2.createSecureServer({ ...certs.good, allowHTTP1: true }, (req, res) => {
   if (req.url === '/second') {

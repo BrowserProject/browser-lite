@@ -1,10 +1,9 @@
 // Shared worker redirects use the policy of the worker script. The page itself has no upgrade policy.
 //   node tests/core/worker-upgrade-test.mjs [engine-dir]
 import https from 'node:https';
-import path from 'node:path';
 import { makeCerts } from '../fixtures/certs.mjs';
 import {
-  buildDir,
+  tempDir,
   check,
   collect,
   finish,
@@ -16,7 +15,7 @@ import {
 
 timeLimit();
 
-const certs = makeCerts(path.join(buildDir, 'e2e-certs'));
+const certs = makeCerts(tempDir('certs'));
 const site = https.createServer(certs.good, (request, response) => {
   if (request.url.startsWith('/worker.js')) {
     if (request.url.endsWith('?upgrade'))

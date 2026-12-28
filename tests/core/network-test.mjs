@@ -25,7 +25,7 @@ import { makeCerts } from '../fixtures/certs.mjs';
 import {
   SWIFTSHADER,
   TIMEOUT,
-  buildDir,
+  tempDir,
   check,
   finish,
   freePort,
@@ -256,7 +256,7 @@ site.on('upgrade', (req, socket, head) => {
 // TLS servers with an own test CA: TLS in the engine (OpenSSL in WASM), HTTPS and WSS. The CA
 // reaches the engine through window.blTestOptions (engine.extraCA). Plus servers with
 // certificates the engine must reject.
-const certs = makeCerts(path.join(buildDir, 'e2e-certs'));
+const certs = makeCerts(tempDir('certs'));
 
 async function secureServer(credentials, label) {
   const server = https.createServer(credentials, (req, res) => {

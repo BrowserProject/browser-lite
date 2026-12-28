@@ -5,10 +5,9 @@
 //
 //   node tests/core/upload-events-test.mjs [engine-dir]
 import http2 from 'node:http2';
-import path from 'node:path';
 import { makeCerts } from '../fixtures/certs.mjs';
 import {
-  buildDir,
+  tempDir,
   check,
   collect,
   evalPage,
@@ -53,7 +52,7 @@ window.uploads = async (how) => {
 console.log('RESULT ready=1');
 </script>`;
 
-const certs = makeCerts(path.join(buildDir, 'e2e-certs'));
+const certs = makeCerts(tempDir('certs'));
 const server = http2.createSecureServer(certs.good);
 server.on('stream', (stream, headers) => {
   stream.on('error', () => {});

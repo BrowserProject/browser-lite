@@ -10,11 +10,10 @@
 //   node tests/core/pending-requests-test.mjs [engine-dir]
 import http2 from 'node:http2';
 import https from 'node:https';
-import path from 'node:path';
 import { makeCerts } from '../fixtures/certs.mjs';
 import {
   TIMEOUT,
-  buildDir,
+  tempDir,
   check,
   collect,
   finish,
@@ -34,7 +33,7 @@ const LIMIT_MS = 5000;
 const CONNECTIONS = 6;
 const ALONE_MS = 4000;
 
-const certs = makeCerts(path.join(buildDir, 'e2e-certs'));
+const certs = makeCerts(tempDir('certs'));
 const page = `<!doctype html><title>Waiting requests</title><script>
 let open = 0;
 // Alone, after the load: every other connection makes curl try the waiting requests again
