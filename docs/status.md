@@ -5,6 +5,11 @@ Where the project stands, what was measured, what is open. Numbers like #142 ref
 
 ## Compatibility checks of 2026-12-28
 
+- Firefox scroll restoration (#1133). In three controlled runs of the former test, missing
+  the link left no Back entry and took 60.3 s from click to timeout. Skipping eviction
+  restored the page from cache and took 20.5 s. Skipping Back left the other page in view
+  and took 20.4 s. Only the first fits the 64 s CI run including startup. CI recorded
+  no intermediate state, so the original cause remains an inference.
 - [AG Grid](flows.md#reading-the-flows) scrolled by the requested 625 px in the unchanged
   engine and Chromium when the wheel targeted a visible data cell.
 - A wheel after commit waits for the new layout (#1132). The early wheel and the comparison
