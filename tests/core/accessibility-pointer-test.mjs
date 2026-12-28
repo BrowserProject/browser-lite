@@ -146,10 +146,23 @@ const drag = async (pointer, [x, y], [toX, toY]) => {
 const { mouse } = tab;
 const gestures = {
   'a mouse that moves': async () => {
-    await mouse.move(60, 40);
-    await mouse.move(300, 160, { steps: 8 });
-    await mouse.move(300, 290, { steps: 4 });
-    await mouse.move(200, 600, { steps: 2 });
+    // Give the engine each move before sending the next. Under load the host can
+    // coalesce intermediate points differently on the two passes.
+    let x = 60;
+    let y = 40;
+    await mouse.move(x, y);
+    for (const [toX, toY, steps] of [
+      [300, 160, 8],
+      [300, 290, 4],
+      [200, 600, 2],
+    ]) {
+      for (let i = 1; i <= steps; i++) {
+        await page('seen.length');
+        await mouse.move(x + ((toX - x) * i) / steps, y + ((toY - y) * i) / steps);
+      }
+      x = toX;
+      y = toY;
+    }
   },
   'a mouse that stays over a menu': () => mouse.move(300, 290),
   'a click at a place of an area': () => mouse.click(60, 40),
@@ -191,7 +204,9 @@ async function record(state, names) {
   await tab.evaluate((state) => window.blTest.browser.setAccessibility(state), state);
   const found = {};
   for (const name of names) {
-    await mouse.move(200, 690);
+    // In a narrow Firefox window Playwright scrolls the browser chrome to reach y=690.
+    // The next move can then be off by the height of the toolbar.
+    await mouse.move(200, 250);
     await load(tab, new URL(`/?${state}${++round}`, url).href);
     await waitFor(
       async () =>
@@ -242,14 +257,12 @@ check(
   'with the support on its elements lie under the pointer',
   await tab.evaluate(() => !!document.elementFromPoint(60, 40).closest('[data-bl-accessibility]')),
 );
-// Playwright's Firefox sends a move with a wrong clientY now and then, also with the support off
-for (let i = 0; i < 2; i++) {
-  const again = names.filter(difference);
-  if (!again.length) break;
-  console.log(`     once more: ${again.join(', ')}`);
-  Object.assign(off, await record('off', again));
-  Object.assign(on, await record('on', again));
-}
+const click = 'a click at a place of an area';
+check(
+  'the click starts at the requested coordinates',
+  off[click].seen.some((line) => line.startsWith('pointermove area 60,40 ')),
+  JSON.stringify(off[click].seen),
+);
 for (const name of names)
   check(
     `${name}: the same ${off[name].seen.length} events`,
