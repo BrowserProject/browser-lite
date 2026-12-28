@@ -77,7 +77,7 @@ mode), the type scale of the system fonts (no font download), spacing, radii, th
 and motion. Every button draws a state layer of `currentColor` (8% hover, 12% pressed) over its
 own color, the icons are inline SVG of `icons.ts` (`currentColor`, one stroke width), hover styles
 only apply with a mouse or trackpad (`(hover: hover) and (pointer: fine)`, a tap leaves no grey circle),
-keyboard focus shows a ring (`:focus-visible`), and tabs, menus, sheets and dialogs appear with
+keyboard focus shows a ring (`:focus-visible`), fields have contrasting outlines (#1119), and tabs, menus, sheets and dialogs appear with
 short transitions that `prefers-reduced-motion` turns off, along with the switch and progress
 animations (#1117). No `backdrop-filter` and no animated
 shadows, for weak phones. The base rules set what Safari 18's own style sheet sets differently

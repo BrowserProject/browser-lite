@@ -192,5 +192,30 @@ check(
   }),
 );
 
+for (const colorScheme of ['light', 'dark']) {
+  await page.emulateMedia({ colorScheme, reducedMotion: 'reduce' });
+  const ratios = await page.evaluate(() => {
+    const luminance = (color) => {
+      const [r, g, b] = color.match(/\d+/g).map((value) => {
+        const c = Number(value) / 255;
+        return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+      });
+      return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    };
+    return ['#address-form', '#setting-search', '#setting-home'].map((selector) => {
+      const style = getComputedStyle(document.querySelector(selector));
+      if (style.borderStyle === 'none' || style.borderColor === 'rgba(0, 0, 0, 0)') return 0;
+      const a = luminance(style.backgroundColor);
+      const b = luminance(style.borderColor);
+      return (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
+    });
+  });
+  check(
+    `${colorScheme}: field outlines have 3:1 contrast`,
+    ratios.every((n) => n >= 3),
+    ratios.join(),
+  );
+}
+
 await browser.close();
 finish();
