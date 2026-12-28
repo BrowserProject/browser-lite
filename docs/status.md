@@ -520,7 +520,7 @@ Real devices on BrowserStack, demo builds of the working tree:
   a right click on one selects it and the menu offers up to 3 corrections and Add to dictionary
   (kept for every view and the next start), the preference `spellcheck` to turn it off (before,
   nothing was checked and the menu had no corrections, #624), clipboard with HTML and files
-  (#126), copy buttons of sites through `navigator.clipboard.writeText()` and `write()` (text
+  (#126), text and HTML together from copy and cut handlers (#1100), copy buttons of sites through `navigator.clipboard.writeText()` and `write()` (text
   and HTML, #469; before, the promise resolved and nothing reached the clipboard), Paste buttons
   of sites through `navigator.clipboard.readText()` and `read()` after Chrome's question (text,
   HTML and PNG, frames with `allow="clipboard-read"`, #587; before, both rejected at once with

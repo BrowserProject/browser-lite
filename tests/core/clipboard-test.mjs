@@ -104,6 +104,16 @@ document.getElementById('readall').onclick = async () => {
   }
 };
 navigator.clipboard.readText().then(() => log('noactivation', 'ok'), (e) => log('noactivation', e.name));
+editor.addEventListener('copy', (e) => {
+  e.preventDefault();
+  e.clipboardData.setData('text/html', '<b>Editor</b>');
+  e.clipboardData.setData('text/plain', 'Editor text');
+});
+editor.addEventListener('cut', (e) => {
+  e.preventDefault();
+  e.clipboardData.setData('text/plain', 'Cut text');
+  e.clipboardData.setData('text/html', '<i>Cut</i>');
+});
 document.addEventListener('copy', () => { log('selection', getSelection().toString()); log('copied', 1); });
 log('ready', 1);
 </script>`;
@@ -253,6 +263,19 @@ check(
   /<i[^>]*>me<\/i>/.test(copied?.html || ''),
   (copied?.html || '').slice(0, 120),
 );
+
+// Editors write both formats in a single event, in either order.
+await page.mouse.click(box.x + 200, box.y + 70);
+await page.keyboard.press('Control+a');
+for (const [key, text, markup] of [
+  ['c', 'Editor text', '<b>Editor</b>'],
+  ['x', 'Cut text', '<i>Cut</i>'],
+]) {
+  await page.keyboard.press(`Control+${key}`);
+  const both = (item) => item?.text === text && item.html?.includes(markup);
+  const item = await hostClipboard(both);
+  check(`Control+${key} keeps both formats from setData`, both(item), JSON.stringify(item));
+}
 
 // 4. The async Clipboard API of the page writes into the real clipboard (copy buttons of sites)
 for (const [id, top, text] of [

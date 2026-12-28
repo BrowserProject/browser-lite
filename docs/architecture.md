@@ -803,7 +803,8 @@ element untrusted drag events with the data and the page a point outside the vie
 there ends the page's drag with the drop effect (`bl_drag` phase 3, `drag-out.ts`, #534). Copy and cut and the page's `navigator.clipboard.writeText()` and `write()`
 put text and HTML on the engine's clipboard, which the host gets as the event `clipboard`
 (handler `clipboardWrite`; the async Clipboard API through `Pasteboard::writeCustomData`,
-patch 0100, #469). A single item with a PNG goes through `onEngineClipboardImage` instead
+patch 0100, #469). Copy and cut handlers that set several formats use the same path to send
+one item with both text and HTML (patch 0430, #1100). A single item with a PNG goes through `onEngineClipboardImage` instead
 (ABI 54, #724). WebCore decodes and encodes the PNG before the host receives it with the text
 and HTML of the same item. The host still decides whether the write is allowed. A page's `navigator.clipboard.read()` and `readText()` in a user activation ask
 the embedder asynchronously (patch 0150, `EditorClient::requestClipboardRead`): frames need the
