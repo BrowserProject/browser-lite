@@ -137,6 +137,17 @@ function setup(t, options, unlock = new MediaUnlock()) {
   return { player, video: player.video, source: sources[0], sent, create, unlock, host };
 }
 
+test('media: reaching a provisional duration while still playing is not the end', (t) => {
+  const { video, sent } = setup(t, {});
+  Object.assign(video, { duration: 0.317, time: 0.317, paused: false, ended: true });
+  video.state(4, 1, 'timeupdate');
+  assert.equal(sent.at(-1).ended, false);
+  Object.assign(video, { duration: 2.917, time: 2.917, paused: true });
+  video.state(4, 1, 'ended');
+  assert.equal(sent.at(-1).ended, true);
+  assert.equal(sent.at(-1).time, 2.917);
+});
+
 test('media: a seek makes a file load that waits for play()', (t) => {
   const { player, video, sent } = setup(t, { preload: 'auto' });
   video.state(1, 1, 'loadedmetadata');

@@ -1279,7 +1279,10 @@ still pauses it (#555). Sound needs a user activation like Chrome's autoplay pol
 that is not muted and Web Audio start only once the user activated the page, which stays so for
 that document (WebCore's `RequiresUserGestureForAudioPlayback` and
 `MediaUserGestureInheritsFromDocument`, patch 0147); without it `play()` rejects with
-`NotAllowedError`, `autoplay` waits and an `AudioContext` stays suspended. The engine numbers its play and pause commands for the host `<video>` and takes the host's `paused` only from a report that names the last of them (#590), so a report still on its way does not undo a newer command. WebCodecs, MediaStream, MediaRecorder, WebRTC and Picture-in-Picture use the host's
+`NotAllowedError`, `autoplay` waits and an `AudioContext` stays suspended. The engine numbers its play and pause commands for the host `<video>` and takes the host's `paused` only from a report that names the last of them (#590), so a report still on its way does not undo a newer command.
+The core reports the end only once the host is paused. In Playwright's WebKit the provisional
+duration of a recording can set `ended` long before playback stops (#1084).
+WebCodecs, MediaStream, MediaRecorder, WebRTC and Picture-in-Picture use the host's
 implementations (#107, #113, #114, #117 to #119); the corresponding services must be enabled.
 The pages see only the cameras and microphones the host has (#647): the capture service sends
 their numbers (`bl_set_capture_devices`, at start, on `devicechange` and after a device opened;

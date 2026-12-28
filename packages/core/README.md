@@ -327,6 +327,7 @@ extension with the global `extension`), `onMessage` and `postMessage`, `storage`
   with copied frames also those it showed that never reached the engine as dropped. Frames
   copied into the engine are read in a module worker (`dist/services/frame-reader-worker.js`,
   started on the first copy; on the main thread without `VideoFrame` or when the worker fails).
+  The end of playback follows the host element stopping, even with an estimated duration.
   A view gets `picture-in-picture` events when one of its videos enters or leaves that window.
   Picture-in-picture needs the host's `requestPictureInPicture` (not in Firefox): without it the
   pages do not see the API.

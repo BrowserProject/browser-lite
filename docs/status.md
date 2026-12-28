@@ -685,7 +685,8 @@ Real devices on BrowserStack, demo builds of the working tree:
   at about half the rate in that case, since they now share the GPU process with the host's own
   frames; the copy is still as large as the video on screen, not as the reader needs (open). A video
   that ended or paused shows the frame of that time (#903), and `drawImage(video)` in its `seeked` or
-  `ended` event draws it (#904). On an iPhone a page may seek before the first `play()`, as players do to
+  `ended` event draws it (#904). A WebM recording also plays to the end in Playwright's WebKit
+  when the first duration is only an estimate (#1084). On an iPhone a page may seek before the first `play()`, as players do to
   go on at a stored position (#914; before, the video stood still for good), also with Media Source
   (#915), a video that ended plays again from its start, and a playlist with sound goes on by itself
   (#916). A video in fullscreen shows its whole picture like
