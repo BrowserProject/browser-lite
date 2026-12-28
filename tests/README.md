@@ -145,6 +145,13 @@ host that has it. `PARITY_UPDATE=1` writes `core/parity-baseline.txt` again, `SI
 `compat/site-test.mjs` are in its head, `SOAK_ROUNDS`/`SOAK_TABS` shorten the two soak tests
 (`core/` and `demo/`, shared pages and procedure in `fixtures/soak.mjs`).
 
+To load the [200 URL sample](compat/sample-2026-12-28.txt) from the comparison of next73
+and next79 with one engine, run from the repository root (online, outside CI):
+
+```bash
+grep '^https://' tests/compat/sample-2026-12-28.txt | SITE_TIMEOUT=60000 xargs -d '\n' node tests/compat/site-test.mjs build/webcore/bin
+```
+
 For navigation and scrolling, `core/wheel-commit-test.mjs` holds the stylesheet across
 a wheel and compares the host, page and pixels. `core/scroll-restore-test.mjs` holds
 part of the document and an image separately to check restoration before load.
