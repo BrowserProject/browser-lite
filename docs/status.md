@@ -1355,6 +1355,10 @@ browser (Safari keeps Cmd+L, T and W for itself).
 - Changing the innermost width of 14 nested auto grids took 24561 intrinsic grid width
   computations, now 92. One style resolution, one layout and 27 grid layouts either way.
   Both widths use the same measurement within a sizing pass (#1050).
+- In 480 generated grids before and after a height change, next53 and next67 gave the
+  same sizes. Native WebKit differed in 141 cases and Chromium in 206. For example,
+  after shrinking a two-column grid from 120 to 90 px high, with 10% padding on the
+  first item, the min-content width grew from 58 to 65 px. Both native browsers kept 58 px.
 - Laying out 8500 items in the last rows of a grid of 32000 auto rows took 485 ms of CPU
   time, now 147 ms. An item no longer scans all earlier content-sized tracks (#1051).
 - Copying runs of script and raw text with SIMD (#1052) cut the time to parse 64 KiB of
