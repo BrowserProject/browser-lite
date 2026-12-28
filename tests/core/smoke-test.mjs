@@ -1034,7 +1034,7 @@ try {
   const trapReason = (await crashReasons())[1] ?? '';
   check(
     'crash reason of a trap: error and WebAssembly stack',
-    trapReason.includes('unreachable') && /wasm-function\[\d+\]/.test(trapReason),
+    /\bunreachable\b/i.test(trapReason) && /wasm-function\[\d+\]/.test(trapReason),
     trapReason.slice(0, 600),
   );
   // A crashed browser is destroyed and replaced in the same page, this time with handlers of
