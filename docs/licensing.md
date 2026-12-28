@@ -58,6 +58,13 @@ The npm packages contain only our BSD-2-Clause code. `@browser-lite/server` depe
 not used ([decisions.md](decisions.md) #201). The demo's build tools (Vite and friends) are dev
 dependencies and not shipped.
 
+Only the demo bundles Mozilla PDF.js (`pdfjs-dist` 6.5.438, Apache-2.0), its Adobe CMaps
+and Foxit fonts (BSD-style), Liberation Sans (GPL-2.0 with the font exception) and the JBIG2
+and OpenJPEG decoders (BSD-style and Apache-2.0). Keep `PDF_NOTICES.txt` at the root of the
+demo build. Vite copies the notices from the pinned package. The fonts are distributed unchanged.
+[Upstream sources](https://github.com/mozilla/pdf.js/tree/v6.5.438).
+The engine and the public npm packages do not bundle PDF.js.
+
 ## Reference: WebkitWasm
 
 [WebkitWasm](https://github.com/theogbob/WebkitWasm) by theogbob (BSD-2-Clause, looked at in

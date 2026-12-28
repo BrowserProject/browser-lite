@@ -14,7 +14,8 @@
     "@browser-lite/core": "0.1.0",
     "@browser-lite/profile": "0.1.0",
     "@browser-lite/transport-wisp": "0.1.0",
-    "@browser-lite/ui": "0.1.0"
+    "@browser-lite/ui": "0.1.0",
+    "pdfjs-dist": "6.5.438"
   },
   "devDependencies": {
     "@browser-lite/server": "0.1.0",

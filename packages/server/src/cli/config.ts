@@ -25,11 +25,12 @@ export interface CliConfig {
 }
 
 // The policy of docs/embedding.md with what the demo's own UI needs: icons of pages and in its style
-// sheet (img-src), the PDF of the print preview (frame-src blob:)
+// sheet (img-src), print preview (frame-src blob:), PDF viewer (hash of the sandbox's
+// boot.js, blob modules and workers)
 const BROWSER_CSP = [
   "default-src 'none'",
-  "script-src 'self' 'wasm-unsafe-eval'",
-  "worker-src 'self'",
+  "script-src 'self' 'wasm-unsafe-eval' blob: 'sha256-QJrJHtRHBE51/gVzYArm6biNzE7GQqh8Y2ay/GR9BLY='",
+  "worker-src 'self' blob:",
   "connect-src 'self'",
   "media-src 'self' blob:",
   "frame-src 'self' blob:",

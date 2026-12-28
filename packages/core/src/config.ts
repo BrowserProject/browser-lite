@@ -46,6 +46,7 @@ export const CORE_ENV = [
   'BL_FEATURES',
   'BL_STORAGE_NAMESPACE',
   'BL_OPFS',
+  'BL_PDF_VIEWER',
   'BL_ERROR_PAGE',
   'BL_EXTRA_CA',
   'BL_LEFT_COMMITS',
@@ -73,6 +74,7 @@ export interface Config {
   handlers: Partial<RequestHandlers>;
   extensions: AttachableHost | null;
   permissions: PermissionStore;
+  pdfViewer: BrowserOptions['pdfViewer'];
   errorPage: string | undefined;
   userAgent: string;
   languages: string[];
@@ -329,6 +331,12 @@ export function resolveConfig(options: BrowserOptions, pageUrl: string): Config 
     invalid('onProgress must be a function');
   if (options.viewLabel !== undefined && typeof options.viewLabel !== 'function')
     invalid('viewLabel must be a function');
+  if (
+    options.pdfViewer !== undefined &&
+    options.pdfViewer !== false &&
+    typeof options.pdfViewer !== 'function'
+  )
+    invalid('pdfViewer must be a function or false');
   const extraCA = optionalString(engine.extraCA, 'engine.extraCA');
   if (extraCA !== undefined && !extraCA.includes('-----BEGIN CERTIFICATE-----'))
     invalid('engine.extraCA must hold PEM certificates');
@@ -343,6 +351,7 @@ export function resolveConfig(options: BrowserOptions, pageUrl: string): Config 
     handlers: handlers(options.handlers),
     extensions: extensions(options.extensions),
     permissions: permissionStore(options.permissions),
+    pdfViewer: options.pdfViewer,
     errorPage: optionalString(options.errorPage, 'errorPage'),
     userAgent: optionalString(options.userAgent, 'userAgent') ?? '',
     languages: languages(options.languages),
@@ -398,6 +407,7 @@ export function engineEnv(
   };
   if (!persistent) result.BL_OPFS = '0';
   if (!config.persistent || !config.httpCache) result.BL_HTTP_CACHE = '0';
+  if (config.pdfViewer) result.BL_PDF_VIEWER = '1';
   if (config.errorPage !== undefined) result.BL_ERROR_PAGE = config.errorPage;
   if (config.debug) result.BL_TEST_HOOKS = '1';
   if (config.log) result.BL_DEBUG = '1';

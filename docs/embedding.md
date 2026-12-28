@@ -187,6 +187,25 @@ export default {
 };
 ```
 
+## Inline PDF
+
+Set `pdfViewer` on `createBrowser` to a `PdfViewer` callback to display inline PDF responses.
+The default (`false`) downloads them. Attachments and download links always use downloads.
+The callback gets a positioned `container` over the view, `view`, `main` (top level), `url`,
+`file` (a promise of the original File, null on transfer failure), `save()` and `signal`.
+Keep the view container positioned. Stop on abort, also on detach. Reattaching mounts the
+viewer again with the same file. Optional returned `find`, `zoom` and `print` methods handle
+commands on the main document. Send search results with `found`. Without a print method
+`view.print()` emits the original PDF. `view.savePage()` saves it without another request.
+
+Treat the file, its name and its links as untrusted. Isolate the renderer from the embedding
+origin, disable PDF scripting and keep navigation inside WebKit. The
+[demo](../apps/demo/README.md#content-security-policy) shows the sandbox and its CSP.
+WebKit makes one request, also for a form result. Display starts after the response
+finishes. There are no extra range requests. The file and the reader's working memory must
+fit on the device. Embedded surfaces follow the frame rectangle and clip. Overlapping page
+elements, rotation and nonrectangular clips are not reproduced by the overlay.
+
 ## Content Security Policy
 
 A policy for the browser page with the relay on the same origin, verified in Chromium with no
@@ -217,7 +236,8 @@ base-uri 'none'; form-action 'self'; frame-ancestors 'self'
   if your UI shows favicons or other images.
 - `serveStatic` sends the policy with your pages (`contentSecurityPolicy`). The command
   `browser-lite-server` does it with those of `SITE_DIR` (`SITE_CSP` changes it); for the demo it
-  adds that `img-src` and `frame-src 'self' blob:` for the PDF of the print preview.
+  adds the [demo directives](../apps/demo/README.md#content-security-policy) for icons, print
+  preview and the PDF sandbox.
 - `frame-ancestors 'self'`: in the iframe mode list the embedding origin instead.
 - If your server sends a CSP header also with `engine.js`, that policy applies to the engine
   workers and needs `'wasm-unsafe-eval'` too (pages' WebAssembly is compiled there).

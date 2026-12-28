@@ -131,6 +131,8 @@ private:
 class FrameLoaderClient final : public WebCore::EmptyFrameLoaderClient {
 public:
     FrameLoaderClient(WebCore::FrameLoader&, WebView&);
+    ~FrameLoaderClient() final;
+    static void updatePDFs(WebView&);
 
 private:
     void dispatchDecidePolicyForNavigationAction(const WebCore::NavigationAction&, const WebCore::ResourceRequest&, const WebCore::ResourceResponse&, WebCore::FormState*, const String&, std::optional<WebCore::NavigationIdentifier>, std::optional<WebCore::HitTestResult>&&, bool, WebCore::NavigationUpgradeToHTTPSBehavior, WebCore::SandboxFlags, WebCore::PolicyDecisionMode, WebCore::FramePolicyFunction&&) final;
@@ -147,6 +149,10 @@ private:
     WebCore::ObjectContentType objectContentType(const URL&, const String& mimeType) final;
     void startDownload(const WebCore::ResourceRequest&, const String& suggestedName, WebCore::FromDownloadAttribute) final;
     void convertMainResourceLoadToDownload(WebCore::DocumentLoader*, const WebCore::ResourceRequest&, const WebCore::ResourceResponse&) final;
+    void detachedFromParent2() final;
+    void closePDF();
+    void startPDF(WebCore::DocumentLoader&);
+    void finishedLoading(WebCore::DocumentLoader*) final;
     void committedLoad(WebCore::DocumentLoader*, const WebCore::SharedBuffer&) final;
     String userAgent(const URL&) const final;
 

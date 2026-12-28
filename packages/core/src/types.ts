@@ -173,6 +173,32 @@ export interface EngineOptions {
   env?: Record<string, string>;
 }
 
+/** Optional integration of a PDF viewer with the main view's search and zoom. */
+export interface PdfControls {
+  /** An empty query ends the search. */
+  find?(text: string, options?: { backwards?: boolean; again?: boolean }): void;
+  zoom?(factor: number): void;
+  /** Print inside the viewer. Without it the view emits print with the original PDF. */
+  print?(): void;
+}
+
+/**
+ * Mount a viewer in the given surface until the signal aborts. The original response resolves
+ * to a file, or null on transfer failure. Treat all content and metadata as untrusted.
+ */
+export type PdfViewer = (request: {
+  container: HTMLElement;
+  view: View;
+  main: boolean;
+  url: string;
+  file: Promise<File | null>;
+  signal: AbortSignal;
+  /** Save the original bytes without a second request. */
+  save(): void;
+  /** Report the main document's search result to the view. */
+  found(result: ViewEvents['find']): void;
+}) => PdfControls | undefined;
+
 /** Options of {@link createBrowser}. */
 export interface BrowserOptions {
   /** Folder URL with engine.js, engine.wasm and engine.data. Must be same-origin. */
@@ -207,6 +233,8 @@ export interface BrowserOptions {
    * runs without scripts and external resources (inline styles and `data:` images only).
    */
   errorPage?: string;
+  /** Display inline PDF responses in views and subframes. Default false (download). */
+  pdfViewer?: PdfViewer | false;
   /**
    * User agent of the pages; default WebKitGTK's on Linux, its mobile one when the host is a phone
    * or tablet (its primary pointer is coarse), which also sets `navigator.platform`.

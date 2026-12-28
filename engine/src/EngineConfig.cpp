@@ -148,6 +148,7 @@ void loadEngineConfig()
         config.serviceWorkerShortTimeout = flag("BL_SW_SHORT_TIMEOUT", false);
     }
     config.features = parseFeatures(getenv("BL_FEATURES"));
+    config.pdfViewer = flag("BL_PDF_VIEWER", false);
     config.opfs = flag("BL_OPFS", true);
     config.httpCache = flag("BL_HTTP_CACHE", true);
     config.storageNamespace = defaultStorageNamespace;

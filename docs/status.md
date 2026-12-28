@@ -522,6 +522,7 @@ to 3.78 s on). The Guardian did not scroll in the cost run. The live runs did no
   a tab discarded under memory pressure, reopened (Ctrl+Shift+T) or from the last session back
   at the scroll position of its page like Chrome, also when the demo or the tab is closed right
   after a scroll (#440, #452, #453),
+  [inline PDFs](embedding.md#inline-pdf) with the demo's sandboxed PDF.js viewer (#1061),
   print to PDF, view source in a tab directly after its page like Chrome (#468), `view-source:`
   addresses as pages with history, also typed into the address bar (#490), XML files and RSS or
   Atom feeds without style information as an XML tree like Chrome (before, their text ran
@@ -1025,9 +1026,8 @@ to 3.78 s on). The Guardian did not scroll in the cost run. The live runs did no
   (`tests/core/screen-geometry-test.mjs`: 14 of its checks failed before, also headed with the
   window at 120,60). `navigator.hardwareConcurrency` is Safari's 4 or 8 for the
   host's processors (it was always 4). The engine's polyfills and the WebAssembly API print as
-  `[native code]` like JSC's builtins. Checked and left as they are: `navigator.plugins` is empty
-  and `pdfViewerEnabled` false (WebKitGTK and Safari list 5 PDF plugins and true), which is
-  honest, since the engine shows no PDFs (#130), and errors thrown inside a polyfill show
+  `[native code]` like JSC's builtins. The [PDF viewer](embedding.md#inline-pdf) option controls
+  `navigator.plugins` and `pdfViewerEnabled` (#1060). Errors thrown inside a polyfill show
   `browser-lite` as the file of their frames in `Error.stack`. `performance.timing` has the
   network phases like Safari (#644).
 - **Browsers and devices** (2026-10-28, real devices through BrowserStack): macOS Safari 18.4

@@ -5,7 +5,7 @@ import type { StartProgress, Transport } from './types.js';
 type Export = (...args: number[]) => number;
 
 /** abiVersion of engine/abi.json this core is written for (checked by tests/contract/abi-test.mjs). */
-export const ENGINE_ABI_VERSION = 61;
+export const ENGINE_ABI_VERSION = 62;
 
 /** Public exports of the engine the core calls (engine/abi.json). */
 const ENGINE_EXPORTS = [
@@ -138,6 +138,7 @@ export interface EngineHooks {
     dirtyHeight: number,
   ) => void;
   onEngineNeedsFrame?: (view: number) => void;
+  onEnginePDFData?: (view: number, id: number, bytes: Uint8Array<ArrayBuffer> | null) => void;
   onEngineDownloadData?: (id: number, bytes: Uint8Array<ArrayBuffer>) => void;
   onEnginePrint?: (view: number, bytes: Uint8Array<ArrayBuffer>, title: string) => void;
   onEngineLeftCommits?: (commits: Uint8Array<ArrayBuffer>) => boolean;

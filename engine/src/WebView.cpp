@@ -865,6 +865,7 @@ static int s_viewHidingItself;
 
 void WebView::renderingUpdateEnded(MonotonicTime start)
 {
+    FrameLoaderClient::updatePDFs(*this);
     m_renderingUpdatedAt = MonotonicTime::now();
     m_renderingUpdateTime = m_renderingUpdatedAt - start;
     if (m_accessibilityTree)

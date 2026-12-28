@@ -2,6 +2,7 @@
 // addresses, local mode, the site (headers, compression, ETag, broken URLs, aborted downloads),
 // /healthz and graceful SIGTERM.
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
@@ -274,7 +275,16 @@ describe('site', () => {
     const policyOf = async (port, urlPath = '/') =>
       (await request(port, urlPath)).headers['content-security-policy'];
     const policy = await policyOf(cli.port);
-    for (const part of ["default-src 'none'", "script-src 'self' 'wasm-unsafe-eval'"])
+    const boot = fs.readFileSync(
+      new URL('../../../apps/demo/src/pdf/boot.js', import.meta.url),
+      'utf8',
+    );
+    const hash = createHash('sha256').update(boot.replaceAll('\r\n', '\n')).digest('base64');
+    for (const part of [
+      "default-src 'none'",
+      `script-src 'self' 'wasm-unsafe-eval' blob: 'sha256-${hash}'`,
+      "worker-src 'self' blob:",
+    ])
       assert.ok(policy.split('; ').includes(part), policy);
     assert.equal(await policyOf(cli.port, '/a.js'), undefined);
     for (const [value, expected] of [

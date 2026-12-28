@@ -3,7 +3,7 @@ import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { coiHeaders, serveStatic } from '@browser-lite/server/static';
-import { defineConfig, type Plugin } from 'vite';
+import { defineConfig, type Plugin, transformWithOxc } from 'vite';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 // Engine build served under /engine/ by the dev server
@@ -14,6 +14,17 @@ const server = process.env.BL_SERVER ?? 'http://localhost:5001';
 // itself
 const swDir = path.dirname(createRequire(import.meta.url).resolve('@browser-lite/core/sw/sw.js'));
 const SW_FILES = ['sw.js', 'media-sw.js', 'download-sw.js', 'cache-sw.js'];
+const pdfRoot = path.dirname(createRequire(import.meta.url).resolve('pdfjs-dist/package.json'));
+const pdfLicenses = [
+  'LICENSE',
+  'cmaps/LICENSE',
+  'standard_fonts/LICENSE_FOXIT',
+  'standard_fonts/LICENSE_LIBERATION',
+  'wasm/LICENSE_JBIG2',
+  'wasm/LICENSE_PDFJS_JBIG2',
+  'wasm/LICENSE_OPENJPEG',
+  'wasm/LICENSE_PDFJS_OPENJPEG',
+];
 // Folder of the engine relative to the page, the same as in src/main.ts
 const engineBase = process.env.VITE_ENGINE_BASE || 'engine/';
 
@@ -21,6 +32,12 @@ const engineBase = process.env.VITE_ENGINE_BASE || 'engine/';
 function browserLite(): Plugin {
   return {
     name: 'browser-lite',
+    async load(id) {
+      const file = path.join(here, 'src/pdf/reader.ts');
+      if (id !== `${file}?source`) return;
+      const { code } = await transformWithOxc(await readFile(file, 'utf8'), file);
+      return `export default ${JSON.stringify(code)}`;
+    },
     configureServer(dev) {
       dev.middlewares.use((req, res, next) => {
         const pathname = new URL(req.url ?? '/', 'http://localhost').pathname;
@@ -51,6 +68,16 @@ function browserLite(): Plugin {
       },
     ],
     async generateBundle() {
+      const notices = await Promise.all(
+        pdfLicenses.map(
+          async (file) => `${file}\n\n${await readFile(path.join(pdfRoot, file), 'utf8')}`,
+        ),
+      );
+      this.emitFile({
+        type: 'asset',
+        fileName: 'PDF_NOTICES.txt',
+        source: `Mozilla PDF.js and resources (pdfjs-dist)\n\n${notices.join('\n\n')}`,
+      });
       for (const fileName of SW_FILES)
         this.emitFile({
           type: 'asset',

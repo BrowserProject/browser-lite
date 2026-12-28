@@ -39,7 +39,9 @@ const { url: siteURL } = await serve((req, res) => {
       })
       .end('a,b\n1,2\n');
   else if (req.url === '/doc.pdf')
-    res.writeHead(200, { 'Content-Type': 'application/pdf' }).end('%PDF-1.4\n%%EOF\n');
+    res
+      .writeHead(200, { 'Content-Type': 'application/pdf', 'Content-Disposition': 'attachment' })
+      .end('%PDF-1.4\n%%EOF\n');
   else res.writeHead(404).end();
 });
 

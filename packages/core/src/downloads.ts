@@ -165,7 +165,7 @@ export class DownloadImpl implements Download {
 }
 
 /** Saves a file with the download of the host browser (a link with `download`). */
-function saveBlob(blob: Blob, filename: string): void {
+export function saveBlob(blob: Blob, filename: string): void {
   const link = document.createElement('a');
   const url = URL.createObjectURL(blob);
   try {
