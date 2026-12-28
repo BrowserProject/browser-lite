@@ -26,6 +26,10 @@ const HEAVY = `<!doctype html><title>Heavy</title><body>Heavy<script>
 const keep = [];
 for (let i = 0; i < 600000; i++) keep.push({ n: i, list: [i, i + 1], name: 'item ' + i });
 for (let i = 0; i < 2000; i++) document.body.append(document.createElement('p'));
+// A cached selector result outside the document tree also goes when the view closes.
+const detached = document.createElement('div');
+detached.innerHTML = '<span></span>';
+detached.querySelectorAll('span');
 console.log('RESULT heavy=loaded');
 </script>`;
 const { url: siteURL } = await serve((req, res) => {

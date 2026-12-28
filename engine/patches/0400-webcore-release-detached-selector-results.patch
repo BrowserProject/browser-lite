@@ -1,0 +1,13 @@
+diff --git a/Source/WebCore/dom/Document.cpp b/Source/WebCore/dom/Document.cpp
+index c2d70ec..21a39a2 100644
+--- a/Source/WebCore/dom/Document.cpp
++++ b/Source/WebCore/dom/Document.cpp
+@@ -939,6 +939,8 @@ void Document::removedLastRef()
+         m_documentElement = nullptr;
+         m_focusNavigationStartingNode = nullptr;
+         m_userActionElements.clear();
++        // Cached lists retain nodes even outside the tree removed below.
++        clearQuerySelectorAllResults();
+         m_asyncNodeDeletionQueue.deleteNodesNow();
+ #if ENABLE(FULLSCREEN_API)
+         fullscreen().clear();
