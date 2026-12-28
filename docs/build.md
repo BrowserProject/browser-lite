@@ -240,6 +240,10 @@ node tools/branch-hints.mjs build/webcore/bin   # writes engine/branch-hints.txt
   `engine/<hash>/` and precompresses everything (`tools/optimize-assets.mjs`); the result is
   `SITE_DIR` of `browser-lite-server` and of the container image (`Dockerfile`). Deploy:
   [apps/demo/deploy/README.md](../apps/demo/deploy/README.md).
+  Before publishing, the script checks the folder hash (including lazy resources), the
+  manifest file list, sizes and SHA256 values, and decodes the Brotli and gzip variants to
+  compare their bytes. To check an unpacked release separately, run
+  `node tools/engine-manifest.mjs engine/<hash> --check`. Verify provenance separately.
 
 ## CI
 

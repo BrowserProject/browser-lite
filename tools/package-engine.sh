@@ -38,7 +38,7 @@ for chunk in "$engine_dir"/engine.deferred-*.wasm; do
 done
 cp -r "$engine_dir/lazy" "$stage/"
 node "$BL_ROOT/tools/optimize-assets.mjs" --strip-only "$stage"
-hash="$( (cd "$stage" && find . -type f | LC_ALL=C sort | xargs sha256sum) | sha256sum | cut -c1-12)"
+hash="$(node "$BL_ROOT/tools/engine-manifest.mjs" "$stage" --hash)"
 
 rm -rf "${out:?}/engine"
 dest="$out/engine/$hash"

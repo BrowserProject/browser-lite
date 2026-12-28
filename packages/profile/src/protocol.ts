@@ -10,7 +10,7 @@ export interface OpenHead {
 /** A file of the profile as the server sent it. */
 export interface ProfileFile {
   path: string;
-  data: Uint8Array;
+  data: Uint8Array<ArrayBuffer>;
 }
 
 /** Error of a writing request. `reason` when another device took over or reset the profile. */
@@ -26,7 +26,7 @@ export class ProfileError extends Error {
 }
 
 /** Joins chunks into one array. */
-export function concat(chunks: readonly Uint8Array[]): Uint8Array {
+export function concat(chunks: readonly Uint8Array[]): Uint8Array<ArrayBuffer> {
   const bytes = new Uint8Array(chunks.reduce((sum, chunk) => sum + chunk.length, 0));
   let offset = 0;
   for (const chunk of chunks) {

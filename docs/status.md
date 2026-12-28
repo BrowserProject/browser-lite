@@ -6,7 +6,7 @@ Where the project stands, what was measured, what is open. Numbers like #142 ref
 ## Release rehearsal of 2026-12-28
 
 - An empty engine script after a successful start now rejects instead of taking the previous
-  factory (#1260). Valid files from different builds still need deployment checks.
+  factory (#1260). Packaging checks for mixed files (#1280).
 - The container health check follows `PORT` (#1261). It needs IPv4 loopback.
 - The examples close the Wisp transport even on a failed start (#1262).
 - A worker that never takes control leaves no listener after timeout or destroy (#1263).
@@ -22,6 +22,39 @@ Where the project stands, what was measured, what is open. Numbers like #142 ref
   SIGTERM with a stream open exited cleanly in 0.73 to 0.91 s. Reconnect after restart worked.
   Measure again with your traffic before setting capacity limits.
 - The [threat model](security.md) distinguishes TLS to the target from TLS to the relay (#1265).
+
+## Demo updates on Linux (2026-12-28)
+
+[Rehearsal](../tests/README.md) on one origin with the relay left running. Packaged
+c5561d22 with next73 and 5724e625 with next79 and deltas. Neither original page offered
+a restart. Manual reload worked in Chromium and Firefox. In Playwright WebKit it lost
+localStorage and IndexedDB even with one window. Each file held all three databases
+(#1282). Same-size cookie changes could also disappear within a second (#1283).
+
+Seconds until first paint and the active page confirmed cookies, storage and service
+worker control. One run per cell on shared machines over localhost. The last row includes
+browser launch. After the first row both sites had the fixes. The folder switch kept the
+draft, playing audio and a 128 KiB download intact. New views and workers worked. Only
+the accepting window restarted. Tabs, Back, visits, bookmarks and settings returned.
+
+| Case | Chromium | Firefox | WebKit |
+| --- | ---: | ---: | ---: |
+| Manual reload from original next73 into fixed next79 | 3.9 | 12.1 | 7.8 |
+| Accept next79 | 6.7 | 8.3 | 9.2 |
+| Accept rollback to next73 | 6.4 | 8.0 | 10.7 |
+| Close without accepting and reopen | 7.2 | 12.2 | 19.5 |
+
+- All three hosts kept a form through a failed update check and reminded again after
+  Later (clock advanced 61 min). With the original builds, Try again recovered the session
+  after failed Wasm requests in 3.8 to 8.6 s and after half a module in 1.8 to 7.7 s
+  (one run per host). The old core got `engine-missing` for a removed URL. Pointed at the
+  new folder it started too (both ABI 63). [Packaging](build.md#packaging) rejected
+  next73 JavaScript in the next79 folder. When the server served the whole next73
+  engine under the next79 URL after packaging, all three browsers loaded it.
+- No persistent JSC bytecode (#215). In Chromium each engine missed V8's cache on first
+  start, then hit its own URL (#237). Across 16 browser launches with these two builds
+  the reported site usage settled at 46466 bytes but the Wasm code cache files grew
+  from 56 to 390 MB in total. The host controls eviction. No immediate cleanup.
 
 ## Demo on short screens (2026-12-28)
 

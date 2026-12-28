@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { beforeEach, test } from 'node:test';
 import { createProfile, statusTexts } from '../dist/index.js';
-import { FakeDir } from './fake-fs.mjs';
+import { FakeDir, FakeFile } from './fake-fs.mjs';
 import { FakeServer } from './fake-server.mjs';
 
 // Memory localStorage shared by the client instances of one test (like one origin)
@@ -80,6 +80,23 @@ test('beforeStart puts the server profile into the directory', async () => {
   assert.deepEqual(profile.prefs('bookmarks'), [{ url: 'https://a.com' }]);
   assert.equal(profile.prefs('settings'), undefined, 'null on the server reads as undefined');
   assert.match(server.device, / on /);
+});
+
+test('a host writing whole buffers gets only the bytes of each profile file', async (t) => {
+  const create = FakeFile.prototype.createWritable;
+  t.mock.method(FakeFile.prototype, 'createWritable', async function () {
+    const stream = await create.call(this);
+    const write = stream.write;
+    stream.write = (data) => write(ArrayBuffer.isView(data) ? data.buffer : data);
+    return stream;
+  });
+  const db = 'indexeddb/v1/https_a.com_0/db/IndexedDB.sqlite3';
+  server.files.set('cookies.db', new TextEncoder().encode('cookies'));
+  server.files.set(db, new TextEncoder().encode('notes'));
+  const dir = new FakeDir();
+  await open().beforeStart(dir);
+  assert.equal(dir.text('cookies.db'), 'cookies');
+  assert.equal(dir.text(db), 'notes');
 });
 
 test('methods work unbound', async () => {
@@ -255,6 +272,28 @@ test('dbLimitKB as a function is read at every sync', { timeout: 10000 }, async 
   await sleep(2100);
   assert.ok(server.files.has('localstorage/https_a.com_0.localstorage'));
   browser.state = 'destroyed';
+});
+
+test('a same-size change in the second of a restore survives restart', async (t) => {
+  const second = 1700000000000;
+  let now = second + 100;
+  t.mock.method(Date, 'now', () => now);
+  const get = FakeFile.prototype.getFile;
+  t.mock.method(FakeFile.prototype, 'getFile', async function () {
+    const file = await get.call(this);
+    return new File([file], file.name, { lastModified: second });
+  });
+  const dir = new FakeDir();
+  server.files.set('cookies.db', new TextEncoder().encode('old'));
+  const path = 'localstorage/https_a.com_0.localstorage';
+  server.files.set(path, new TextEncoder().encode('same'));
+  await open().beforeStart(dir);
+  dir.put('cookies.db', 'new');
+  now += 2000;
+  await open().beforeStart(dir);
+  assert.equal(dir.text('cookies.db'), 'new');
+  assert.equal(text(server.files.get('cookies.db')), 'new');
+  assert.equal(server.log.filter((entry) => entry.startsWith('PUT ')).length, 1);
 });
 
 test('restart catches up on changes that were not uploaded and keeps them', async () => {

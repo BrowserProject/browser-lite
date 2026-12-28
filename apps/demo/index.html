@@ -30,7 +30,12 @@
       <span id="extension-buttons"></span>
       <button type="button" id="menu-button" title="Menu" aria-label="Menu" aria-haspopup="menu" aria-expanded="false" data-icon="menu"></button>
     </div>
-    <div id="profile-notice" role="alert" hidden><span></span><button type="button">Reload</button></div>
+    <div id="profile-notice" class="notice" role="alert" hidden><span></span><button type="button">Reload</button></div>
+    <div id="update-notice" class="notice" role="status" hidden>
+      <span id="update-message">Update available. Save your work and finish downloads before restarting.</span>
+      <button type="button" id="update-restart">Restart</button>
+      <button type="button" id="update-later">Later</button>
+    </div>
     <div id="progress"></div>
   </header>
   <main id="viewport">

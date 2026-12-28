@@ -240,7 +240,7 @@ svg.favicon {
   .settings-actions button,
   .settings-row button,
   .panel-action,
-  #profile-notice button,
+  .notice button,
   #print-preview button:not(.print-close),
   #print-preview a
 ) {
@@ -756,7 +756,7 @@ svg.favicon {
     width var(--medium) var(--ease),
     opacity 0.4s;
 }
-#profile-notice {
+.notice {
   display: flex;
   align-items: center;
   gap: var(--space-3);
@@ -765,10 +765,10 @@ svg.favicon {
   color: var(--notice-fg);
   font-size: var(--text-sm);
 }
-#profile-notice span {
+.notice span {
   flex: 1;
 }
-#profile-notice button {
+.notice button {
   min-height: 32px;
   padding: 0 var(--space-4);
   border-color: currentColor;
@@ -2213,7 +2213,7 @@ svg.favicon {
   body[data-bar="hidden"] {
     --sheet-bottom: var(--keyboard-height, 0px);
   }
-  #profile-notice {
+  .notice {
     order: -1;
   }
   #tabs,

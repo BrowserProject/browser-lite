@@ -63,7 +63,7 @@ let nextWrite = 1;
 /** Writes through opfs-writer.ts: Safari 18 has synchronous access handles only in workers. */
 async function writeInWorker(
   handle: FileSystemFileHandle,
-  data: BufferSource | string,
+  data: ArrayBuffer | string,
 ): Promise<void> {
   const path = await (await navigator.storage.getDirectory()).resolve(handle);
   if (!path) throw new DOMException('File outside the origin private file system', 'NotFoundError');
@@ -89,16 +89,13 @@ async function writeInWorker(
   const current = writer;
   clearTimeout(current.timer);
   const id = nextWrite++;
-  const bytes =
-    typeof data === 'string'
-      ? data
-      : ArrayBuffer.isView(data)
-        ? data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength)
-        : data.slice(0);
   try {
     await new Promise<void>((resolve, reject) => {
       current.pending.set(id, { resolve, reject });
-      current.worker.postMessage({ id, path, data: bytes } satisfies WriteRequest);
+      current.worker.postMessage(
+        { id, path, data } satisfies WriteRequest,
+        typeof data === 'string' ? [] : [data],
+      );
     });
   } finally {
     if (!current.pending.size)
@@ -114,18 +111,20 @@ async function writeInWorker(
 export async function writeFile(
   top: FileSystemDirectoryHandle,
   path: string,
-  data: BufferSource | string,
+  data: Uint8Array | string,
 ): Promise<File> {
   const [dirs, name] = split(path);
   const dir = await folder(top, dirs, true);
   if (!dir) throw new DOMException(`Cannot create ${path}`, 'NotFoundError');
   const handle = await dir.getFileHandle(name, { create: true });
+  // WebKit writes the entire backing buffer of a view. A profile reply holds many files.
+  const bytes = typeof data === 'string' ? data : data.slice().buffer;
   if (typeof handle.createWritable === 'function') {
     const writable = await handle.createWritable();
-    await writable.write(data);
+    await writable.write(bytes);
     await writable.close();
   } else {
-    await writeInWorker(handle, data);
+    await writeInWorker(handle, bytes);
   }
   return handle.getFile();
 }

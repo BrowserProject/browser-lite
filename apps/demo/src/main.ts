@@ -97,6 +97,7 @@ import {
 } from './tabs.js';
 import { installTestHooks, type TestState, withTestOptions } from './test-hooks.js';
 import { setStatus, updateStar } from './toolbar.js';
+import { watchUpdates } from './update.js';
 import { byId, storage } from './util.js';
 import { fitVisualViewport } from './visual-viewport.js';
 import { changeZoom } from './zoom.js';
@@ -536,4 +537,5 @@ if (endedUnexpectedly) {
   if (endedUnexpectedly === 'starting' && startUrl) openOnStart(addressToLoad(startUrl));
   pageEndedUnexpectedly();
 }
+watchUpdates();
 void start(!!endedUnexpectedly);

@@ -8,7 +8,7 @@ import http from 'node:http';
 import path from 'node:path';
 import { after, before, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { launch } from '../../../tests/lib/browser.mjs';
+import { launchProfile } from '../../../tests/lib/browser.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 let server;
@@ -35,7 +35,8 @@ before(async () => {
     }
   });
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
-  browser = await launch();
+  // Playwright WebKit needs a persistent context for OPFS.
+  browser = await launchProfile();
   page = await browser.newPage();
   page.on('pageerror', (error) => console.log('page error:', error.message));
   await page.goto(`http://127.0.0.1:${server.address().port}/`);

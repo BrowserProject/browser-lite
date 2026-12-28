@@ -1,35 +1,71 @@
-// Writes manifest.json next to the engine files of a packaged engine (tools/package-engine.sh):
-// product version, WebKit and Emscripten pins, SHA256 and size of every engine file and what an
-// embedding page needs.
+// The folder name covers engine files and lazy resources. The manifest lists the files
+// for the start and deferred code. Check both before a demo publishes immutable URLs.
 //
-//   node tools/engine-manifest.mjs <engine-folder>
+//   node tools/engine-manifest.mjs <engine-folder> [--hash|--check]
+import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
+import { brotliDecompressSync, gunzipSync } from 'node:zlib';
 import { pins, version } from './pins.mjs';
 
-const dir = process.argv[2];
-if (!dir) {
-  console.error('Usage: engine-manifest.mjs <engine-folder>');
+const [dir, mode = '--write'] = process.argv.slice(2);
+if (!dir || !['--hash', '--check', '--write'].includes(mode)) {
+  console.error('Usage: engine-manifest.mjs <engine-folder> [--hash|--check]');
   process.exit(2);
 }
 
-const files = {};
-// The chunks engine.deferred-<n>.wasm of a split engine (#238)
 const chunks = readdirSync(dir)
   .filter((name) => /^engine\.deferred-\d+\.wasm$/.test(name))
   .sort((a, b) => Number(a.match(/\d+/)) - Number(b.match(/\d+/)));
-for (const name of ['engine.js', 'engine.wasm', ...chunks, 'engine.data']) {
-  const data = readFileSync(path.join(dir, name));
-  files[name] = { sha256: createHash('sha256').update(data).digest('hex'), size: data.length };
+const files = {};
+const hash = createHash('sha256');
+const names = ['engine.js', 'engine.wasm', ...chunks, 'engine.data'];
+if (mode !== '--write') {
+  for (const entry of readdirSync(path.join(dir, 'lazy'), {
+    recursive: true,
+    withFileTypes: true,
+  })) {
+    if (entry.isFile() && !/\.(br|gz|dcz)$/.test(entry.name))
+      names.push(path.relative(dir, path.join(entry.parentPath, entry.name)));
+  }
+  names.sort();
+}
+for (const name of names) {
+  const file = path.join(dir, name);
+  const data = readFileSync(file);
+  const sha256 = createHash('sha256').update(data).digest('hex');
+  if (!name.startsWith('lazy/')) files[name] = { sha256, size: data.length };
+  hash.update(`${sha256}  ./${name}\n`);
+  if (mode === '--check') {
+    for (const [suffix, decode] of [
+      ['.br', brotliDecompressSync],
+      ['.gz', gunzipSync],
+    ]) {
+      if (existsSync(file + suffix) && !decode(readFileSync(file + suffix)).equals(data))
+        throw new Error(`Wrong compressed contents of ${file}${suffix}`);
+    }
+  }
 }
 
-const manifest = {
-  name: 'browser-lite-engine',
-  version,
-  webkit: { tag: pins.WEBKIT_TAG, commit: pins.WEBKIT_COMMIT },
-  emsdk: pins.EMSDK_VERSION,
-  files,
-  requires: { crossOriginIsolated: true, sameOriginScript: true },
-};
-writeFileSync(path.join(dir, 'manifest.json'), `${JSON.stringify(manifest, null, 2)}\n`);
+const id = hash.digest('hex').slice(0, 12);
+const manifestPath = path.join(dir, 'manifest.json');
+if (mode === '--hash') console.log(id);
+else if (mode === '--check') {
+  assert.equal(path.basename(dir), id, 'Wrong engine folder hash');
+  assert.deepEqual(
+    JSON.parse(readFileSync(manifestPath, 'utf8')).files,
+    files,
+    'Wrong engine manifest',
+  );
+} else {
+  const manifest = {
+    name: 'browser-lite-engine',
+    version,
+    webkit: { tag: pins.WEBKIT_TAG, commit: pins.WEBKIT_COMMIT },
+    emsdk: pins.EMSDK_VERSION,
+    files,
+    requires: { crossOriginIsolated: true, sameOriginScript: true },
+  };
+  writeFileSync(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`);
+}
