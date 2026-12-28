@@ -21,6 +21,7 @@ import {
   finish,
   launch,
   load,
+  oneCluster,
   openHost,
   pagePixel,
   recordClip,
@@ -43,6 +44,9 @@ const browser = await launch();
 
 // WebM: 3 s, the canvas always red (the color is checked by "video: frame painted in the page")
 const CLIP = await recordClip(browser, 3);
+// On a busy host a recorded frame can span 2.4 to 2.8 s. MSE keeps that whole
+// frame when removing from 2.5 s. Give just this fixture regular frame times.
+const MSE_CLIP = oneCluster(CLIP, 3000);
 // WebM with alpha: the left half red, the right half transparent
 const ALPHA_CLIP = await recordClip(browser, 2, { transparent: true });
 console.log(
@@ -257,7 +261,7 @@ const video = document.getElementById('video');
 const source = new MediaSource();
 video.src = URL.createObjectURL(source);
 source.addEventListener('sourceopen', async () => {
-  const data = new Uint8Array(await (await fetch('/clip.webm')).arrayBuffer());
+  const data = new Uint8Array(await (await fetch('/mse.webm')).arrayBuffer());
   const buffer = source.addSourceBuffer(type);
   const append = (part) => new Promise((resolve) => { buffer.addEventListener('updateend', resolve, { once: true }); buffer.appendBuffer(part); });
   const middle = Math.floor(data.length / 2) + 7;
@@ -276,8 +280,7 @@ source.addEventListener('sourceopen', async () => {
     if (removed)
       return;
     removed = true;
-    // The end afterwards: that of the last frame before 2.5, which may go past it (Firefox's
-    // MediaRecorder writes long frames now and then)
+    // The end afterwards is that of the last frame that started before 2.5.
     const before = buffer.buffered.end(0).toFixed(2);
     buffer.addEventListener('updateend', () => result('mseremoved', before + '/' + (buffer.buffered.length ? buffer.buffered.end(0).toFixed(2) : 'empty')), { once: true });
     buffer.remove(2.5, Infinity);
@@ -453,6 +456,7 @@ const ranges = [];
 const { url: siteURL } = await serve((req, res) => {
   const files = {
     '/clip.webm': [CLIP, 'video/webm'],
+    '/mse.webm': [MSE_CLIP, 'video/webm'],
     '/stream/clip.m3u8': [CLIP, 'application/vnd.apple.mpegurl'],
     '/stream/hls': [CLIP, 'application/x-mpegURL'],
     '/stream/dash': [CLIP, 'application/dash+xml'],
