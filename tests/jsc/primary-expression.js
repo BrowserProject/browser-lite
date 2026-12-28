@@ -44,12 +44,18 @@ for (const source of [
 const source = part => "function f(x){return [" + part.repeat(100000) + "]}";
 const compact = source("x, ");
 const spaced = source("x ,");
-let fast = Infinity;
-let full = Infinity;
-for (let i = 0; i < 9; i++) {
-    fast = Math.min(fast, checkScriptSyntax(compact));
-    full = Math.min(full, checkScriptSyntax(spaced));
+// Alternate the order and compare adjacent runs. The host may recompile the
+// parser or deschedule the thread during either measurement.
+checkScriptSyntax(compact);
+checkScriptSyntax(spaced);
+const ratios = [];
+for (let i = 0; i < 31; i++) {
+    const first = checkScriptSyntax(i % 2 ? spaced : compact);
+    const second = checkScriptSyntax(i % 2 ? compact : spaced);
+    ratios.push(i % 2 ? second / first : first / second);
 }
-if (fast > 0.85 * full)
-    throw new Error("single identifiers took " + fast + " ms against " + full + " ms");
-print("OK primary-expression " + fast + " ms against " + full + " ms");
+ratios.sort((a, b) => a - b);
+const ratio = ratios[ratios.length >> 1];
+if (ratio > 0.85)
+    throw new Error("single identifiers took " + ratio + " times the full path");
+print("OK primary-expression " + ratio);
