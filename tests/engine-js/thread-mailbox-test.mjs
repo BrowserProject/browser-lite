@@ -34,7 +34,10 @@ const BOXES = [160, 176];
 const [NONE, PENDING, RECEIVED] = [0, 1, 2];
 const [CLOSED, RESTING] = [0, 2];
 
-const macros = (text) => text.replaceAll('{{{ C_STRUCTS.pthread.waiting_async }}}', String(OPEN));
+const macros = (text) =>
+  text
+    .replaceAll('{{{ C_STRUCTS.pthread.waiting_async }}}', String(OPEN))
+    .replaceAll('{{{ CMD_CHECK_MAILBOX }}}', "'checkMailbox'");
 
 // A browser whose run loop sleeps through every answer until it goes round for another reason, at the
 // thread `self`: after(call) is a call for which it goes round
@@ -101,7 +104,6 @@ function library({ userAgent, self, words, check, post, browser }) {
     Int32Array,
     SharedArrayBuffer,
     MessageChannel,
-    CMD_CHECK_MAILBOX: 'checkMailbox',
     ENVIRONMENT_IS_PTHREAD: self !== MAIN,
     ENVIRONMENT_IS_NODE: false,
     HEAP32: words,

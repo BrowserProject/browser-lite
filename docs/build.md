@@ -99,9 +99,9 @@ announces a new Wasm SIMD path.
 | [FontTools 4.69.1](https://github.com/fonttools/fonttools/blob/4.69.1/NEWS.rst) and [Noto Sans Mono 2.015](https://github.com/notofonts/latin-greek-cyrillic/compare/NotoSansMono-v2.014...NotoSansMono-v2.015) | Pages cannot supply the build inputs. The slicer gains layout and color glyph fixes. The 4.60.2 varLib fix concerns a command we do not run. Mono gains combining mark anchors and geometric shapes that take one cell instead of two. |
 | [ICU 79.1](https://github.com/unicode-org/icu/releases/tag/release-79.1) | Keep 78.3. Faster backward line breaking comes with Unicode 18 and CLDR 49. Move the JSC case table (0452), ICU data and break rules, emoji groups and fonts together. |
 | [Fontconfig 2.19](https://gitlab.freedesktop.org/fontconfig/fontconfig/-/blob/2.19.0/NEWS) | Keep 2.17.1. 2.18.4 hardens cache validation and 2.19 bounds font scans and changes family matching and case folding. The cache and scanned fonts come from our build. Web fonts go through WebKit and Skia. |
-| [Meson 1.13](https://mesonbuild.com/Release-notes-for-1-13-0.html) | Build tool only. The new compiler cache and freestanding options are unused. |
+| [Meson 1.13.1](https://mesonbuild.com/Release-notes-for-1-13-0.html) | Passed the SDK 7 build. The new compiler cache and freestanding options are unused. Wait for the next toolchain rebuild. |
 | [Tailscale 1.106.8](https://github.com/tailscale/tailscale/compare/v1.106.7...v1.106.8) | Server setup only. The tag adds machine key types. The stable apt indexes for Ubuntu Noble and Debian Bookworm stop at 1.106.6. |
-| [Emscripten 7.0.5](https://github.com/emscripten-core/emscripten/blob/7.0.5/ChangeLog.md) | 6.0.13 changes export wrapping above 2 GB, 7 changes libc++ headers and OPFS handles, 7.0.1 changes JS constants and fixes the Safari pthread clock. Rebuild all objects to compare. |
+| [Emscripten 7.0.5](https://github.com/emscripten-core/emscripten/blob/7.0.5/ChangeLog.md) | 6.0.13 changes export wrapping above 2 GB, 7 changes libc++ headers and OPFS handles, 7.0.1 changes JS constants and fixes the Safari pthread clock. Keep 6.0.10 after the [trial](status.md#emscripten-7-trial-of-2026-12-28). |
 
 ## JavaScriptCore alone
 

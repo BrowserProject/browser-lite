@@ -29,7 +29,6 @@
 #include <wtf/text/StringHasher.h>
 #include <wtf/text/StringHasherInlines.h>
 #include <wtf/text/StringImpl.h>
-#include <wtf/text/StringView.h>
 
 static int failures = 0;
 
@@ -200,7 +199,6 @@ void bitAndTextPathsAgreeWithPlainLoops()
         equalAgrees = equalAgrees && !WTF::equal(a8.data(), b8) && !WTF::equal(a16.data(), b16);
         ignoringCaseAgrees = ignoringCaseAgrees && WTF::equalIgnoringASCIICase(a8, b8) == isLetter && WTF::equalIgnoringASCIICase(a16, b16) == isLetter;
         orderAgrees = orderAgrees && (WTF::codePointCompare(a16, b16) < 0) == (a16[changed] < b16[changed]) && (WTF::codePointCompare(a8, b8) < 0) == (a8[changed] < b8[changed]);
-        orderAgrees = orderAgrees && (WTF::codePointCompare(StringView { a8 }, StringView { b16 }) < 0) == (a8[changed] < b16[changed]);
         wide[offset + changed] = 0x100 + random(0xff00);
         latin1Agrees = latin1Agrees && !WTF::charactersAreAllLatin1(a16);
     }

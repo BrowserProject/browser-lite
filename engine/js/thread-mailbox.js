@@ -119,9 +119,9 @@ addToLibrary({
     if (targetThread == currThreadId) {
       setTimeout(checkMailbox);
     } else if (ENVIRONMENT_IS_PTHREAD) {
-      postMessage({ targetThread, cmd: CMD_CHECK_MAILBOX });
+      postMessage({ targetThread, cmd: {{{ CMD_CHECK_MAILBOX }}} });
     } else {
-      PThread.pthreads[targetThread]?.postMessage({ cmd: CMD_CHECK_MAILBOX });
+      PThread.pthreads[targetThread]?.postMessage({ cmd: {{{ CMD_CHECK_MAILBOX }}} });
     }
   },
 });
