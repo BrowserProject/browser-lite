@@ -351,7 +351,9 @@ never asks for this kind, the browser UI offers it (the demo: an icon in the add
 A link clicked with Ctrl/Cmd, the middle button or Shift (with a user gesture) leaves the page
 where it is and sends the view event `open-tab` with its `url` and a `disposition` like Chrome's:
 `background` (Ctrl/Cmd or middle), `foreground` (with Shift as well) or `window` (Shift alone).
-The host opens it; without windows, a tab in front fits `window` (the demo does this).
+Use `browser.createView({ url, linkSource: view })` for links, also from the context menu, to
+apply the source page's SameSite cookie rules. Without windows, a tab in front fits `window`.
+Save the full history entries including `sameSite` to keep the same rules on restore.
 
 HTTP authentication (401 with Basic or Digest) goes to the `authenticate` handler (default:
 cancel, the page shows the 401 response), like Chrome only for the main frame and same origin

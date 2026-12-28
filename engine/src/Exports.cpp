@@ -262,13 +262,13 @@ EMSCRIPTEN_KEEPALIVE void bl_destroy_view(int id)
     });
 }
 
-EMSCRIPTEN_KEEPALIVE void bl_load_url(int id, char* url)
+EMSCRIPTEN_KEEPALIVE void bl_load_url(int id, char* url, int linkSource)
 {
     String address = takeString(url);
     auto request = userNavigationRequested(id, address);
-    withNavigation(id, request, [address = WTF::move(address)](WebView& view) {
+    withNavigation(id, request, [linkSource, address = WTF::move(address)](WebView& view) {
         debugLog("bl_load_url %s", address.utf8().data());
-        view.loadURL(address);
+        view.loadURL(address, linkSource);
     });
 }
 

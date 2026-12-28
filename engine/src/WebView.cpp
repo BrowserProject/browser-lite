@@ -598,7 +598,7 @@ URL WebView::typedAddress(const String& text)
     return url;
 }
 
-void WebView::loadURL(const String& urlString)
+void WebView::loadURL(const String& urlString, int linkSource)
 {
     RefPtr frame = mainFrame();
     if (!frame)
@@ -612,8 +612,11 @@ void WebView::loadURL(const String& urlString)
     // Input in the address bar: like in other browsers this may also be a
     // data: URL (pages themselves may not navigate there)
     ResourceRequest resourceRequest { WTF::move(url) };
-    // The page shown has no part in it: every SameSite cookie goes along
-    resourceRequest.setIsSameSite(true);
+    // A link still belongs to its source site even when the host opens a separate view.
+    auto* source = linkSource ? fromID(linkSource) : nullptr;
+    RefPtr sourceFrame = source ? source->mainFrame() : nullptr;
+    RefPtr document = sourceFrame ? sourceFrame->document() : nullptr;
+    resourceRequest.setIsSameSite(!linkSource || (document && document->isSameSiteForCookies(resourceRequest.url())));
     FrameLoadRequest request { *frame, WTF::move(resourceRequest) };
     request.setIsRequestFromClientOrUserInput();
     frame->loader().load(WTF::move(request));
@@ -2521,7 +2524,8 @@ String WebView::sessionHistory() const
     for (auto& item : list.entries()) {
         auto scroll = view && item.ptr() == shown.get() ? view->scrollPosition() : item->scrollPosition();
         history.append(first ? ""_s : ","_s, "{\"url\":\""_s, jsonEscape(item->urlString()), "\",\"title\":\""_s, jsonEscape(item->title()),
-            "\",\"scrollX\":"_s, scroll.x(), ",\"scrollY\":"_s, scroll.y(), '}');
+            "\",\"scrollX\":"_s, scroll.x(), ",\"scrollY\":"_s, scroll.y(),
+            ",\"sameSite\":"_s, item->wasSameSiteNavigation() ? "true"_s : "false"_s, '}');
         first = false;
     }
     history.append("]}"_s);
@@ -2608,6 +2612,7 @@ void WebView::restoreHistory(const String& data)
         if (!url.isValid() || !(url.protocolIsInHTTPFamily() || url.protocolIsFile() || url.protocolIsAbout()))
             continue;
         Ref historyItem = HistoryItem::create(m_page->historyItemClient(), url.string(), item->getString("title"_s));
+        historyItem->setWasSameSiteNavigation(item->getBoolean("sameSite"_s).value_or(true));
         // Restored when the page of the entry has loaded, like after back and forward
         historyItem->setScrollPosition({ item->getInteger("scrollX"_s).value_or(0), item->getInteger("scrollY"_s).value_or(0) });
         // Entries left out above move the others up

@@ -196,6 +196,24 @@ await expectCookies(
 );
 await waitFor(() => seen.has('requests-done'), 30000);
 
+// The host opens a link in a new view, then restores that entry in a fresh one.
+await host.evaluate((url) => {
+  const { browser, view } = window.blTest;
+  window.linkTab = browser.createView({ url, linkSource: view() });
+}, `${siteURL}cookies?new-tab`);
+await expectCookies('a link opened by the host on another site', 'new-tab', TOP_LEVEL);
+await waitFor(() => seen.has('new-tab-dom'), 30000);
+await host.evaluate((url) => {
+  const { browser } = window.blTest;
+  const { history } = window.linkTab;
+  browser.createView({ url, linkSource: window.linkTab });
+  const copy = structuredClone(history);
+  copy.entries[copy.index].url += '-restored';
+  browser.createView({ history: copy });
+}, `${siteURL}cookies?same-tab-site`);
+await expectCookies('a link of the same site opened by the host', 'same-tab-site', ALL);
+await expectCookies('a restored cross-site link', 'new-tab-restored', TOP_LEVEL);
+
 // The user leaves the other site by a link and by a form
 await load(host, `${otherURL}leave`);
 await waitFor(() => evalPage(host, 'document.links.length'), 30000);

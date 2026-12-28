@@ -251,7 +251,8 @@ Real devices on BrowserStack, demo builds of the working tree:
   ms without the page's event loop. 2000 requests to one server take 4.1 instead of 6.1 s with a
   quarter less CPU of the network thread. An upload keeps its `load` event when the server answers
   early (40 of 40, 27 of 40 without the fix in #786).
-- Cookies with `SameSite=Strict` or `Lax` stay out of requests other sites start (#785), and
+- Cookies with `SameSite=Strict` or `Lax` stay out of requests other sites start, including links
+  opened by the demo in another tab and restored history (#785, #1071), and
   BroadcastChannel messages reach the other tabs, frames and workers of an origin (#793).
   `samesite-cookies-test.mjs` and `broadcast-channel-test.mjs` fail on the engine of 5cf7b89.
 - A YouTube video keeps its last picture while the next page loads: before, its area turned white
@@ -2220,10 +2221,7 @@ browser (Safari keeps Cmd+L, T and W for itself).
   origin of the font.
 - Vertical text in SVG keeps the punctuation of horizontal text, so commas, full stops and brackets
   stand in the wrong corner (#949 cured it for HTML).
-- SameSite cookies (#785): a link the host opens in a new tab (Ctrl or middle click, context menu)
-  loads like a typed address, so `Strict` cookies go along; Chrome leaves them out. It needs the
-  page the link comes from in `createView` of the core. A restored session also counts every
-  entry as the user's own navigation. Third-party cookies without the attribute are not blocked.
+- Third-party cookies without the SameSite attribute are not blocked (#785).
 - DataDome's slider on www.nytimes.com is passed but the next request is blocked, also with the
   WebKitGTK identity of #667 (2026-11-27, local, headed Chromium host 1280x800 under Xvfb, fresh
   profiles, the slider dragged once like a person: 3 of 3 runs blocked before and after #667;

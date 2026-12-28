@@ -674,6 +674,12 @@ class BrowserImpl implements Browser, ViewHost {
       throw new BrowserLiteError('invalid-options', 'createView needs an options object');
     if (options.container !== undefined && !(options.container instanceof HTMLElement))
       throw new BrowserLiteError('invalid-options', 'container must be an HTMLElement');
+    const source = options.linkSource;
+    if (source !== undefined && (!source || this.views.get(source.id) !== source))
+      throw new BrowserLiteError(
+        'invalid-options',
+        'linkSource must be an open view of this browser',
+      );
     const id = this.nextViewId++;
     return this.addView(id, options, false);
   }

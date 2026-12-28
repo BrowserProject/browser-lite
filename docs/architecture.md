@@ -966,7 +966,8 @@ dropped it), on HTTP/1.1 `Host` first and `Connection` last (curl); the TCP/IP f
 the relay's. All loaders share one request path (`LoaderStrategy.cpp`: cookies, at most 20
 redirects, CORS and CSP for pings). Whether a request is same-site for SameSite cookies comes from
 WebCore, for loads the engine starts itself from the engine, and a redirect over another site ends
-it (patch 0193, #785). A shared or service worker counts for the top site of the frame that started
+it (patch 0193, #785). A link opened by the host takes its site from the source view. Session
+history keeps the decision for each entry (#1071). A shared or service worker counts for the top site of the frame that started
 it (patch 0197, #782). The responses carry curl's load timing up to the headers like
 `NetworkDataTaskCurl`, which `performance.timing` reads, converted from the time origin like the
 timeline's entries (patch 0178), and an https load on an open connection has `fetchStart` as its

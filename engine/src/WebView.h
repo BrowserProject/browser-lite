@@ -93,7 +93,7 @@ public:
     // Loading
     // The address loadURL loads for this text (invalid: none)
     static URL typedAddress(const String&);
-    void loadURL(const String&);
+    void loadURL(const String&, int linkSource);
     void loadHTML(const String& html, const String& baseURL);
     // Back (negative) or forward by offset entries; an offset outside the history does nothing
     void go(int offset);

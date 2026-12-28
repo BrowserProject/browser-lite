@@ -224,7 +224,7 @@ export class ViewImpl implements View {
     if (zoom !== 1 || !fromEngine) this.setZoom(zoom);
     if (options.history?.entries?.length) this.restoreHistory(options.history);
     else if (options.html) this.loadHTML(options.html.html, options.html.baseURL);
-    else if (options.url) this.load(options.url);
+    else if (options.url) this.loadAddress(options.url, options.linkSource?.id ?? 0);
   }
 
   /**
@@ -481,16 +481,20 @@ export class ViewImpl implements View {
   }
 
   load(url: string): void {
+    this.loadAddress(url, 0);
+  }
+
+  private loadAddress(url: string, linkSource: number): void {
     const address = typedAddress(url);
     this.pending.start(address);
     // Without a document address (mailto:, an invalid one) the engine decides as for a link
-    this.loadFromPage(address || url);
+    this.loadFromPage(address || url, linkSource);
     this.fallback.start(httpFallback(url));
   }
 
   /** @internal An address a page asked for (a popup nobody shows): no pending address. */
-  loadFromPage(url: string): void {
-    this.navigate((m) => m._bl_load_url(this.id, this.host.text(url)), true);
+  loadFromPage(url: string, linkSource = this.id): void {
+    this.navigate((m) => m._bl_load_url(this.id, this.host.text(url), linkSource), true);
   }
 
   loadHTML(html: string, baseURL: string): void {
