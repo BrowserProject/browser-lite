@@ -1301,6 +1301,34 @@ CPU times are medians of three alternating runs in Node on a shared machine. The
    was already part of JSC's in-memory key. Reading a hit also checked the stored bytes
    and decoded the source for a full comparison.
 
+   Repeat visit experiment (2026-12-28, Chromium, next61). A fresh engine per load
+   after warm-up, recorded responses, two pairs per site in opposite orders. The
+   prototype saved JSC's surviving program and module blocks for sources from 4 KB
+   after the first visit, including compiled functions. It read that site's entries
+   from the Cache API in parallel with navigation and checked SHA-256 before use.
+   This favors hits, including inline scripts. Server CPU time of the engine worker
+   from navigation to load fell 4.0 % and through the next 5 s fell 4.5 % (median
+   of site medians). Only 2 of 24 loads reached idle within that window (under
+   25 ms CPU in 500 ms, checked from 1 s after load). Paired changes in percent:
+
+   | Site | To load | To idle or cutoff |
+   | --- | ---: | ---: |
+   | commerzbank.de | -5, -49 | -22, -18 |
+   | ikea.com | -1, -5 | +12, -4 |
+   | stripe.com | +38, -5 | +4, -6 |
+   | tagesschau.de | -6, -4 | -8, -7 |
+   | trivago.de | +202, +42 | +41, +22 |
+   | unsplash.com | -16, -38 | -1, -31 |
+
+   The recordings fixed responses, not which scripts ran or when (Trivago had 48 or
+   56 script elements). The 12 repeats decoded 3057 to 10885 functions and generated
+   36 to 3123. Elapsed times on the busy server, not CPU: 14 to 24 MB per site,
+   92 to 212 ms to read and check, 6 to 34 ms to copy, 29 to 487 ms to decode the
+   top level, 0.1 to 2.3 ms to make source keys. Encoding alone took 77 to 371 ms
+   after the first visit. In a separate local run on the first five sites, decoding
+   functions took 81 to 233 ms. The engine generated 36 to 573 functions, against
+   2000 to 9660 when saving only the top level before execution.
+
    Earlier, flat (2026-11-01, weather.com, 13 to 21 s of the engine thread):
    parse and bytecode 1.5 to 1.9 s (8 to 11 %), JS runtime about 2 s, interpreter slow paths 1.2
    to 1.5 s, interpreter 0.9 s, compiled code 0.9 s, no function above 0.2 s. A persistent
