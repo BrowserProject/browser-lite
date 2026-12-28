@@ -32,13 +32,13 @@ addToLibrary({
       written = wasmfsOPFSAccessHandles.get(accessID).write(data, { at: pos });
     } catch (e) {
       if (e.name == 'QuotaExceededError')
-        return -{{{ cDefs.ENOSPC }}};
-      return e.name == 'TypeError' ? -{{{ cDefs.EINVAL }}} : -{{{ cDefs.EIO }}};
+        return -ENOSPC;
+      return e.name == 'TypeError' ? -EINVAL : -EIO;
     }
     // Chromium returns an error of an in-memory OPFS (incognito, little free
     // RAM) as a count: base::File::Error unsigned, -8 is FILE_ERROR_NO_SPACE
     if (written > len)
-      return (written | 0) == -8 ? -{{{ cDefs.ENOSPC }}} : -{{{ cDefs.EIO }}};
+      return (written | 0) == -8 ? -ENOSPC : -EIO;
     return written;
   },
 });
