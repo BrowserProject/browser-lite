@@ -6,6 +6,7 @@ import fs from 'node:fs';
 import {
   BROWSER,
   SWIFTSHADER,
+  browserCpu,
   buildDir,
   check,
   collect,
@@ -91,42 +92,21 @@ const stack = await startStack();
 const page = await browser.newPage({ viewport: { width: 800, height: 600 } });
 const results = collect(page);
 
-// Follow only descendants of this process. The relay and site server are separate processes.
-function cpu() {
-  const times = new Map();
-  const visit = (pid) => {
-    if (+pid === stack.pageServer.pid || +pid === stack.relay.pid) return;
-    const tasks = '/proc/' + pid + '/task';
-    let ids;
-    try {
-      ids = fs.readdirSync(tasks);
-    } catch {
-      return;
-    }
-    for (const id of ids) {
-      const dir = tasks + '/' + id;
-      try {
-        if (+pid !== process.pid)
-          times.set(id, Number(fs.readFileSync(dir + '/schedstat', 'utf8').split(' ')[0]) / 1e6);
-        for (const child of fs
-          .readFileSync(dir + '/children', 'utf8')
-          .trim()
-          .split(' '))
-          if (child) visit(child);
-      } catch {} // Thread exited
-    }
-  };
-  visit(process.pid);
-  return times;
-}
 async function measure(stage, work) {
-  const before = cpu();
+  const cpu = browserCpu(stack);
   const start = performance.now();
   const answer = await work();
   const wall = Math.round(performance.now() - start);
-  let peak = 0;
-  for (const [id, ms] of cpu()) peak = Math.max(peak, ms - (before.get(id) ?? 0));
-  console.log(JSON.stringify({ browser: BROWSER, stage, wall, cpu: Math.round(peak), answer }));
+  const peak = cpu();
+  console.log(
+    JSON.stringify({
+      browser: BROWSER,
+      stage,
+      wall,
+      cpu: peak === null ? null : Math.round(peak),
+      answer,
+    }),
+  );
   return answer;
 }
 const started = await measure('start', () =>

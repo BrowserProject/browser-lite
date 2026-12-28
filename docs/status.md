@@ -286,7 +286,9 @@ The runs used shared machines, with different builds as fixes landed. Of 609 run
 The focused runs of the corrected demo tests and of `accessibility-pointer`, `clipboard`,
 `compositing`, `media`, `network`, `paint-holding`, `smoke` and `websocket-tls` passed in Firefox.
 A container without sound failed `audio`, `webrtc` and one `smoke`. All passed with a sound
-output. One `warm-up` fetched two emoji shards.
+output. One `warm-up` counted two emoji shards. Delaying one idle font download in the
+control reproduced the failure with three shards in Firefox. With idle loading off on both
+sides the same 993 steps added no request (#1201).
 
 The local load average reached 117 on ten CPUs. In one run a 3 s image animation took 20 s.
 In `hover-history` the first restore came after the 10 s limit twice. On a quieter machine
@@ -295,6 +297,82 @@ with the trial split, `background`, `host-layers`, `hover-history`, `memory-rele
 The runs do not establish the cause of every failure. In `damage` one comparison after wheel
 input differed from the full frame in the blurred box by at most two levels per channel
 (4420 pixels).
+
+Under load in Firefox, 3000 calls after a normal release took 56 ms (warm 13 ms,
+cold 1874 ms). The old check failed above 46 ms. Counting linked code blocks (#1202)
+in Chromium and Firefox gave 3014 both before and after the calls. Under pressure
+both went from zero to 3001.
+
+One of 12 Firefox traces of `left-page-gc` under load counted two documents.
+They were the current page and `interfaces.invalid`, the idle reader. With the
+reader off, all eight repeats gave one document (#1204).
+
+Two of eight Firefox scans of 1400 fixed patterns took 251 and 282 ms with
+contention. Their busiest browser threads used 53 and 54 ms of CPU. The 200 ms
+CPU check (#1205) passed in both hosts with and without contention. Adding a
+redundant lookahead before the fixed prefix to bypass #1023 failed the check
+at 2252 ms in Chromium and 2952 ms in Firefox.
+
+Of 24 core scripts repeated with audio output, all passed without added load.
+Under load, `memory-release`, `left-page-gc` and `regexp` failed as above and
+passed on focused reruns after the changes. The first six scripts ran with load
+averages of 81 to 91 on ten CPUs. The other 18 shared two CPUs with a task busy
+half the time on one. Requests arrived in 3 to 29 ms. All 87 exact frame
+comparisons in `damage` passed in each sweep. Another 12 repaints during wheel
+input and 16 wheels while zoomed matched too. The earlier difference remains
+unexplained.
+
+`threads-stop` failed once in Chromium in CI (13 of 14 workers answered after the end of the
+engine). It passed 24 of 24 repeats on the server and the rerun in CI. The cause is unknown.
+
+## Long sessions on Linux (2026-12-28)
+
+One next67 engine per host ran for two hours on different shared machines. Ten views
+at a time mixed eight public sites and local fixtures, links, Back, reload, forms,
+downloads, PDF handoff, background timers, animation, video, audio, WebGL, workers
+and sockets. Stopping and restarting the relays restored connectivity. Switching
+host tabs did not hide the page under automation, so the host sent visibility changes
+as in `core/background-test.mjs`. No engine crashed.
+
+| Measurement | Chromium | Firefox |
+| --- | ---: | ---: |
+| Ten-view cycles, including a 20 minute stretch without forced collection | 79 | 77 |
+| Key delivery, median / p95 / max in ms | 6 / 30 / 88 | 13 / 53 / 128 |
+| Click delivery, median / p95 / max in ms | 7 / 23 / 38 | 32.5 / 84 / 370 |
+| Navigation away from an endless script, 39 times, ms | 25 to 145 | 70 to 171 |
+| Peak sampled malloc / JS heap / GPU layer textures, MB | 261 / 11 / 21 | 266 / 11 / 21 |
+| Documents at peak / after closing and GC / after cache release | 85 / 0 to 65 / 0 | 84 / 0 to 64 / 0 |
+| Final malloc in use / WASM memory, MB | 74 / 324 | 73 / 326 |
+| CPU seconds of the whole container in four idle waits of 65 s each | 3.2 to 4.7 | 2.3 to 6.3 |
+
+Input times include Playwright and the console reply (100 and 98 clicks, five keys
+each). Two early Chromium cycles missed the visibility step and the actions after
+it. One Firefox cycle lost its closing log. After closing, the JS heap and layer
+textures measured below 1 MB. No media player, view canvas, worker canvas with
+pixels or page socket stayed. After a minute 20 host workers and five relay
+connections remained. Both ended with zero streams. From cycle seven on, releases
+every third cycle left 68 to 76 MB of malloc in use.
+
+In both hosts on next53 and next67, 50 cacheable SVG images left 50 documents with
+a frame and no URL after closing and GC. Releasing the cache dropped all 50.
+Five batches of ten local views left 43 to 44 MB of malloc after each release.
+
+The core test host kept a blob URL for every favicon. In Chromium and Firefox the favicon
+test left 13 of 13 URLs live, now zero in both (#1200). The long runs ended with 1052
+and 1032 blob URLs. On next53 and next67, opening and closing 40 tabs with one icon
+each left 40 URLs, now zero on next67. This was in the test host only.
+
+After closing the only view playing Web Audio, the host audio clock advanced 3.49 to
+3.54 s in each of three 3.5 s intervals in both hosts on next53 and next67. With #1203
+it stopped in every interval. On next67 the Chromium worklet and output threads together
+used 21 ms of CPU per interval and the Firefox audio callback 9 to 11 ms, now each below
+1 ms. Both played a new tone level after a pause without another click.
+
+In a separate run of five ten-view batches playing Web Audio, CPU time of the
+whole container in the next 4 s after closing and release varied widely. On next67
+the median in Chromium went from 119 ms (94 to 208) to 16 ms (2 to 115), in
+Firefox from 151 ms (124 to 172) to 65 ms (61 to 93). On next53 the medians
+were 121 ms (97 to 314) and 145 ms (120 to 349).
 
 ## WebGL and maps on phones (2026-12-28)
 

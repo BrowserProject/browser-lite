@@ -62,8 +62,8 @@ deleted what it stored, and looks at the first page of the next start.
 wheel and changing layers make the threads wait for each other,
 `threads-stop-test.mjs` checks that every engine thread leaves its waits at the end of the
 engine, `engine-release-test.mjs` that nothing of it stays, in WebKit without asking for a collection, while a callback of it is still held or a
-deferred chunk is on its way, `warm-up-test.mjs` that the engine's warm-up makes no request, waits for
-keys, takes no frame from a page opened with the start or during it and waits for chunks held back,
+deferred chunk is on its way, `warm-up-test.mjs` that the engine's warm-up makes no request
+(with idle file loading off in both runs of that comparison), waits for keys, takes no frame from a page opened with the start or during it and waits for chunks held back,
 `engine-cache-test.mjs` that later starts download no engine file again
 and report no download, and `lazy-files-test.mjs` that each lazy file is requested once. Both count the requests
 with the proxy of `lib/front-proxy.mjs` (`front` option of `startStack`). `own-worker-test.mjs`
@@ -153,6 +153,16 @@ after changes to navigation, scrolling or a WebKit update, for example
 Each end becomes a small case in `core/stress-cases-test.mjs` (#848).
 
 ## Harness
+
+`core/favicon-test.mjs` counts the host's SVG icon URLs through changes, Back and a broken
+image. The temporary URL for each decode must be revoked on either outcome.
+
+`core/left-page-gc-test.mjs` and `core/abort-signal-gc-test.mjs` turn off the idle
+interface reader while counting documents. Its own document lasts through several tasks.
+
+`lib/cpu.mjs` reads Linux thread clocks for `bench/hosts.mjs` and the fixed patterns
+in `core/regexp-test.mjs`. The latter checks the busiest browser thread during the
+first scan, using the page's elapsed time if the clocks are unavailable.
 
 Every browser test starts its own servers with `startStack()` of `lib/`: the page under test
 (`app: 'core'` the host page, `app: 'demo'` the demo with the profile store) and a relay, both

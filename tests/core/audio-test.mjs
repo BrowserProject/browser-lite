@@ -1,16 +1,17 @@
 // Web Audio through @browser-lite/core: the page in the engine makes sound, the audio service of
-// the core plays it through an AudioWorklet in the real Chromium.
+// the core plays it through an AudioWorklet in the host browser.
 //
 // Checked: oscillator (inverse FFT for the wave tables), AnalyserNode (FFT), ConvolverNode (FFT
 // convolution), decodeAudioData (decoder of the host browser, with rate conversion), HRTF panner
 // (data in engine.data), that the context waits for a click and sound then really reaches the
-// host, the media-state event and muting the view.
+// host, the media-state event, muting the view and suspending and resuming the host context.
 //
 //   node tests/core/audio-test.mjs [engine-dir]
 import {
   canvasOrigin,
   check,
   collect,
+  evalPage,
   finish,
   launch,
   openHost,
@@ -18,6 +19,7 @@ import {
   startStack,
   timeLimit,
   waitEvent,
+  waitFor,
 } from '../lib/index.mjs';
 
 timeLimit();
@@ -116,6 +118,11 @@ async function hrtfTest() {
   osc.frequency.value = 440;
   const gain = context.createGain();
   gain.gain.value = 0.5;
+  window.pause = () => context.suspend();
+  window.play = () => {
+    gain.gain.value = 0.25;
+    context.resume();
+  };
   const analyser = context.createAnalyser();
   analyser.fftSize = 2048;
   osc.connect(gain);
@@ -229,6 +236,31 @@ check('sound on again', unmutedPeak > 0.3, String(unmutedPeak));
 const hrtf = (await result('hrtf')) || '';
 const [left, right] = hrtf.split(',').map(Number);
 check('HRTF panner (source on the right)', right > 0.05 && right > left, hrtf);
+
+// A page can resume without another gesture. A different peak proves that the worklet
+// played the new samples, even if the host still remembers the last peak.
+const audioState = () => page.evaluate(() => window.blTest.audioState());
+async function checkIdle(label) {
+  const idle = await waitFor(async () => {
+    const { state, outputs } = await audioState();
+    return state === 'suspended' && outputs === 0;
+  }, 5000);
+  check(label, idle, JSON.stringify(await audioState()));
+}
+await evalPage(page, 'pause()');
+await checkIdle('the host suspends after the last output stops');
+await evalPage(page, 'play()');
+const restarted = await waitFor(async () => {
+  const { state, outputs, peak } = await audioState();
+  return state === 'running' && outputs === 1 && peak > 0.2 && peak < 0.3;
+}, 10000);
+check(
+  'the page resumes sound without another click',
+  restarted,
+  JSON.stringify(await audioState()),
+);
+await page.evaluate(() => window.blTest.view().close());
+await checkIdle('closing the playing view suspends the host');
 
 await browser.close();
 finish();

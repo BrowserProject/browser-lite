@@ -1386,8 +1386,11 @@ pixels go to page script. A MediaStream has no such host video.
 Web Audio renders on the engine thread "WebAudio Wasm" about 64 ms ahead into a ring buffer in
 shared memory; the core's AudioWorklet (`audio-worklet.js`) reads it without locks and plays it
 (#41). Until the first user gesture the engine keeps rendering at clock speed and drops the
-sound, so `currentTime` advances like in a normal browser. `decodeAudioData` uses the host
-decoder (#42). The ring layout is in [engine/README.md](../engine/README.md).
+sound, so `currentTime` advances like in a normal browser. The first gesture unlocks a shared
+host context. With no outputs it suspends after the worklet's 500 ms stop delay, even when
+it started running on that gesture. A new output cancels the timer or resumes the context
+if suspension is underway (#1203). `decodeAudioData` uses the host decoder (#42). The ring
+layout is in [engine/README.md](../engine/README.md).
 
 ## WebAssembly of the pages
 
@@ -1440,7 +1443,8 @@ the back/forward cache (of up to 3) unless memory is short (`critical` below): b
 longer runs, and back to a page loaded again showed its top until its load was complete (#451,
 `tests/core/back-cache-test.mjs`). JSC drops strong references to cached bytecode at every
 release and whenever a view closes or commits a new main document (patch 0102, #475).
-Live functions keep their code (`tests/core/memory-release-test.mjs`). During a navigation
+Live functions keep their code. `tests/core/memory-release-test.mjs` counts linked code blocks
+before and after calling them with `bl_memory_report(0)`, which runs no GC (#1202). During a navigation
 the VM may still find live blocks by source text (patch 0490, #1152).
 A document drops cached `querySelectorAll` lists at its last reference, including those
 of detached subtrees whose nodes would otherwise keep it alive (patch 0400). When views close, a full GC collects what their pages

@@ -16,6 +16,7 @@ export {
 } from './browser.mjs';
 export { trackWorkerCanvases, viewCanvases } from './canvases.mjs';
 export { clipboardImage, trackClipboardImages } from './clipboard.mjs';
+export { browserCpu } from './cpu.mjs';
 export { answerPageDialogs, oneCluster, recordClip, serve, serveBytes, wav } from './pages.mjs';
 export {
   freePort,

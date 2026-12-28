@@ -129,9 +129,14 @@ function track(view, prefix) {
     // Like an <img> of a tab strip (createImageBitmap cannot decode SVG)
     const image = new Image();
     const url = URL.createObjectURL(blob);
-    image.onload = () => record(`icon-image:${image.naturalWidth}x${image.naturalHeight}`);
-    image.onerror = () => record('icon-image:invalid');
-    image.onloadend = () => URL.revokeObjectURL(url);
+    image.onload = image.onerror = ({ type }) => {
+      URL.revokeObjectURL(url);
+      record(
+        type === 'load'
+          ? `icon-image:${image.naturalWidth}x${image.naturalHeight}`
+          : 'icon-image:invalid',
+      );
+    };
     image.src = url;
   });
   view.on('external-url', ({ url }) => record(`external-url:${url}`));
