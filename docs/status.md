@@ -1321,11 +1321,11 @@ CPU times are medians of three alternating runs in Node on a shared machine. The
    | trivago.de | +202, +42 | +41, +22 |
    | unsplash.com | -16, -38 | -1, -31 |
 
-   The recordings fixed responses, not which scripts ran or when (Trivago had 48 or
-   56 script elements). The 12 repeats decoded 3057 to 10885 functions and generated
-   36 to 3123. Elapsed times on the busy server, not CPU: 14 to 24 MB per site,
-   92 to 212 ms to read and check, 6 to 34 ms to copy, 29 to 487 ms to decode the
-   top level, 0.1 to 2.3 ms to make source keys. Encoding alone took 77 to 371 ms
+   Even with recorded responses, script counts varied (48 to 56 on Trivago).
+   The 12 repeats decoded 3057 to 10885 functions and generated 36 to 3123.
+   By the wall clock on the busy server, reading and checking 14 to 24 MB per site
+   took 92 to 212 ms, copying 6 to 34 ms, decoding the top level 29 to 487 ms and
+   making source keys 0.1 to 2.3 ms. Encoding alone took 77 to 371 ms
    after the first visit. In a separate local run on the first five sites, decoding
    functions took 81 to 233 ms. The engine generated 36 to 573 functions, against
    2000 to 9660 when saving only the top level before execution.
@@ -1335,9 +1335,10 @@ CPU times are medians of three alternating runs in Node on a shared machine. The
    raised elapsed time parsing on first call in five of six pairs (median +75 %,
    -53 to +195 % on Tagesschau, Unsplash and Commerzbank). Building syntax trees
    for nested bodies in the first parser arena added a median 81 % to top-level
-   compilation (0 to 163 %). This measures the cost of building them, not reuse.
-   Keeping the boundaries across full GCs changed CPU to load by -5 % (-46 to +33 %,
-   11 pairs on Tagesschau, Unsplash and IKEA) and kept the source providers too.
+   compilation (0 to 163 %). The experiment still reparsed on first call.
+   Keeping the boundaries across full GCs retained the source providers. CPU to
+   load changed by -5 % (-54 to +20 % over 18 pairs on Tagesschau, Unsplash and
+   IKEA). Two unchanged runs in the same rotation differed by -8 % (-56 to +63 %).
 
    Eager compilation depends on guessing which functions run. Four scripts with
    900 immediately called functions each took 126 ms of engine CPU, 118 ms eager
