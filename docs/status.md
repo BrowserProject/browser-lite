@@ -1273,23 +1273,28 @@ CPU times are medians of three alternating runs in Node on a shared machine. The
 
 ### First layout of the cards
 
-The [300 cards](../tests/fixtures/scroll-cards.html) at 390 by 844 in Chromium, without
-the idle warm-up. In two fresh engines before #1140 and #1141 the first read of the body
-height took 160 to 163 ms of engine thread CPU time, the next two loads 64 to 66 and
-49 to 55 ms. Chromium itself took 44 to 51 ms on the first load. V8 compiled functions
-on first call in 36 to 39 ms, then none. The heap stayed at 256 MiB.
+We loaded the [300 cards](../tests/fixtures/scroll-cards.html) at 390 by 844 in Chromium
+without the idle warm-up. In two fresh engines before #1140 and #1141 the first read of
+the body height took 160 to 163 ms of engine thread CPU time. The next two loads took
+64 to 66 and 49 to 55 ms. Chromium itself took 44 to 51 ms on the first load. V8
+compiled functions on first call in 36 to 39 ms, then none. The heap stayed at 256 MiB.
 
-One profile at 4 times CPU throttling found 884 such compilations (103 of 244 CPU ms)
-and no samples waiting for chunks or other threads. Of 231 samples of the first read
-outside that compilation, 22 were in style resolution
+One profile at 4 times CPU throttling found 884 such compilations (103 of 244 CPU ms,
+about 16 for FreeType and 17 for HarfBuzz by function name) and no samples waiting
+for chunks or other threads. V8 also started 70 optimizing compilations on other
+threads during that read, costing 1.06 CPU seconds in all.
+
+Of 231 samples of the first read outside lazy compilation, 22 were in style resolution
 and 139 in inline layout. Building the items took 77, including 53 in text widths and
 15 in HarfBuzz. Laying out lines took 61. Two samples were in ICU, one in FreeType's
 glyph loader. Of 216 samples on later loads, 59 were in style and 68 in inline layout.
 
 Counters in a separate build showed 73200 width lookups on the first layout, 602 misses
-and 530 calls to HarfBuzz, then 15 misses and five calls. Two fonts initialized and
-Skia measured 13 glyph widths. Turning off kerning or ligatures alone still gave 530
-calls, as did `optimizeLegibility`. Only `optimizeSpeed` avoided shaping in these tests.
+and 530 complex runs through HarfBuzz, then 15 misses and five complex runs. Two fonts
+initialized and Skia measured 13 glyph widths. WebCore requests shaping independently
+of kerning unless rendering uses `optimizeSpeed` with normal variants and no explicit
+features. Turning off kerning or ligatures alone still gave 530 calls, as did
+`optimizeLegibility`. With `optimizeSpeed` there were none.
 Adding character widths instead changed all 97 words with a following space by up to
 0.32 px at 16 px sans-serif. With 0.15 px letter spacing all lookups missed and
 36590 runs went through HarfBuzz on each layout.
@@ -1298,6 +1303,31 @@ On another machine in three alternating runs, disabling V8's optimizing compiler
 154 to 181 ms on the fourth load against 78 to 82 ms with it. Adding longer paragraphs
 to the idle warm-up gave no clear gain on the first load after all 993 steps, 119 to
 133 ms against 127 to 131 ms. Both settings stayed as they were.
+
+Three alternating pairs in Chromium before and after #1140 and #1141, median engine
+thread CPU ms and range. The server runs used one series per engine. On the second
+machine each variant started in a fresh engine. The first layout with default spacing
+showed no consistent gain. We did not retest on phones.
+
+| Cards | Before | After |
+| --- | --- | --- |
+| Server, first load | 142 (133 to 145) | 142 (140 to 143) |
+| Server, fourth load | 50 (50 to 53) | 45 (45 to 48) |
+| Server, then 0.15 px letter spacing | 280 (247 to 294) | 93 (91 to 111) |
+| Server, distinct words, default spacing | 270 (250 to 295) | 268 (252 to 282) |
+| First load | 255 (231 to 284) | 266 (253 to 277) |
+| First load, 4 times CPU throttling | 334 (272 to 343) | 247 (216 to 296) |
+| Third load, 4 times CPU throttling | 96 (71 to 144) | 79 (77 to 86) |
+| First load, 0.15 px letter spacing | 680 (593 to 691) | 336 (318 to 423) |
+| Third load, 0.15 px letter spacing | 413 (236 to 419) | 133 (131 to 136) |
+
+In Node the median of loads five through eight with default spacing was similar, 84
+(77 to 89) and 81 (73 to 83) ms in four pairs. Resizing 250 paragraphs of 120 words
+from 355 to 365 px and back took 30 (29 to 36) and 25 (23 to 32) ms per layout
+(medians of 14 layouts after four to warm up, four pairs).
+
+For 960 generated cases at two widths the line and range geometry matched. The images
+after resizing and the complex text page were byte identical.
 
 ## Open: performance (by value)
 
