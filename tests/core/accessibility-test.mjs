@@ -452,6 +452,16 @@ await equal(
     ) <= 1,
   true,
 );
+// A negative tabindex allows focus by script but must not catch Tab from the reading cursor.
+await equal(
+  'the paragraph between the heading and the button stays out of the tab order',
+  () =>
+    mirror
+      .getByRole('paragraph')
+      .filter({ hasText: 'Far text' })
+      .evaluate((element) => element.tabIndex),
+  -1,
+);
 // Like Orca reading a heading with h: the caret is there, the host has no focused element.
 await by('heading', 'The part below').evaluate((heading) => {
   heading.tabIndex = -1;

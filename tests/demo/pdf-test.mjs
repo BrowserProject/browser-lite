@@ -141,12 +141,13 @@ if (!ready) {
 }
 check('opaque sandbox', await text.evaluate(() => self.origin === 'null'));
 check('two pages', (await frame.locator('#pages').textContent()) === '/ 2');
-await text.evaluate(() => {
+function observePrint() {
   window.print = () => {
     document.body.dataset.printed = document.querySelectorAll('#paper img').length;
     window.dispatchEvent(new Event('afterprint'));
   };
-});
+}
+await text.evaluate(observePrint);
 await tab.evaluate(() => window.blTest.view().print());
 check(
   'print prepares both pages inside the sandbox',
@@ -235,6 +236,8 @@ await load('save.pdf');
 check('attachment stays a download', (await attachment).suggestedFilename() === 'North Trail.pdf');
 await load('locked.pdf');
 const password = frame.locator('#password');
+await password.evaluate(observePrint);
+await tab.evaluate(() => window.blTest.view().print());
 await password.fill('wrong');
 await password.press('Enter');
 check(
@@ -246,6 +249,10 @@ await password.press('Enter');
 check(
   'password opens the document',
   await waitFor(() => frame.getByText('Private walk').isVisible()),
+);
+check(
+  'print requested before unlock prepares the document after unlock',
+  await waitFor(() => password.evaluate(() => document.body.dataset.printed === '1')),
 );
 if (process.env.BL_PDF_LARGE) {
   await load('large.pdf');

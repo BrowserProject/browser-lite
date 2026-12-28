@@ -895,7 +895,8 @@ assistive technology does comes back as DOM events of the elements, which nothin
 | `selectionchange` in the keyboard field | `select` |
 
 Reading a heading can put the host's focus on the body and its caret in the mirror. Enabled,
-focusable controls in the mirror are tab stops so Tab from that point can reenter the view (#1118).
+focusable controls in the mirror let Tab reenter the view (#1118). A negative tabindex
+keeps a node out of this sequence while allowing focus by script (#1170).
 Once inside, keys including Tab go to WebCore. The host's focus follows the page's: it lies on the element of the focused node, whose keys go to
 the page like those of the keyboard field, on the document's element while the page has no focus (or
 where a link into the page led to), and for a text field on the keyboard field ([Input](#input)). That field then takes the attributes of the
@@ -1139,6 +1140,8 @@ localStorage of its own for each top site, in a file of its own (patch 0355, #10
 
 For upright text Skia uses the font's vertical origin and advance. HarfBuzz shapes each base
 and its marks together, then the offsets move into the coordinates of the vertical line (#1075).
+Upright runs disable horizontal common ligatures by default. The font loads vertical metrics
+before caching the advances of space and zero (#1171).
 SVG places glyphs itself. It takes the metrics from the vertical font and requests vertical
 forms with the OpenType `vert` feature on its horizontal paint font (#1077).
 

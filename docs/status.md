@@ -73,6 +73,7 @@ Moto G71, Galaxy S25, Pixel 9, macOS Safari, Windows Firefox, Chrome and Edge. I
 With the engine of #1031 and the viewer of #1061, https://arxiv.org/pdf/1706.03762 (15 pages) opened on
 an iPhone 15 (Safari), a Pixel 9 (Chrome) and macOS (Safari) with sharp text, its links and the controls of the
 viewer in reach. Not tried on a device: printing, passwords, files of 50 MB.
+The desktop test requests Print before a password retry and checks the pages prepared after unlock (#1172).
 
 ## Animation and scrolling on phones (2026-12-28)
 
@@ -447,7 +448,8 @@ to 3.78 s on). The Guardian did not scroll in the cost run. The live runs did no
 - Arabic, Persian and Urdu words sit on one line with their dots and vowel signs where the font puts
   them, also accents, Hebrew, Indic and Southeast Asian marks and all of them in vertical text and on
   a canvas (#850, #851), compared with Chromium with the same font files.
-- Upright letters in vertical lines advance by height with their accents. Japanese and Chinese
+- Upright letters in vertical lines advance by height with their accents. Each letter of
+  `ffi`, a space and zero get a full advance (#1171). Japanese and Chinese
   text starts at the vertical origin of each glyph (#1075). Vertical punctuation uses the font's
   vertical forms in HTML and SVG (#949, #1077).
 - Text whose fallback font still loads is blank instead of a row of boxes (#852).
@@ -1353,6 +1355,10 @@ browser (Safari keeps Cmd+L, T and W for itself).
 - Changing the innermost width of 14 nested auto grids took 24561 intrinsic grid width
   computations, now 92. One style resolution, one layout and 27 grid layouts either way.
   Both widths use the same measurement within a sizing pass (#1050).
+- In 480 generated grids before and after a height change, next53 and next67 gave the
+  same sizes. Native WebKit differed in 141 cases and Chromium in 206. For example,
+  after shrinking a two-column grid from 120 to 90 px high, with 10% padding on the
+  first item, the min-content width grew from 58 to 65 px. Both native browsers kept 58 px.
 - Laying out 8500 items in the last rows of a grid of 32000 auto rows took 485 ms of CPU
   time, now 147 ms. An item no longer scans all earlier content-sized tracks (#1051).
 - Copying runs of script and raw text with SIMD (#1052) cut the time to parse 64 KiB of
@@ -2855,8 +2861,8 @@ after resizing and the complex text page were byte identical.
 - Accessibility (#960): checked by the elements, axe-core and the browsers' own trees, not yet with a
   person and NVDA, JAWS, VoiceOver or TalkBack. Known gaps: text next to a link or a bold word is an
   element of its own, so a screen reader that goes line by line can stop at each. Tab entering
-  from outside uses focusable nodes in tree order, so it can include a programmatically focusable
-  element with negative tabindex or miss the positive tabindex order of the page. Also, on hosts with a mouse
+  from outside skips a negative tabindex (#1170) but uses tree order even for positive tabindex
+  values. Also, on hosts with a mouse
   the elements take no pointer, so reading what is under it finds the canvas; an element that a
   scroll box inside the page hides comes into view with a press or the focus, not while reading;
   `Element.ariaNotify()`, spelling errors, text selected outside fields and the addresses of links

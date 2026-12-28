@@ -42,6 +42,7 @@ test('host Tab can enter the page at a control after the reading cursor', () => 
   assert.equal(tab('link'), '0');
   assert.equal(tab('button', true), '-1');
   assert.equal(tab('document'), '-1');
+  assert.equal(attributes({ role: 'link', focusable: true, skipTab: true }).tabindex, '-1');
   assert.equal(attributes({ role: 'heading' }).tabindex, undefined);
 });
 

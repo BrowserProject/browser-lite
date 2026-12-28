@@ -93,6 +93,7 @@ interface TreeNode {
   /** Of a document: width and height of its content. */
   size?: unknown;
   focusable?: unknown;
+  skipTab?: unknown;
   /** A field the user can type into. */
   editable?: unknown;
   [state: string]: unknown;
@@ -166,7 +167,10 @@ export function attributesOf(node: TreeNode, idOf: (node: number) => string): Ma
   // Reading a heading can leave focus on the host body. The next Tab starts at the
   // reading cursor in the mirror, before the page gets keys again.
   if (node.focusable === true)
-    attributes.set('tabindex', role === 'document' || node.disabled === true ? '-1' : '0');
+    attributes.set(
+      'tabindex',
+      role === 'document' || node.disabled === true || node.skipTab === true ? '-1' : '0',
+    );
   return attributes;
 }
 

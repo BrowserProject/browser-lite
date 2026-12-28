@@ -1,0 +1,58 @@
+diff --git a/Source/WebCore/platform/graphics/Font.cpp b/Source/WebCore/platform/graphics/Font.cpp
+--- a/Source/WebCore/platform/graphics/Font.cpp
++++ b/Source/WebCore/platform/graphics/Font.cpp
+@@ -107,14 +107,15 @@
+ {
+     relaxAdoptionRequirement();
+     platformInit();
+-    platformGlyphInit();
+-    platformCharWidthInit();
+ #if ENABLE(OPENTYPE_VERTICAL)
+     if (platformData.orientation() == FontOrientation::Vertical && orientationFallback == IsOrientationFallback::No) {
+         m_verticalData = FontCache::forCurrentThread().verticalData(platformData);
+         m_hasVerticalGlyphs = m_verticalData.get() && m_verticalData->hasVerticalMetrics();
+     }
+ #endif
++    // browser-lite: space and zero cache their advances during glyph initialization.
++    platformGlyphInit();
++    platformCharWidthInit();
+ }
+ 
+ Font::Font(IsSystemFallbackFontPlaceholder isSystemFontFallbackPlaceholder)
+diff --git a/Source/WebCore/platform/graphics/skia/ComplexTextControllerSkia.cpp b/Source/WebCore/platform/graphics/skia/ComplexTextControllerSkia.cpp
+--- a/Source/WebCore/platform/graphics/skia/ComplexTextControllerSkia.cpp
++++ b/Source/WebCore/platform/graphics/skia/ComplexTextControllerSkia.cpp
+@@ -218,18 +218,23 @@
+     RELEASE_ASSERT(hbFont);
+ 
+     const auto& features = fontPlatformData.features();
+-    // Kerning is not handled as font features, so only in case it's explicitly disabled
+-    // we need to create a new vector to include kern feature.
+     const hb_feature_t* featuresData = features.isEmpty() ? nullptr : features.span().data();
+     unsigned featuresSize = features.size();
+-    Vector<hb_feature_t> featuresWithKerning;
+-    if (!m_fontCascade->enableKerning()) {
+-        featuresWithKerning.reserveInitialCapacity(featuresSize + 1);
+-        static hb_feature_t kernFeature { HB_TAG('k', 'e', 'r', 'n'), 0, 0, static_cast<unsigned>(-1) };
+-        featuresWithKerning.append(kernFeature);
+-        featuresWithKerning.appendVector(features);
+-        featuresData = featuresWithKerning.span().data();
+-        featuresSize = featuresWithKerning.size();
++    // browser-lite: HarfBuzz shapes upright letters horizontally for their marks.
++    // Do not turn several letters into one horizontal ligature by default.
++    bool upright = fontPlatformData.orientation() == FontOrientation::Vertical;
++    Vector<hb_feature_t> adjustedFeatures;
++    if (upright || !m_fontCascade->enableKerning()) {
++        adjustedFeatures.reserveInitialCapacity(featuresSize + 3);
++        if (!m_fontCascade->enableKerning())
++            adjustedFeatures.append({ HB_TAG('k', 'e', 'r', 'n'), 0, 0, HB_FEATURE_GLOBAL_END });
++        if (upright && m_fontCascade->fontDescription().variantCommonLigatures() == FontVariantLigatures::Normal) {
++            adjustedFeatures.append({ HB_TAG('l', 'i', 'g', 'a'), 0, 0, HB_FEATURE_GLOBAL_END });
++            adjustedFeatures.append({ HB_TAG('c', 'l', 'i', 'g'), 0, 0, HB_FEATURE_GLOBAL_END });
++        }
++        adjustedFeatures.appendVector(features);
++        featuresData = adjustedFeatures.span().data();
++        featuresSize = adjustedFeatures.size();
+     }
+ 
+     static thread_local HbUniquePtr<hb_buffer_t> buffer(hb_buffer_create());

@@ -61,7 +61,7 @@ of the standard font, Adwaita's room and its borders of 1.6:1 contrast instead o
 13.333px, size and #767676, or the host's reduced motion and contrast preferences, which the
 Adwaita theme reads only from GTK's settings, or a timer that came due during a long task, which
 ran before the messages of ports and workers posted before its deadline) comes as patches from
-`patches/`.
+`patches/`. This includes the [upright text metrics](../docs/architecture.md) of the Skia port (#1171).
 
 ## Folders
 
@@ -145,7 +145,7 @@ ran before the messages of ports and workers posted before its deadline) comes a
     from `lazy/dictionaries/hyphenation`, patch 0285),
     `SpellingMenu.cpp` (a right click selects a misspelled word; its corrections and Add to
     dictionary of the context menu),
-    `AccessibilityTree.cpp` (the page for screen readers, #960),
+    `AccessibilityTree.cpp` (the page for screen readers, #960, #1170),
     `TouchSelection.cpp` (the edges of a long press selection for the host's selection handles,
     which move its ends; the menu of the selection after a drag),
     `BackForwardList.cpp`,
