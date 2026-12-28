@@ -297,6 +297,37 @@ for (const ratio of [1, 2]) {
     JSON.stringify({ before, after }),
   );
 
+  // The first blue box moved up by 30 px. It must be there as soon as the view returns,
+  // before the engine has a chance to send another frame.
+  const resumed = await page.evaluate(async () => {
+    const view = window.blTest.view();
+    const layer = document.querySelector(`[data-bl-tiles="${view.id}"]`);
+    const animation = layer?.querySelector('[data-bl-layer]')?.getAnimations()[0];
+    const start = animation?.startTime;
+    view.setVisible(false);
+    const held = animation?.currentTime;
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    const stopped = held != null && held === animation.currentTime;
+    view.setVisible(true);
+    return {
+      stopped,
+      resumed: start != null && start === animation.startTime,
+      visible: !!layer?.getClientRects().length,
+      pixel: window.blTest.pagePixel(80, 40),
+    };
+  });
+  check(
+    `${label}: a hidden layer stops and returns to the original timeline`,
+    resumed.stopped && resumed.resumed,
+    JSON.stringify(resumed),
+  );
+  const [red, green, blue] = resumed.pixel;
+  check(
+    `${label}: the first picture after showing the view includes its host layers`,
+    resumed.visible && red <= 128 && green <= 160 && blue === 255,
+    JSON.stringify(resumed),
+  );
+
   // An animation that ends puts its layer back for good
   await evalPage(page, `document.querySelector('.box').style.animation = 'none'`);
   await waitFor(async () => (await hostLayers(page)).length === BOXES, 5000, 100);

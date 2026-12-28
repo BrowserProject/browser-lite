@@ -36,6 +36,8 @@ may hold a larger frame and shows its top left corner. Above them it
 holds the host layers (`view-host-layers.ts`): a canvas per layer that only animates its opacity
 and transform (a pulsing placeholder or dot), whose animation runs as a Web Animation, so the engine
 sends no frames for it, and right above it a canvas without animation for the page's layers over it.
+Hidden views hold their host animations at the last sample. Showing the view again resumes them
+on the page timeline.
 Above the damage tiles lie the selection handles of a selection a long press made
 (`selection-handles.ts`, `[data-bl-selection-handle="start"]` and `"end"`, drawn in
 `--bl-selection-handle-color`, by default `#1a73e8`): like Chrome and Safari on phones the finger

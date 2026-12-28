@@ -371,30 +371,18 @@ async function visibility(label, params) {
     hiddenFrames === 0,
     `${hiddenFrames} frames in 2.5 s`,
   );
-  // Show the canvas of the hidden view only in the host page: the compositor does not move the
-  // box any more either (animation on the GPU)
+  // Read the complete frame, including the damage tiles. Only give the canvas a size in the
+  // host page so debug.pageRow can read it. The view stays hidden in the engine.
   const hiddenRows = await app.page.evaluate(async () => {
-    const canvas = document.querySelectorAll('canvas[data-bl-view]')[0];
-    canvas.style.display = 'block';
+    const view = window.blTest.views()[0];
+    view.canvas.style.display = 'block';
     const rows = [];
     for (let i = 0; i < 6; i++) {
       await new Promise((resolve) => setTimeout(resolve, 150));
-      const probe = new OffscreenCanvas(canvas.width, canvas.height);
-      const ctx = probe.getContext('2d', { willReadFrequently: true });
-      ctx.drawImage(canvas, 0, 0);
-      const data = ctx.getImageData(
-        0,
-        Math.round((50 * canvas.height) / canvas.getBoundingClientRect().height),
-        canvas.width,
-        1,
-      ).data;
-      let x = -1;
-      for (let p = 0; p < data.length && x < 0; p += 4) {
-        if (data[p] > 200 && data[p + 1] < 80 && data[p + 2] < 80) x = p / 4;
-      }
-      rows.push(x);
+      const row = window.blTest.browser.debug.pageRow(view, 50);
+      rows.push(row.findIndex(([r, g, b]) => r > 200 && g < 80 && b < 80));
     }
-    canvas.style.display = 'none';
+    view.canvas.style.display = 'none';
     return rows;
   });
   check(

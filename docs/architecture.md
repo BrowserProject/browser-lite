@@ -417,7 +417,9 @@ pulsating dot) is shown by the host browser itself once it stood still for about
 over the view canvas and the tiles, drawn once by the compositor (a scaling layer at the largest
 scale of its animation, like Chromium rasterizes it), whose opacity and transform the host runs as
 a Web Animation sampled from the engine's animation and started at the same time, so its animation
-needs no frame of the engine. Only leaves without effects under ancestors without effects, drawn
+needs no frame of the engine. When the view becomes hidden, setting the animation's start time to
+`null` holds its current sample. Showing it restores the original start time to stay in step with
+the page (#1081). Only leaves without effects under ancestors without effects, drawn
 axis aligned, whose animations run on one timeline, qualify (WebKit adds one animation per property
 of a CSS animation; patch 0132 starts those a layer gets in one commit on one clock reading); a
 transform only if it scales and moves without leaving the layer's clip.

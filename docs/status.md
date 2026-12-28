@@ -2735,9 +2735,10 @@ browser (Safari keeps Cmd+L, T and W for itself).
   update the widget positions and lay out a frame again, whose `performLayout` aborts on its
   first release assert (the document is in a render tree update). Not reproduced in Chromium, not
   in 6 runs on an iPhone 16 on 2026-11-01 (3 of them with the JIT and the slabs, scrolling).
-- `background-test.mjs` in Firefox with the compositor, "the compositor frame stands still too": the
-  canvas of a hidden view, which nobody sees, is white without the box in about 1 of 30 runs (2 and 3 of 72 in
-  two engines on 2026-12-27). The view is right again when it is shown. Not looked into.
+- Hidden views in Firefox (#1081): in 5 of 103 runs of the moving box the base canvas alone
+  was white. The box was in the complete frame every time, but in 80 runs its host animation
+  still moved. With the animation held, all six samples of each of 105 hidden frames showed
+  the box at the same position. The check reads the complete frame including tiles and layers.
 - `background-test.mjs` in Firefox with the compositor: the frames per second of a visible view
   vary between CI runs (4, 13, 27, 37, 47; without the compositor about 50), once below the limit.
   Locally (Firefox 155 under Xvfb, 2026-11-02) 39, 56, 59 and 58 with the compositor against 46 to
