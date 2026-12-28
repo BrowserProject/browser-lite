@@ -104,6 +104,17 @@ export async function waitFor(condition, ms = 20000, step = 100) {
   return false;
 }
 
+/**
+ * Waits for layout and ResizeObserver after a viewport change. WebKit can combine resize
+ * events even across a timer when the intermediate size has not had a frame yet.
+ */
+export function afterLayout(page) {
+  return page.evaluate(
+    () =>
+      new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))),
+  );
+}
+
 /** Screenshot of the window to build/e2e-<name>.png (CI artifact). */
 export const screenshot = (page, name) =>
   page.screenshot({ path: path.join(buildDir, `e2e-${name}.png`) }).catch(() => {});

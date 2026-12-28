@@ -21,6 +21,7 @@
 import {
   BROWSER,
   TIMEOUT,
+  afterLayout,
   canvasOrigin,
   check,
   chromiumOnly,
@@ -270,9 +271,12 @@ check(
   fullHeight > 520 && coveredHeight === fullHeight,
   `${fullHeight} -> ${coveredHeight}`,
 );
+// The simulated keyboard must be shown for a frame before it can close.
+await afterLayout(tab);
 const typed = await tab.inputValue('#address');
 // The keyboard goes away without a blur (the back button of Android): editing ends
 await tab.setViewportSize(PORTRAIT);
+await afterLayout(tab);
 await tab.waitForTimeout(300);
 check(
   'keyboard closed: editing ends, no suggestions left over',

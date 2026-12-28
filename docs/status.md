@@ -12,6 +12,11 @@ The test also doubles the demo text sizes for permission and sign-in prompts.
 At 320 by 200, History, Bookmarks and Downloads opened from the address field by shortcut
 now take focus and Escape returns to the menu button (#1252).
 
+In Playwright WebKit a simulated keyboard could close before the first resize was
+delivered. Observing the root in the demo missed the same change. Waiting for layout
+in the test instead let both events through (#1253). The phone suite still needs
+verification of screen orientation and toolbar hiding during scroll in WebKit.
+
 ## Compatibility checks of 2026-12-28
 
 - In Chromium, next53 and next67 with their matching packages gave the same
