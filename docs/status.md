@@ -1045,7 +1045,8 @@ to 3.78 s on). The Guardian did not scroll in the cost run. The live runs did no
   points the host browser had joined (#983; before, empty for fingers, so a stroke in tldraw was a
   dot). A pen is a mouse for the pages. WebCore's own pointermove after a
   scroll still has an empty list, as in upstream WebKit.
-  Input runs before the engine's queued work (#347), waiting mouse moves coalesce (#350), the
+  Input runs before the engine's queued work (#347), including a timer already due when a
+  network callback started (#1270). Waiting mouse moves coalesce (#350). The
   parser yields after 50 ms (#349): on 20min.ch locally the 90th percentile of input latency
   during the load went from 3.5 to 0.8 s; a Moto G71 before the change: median 6 s, up to 23 s.
   Hidden views wait while the user types or taps in a visible one (#364), through the pauses of a
@@ -1704,6 +1705,77 @@ From navigation to idle, Corriere used 6.92 to 7.35 CPU seconds before and 5.75 
 after. A test button clicked at 2.7 CPU seconds answered in 34 to 117 ms before and
 96 to 113 after on Corriere, 176 to 249 before and 411 to 557 after on NDTV.
 The click can land in different tasks.
+
+### Clicks during loading
+
+Two replays per engine on a busy server, reversing the order for the second set
+(2026-12-28). A script at the start of the body put a fixed button above the page.
+Playwright clicked a different point on it every 250 ms without waiting for the
+previous answer. Count only clicks sent between the button's ready message and
+the observed load event. Each cell gives median / 90th percentile / maximum
+milliseconds from sending to the timestamp in the handler, then the number of
+answers in parentheses. This includes host and driver queues, especially in
+Playwright WebKit where answers sometimes kept coming for seconds after load.
+
+| Recording | next75 in Chromium | next79 in Chromium | Chromium | WebKit |
+| --- | ---: | ---: | ---: | ---: |
+| NDTV | 244/1379/4990 (308) | 244/1681/5013 (268) | 60/423/1516 (100) | 3242/4026/4513 (78) |
+| Corriere | 176/706/1252 (63) | 228/878/1562 (88) | 38/263/311 (18) | 1863/3305/3674 (30) |
+| Allbirds | 144/503/914 (92) | 144/502/965 (89) | 70/399/901 (46) | 2988/5710/6556 (52) |
+| map.geo.admin.ch | 761/2566/3317 (36) | 1057/2810/5753 (37) | 101/385/459 (10) | 1602/3326/4108 (12) |
+
+Seven more Allbirds clicks in WebKit had no answer by the cutoff. The replays
+used the same recorded responses, with misses returning 404. Requests and work
+differed. The map loaded its modules but in Lite still had no body text at the
+last check. The numbers measure the test button only.
+
+On NDTV the 90th percentile went from 1586 to 2165 ms in one pair and from 1268
+to 1163 in the other. Engine thread CPU from sending to receiving the answer
+had medians of 68 and 71 ms, 90th percentiles of 429 and 441. The clicks
+nearest 2.7 CPU seconds took 16 and 447 ms on next75, 496 and 150 on next79.
+
+Two more alternating pairs compared next75 with the original #1240 build alone.
+On NDTV the same statistics were 392/1686/5087 (409) and 301/1262/2700 (342).
+The first next75 load reached the 55 s cutoff. The clicks nearest 2.7 CPU
+seconds took 1020 and 123 ms before, 112 and 273 after. No consistent slowdown.
+
+In separate traces of each page, Chromium recorded 92, 34, 22 and 8
+worker tasks over 100 ms on the next79 engine thread in table order, of which
+30, 7, 11 and 6 used over 100 ms of CPU. One task can contain several callbacks.
+The Lite Allbirds trace ran without clicks. The longest tasks included the following.
+
+- NDTV's longest task (5916 ms, 1724 CPU) was almost all DOMContentLoaded.
+  The two native replays alongside the #1240 comparison reported 486 and
+  1747 ms for that event in Chromium, 805 and 1141 in WebKit (Navigation
+  Timing). In a second Lite trace a 2905 ms dispatch was followed by a
+  missed frame that ran page callbacks before the waiting clicks. The worker
+  task with that frame took 1817 ms (1100 CPU).
+- On Corriere style and layout ran both in the rendering update and in the
+  mouse hit test. The longest worker task with a frame took 1904 ms (579 CPU).
+  Chromium spent up to 79 ms updating style and WebKit 542 ms in layout.
+- On Allbirds an async script held the thread for 1813 ms (361 CPU). Parsing
+  and bytecode generation accounted for 29 and 16 percent of samples in that
+  task. The longest script evaluation took 367 ms in Chromium and 250 in WebKit.
+- The map ran a module in one task of 4157 ms (1614 CPU). Chromium took up to
+  331 ms evaluating a module, WebKit 309 ms evaluating script. Another two
+  tasks in Lite spent most of their samples parsing JavaScript.
+
+Two controlled cases isolate work that can wait. In a local variant of
+[`input-order-test.mjs`](../tests/core/input-order-test.mjs) the due timer
+and the animation frame each ran for 220 ms. Two pairs in opposite orders
+in Chromium, four trials per case and run, from sending to the handler:
+
+- Click during a 300 ms network callback with a timer due (#1270). Median
+  515 ms on next79 (312 to 518), 294 ms with both fixes (164 to 340).
+- Key sent about 120 ms into a 450 ms script that requested a frame (#1271).
+  Median 527 ms on next79 (508 to 547), 319 ms with both fixes (248 to 326).
+
+Two further pairs in opposite orders compared next79 with both fixes.
+NDTV went from 261/1135/3104 (361) to 237/1093/6039 (322), Corriere from
+234/667/876 (82) to 194/774/1083 (57). The 90th percentile fell in one pair
+and rose in the other on both sites. The first NDTV baseline hit the 55 s
+cutoff. The run with the 6039 ms click reported 6121 ms in DOMContentLoaded.
+A running event handler still has to finish before the page can take input.
 
 ### First layout of the cards
 

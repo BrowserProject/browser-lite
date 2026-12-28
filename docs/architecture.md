@@ -458,7 +458,9 @@ frame takes such a layer into its canvas and out of the view (or back) in the sa
 worker, so the host shows both together; it goes back as soon as it or a cover moves, is clipped
 differently, gets covered otherwise, its animation changes or the view gets a new size. The compositor's answer that a rendering update is shown (and the presenter's that
 a frame is) is urgent work on the engine thread like input (see Input), so a busy page still gets
-a frame every task or two (#359). At most one RunLoop pump waits among the engine's local tasks, so a
+a frame every task or two (#359). If user input waits, the next rendering update goes
+behind it once. It keeps its turn ahead of further input. A view just shown still makes
+its due frame immediately (#1271). At most one RunLoop pump waits among the engine's local tasks, so a
 pass of them returns to the JS event loop, where the host's frame calls arrive, after one RunLoop
 cycle (#477). A long cycle is one long task of the page, not many short ones, so a cycle has no
 time budget of its own (#551). Every step of the engine thread over 50 ms, from its JS event loop
@@ -658,7 +660,9 @@ keyboard closes (#617). Done above that keyboard takes the focus from the IME fi
 the page's field (`onKeyboardDone`, `bl_blur_field`, #948). On the
 engine thread the host's calls run in their order before the engine's own waiting work, and
 input (like the compositor's answers, #359) is taken in between two of its tasks and before
-WebCore's timers (#365), makes WTF's
+WebCore's timers (#365). If input arrives during a RunLoop function, the cycle puts its
+due timers back with their original deadlines, at most once in a row (patch 0590, #1270).
+Waiting input makes WTF's
 RunLoop return between two of its functions (patch 0072, #347) and WebCore's loops of deferred
 and async scripts and of the page's event loop return after one item (patch 0074, #351). The
 load and error events of images (WebKit's shared `EventSender`, which dispatched every waiting

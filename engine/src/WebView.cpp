@@ -1165,6 +1165,23 @@ bool WebView::renderFrame(IntRect* dirtyOut)
 
 void WebView::presentIfNeeded()
 {
+    // A frame can run long callbacks of the page. Let waiting input go first,
+    // but give the frame its turn even if more input arrives meanwhile.
+    if (!m_frameDueSinceShown && userWorkWaiting()) {
+        if (!std::exchange(m_frameAfterInput, true)) {
+            runFrameAnswerOnEngineThread([id = m_id] {
+                if (auto* view = fromID(id); view && std::exchange(view->m_frameAfterInput, false))
+                    view->presentFrame();
+            });
+        }
+        return;
+    }
+    m_frameAfterInput = false;
+    presentFrame();
+}
+
+void WebView::presentFrame()
+{
     // Hidden we do not paint, not even for a frame the host still sends from
     // before: setVisible(true) catches up. Blocked by a dialog: the rendering
     // update would run the waiting page's script (observers), runHeldCommands
