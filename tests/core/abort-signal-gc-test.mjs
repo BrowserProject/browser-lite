@@ -102,7 +102,12 @@ for (const kind of Object.keys(KINDS)) {
   );
   await tab.evaluate(() => window.blTest.views().at(-1).close());
   await tab.waitForTimeout(500);
-  const closed = await memory();
+  // The collector takes a leftover pointer on a stack for a live one, so one collection is no proof (#1034)
+  let closed = await memory();
+  for (let i = 0; i < 2 && closed.documents > base.documents; i++) {
+    await tab.waitForTimeout(500);
+    closed = await memory();
+  }
   check(
     `${kind}: a signal with an abort listener lets the closed page go`,
     closed.documents <= base.documents && closed.heap <= base.heap + 15,
