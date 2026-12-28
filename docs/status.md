@@ -251,6 +251,15 @@ CPU check (#1205) passed in both hosts with and without contention. Adding a
 redundant lookahead before the fixed prefix to bypass #1023 failed the check
 at 2252 ms in Chromium and 2952 ms in Firefox.
 
+Of 24 core scripts repeated with audio output, all passed without added load.
+Under load, `memory-release`, `left-page-gc` and `regexp` failed as above and
+passed on focused reruns after the changes. The first six scripts ran with load
+averages of 81 to 91 on ten CPUs. The other 18 shared two CPUs with a task busy
+half the time on one. Requests arrived in 3 to 29 ms. All 87 exact frame
+comparisons in `damage` passed in each sweep. Another 12 repaints during wheel
+input and 16 wheels while zoomed matched too. The earlier difference remains
+unexplained.
+
 ## Long sessions on Linux (2026-12-28)
 
 One next67 engine per host ran for two hours on different shared machines. Ten views
@@ -293,6 +302,12 @@ After closing the only view playing Web Audio, the host audio clock advanced 3.4
 it stopped in every interval. On next67 the Chromium worklet and output threads together
 used 21 ms of CPU per interval and the Firefox audio callback 9 to 11 ms, now each below
 1 ms. Both played a new tone level after a pause without another click.
+
+In a separate run of five ten-view batches playing Web Audio, CPU time of the
+whole container in the next 4 s after closing and release varied widely. On next67
+the median in Chromium went from 119 ms (94 to 208) to 16 ms (2 to 115), in
+Firefox from 151 ms (124 to 172) to 65 ms (61 to 93). On next53 the medians
+were 121 ms (97 to 314) and 145 ms (120 to 349).
 
 ## WebGL on phones (2026-12-26)
 
