@@ -12,6 +12,7 @@ import {
   collect,
   finish,
   launch,
+  screenshot,
   serve,
   startStack,
   timeLimit,
@@ -177,6 +178,23 @@ await page.keyboard.press('Tab');
 check('compact: Menu after Tabs', (await focus()) === 'menu-button');
 
 await page.emulateMedia({ reducedMotion: 'reduce' });
+for (const [key, name] of [
+  ['Control+Shift+o', 'bookmarks'],
+  ['Control+h', 'history'],
+  ['Control+j', 'downloads'],
+]) {
+  await page.focus('#address');
+  await page.keyboard.press(key);
+  await page.waitForSelector(`#side-panel[data-panel="${name}"]`);
+  if (name === 'bookmarks') await screenshot(page, 'compact-panel-focus');
+  check(
+    `compact: ${key} moves focus into ${name} without opening the keyboard`,
+    (await page.locator('#side-panel .panel-close:focus').count()) === 1,
+  );
+  await page.keyboard.press('Escape');
+  check(`compact: Escape from ${name} returns to menu`, (await focus()) === 'menu-button');
+}
+await page.focus('#menu-button');
 await page.keyboard.press('Enter');
 await page.keyboard.press('End');
 await page.keyboard.press('Enter');

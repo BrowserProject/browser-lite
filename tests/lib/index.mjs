@@ -29,6 +29,7 @@ export {
 export { check, finish, timeLimit, watchErrors } from './report.mjs';
 export {
   Results,
+  afterLayout,
   canvasOrigin,
   collect,
   near,

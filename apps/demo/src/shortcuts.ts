@@ -74,7 +74,7 @@ function shortcutAction(e: Key): (() => void) | null {
   const key = keyName(e);
   const tab = activeTab();
   if (key === 'Escape' && previewOpen()) return closePreview;
-  if (ctrl && e.shiftKey && key === 'o') return () => togglePanel('bookmarks');
+  if (ctrl && e.shiftKey && key === 'o') return () => togglePanel('bookmarks', true);
   // Cmd+Shift+Delete is Cmd+Shift+Backspace on a Mac keyboard, Cmd+Shift+H its Alt+Home
   if (ctrl && e.shiftKey && (key === 'Delete' || (e.metaKey && key === 'Backspace')))
     return openClearData;
@@ -86,9 +86,9 @@ function shortcutAction(e: Key): (() => void) | null {
       case 't':
         return e.shiftKey ? reopenClosedTab : () => openURL('', true);
       case 'h':
-        return () => togglePanel('history');
+        return () => togglePanel('history', true);
       case 'j':
-        return () => togglePanel('downloads');
+        return () => togglePanel('downloads', true);
       case 'd':
         return openBookmarkBubble;
       case 'w':

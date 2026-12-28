@@ -1,5 +1,5 @@
 // The back of a phone (Android back key or gesture, Safari's back) with a menu, sheet or popup open
-// closes it and leaves the tab where it is, like Chrome on Android and Safari: the menu sheet, the
+// closes it and leaves the tab where it is, like Chrome on Android and Safari: the find bar, menu sheet, the
 // tab overview, the link context menu after a long press and the list of a <select>. The demo sees
 // that back as its host history moving back. Without a back entry in the tab the host still keeps
 // an entry while an overlay is open, so that back closes the overlay instead of leaving the demo;
@@ -17,6 +17,7 @@ import {
   emulateTouchPoints,
   finish,
   launch,
+  screenshot,
   serve,
   startStack,
   timeLimit,
@@ -46,7 +47,7 @@ const context = await browser.newContext({
   viewport: { width: 390, height: 844 },
   deviceScaleFactor: 2,
   hasTouch: true,
-  isMobile: true,
+  isMobile: BROWSER !== 'firefox',
   reducedMotion: 'reduce',
 });
 await emulateTouchPoints(context);
@@ -108,6 +109,13 @@ check('second page', await nav(2));
 check('third page', await nav(3));
 check('back in the tab: the host on the entry above', await hostAt('guard'));
 
+await backCloses(
+  'find',
+  () => page.keyboard.press('Control+f'),
+  (open) => !document.getElementById('find-bar').hidden === open,
+);
+await screenshot(page, `compact-find-${BROWSER}`);
+await hostAt('guard');
 await backCloses('menu', () => page.tap('#menu-button'), menuOpen);
 await hostAt('guard');
 await backCloses('tab overview', () => page.tap('#tab-count'), overviewOpen);
@@ -148,7 +156,13 @@ check(
 );
 check('no back entry in the tab: the host on its own entry', await hostAt('base'));
 
-// Nothing to go back to in the tab: the open menu still takes the back
+// Nothing to go back to in the tab: the find bar and menu still take the back
+await page.keyboard.press('Control+f');
+check('find without a back entry: the host keeps an entry', await hostAt('guard'));
+await hostBack();
+check('back closes find', await until(() => document.getElementById('find-bar').hidden));
+check('find closed: the host on its own entry again', await hostAt('base'));
+
 await page.tap('#menu-button');
 check('menu without a back entry: the host keeps an entry for back', await hostAt('guard'));
 await hostBack();

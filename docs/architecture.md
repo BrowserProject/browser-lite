@@ -811,6 +811,8 @@ Tab moves the focus to links too, like in Chrome and Firefox (`ChromeClient::key
 past the last element it goes back to the host (`take-focus`), and `View.focusFirstElement`
 enters the page from outside at the first or last element of the main frame, whatever it had
 focused before, like Chrome's `SetInitialFocus` (#593).
+The demo gives a panel opened by shortcut its own focus so Tab and Escape reach the panel
+even when the page or address field had focus (#1252).
 Space, PageDown and PageUp, of the page and of scrolling boxes, step by 87.5 % of the view like
 Chrome (`kMinFractionToStepWhenPaging`, truncated), not Safari's 80 %: a 706 px view pages by
 617 px (patch 0151, `Scrollbar::pageStep`, #588). WebKit still leaves out fixed headers and

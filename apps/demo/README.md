@@ -145,8 +145,11 @@ select popup) are in the same sheet.
   field (a result of an earlier search is dropped, typing clears it), past 1000 matches as
   `1000+` like Safari. Opened again, the bar selects the last text without searching it, like
   Firefox: typing replaces it, Enter, F3 or Ctrl+G search it (#464). In the phone layout it
-  takes the toolbar's place like in Safari and mobile Chrome (#523).
-- **Keyboard shortcuts** (`shortcuts.ts`): like Chrome the page of the focused tab gets them
+  takes the toolbar's place like in Safari and mobile Chrome (#523). Host Back then closes
+  Find and keeps the page (#1250).
+- **Keyboard shortcuts** (`shortcuts.ts`). History, Bookmarks and Downloads take focus when
+  opened by shortcut. In the phone layout focus goes to Close so the on-screen keyboard
+  stays out of the way (#1252). Like Chrome the page of the focused tab gets shortcuts
   first and they run only when it does not handle the key (`unhandled-key` of the core), so an
   editor keeps its own Ctrl+F, Ctrl+L or Ctrl+P and Ctrl+U underlines in rich text. Only the ones
   that leave or switch the tab (Ctrl+T, Ctrl+Shift+T, Ctrl+W, Ctrl+Tab, Ctrl+PageUp and PageDown)
@@ -312,6 +315,9 @@ select popup) are in the same sheet.
   page area, only the tab in front shows them (#338, #149); dialogs, permission prompts and
   sign-in dialogs of a tab behind are hidden until it is in front. Escape dismisses the
   permission prompt. Declining buttons come before accepting ones everywhere.
+  A long message scrolls inside the dialog. When even the controls cannot fit, the card
+  scrolls too. Permission sheets and the bookmark and blocked popup bubbles fit the space
+  above the phone keyboard (#1251).
 - **Zoom**: per site like Chrome (`zoom.ts`): Ctrl +/-, Ctrl + mouse wheel, Ctrl+0 and the
   menu's zoom row change the zoom of the host (the host name of an http(s) address, without the port) in all its tabs; a
   tab that shows another host gets that host's zoom, else the default zoom of the settings. The

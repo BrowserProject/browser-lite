@@ -23,6 +23,20 @@ Where the project stands, what was measured, what is open. Numbers like #142 ref
   Measure again with your traffic before setting capacity limits.
 - The [threat model](security.md) distinguishes TLS to the target from TLS to the relay (#1265).
 
+## Demo on short screens (2026-12-28)
+
+In Chromium, Firefox and Playwright WebKit at 360 by 300 the buttons of a long prompt
+ended at y=356 before and y=236 after #1251. At 360 by 220 the bookmark editor started
+9 px above the window before and 8 px inside after. These are emulated window sizes.
+The test also doubles the demo text sizes for permission and sign-in prompts.
+At 320 by 200, History, Bookmarks and Downloads opened from the address field by shortcut
+now take focus and Escape returns to the menu button (#1252).
+
+In Playwright WebKit a simulated keyboard could close before the first resize was
+delivered. Observing the root in the demo missed the same change. Waiting for layout
+in the test instead let both events through (#1253). The phone suite still needs
+verification of screen orientation and toolbar hiding during scroll in WebKit.
+
 ## Compatibility checks of 2026-12-28
 
 - In Chromium, next53 and next67 with their matching packages gave the same
@@ -1401,8 +1415,8 @@ to 3.78 s on). The Guardian did not scroll in the cost run. The live runs did no
   menu, a select list or another overlay open closes it and the tab stays, like Chrome on Android
   and Safari, also on a tab without a back entry, where before the tab went back under the open
   overlay, #558; checked on a Pixel 9 with the Android back key and on an iPhone 16 with Safari's
-  back button; dialogs, permission prompts and sign-in dialogs of a page and the find bar are no
-  such overlays yet: a back there still goes back in the tab and the page left ends them), the
+  back button. Back also closes Find in the phone layout (#1250). With a page dialog,
+  permission prompt or sign-in dialog, Back still goes back in the tab), the
   host's forward and the mouse forward button go forward in the tab also while it can
   still go back (#467), the bottom bar slides away while the user scrolls a page down and comes
   back when they scroll up, like Chrome's toolbar (in landscape on a Pixel 9 the page got 235 of

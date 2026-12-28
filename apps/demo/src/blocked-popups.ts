@@ -1,5 +1,5 @@
 import { displayHost, displayURL } from '@browser-lite/ui';
-import { closeOnHostBack, placeBubble } from './bubble.js';
+import { initBubble } from './bubble.js';
 import { hostOf } from './favicons.js';
 import { runtime } from './runtime.js';
 import type { Tab } from './tabs.js';
@@ -29,7 +29,7 @@ export function initBlockedPopups(open: (url: string) => void): void {
   openTab = open;
   const popover = bubble();
   button().addEventListener('click', () => popover.togglePopover());
-  closeOnHostBack(popover);
+  initBubble(popover, button);
   popover.addEventListener('beforetoggle', (event) => {
     const opening = (event as ToggleEvent).newState === 'open';
     button().setAttribute('aria-expanded', String(opening));
@@ -110,5 +110,4 @@ function fill(): void {
     list,
     actions,
   );
-  placeBubble(popover, button());
 }
