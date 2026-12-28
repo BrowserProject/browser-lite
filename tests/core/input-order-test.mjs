@@ -1,4 +1,5 @@
-// Input that arrives while script runs should go before a due timer (#1270).
+// Input that arrives while script runs should go before a due timer (#1270)
+// and before a frame the host sent during the script (#1271).
 import {
   check,
   collect,
@@ -27,7 +28,15 @@ function run() {
     order += event;
     if (order.length < 3) return;
     console.log('RESULT order' + id + '=' + order);
-    if (id < ${attempts}) setTimeout(run, 100);
+    if (id < ${2 * attempts}) setTimeout(run, 100);
+  }
+  if (id > ${attempts}) {
+    window.onkeydown = () => record('K');
+    requestAnimationFrame(() => record('F'));
+    record('S');
+    console.log('RESULT key=' + id);
+    busy(450);
+    return;
   }
   window.onclick = () => record('C');
   const request = new XMLHttpRequest();
@@ -55,16 +64,24 @@ const page = await browser.newPage();
 const results = collect(page);
 page.on('console', (message) => {
   if (message.text().includes('RESULT click=')) void page.mouse.click(50, 50);
+  // Give the host time to send the frame first.
+  if (message.text().includes('RESULT key=')) setTimeout(() => page.keyboard.press('x'), 120);
 });
 await openHost(page, stack.app({ url }));
-await results.wait('order' + attempts, 30000);
+await results.wait('order' + 2 * attempts, 30000);
 // A busy machine can deliver the response late or send input after the script
 // already returned. Check the order in a majority of the trials.
-const orders = Array.from({ length: attempts }, (_, i) => results.get('order' + (i + 1)));
-check(
-  'click during response before due timer',
-  orders.every(Boolean) && orders.filter((order) => order === 'RCT').length > attempts / 2,
-  orders.join(),
-);
+function checkOrder(name, offset, expected) {
+  const orders = Array.from({ length: attempts }, (_, i) =>
+    results.get('order' + (offset + i + 1)),
+  );
+  check(
+    name,
+    orders.every(Boolean) && orders.filter((order) => order === expected).length > attempts / 2,
+    orders.join(),
+  );
+}
+checkOrder('click during response before due timer', 0, 'RCT');
+checkOrder('key during script before frame', attempts, 'SKF');
 await browser.close();
 finish();

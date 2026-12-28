@@ -403,6 +403,8 @@ private:
     bool m_renderingUpdateRequested { false };
     // A frame is wanted; hidden, only setVisible(true) asks the host
     bool m_frameRequested { false };
+    bool m_frameAfterInput { false };
+    void presentFrame();
     void requestFrame();
     bool m_visible { true };
     bool m_frameDueSinceShown { false };

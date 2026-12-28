@@ -456,7 +456,9 @@ frame takes such a layer into its canvas and out of the view (or back) in the sa
 worker, so the host shows both together; it goes back as soon as it or a cover moves, is clipped
 differently, gets covered otherwise, its animation changes or the view gets a new size. The compositor's answer that a rendering update is shown (and the presenter's that
 a frame is) is urgent work on the engine thread like input (see Input), so a busy page still gets
-a frame every task or two (#359). At most one RunLoop pump waits among the engine's local tasks, so a
+a frame every task or two (#359). If user input waits, the next rendering update goes
+behind it once. It keeps its turn ahead of further input. A view just shown still makes
+its due frame immediately (#1271). At most one RunLoop pump waits among the engine's local tasks, so a
 pass of them returns to the JS event loop, where the host's frame calls arrive, after one RunLoop
 cycle (#477). A long cycle is one long task of the page, not many short ones, so a cycle has no
 time budget of its own (#551). Every step of the engine thread over 50 ms, from its JS event loop

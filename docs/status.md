@@ -1721,6 +1721,16 @@ The Lite Allbirds trace ran without clicks. The longest tasks included the follo
   331 ms evaluating a module, WebKit 309 ms evaluating script. Another two
   tasks in Lite spent most of their samples parsing JavaScript.
 
+Two controlled cases isolate work that can wait. In a local variant of
+[`input-order-test.mjs`](../tests/core/input-order-test.mjs) the due timer
+and the animation frame each ran for 220 ms. Two pairs in opposite orders
+in Chromium, four trials per case and run, from sending to the handler:
+
+- Click during a 300 ms network callback with a timer due (#1270). Median
+  515 ms on next79 (312 to 518), 294 ms with both fixes (164 to 340).
+- Key sent about 120 ms into a 450 ms script that requested a frame (#1271).
+  Median 527 ms on next79 (508 to 547), 319 ms with both fixes (248 to 326).
+
 ### First layout of the cards
 
 We loaded the [300 cards](../tests/fixtures/scroll-cards.html) at 390 by 844 in Chromium
