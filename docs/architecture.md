@@ -1069,7 +1069,9 @@ document until the engine reports its icon (#615).
 (`bl_set_online`: the host's `navigator.onLine` and `transport.connected`, #158). The engine's
 `NetworkStateNotifier` (`platform/wasm/NetworkStateNotifierWasm.cpp`, patch 0008) takes the state
 without an event when its first listener comes, so only a real change of the host fires the events,
-never a read of `navigator.onLine` (#653).
+never a read of `navigator.onLine` (#653). Wisp checks its WebSockets on both host events
+(#1101). A network request can then fail and let a service worker use its cache even when a
+dead connection still looks open to the host.
 
 ## Storage
 

@@ -286,7 +286,8 @@ Real devices on BrowserStack, demo builds of the working tree:
   (#754). On 2026-12-22 the whole suite in Firefox and half of it in Chromium showed no violation by
   the demo itself, only by two tests, since changed. WebKit 26.6 also lets `connect-src 'self'` open
   the relay of the same origin.
-- A relay link that goes silent during a download is noticed after 10 s and replaced. A server
+- A relay link that goes silent during a download is probed after 10 s, on a host network
+  change at once (#1101). A server
   that answers but accepts no connection is reported as `refused` instead of offline, without
   the reason, which a page cannot read (#755).
 - Engine downloads that break off are tried three times. After a failed start the demo offers

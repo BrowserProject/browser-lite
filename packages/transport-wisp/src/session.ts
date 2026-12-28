@@ -63,7 +63,7 @@ export class WispSession extends EventTarget {
   private cancelPending: (() => void) | null = null;
   private drop: (() => void) | null = null;
   private readonly link: StreamLink;
-  private readonly onOnline = () => {
+  private readonly onNetworkChange = () => {
     if (this.drop && this.ws?.readyState === OPEN) this.watch.check();
   };
 
@@ -90,8 +90,10 @@ export class WispSession extends EventTarget {
       drop: () => this.drop?.(),
     });
     // After a network change the old connection is often dead without closing
-    if (typeof globalThis.addEventListener === 'function')
-      globalThis.addEventListener('online', this.onOnline);
+    if (typeof globalThis.addEventListener === 'function') {
+      globalThis.addEventListener('online', this.onNetworkChange);
+      globalThis.addEventListener('offline', this.onNetworkChange);
+    }
   }
 
   /** Open streams of this session. */
@@ -130,8 +132,10 @@ export class WispSession extends EventTarget {
   close(): void {
     if (this.isClosed) return;
     this.isClosed = true;
-    if (typeof globalThis.removeEventListener === 'function')
-      globalThis.removeEventListener('online', this.onOnline);
+    if (typeof globalThis.removeEventListener === 'function') {
+      globalThis.removeEventListener('online', this.onNetworkChange);
+      globalThis.removeEventListener('offline', this.onNetworkChange);
+    }
     if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
     this.reconnectTimer = null;
     this.cancelPending?.();
