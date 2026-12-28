@@ -37,7 +37,9 @@ profile), then downloads the profile (`POST open`) into the directory. Afterward
 engine writes there. `attach(browser)` starts the sync: every 2 s while the page is visible,
 every 30 s while hidden and 2.5 s after hiding (the core flushes the storage on hide). The sync scans
 the directory, uploads changed files and deletes on the server what is gone locally.
-Each received database goes to OPFS in its own buffer, including in WebKit (#1282).
+Each received database goes to OPFS in its own buffer (#1282). Where modification times
+have only whole seconds, the next sync also checks the contents of files saved during
+the current second (#1283).
 
 Preference uploads share one queue per session. A burst of changes queues at most one batch
 behind the current upload. If an upload fails, a newer value stays pending. Reopening the

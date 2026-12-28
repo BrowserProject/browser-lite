@@ -135,11 +135,24 @@ const DOWNLOAD_TIMEOUT = 120000;
 /** File in the storage directory with the id of the profile inside. */
 const MARKER = 'profile-id';
 
-/** What is uploaded: files with [size, lastModified]; prefs not yet on the server. */
+type Stamp = [size: number, modified: number, digest?: string];
+
+// WebKit rounds OPFS modification times down to seconds. Until that second ends,
+// a write of the same size can still have the very same stamp.
+function coarse(file: File, time: number): boolean {
+  return file.lastModified % 1000 === 0 && time < file.lastModified + 1000;
+}
+
+async function digest(bytes: BufferSource): Promise<string> {
+  const hash = await crypto.subtle.digest('SHA-256', bytes);
+  return btoa(String.fromCharCode(...new Uint8Array(hash)));
+}
+
+/** What is uploaded and which prefs are not yet on the server. */
 interface SyncRecord {
   id?: string;
   session?: string;
-  files: Record<string, [number, number]>;
+  files: Record<string, Stamp>;
 }
 
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
@@ -417,8 +430,11 @@ class ProfileClient implements Profile {
     );
     for (const file of files) {
       if (keep.has(unitOf(file.path))) continue;
+      const time = Date.now();
       const written = await writeFile(top, file.path, file.data);
-      stamps[file.path] = [written.size, written.lastModified];
+      const stamp: Stamp = [written.size, written.lastModified];
+      if (coarse(written, time)) stamp[2] = await digest(file.data);
+      stamps[file.path] = stamp;
     }
     await writeFile(top, MARKER, head.id);
     this.#record.files = stamps;
@@ -482,7 +498,7 @@ class ProfileClient implements Profile {
 
   #changed(file: FileEntry): boolean {
     const known = this.#record.files[file.path];
-    return !known || known[0] !== file.size || known[1] !== file.modified;
+    return !known || known[0] !== file.size || known[1] !== file.modified || !!known[2];
   }
 
   async #runSync(beforeStart: boolean): Promise<SyncResult | null> {
@@ -501,7 +517,7 @@ class ProfileClient implements Profile {
         if (unit.unstable || unit.big) continue;
         for (const file of unit.files) {
           present.add(file.path);
-          if (this.#changed(file) && active()) await this.#upload(file, timeout);
+          if (this.#changed(file) && active()) await this.#upload(file, timeout, beforeStart);
         }
       }
       const stillMissing = new Set<string>();
@@ -557,18 +573,24 @@ class ProfileClient implements Profile {
     return pending;
   }
 
-  async #upload(file: FileEntry, timeout: number) {
+  async #upload(file: FileEntry, timeout: number, beforeStart: boolean) {
     const stamp = `${file.size}:${file.modified}`;
     if (this.#rejected.get(file.path) === stamp) return;
     this.#rejected.delete(file.path);
     for (let attempt = 1; ; attempt++) {
       try {
+        const time = Date.now();
         const snapshot = await file.handle.getFile();
-        await this.#write(filePath(file.path), 'PUT', {
-          body: await snapshot.arrayBuffer(),
-          timeout,
-        });
-        this.#record.files[file.path] = [snapshot.size, snapshot.lastModified];
+        const body = await snapshot.arrayBuffer();
+        const previous = this.#record.files[file.path]?.[2];
+        const next: Stamp = [snapshot.size, snapshot.lastModified];
+        // During catch-up the engine cannot write again before the seed.
+        const check = !beforeStart && coarse(snapshot, time);
+        const hash = previous || check ? await digest(body) : undefined;
+        if (!previous || previous !== hash)
+          await this.#write(filePath(file.path), 'PUT', { body, timeout });
+        if (check && hash) next[2] = hash;
+        this.#record.files[file.path] = next;
         return;
       } catch (error) {
         if (isTransient(error)) {

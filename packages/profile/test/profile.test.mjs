@@ -274,6 +274,28 @@ test('dbLimitKB as a function is read at every sync', { timeout: 10000 }, async 
   browser.state = 'destroyed';
 });
 
+test('a same-size change in the second of a restore survives restart', async (t) => {
+  const second = 1700000000000;
+  let now = second + 100;
+  t.mock.method(Date, 'now', () => now);
+  const get = FakeFile.prototype.getFile;
+  t.mock.method(FakeFile.prototype, 'getFile', async function () {
+    const file = await get.call(this);
+    return new File([file], file.name, { lastModified: second });
+  });
+  const dir = new FakeDir();
+  server.files.set('cookies.db', new TextEncoder().encode('old'));
+  const path = 'localstorage/https_a.com_0.localstorage';
+  server.files.set(path, new TextEncoder().encode('same'));
+  await open().beforeStart(dir);
+  dir.put('cookies.db', 'new');
+  now += 2000;
+  await open().beforeStart(dir);
+  assert.equal(dir.text('cookies.db'), 'new');
+  assert.equal(text(server.files.get('cookies.db')), 'new');
+  assert.equal(server.log.filter((entry) => entry.startsWith('PUT ')).length, 1);
+});
+
 test('restart catches up on changes that were not uploaded and keeps them', async () => {
   const dir = new FakeDir();
   const first = open();
