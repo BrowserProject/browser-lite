@@ -188,10 +188,10 @@ https://www.studioneat.com/
 https://webflow.com/made-in-webflow
 https://www.flux-academy.com/
 https://nextjs.org/docs
-https://demo.vercel.store/
+https://ui.shadcn.com/
 https://material.angular.dev/components/button/overview
 https://angular.dev/playground
-https://flutter.github.io/samples/web/material_3_demo/
+https://dartpad.dev/
 https://www.mudblazor.com/
 https://wasm.continuation-labs.com/d3demo/
 https://webglfundamentals.org/webgl/lessons/resources/webgl-state-diagram.html
