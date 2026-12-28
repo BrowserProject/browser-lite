@@ -92,7 +92,7 @@ index 4bd9740..1a986d5 100644
  public:
      InlineItemsBuilder(InlineContentCache&, const ElementBox& root, const SecurityOrigin&);
 diff --git a/Source/WebCore/layout/formattingContexts/inline/TextOnlySimpleLineBuilder.cpp b/Source/WebCore/layout/formattingContexts/inline/TextOnlySimpleLineBuilder.cpp
-index 66b9b57..4b73148 100644
+index 66b9b57..005487c 100644
 --- a/Source/WebCore/layout/formattingContexts/inline/TextOnlySimpleLineBuilder.cpp
 +++ b/Source/WebCore/layout/formattingContexts/inline/TextOnlySimpleLineBuilder.cpp
 @@ -26,10 +26,12 @@
@@ -108,7 +108,7 @@ index 66b9b57..4b73148 100644
  
  namespace WebCore {
  namespace Layout {
-@@ -531,13 +533,35 @@ bool TextOnlySimpleLineBuilder::isEligibleForSimplifiedInlineLayoutByStyle(const
+@@ -531,13 +533,34 @@ bool TextOnlySimpleLineBuilder::isEligibleForSimplifiedInlineLayoutByStyle(const
      return isEligibleByStyle(style.get()) && (style.ptr() == firstLineStyle.ptr() || isEligibleByStyle(firstLineStyle.get()));
  }
  
@@ -124,13 +124,12 @@ index 66b9b57..4b73148 100644
 +    if (font.isSmallCaps() || font.letterSpacing() || style.writingMode().isBidiRTL())
 +        return false;
 +
-+    Ref primaryFont = font.primaryFont();
 +    WTF::BitSet<256> seen;
 +    for (auto character : text.span8()) {
 +        if (seen.testAndSet(character))
 +            continue;
 +        // A hyphen inserted by the line breaker could need a different font.
-+        if (character == 0xad || !font.canUseSimplifiedTextMeasuring(character, FontVariant::Auto, true, primaryFont))
++        if (character == 0xad || !font.canUseSimplifiedTextMeasuring(character, FontVariant::Auto, true, font.primaryFont()))
 +            return false;
 +    }
 +    return true;
@@ -146,7 +145,7 @@ index 66b9b57..4b73148 100644
  
      auto& rootStyle = rootBlockContainer.style();
      if (rootStyle.textOverflow() != Style::ComputedStyle::initialTextOverflow())
-@@ -548,7 +572,8 @@ bool TextOnlySimpleLineBuilder::isEligibleForSimplifiedDisplayBuild(const Elemen
+@@ -548,7 +571,8 @@ bool TextOnlySimpleLineBuilder::isEligibleForSimplifiedDisplayBuild(const Elemen
          return false;
      if (rootStyle.lineBoxContain() != Style::ComputedStyle::initialLineBoxContain())
          return false;
