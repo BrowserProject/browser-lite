@@ -163,6 +163,23 @@ void requestFrameFromHost(int viewId)
     }, viewId);
 }
 
+void sendPDFData(int viewId, int id, std::span<const uint8_t> data)
+{
+    if (data.empty())
+        return;
+    auto* copy = static_cast<uint8_t*>(malloc(data.size()));
+    if (copy)
+        memcpy(copy, data.data(), data.size());
+    MAIN_THREAD_ASYNC_EM_ASM({
+        try {
+            if (Module.onEnginePDFData)
+                Module.onEnginePDFData($0, $1, $2 ? HEAPU8.slice($2 >>> 0, ($2 >>> 0) + $3) : null);
+        } finally {
+            _free($2);
+        }
+    }, viewId, id, copy, data.size());
+}
+
 void sendDownloadData(int downloadId, std::span<const uint8_t> data)
 {
     if (data.empty())

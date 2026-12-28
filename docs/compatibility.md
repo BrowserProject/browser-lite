@@ -99,8 +99,9 @@ the WebKit version in `versions.env` (#667 in [decisions.md](decisions.md)).
   `webkitRTCPeerConnection`. WebKit APIs that Safari has and WebKitGTK builds without stay:
   WebAuthn without an authenticator (#298), `webkitSpeechRecognition`, WebRTC and
   picture-in-picture through the host.
-- `navigator.plugins` and `mimeTypes` are empty and `pdfViewerEnabled` is false: the engine shows
-  no PDFs (#130); WebKitGTK with its PDF.js lists five PDF plugins.
+- With a [PDF viewer](embedding.md#inline-pdf) (the demo), WebKit reports
+  `navigator.pdfViewerEnabled` true and lists five PDF plugins and two MIME types like WebKitGTK.
+  Without one the lists are empty and the flag is false (#1060).
 - WebGL: `WEBGL_debug_renderer_info` gives "Apple Inc." and "Apple GPU", WebKit's fixed names on
   every port; limits and extensions are those of the host's GPU.
 - `hardwareConcurrency` is 4 or 8 like in every WebKit; screen and window geometry are the

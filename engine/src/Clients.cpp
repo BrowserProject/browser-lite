@@ -13,6 +13,7 @@
 #include "DeviceClients.h"
 
 #include "Engine.h"
+#include "EngineConfig.h"
 #include "ErrorPage.h"
 #include "HiddenViews.h"
 #include "Host.h"
@@ -41,6 +42,7 @@
 #include <WebCore/Pasteboard.h>
 #include <WebCore/WasmPlatform.h>
 #include <WebCore/WorkerClient.h>
+#include <WebCore/ContainerNodeInlines.h>
 #include <WebCore/DocumentInlines.h>
 #include <WebCore/DocumentLoader.h>
 #include <WebCore/DocumentPage.h>
@@ -691,10 +693,25 @@ FrameLoaderClient::FrameLoaderClient(FrameLoader& frameLoader, WebView& view)
 {
 }
 
+// The frame owns a normal, empty document for navigation and history. Only the
+// viewer gets the bytes, never the HTML parser, even on a malformed PDF.
+struct PDFFrame {
+    int viewId { 0 };
+    int id { 0 };
+    IntRect bounds;
+    IntRect clip;
+};
+
+static auto& pdfFrames()
+{
+    static NeverDestroyed<HashMap<const FrameLoaderClient*, PDFFrame>> frames;
+    return frames.get();
+}
+
 bool FrameLoaderClient::canCachePage() const
 {
     RefPtr document = m_frameLoader->frame().document();
-    return !document || !scriptStoppedForUserNavigation(*document);
+    return (!engineConfig().pdfViewer || !pdfFrames().contains(this)) && (!document || !scriptStoppedForUserNavigation(*document));
 }
 
 // One process like WebKitLegacy: the entry always starts at the main frame,
@@ -898,6 +915,8 @@ void FrameLoaderClient::dispatchDecidePolicyForNewWindowAction(const NavigationA
 
 bool FrameLoaderClient::canShowMIMEType(const String& mimeType) const
 {
+    if (MIMETypeRegistry::isPDFMIMEType(mimeType))
+        return engineConfig().pdfViewer;
     return MIMETypeRegistry::canShowMIMEType(mimeType);
 }
 
@@ -921,9 +940,85 @@ ObjectContentType FrameLoaderClient::objectContentType(const URL& url, const Str
     return ObjectContentType::None;
 }
 
+void FrameLoaderClient::updatePDFs(WebView& view)
+{
+    if (!engineConfig().pdfViewer)
+        return;
+    for (auto& [client, pdf] : pdfFrames()) {
+        if (pdf.viewId != view.id() || client->isMainFrame())
+            continue;
+        Ref frame = client->m_frameLoader->frame();
+        RefPtr widget = frame->view();
+        IntRect bounds;
+        IntRect clip;
+        if (widget && widget->isVisible() && frame->ownerElement() && frame->ownerElement()->renderer()) {
+            bounds = widget->convertToRootView(IntRect { { }, widget->size() });
+            clip = intersection(bounds, widget->windowClipRect());
+        }
+        if (pdf.bounds == bounds && pdf.clip == clip)
+            continue;
+        pdf.bounds = bounds;
+        pdf.clip = clip;
+        notifyHost(pdf.viewId, "pdf-layout", makeString("{\"id\":"_s, pdf.id,
+            ",\"bounds\":["_s, bounds.x(), ',', bounds.y(), ',', bounds.width(), ',', bounds.height(),
+            "],\"clip\":["_s, clip.x(), ',', clip.y(), ',', clip.width(), ',', clip.height(), "]}"_s));
+    }
+}
+
+void FrameLoaderClient::closePDF()
+{
+    if (!engineConfig().pdfViewer)
+        return;
+    if (auto pdf = pdfFrames().take(this); pdf.id)
+        notifyHost(pdf.viewId, "pdf-close", makeString("{\"id\":"_s, pdf.id, '}'));
+}
+
+FrameLoaderClient::~FrameLoaderClient()
+{
+    closePDF();
+}
+
+void FrameLoaderClient::detachedFromParent2()
+{
+    closePDF();
+}
+
+void FrameLoaderClient::startPDF(DocumentLoader& loader)
+{
+    if (m_frameLoader->documentLoader() != &loader || pdfFrames().contains(this))
+        return;
+    static int nextID = 1;
+    int id = nextID++;
+    pdfFrames().add(this, PDFFrame { m_view->id(), id, { }, { } });
+    auto& response = loader.response();
+    notifyHost(m_view->id(), "pdf-open", makeString("{\"id\":"_s, id,
+        ",\"main\":"_s, isMainFrame() ? "true"_s : "false"_s,
+        ",\"url\":\""_s, response.url().protocolIsData() ? String { "data:"_s } : jsonEscape(response.url().string()),
+        "\",\"filename\":\""_s, jsonEscape(response.suggestedFilename()), "\"}"_s));
+    m_view->scheduleRenderingUpdate();
+}
+
 void FrameLoaderClient::committedLoad(DocumentLoader* loader, const SharedBuffer& data)
 {
-    loader->commitData(data);
+    if (!engineConfig().pdfViewer || !MIMETypeRegistry::isPDFMIMEType(loader->response().mimeType())) {
+        loader->commitData(data);
+        return;
+    }
+    if (!pdfFrames().contains(this)) {
+        loader->commitData(SharedBuffer::create());
+        startPDF(*loader);
+    }
+    if (auto pdf = pdfFrames().get(this); pdf.id && m_frameLoader->documentLoader() == loader)
+        sendPDFData(pdf.viewId, pdf.id, data.span());
+}
+
+void FrameLoaderClient::finishedLoading(DocumentLoader* loader)
+{
+    if (!engineConfig().pdfViewer || !MIMETypeRegistry::isPDFMIMEType(loader->response().mimeType()))
+        return;
+    startPDF(*loader);
+    if (auto pdf = pdfFrames().get(this); pdf.id)
+        notifyHost(pdf.viewId, "pdf-end", makeString("{\"id\":"_s, pdf.id, '}'));
 }
 
 // Like WebKitGTK (WebPage::userAgent): while site specific quirks are on, a site of WebKit's user
@@ -967,6 +1062,7 @@ RefPtr<LocalFrame> FrameLoaderClient::createFrame(const AtomString& name, HTMLFr
 
 void FrameLoaderClient::transitionToCommittedForNewPage(InitializingIframe)
 {
+    closePDF();
     // Like WebKit2: a new FrameView for every new page
     Ref frame = m_frameLoader->frame();
     RefPtr oldView = frame->view();
@@ -989,6 +1085,7 @@ void FrameLoaderClient::transitionToCommittedForNewPage(InitializingIframe)
 
 void FrameLoaderClient::transitionToCommittedFromCachedFrame(CachedFrame*)
 {
+    closePDF();
     if (isMainFrame())
         m_view->willRestoreFromCache();
 }
@@ -1094,6 +1191,10 @@ void FrameLoaderClient::dispatchDidReachLayoutMilestone(OptionSet<LayoutMileston
 
 void FrameLoaderClient::dispatchDidFailLoad(const ResourceError& error)
 {
+    if (engineConfig().pdfViewer) {
+        if (auto pdf = pdfFrames().get(this); pdf.id)
+            notifyHost(pdf.viewId, "pdf-end", makeString("{\"id\":"_s, pdf.id, ",\"failed\":true}"_s));
+    }
     ServiceWorkers::frameLoadEnded(m_frameLoader->frame(), true);
     if (isMainFrame())
         didEndLoadWithError(error);

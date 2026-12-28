@@ -474,6 +474,7 @@ class BrowserImpl implements Browser, ViewHost {
         this.watchdog.answered();
         this.views.get(view)?.needsFrame();
       },
+      onEnginePDFData: (view, id, bytes) => this.views.get(view)?.pdfs?.data(id, bytes),
       onEngineDownloadData: (id, bytes) => this.downloads.data(id, bytes),
       onEngineLeftCommits: (commits) => keepCommits(this.config.namespace, commits),
       onEnginePrint: (view, bytes, title) =>

@@ -42,6 +42,7 @@ struct EngineConfig {
     // (ShouldUseServiceWorkerShortTimeout) instead of 60 s, so a test finds a blocked one soon
     bool serviceWorkerShortTimeout { false };
     OptionSet<Feature> features; // BL_FEATURES, unset = all
+    bool pdfViewer { false }; // BL_PDF_VIEWER
     bool opfs { true }; // BL_OPFS
     CString storageNamespace; // BL_STORAGE_NAMESPACE
     String errorPage; // BL_ERROR_PAGE, null = built-in template

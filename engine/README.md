@@ -275,6 +275,8 @@ The full list is `abi.json`; the rules behind it:
   the Cache API names. `BL_ERROR_PAGE` replaces the error page template (below).
 - `bl_load_url` puts `https://` in front of an address without a scheme; an address that is
   still invalid (a port above 65535, a space in the host) loads nothing, like in Chrome.
+- Inline PDF: with `BL_PDF_VIEWER`, `Clients.cpp` commits an empty document, sends the original
+  response to the host and tracks the bounds and clip of subframes (#1060).
 - Error page: shown under the failed address when a main frame navigation does not arrive:
   a web address that curl cannot load, a `file:` address without a file in the engine file
   system (`ERR_FILE_NOT_FOUND`), an `about:` address WebCore does not load (`ERR_INVALID_URL`),

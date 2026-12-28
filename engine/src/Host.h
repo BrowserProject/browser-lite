@@ -30,6 +30,8 @@ void presentFrameOnCompositor(int viewId, const uint8_t* pixels, int width, int 
 // The host should call bl_frame() at the next opportunity (requestAnimationFrame)
 void requestFrameFromHost(int viewId);
 
+// A chunk of an inline document for the viewer (onEnginePDFData).
+void sendPDFData(int viewId, int id, std::span<const uint8_t>);
 // Download data: calls Module.onEngineDownloadData(downloadId, bytes) on the main thread
 // (bytes is a copy as Uint8Array).
 void sendDownloadData(int downloadId, std::span<const uint8_t>);

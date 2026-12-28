@@ -23,6 +23,7 @@ import {
 } from './keyboard.js';
 import { menuMedia } from './menu-media.js';
 import { menuSpelling } from './menu-spelling.js';
+import { PdfDocuments } from './pdf.js';
 import { PendingNavigation } from './pending.js';
 import { PointerSurface } from './pointer-surface.js';
 import type { Requests } from './requests.js';
@@ -100,6 +101,8 @@ export class ViewImpl implements View {
   audible = false;
   closed = false;
   readonly canvas: HTMLCanvasElement;
+  /** @internal Inline PDFs of the main frame and its descendants. */
+  readonly pdfs?: PdfDocuments;
   /** @internal Mouse, pen, fingers and wheel of the view. */
   readonly surface: PointerSurface;
   /** @internal Damage tiles over the canvas (only when the canvas went to the engine worker). */
@@ -165,6 +168,7 @@ export class ViewImpl implements View {
     options: ViewOptions,
     fromEngine: boolean,
   ) {
+    if (host.config.pdfViewer) this.pdfs = new PdfDocuments(this, host.config.pdfViewer);
     this.canvas = document.createElement('canvas');
     this.canvas.setAttribute('data-bl-view', String(id));
     this.surface = new PointerSurface(this.canvas, this.lifetime.signal);
@@ -379,6 +383,7 @@ export class ViewImpl implements View {
   detach(): void {
     if (!this.container) return;
     this.resizeObserver.disconnect();
+    this.pdfs?.place(null, false);
     this.canvas.remove();
     this.tiles?.place();
     this.ime.remove();
@@ -394,6 +399,7 @@ export class ViewImpl implements View {
     this.resizeObserver.disconnect();
     container.append(this.canvas, this.ime);
     this.container = container;
+    this.pdfs?.place(container, this.visible);
     this.resizeObserver.observe(this.canvas);
     this.canvas.style.display = this.visible ? 'block' : 'none';
     this.tiles?.place();
@@ -559,6 +565,7 @@ export class ViewImpl implements View {
 
   setVisible(visible: boolean): void {
     this.visible = visible;
+    this.pdfs?.place(this.container, visible);
     this.canvas.style.display = visible ? 'block' : 'none';
     this.tiles?.place();
     this.selectionHandles.place();
@@ -608,6 +615,7 @@ export class ViewImpl implements View {
     if (!(zoom > 0) || !Number.isFinite(zoom)) return;
     const changed = zoom !== this.zoom;
     this.zoom = zoom;
+    if (changed) this.pdfs?.main?.controls?.zoom?.(zoom);
     this.call((m) => m._bl_set_zoom(this.id, zoom));
     if (changed) this.emit('zoom', { zoom });
   }
@@ -618,6 +626,11 @@ export class ViewImpl implements View {
   }
 
   find(text: string, options?: { backwards?: boolean; again?: boolean }): void {
+    const controls = this.pdfs?.main?.controls;
+    if (controls?.find) {
+      controls.find(text, options);
+      return;
+    }
     this.call(
       (m) =>
         m._bl_find(
@@ -631,10 +644,27 @@ export class ViewImpl implements View {
   }
 
   stopFind(): void {
+    const controls = this.pdfs?.main?.controls;
+    if (controls?.find) {
+      controls.find('');
+      return;
+    }
     this.call((m) => m._bl_find_done(this.id));
   }
 
   print(): void {
+    const pdf = this.pdfs?.main;
+    if (pdf) {
+      if (pdf.controls?.print) {
+        pdf.controls.print();
+        return;
+      }
+      void pdf.ready.then((file) => {
+        if (file && this.pdfs?.main === pdf)
+          this.emit('print', { pdf: file, title: file.name.replace(/\.pdf$/i, '') });
+      });
+      return;
+    }
     this.call((m) => m._bl_print(this.id));
   }
 
@@ -676,6 +706,10 @@ export class ViewImpl implements View {
   }
 
   savePage(): void {
+    if (this.pdfs?.main) {
+      this.pdfs.main.save();
+      return;
+    }
     this.call((m) => m._bl_save_page(this.id));
   }
 
@@ -746,6 +780,7 @@ export class ViewImpl implements View {
     }
     this.resizeObserver.disconnect();
     this.canvas.remove();
+    this.pdfs?.remove();
     this.tiles?.remove();
     this.ime.remove();
     this.mirror?.remove();
@@ -802,6 +837,12 @@ export class ViewImpl implements View {
   /** @internal Engine event of this view (other types are ignored). */
   engineEvent(type: string, data: Record<string, unknown>): void {
     switch (type) {
+      case 'pdf-open':
+      case 'pdf-layout':
+      case 'pdf-end':
+      case 'pdf-close':
+        this.pdfs?.event(type, data);
+        return;
       case 'navigation-start':
         this.emit('navigation-start', {});
         return;
