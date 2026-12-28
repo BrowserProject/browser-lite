@@ -71,8 +71,7 @@ const browser = await launch({ args: SWIFTSHADER });
 // Left this long after the page was done (ms). The whole database is written about 1 s after a change
 const WAITS = [0, 100, 1100, 1300, 1700, 2500];
 const wrong = [];
-let deleted = true;
-let detail = '';
+const kept = [];
 for (let round = 0; round < ROUNDS; round++) {
   const context = await browser.newContext({ viewport: { width: 400, height: 300 } });
   const page = await context.newPage();
@@ -95,12 +94,13 @@ for (let round = 0; round < ROUNDS; round++) {
       wrong.push(`${state} instead of ${expected} after ${WAITS[i - 1] ?? 0} ms`);
   }
   // Deleted right after a start, and looked at in the next one
-  await start('?delete', round % 2 ? 1300 : 0);
-  detail = await start('', 0);
-  deleted &&= detail.startsWith('true,1,0,');
+  const wait = round % 2 ? 1300 : 0;
+  await start('?delete', wait);
+  const state = await start('', 0);
+  if (!state?.startsWith('true,1,0,')) kept.push(`${state} ${wait} ms after the deletion`);
   await context.close();
 }
 check('the worker controls the first page after a start', !wrong.length, wrong.join(' | '));
-check('what a page deleted stays deleted', deleted, detail);
+check('what a page deleted stays deleted', !kept.length, kept.join(' | '));
 await browser.close();
 finish();
