@@ -1,0 +1,163 @@
+diff --git a/Source/WebCore/animation/KeyframeEffect.cpp b/Source/WebCore/animation/KeyframeEffect.cpp
+index 4d165c19d9c..adc1ab722a7 100644
+--- a/Source/WebCore/animation/KeyframeEffect.cpp
++++ b/Source/WebCore/animation/KeyframeEffect.cpp
+@@ -95,6 +95,7 @@
+ #include <JavaScriptCore/Exception.h>
+ #include <JavaScriptCore/IteratorOperations.h>
+ #include <ranges>
++#include <wtf/SetForScope.h>
+ #include <wtf/TZoneMallocInlines.h>
+ #include <wtf/UUID.h>
+ #include <wtf/text/TextStream.h>
+@@ -1338,6 +1339,7 @@ void KeyframeEffect::clearBlendingKeyframes()
+ {
+     m_animationType = WebAnimationType::WebAnimation;
+     m_blendingKeyframes.clear();
++    m_keyframesForInterpolation = nullptr;
+ }
+ 
+ void KeyframeEffect::setBlendingKeyframes(BlendingKeyframes&& blendingKeyframes)
+@@ -1345,6 +1347,7 @@ void KeyframeEffect::setBlendingKeyframes(BlendingKeyframes&& blendingKeyframes)
+     CanBeAcceleratedMutationScope mutationScope(this);
+ 
+     m_blendingKeyframes = WTF::move(blendingKeyframes);
++    m_keyframesForInterpolation = nullptr;
+     m_animatedProperties.clear();
+ 
+     m_needsComputedKeyframeOffsetsUpdate = true;
+@@ -1844,12 +1847,22 @@ void KeyframeEffect::getAnimatedStyle(std::unique_ptr<Style::ComputedStyle>& ani
+     setAnimatedPropertiesInStyle(*animatedStyle.get(), computedTiming);
+ }
+ 
++Ref<KeyframeEffect::KeyframesForInterpolation> KeyframeEffect::KeyframesForInterpolation::create(const BlendingKeyframes& keyframes)
++{
++    Ref copy = adoptRef(*new KeyframesForInterpolation(keyframes.identifier()));
++    copy->keyframes.copyKeyframes(keyframes);
++    return copy;
++}
++
+ void KeyframeEffect::setAnimatedPropertiesInStyle(Style::ComputedStyle& targetStyle, const ComputedEffectTiming& computedTiming)
+ {
+     ScriptDisallowedScope::InMainThread scriptDisallowedScope;
+ 
+-    m_interpolationKeyframes = BlendingKeyframes(m_blendingKeyframes.identifier());
+-    m_interpolationKeyframes.copyKeyframes(m_blendingKeyframes);
++    if (!m_keyframesForInterpolation)
++        m_keyframesForInterpolation = KeyframesForInterpolation::create(m_blendingKeyframes);
++    Ref interpolating = *m_keyframesForInterpolation;
++    SetForScope interpolatingScope(m_interpolatingKeyframes, interpolating.ptr());
++    auto& keyframes = interpolating->keyframes;
+ 
+     using namespace CSS::Literals;
+ 
+@@ -1860,14 +1873,14 @@ void KeyframeEffect::setAnimatedPropertiesInStyle(Style::ComputedStyle& targetSt
+     auto currentIteration = *computedTiming.currentIteration;
+     auto before = computedTiming.before;
+ 
+-    auto& properties = m_interpolationKeyframes.properties();
++    auto& properties = keyframes.properties();
+ 
+     // In the case of CSS Transitions we already know that there are only two keyframes, one where offset=0 and one where offset=1,
+     // and only a single CSS property so we can simply blend based on the style available on those keyframes with the provided iteration
+     // progress which already accounts for the transition's timing function.
+     if (m_animationType == WebAnimationType::CSSTransition) {
+         ASSERT(properties.size() == 1);
+-        Style::Interpolation::interpolate(*properties.begin(), targetStyle, *m_interpolationKeyframes[0].style(), *m_interpolationKeyframes[1].style(), iterationProgress, m_compositeOperation, *this);
++        Style::Interpolation::interpolate(*properties.begin(), targetStyle, *keyframes[0].style(), *keyframes[1].style(), iterationProgress, m_compositeOperation, *this);
+         return;
+     }
+ 
+@@ -1877,7 +1890,7 @@ void KeyframeEffect::setAnimatedPropertiesInStyle(Style::ComputedStyle& targetSt
+     // The effect value of a single property referenced by a keyframe effect as one of its target properties,
+     // for a given iteration progress, current iteration and underlying value is calculated as follows.
+ 
+-    if (m_interpolationKeyframes.isEmpty())
++    if (keyframes.isEmpty())
+         return;
+ 
+     BlendingKeyframe propertySpecificKeyframeWithZeroOffset(0_css_percentage, Style::ComputedStyle::clonePtr(targetStyle));
+@@ -1939,10 +1952,8 @@ void KeyframeEffect::setAnimatedPropertiesInStyle(Style::ComputedStyle& targetSt
+     // In case one of the animated properties has its value set to "inherit" in one of the keyframes,
+     // let's mark the resulting animated style as having an explicitly inherited property such that
+     // a future style update accounts for this in a future call to TreeResolver::determineResolutionType().
+-    if (m_interpolationKeyframes.hasExplicitlyInheritedKeyframeProperty())
++    if (keyframes.hasExplicitlyInheritedKeyframeProperty())
+         targetStyle.setHasExplicitlyInheritedProperties();
+-
+-    m_interpolationKeyframes.clear();
+ }
+ 
+ const TimingFunction* KeyframeEffect::timingFunctionForBlendingKeyframe(const BlendingKeyframe& keyframe) const
+@@ -3344,8 +3355,8 @@ Ref<AcceleratedEffect> KeyframeEffect::acceleratedRepresentation(const IntRect&
+ 
+ const KeyframeInterpolation::Keyframe& KeyframeEffect::keyframeAtIndex(size_t index) const
+ {
+-    ASSERT(index < m_interpolationKeyframes.size());
+-    return m_interpolationKeyframes[index];
++    ASSERT(index < m_interpolatingKeyframes->keyframes.size());
++    return m_interpolatingKeyframes->keyframes[index];
+ }
+ 
+ const TimingFunction* KeyframeEffect::timingFunctionForKeyframe(const KeyframeInterpolation::Keyframe& keyframe) const
+@@ -3412,6 +3423,7 @@ void KeyframeEffect::updateComputedKeyframeOffsetsIfNeeded()
+     m_blendingKeyframes.updatedComputedOffsets([&](auto& specifiedOffset) {
+         return computedOffset(specifiedOffset.name, specifiedOffset.value, scrollTimeline.get(), animation.get());
+     });
++    m_keyframesForInterpolation = nullptr;
+ 
+     m_needsComputedKeyframeOffsetsUpdate = false;
+ };
+diff --git a/Source/WebCore/animation/KeyframeEffect.h b/Source/WebCore/animation/KeyframeEffect.h
+index 83842dbe430..cf196f3d1d7 100644
+--- a/Source/WebCore/animation/KeyframeEffect.h
++++ b/Source/WebCore/animation/KeyframeEffect.h
+@@ -42,6 +42,7 @@
+ #include <WebCore/Styleable.h>
+ #include <WebCore/WebAnimationTypes.h>
+ #include <wtf/Ref.h>
++#include <wtf/RefCounted.h>
+ #include <wtf/text/AtomString.h>
+ #include <wtf/text/AtomStringHash.h>
+ 
+@@ -296,14 +297,24 @@ private:
+     CompositeOperation compositeOperation() const final { return m_compositeOperation; }
+     IterationCompositeOperation iterationCompositeOperation() const final { return m_iterationCompositeOperation; }
+     const KeyframeInterpolation::Keyframe& keyframeAtIndex(size_t) const LIFETIME_BOUND final;
+-    size_t numberOfKeyframes() const final { return m_interpolationKeyframes.size(); }
++    size_t numberOfKeyframes() const final { return m_interpolatingKeyframes->keyframes.size(); }
+     const TimingFunction* timingFunctionForKeyframe(const KeyframeInterpolation::Keyframe&) const final;
+     bool isPropertyAdditiveOrCumulative(KeyframeInterpolation::Property) const final;
+ 
+     WeakPtr<Document, WeakPtrImplWithEventTargetData> m_document;
+ 
+     BlendingKeyframes m_blendingKeyframes { };
+-    BlendingKeyframes m_interpolationKeyframes { };
++    // browser-lite: interpolating can change m_blendingKeyframes, so it works on a copy. The copy stays until they
++    // change: a new one for each interpolation is quadratic where every keyframe needs one
++    struct KeyframesForInterpolation : RefCounted<KeyframesForInterpolation> {
++        static Ref<KeyframesForInterpolation> create(const BlendingKeyframes&);
++        explicit KeyframesForInterpolation(const KeyframesIdentifier& identifier)
++            : keyframes(identifier)
++        { }
++        BlendingKeyframes keyframes;
++    };
++    RefPtr<KeyframesForInterpolation> m_keyframesForInterpolation;
++    RefPtr<KeyframesForInterpolation> m_interpolatingKeyframes;
+     HashSet<AnimatableCSSProperty> m_animatedProperties;
+     HashSet<AnimatableCSSProperty> m_acceleratedProperties;
+     HashSet<AnimatableCSSProperty> m_acceleratedPropertiesWithImplicitKeyframe;
+diff --git a/Source/WebCore/animation/BlendingKeyframes.cpp b/Source/WebCore/animation/BlendingKeyframes.cpp
+index 99304b13ebb..bfc13cf77ad 100644
+--- a/Source/WebCore/animation/BlendingKeyframes.cpp
++++ b/Source/WebCore/animation/BlendingKeyframes.cpp
+@@ -95,7 +95,8 @@ void BlendingKeyframes::insert(BlendingKeyframe&& keyframe)
+     analyzeKeyframe(keyframe);
+ 
+     bool inserted = false;
+-    size_t i = 0;
++    // browser-lite: they mostly come in order. Not true for an offset that is not known yet
++    size_t i = !m_keyframes.isEmpty() && m_keyframes.last().offset() <= keyframe.offset() ? m_keyframes.size() : 0;
+     for (; i < m_keyframes.size(); ++i) {
+         if (m_keyframes[i].offset() > keyframe.offset()) {
+             // insert before
