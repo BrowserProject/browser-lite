@@ -64,6 +64,7 @@ Adwaita theme reads only from GTK's settings, or a timer that came due during a 
 ran before the messages of ports and workers posted before its deadline) comes as patches from
 `patches/`. This includes the [upright text metrics](../docs/architecture.md) of the Skia port (#1171).
 
+Patch 0620 [generates module bytecode during analysis](../docs/jit.md#the-first-two-swiss-map-modules).
 See the [build notes](../docs/build.md#engine) for the generated CSS setter groups (patch 0560).
 
 ## Folders

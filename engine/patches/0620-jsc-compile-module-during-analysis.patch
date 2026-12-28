@@ -1,0 +1,117 @@
+diff --git a/Source/JavaScriptCore/parser/NodesAnalyzeModule.cpp b/Source/JavaScriptCore/parser/NodesAnalyzeModule.cpp
+index 3528f3f..94c22ef 100644
+--- a/Source/JavaScriptCore/parser/NodesAnalyzeModule.cpp
++++ b/Source/JavaScriptCore/parser/NodesAnalyzeModule.cpp
+@@ -68,7 +68,7 @@ bool ScopeNode::analyzeModule(ModuleAnalyzer& analyzer)
+ bool SourceElements::analyzeModule(ModuleAnalyzer& analyzer)
+ {
+-    // In the module analyzer phase, only module declarations are included in the top-level SourceElements.
+     for (StatementNode* statement = m_head; statement; statement = statement->next()) {
+-        ASSERT(statement->isModuleDeclarationNode());
++        if (!statement->isModuleDeclarationNode())
++            continue;
+         if (!static_cast<ModuleDeclarationNode*>(statement)->analyzeModule(analyzer))
+             return false;
+diff --git a/Source/JavaScriptCore/runtime/CodeCache.cpp b/Source/JavaScriptCore/runtime/CodeCache.cpp
+index b53462a..f9a9b62 100644
+--- a/Source/JavaScriptCore/runtime/CodeCache.cpp
++++ b/Source/JavaScriptCore/runtime/CodeCache.cpp
+@@ -80,11 +80,12 @@ static void generateUnlinkedCodeBlockForFunctions(VM& vm, UnlinkedCodeBlock* unl
+
+ template <class UnlinkedCodeBlockType, class ExecutableType = ScriptExecutable>
+-UnlinkedCodeBlockType* generateUnlinkedCodeBlockImpl(VM& vm, const SourceCode& source, LexicallyScopedFeatures lexicallyScopedFeatures, JSParserScriptMode scriptMode, OptionSet<CodeGenerationMode> codeGenerationMode, ParserError& error, EvalContextType evalContextType, DerivedContextType derivedContextType, bool isArrowFunctionContext, const TDZEnvironment* variablesUnderTDZ = nullptr, const PrivateNameEnvironment* privateNameEnvironment = nullptr, ExecutableType* executable = nullptr)
++UnlinkedCodeBlockType* generateUnlinkedCodeBlockImpl(VM& vm, const SourceCode& source, LexicallyScopedFeatures lexicallyScopedFeatures, JSParserScriptMode scriptMode, OptionSet<CodeGenerationMode> codeGenerationMode, ParserError& error, EvalContextType evalContextType, DerivedContextType derivedContextType, bool isArrowFunctionContext, const TDZEnvironment* variablesUnderTDZ = nullptr, const PrivateNameEnvironment* privateNameEnvironment = nullptr, ExecutableType* executable = nullptr, std::unique_ptr<typename CacheTypes<UnlinkedCodeBlockType>::RootNode> rootNode = nullptr)
+ {
+     typedef typename CacheTypes<UnlinkedCodeBlockType>::RootNode RootNode;
+     bool isInsideOrdinaryFunction = executable && executable->isInsideOrdinaryFunction();
+
+-    std::unique_ptr<RootNode> rootNode = parse<RootNode>(
+-        vm, source, Identifier(), ImplementationVisibility::Public, JSParserBuiltinMode::NotBuiltin, lexicallyScopedFeatures, scriptMode, CacheTypes<UnlinkedCodeBlockType>::parseMode, FunctionMode::None, SuperBinding::NotNeeded, error, ConstructorKind::None, derivedContextType, evalContextType, privateNameEnvironment, nullptr, isInsideOrdinaryFunction);
++    if (!rootNode)
++        rootNode = parse<RootNode>(
++            vm, source, Identifier(), ImplementationVisibility::Public, JSParserBuiltinMode::NotBuiltin, lexicallyScopedFeatures, scriptMode, CacheTypes<UnlinkedCodeBlockType>::parseMode, FunctionMode::None, SuperBinding::NotNeeded, error, ConstructorKind::None, derivedContextType, evalContextType, privateNameEnvironment, nullptr, isInsideOrdinaryFunction);
+
+     if (!rootNode)
+@@ -159,4 +160,30 @@ UnlinkedModuleProgramCodeBlock* recursivelyGenerateUnlinkedCodeBlockForModulePro
+ }
+
++String CodeCache::partitionFor(JSGlobalObject* globalObject, const SourceCode& source) const
++{
++    if (globalObject && m_partition && source.length() >= 4096 && source.provider()->sourceOrigin().url().protocolIsInHTTPFamily())
++        return m_partition(*globalObject);
++    return { };
++}
++
++void CodeCache::precompileModule(JSGlobalObject& globalObject, const SourceCode& source, std::unique_ptr<ModuleProgramNode> program)
++{
++    VM& vm = globalObject.vm();
++    auto mode = globalObject.defaultCodeGenerationMode();
++    String partition = partitionFor(&globalObject, source);
++    SourceCodeKey key(source, partition, SourceCodeType::ModuleType, StrictModeLexicallyScopedFeature, JSParserScriptMode::Module,
++        DerivedContextType::None, EvalContextType::None, false, mode, std::nullopt);
++    if (m_previous.contains(key) || m_sourceCode.findCacheAndUpdateAge<UnlinkedModuleProgramCodeBlock>(vm, key))
++        return;
++
++    // Leave errors and any eviction to the ordinary link path. Never keep the parser arena alive across tasks.
++    ParserError error;
++    auto* block = generateUnlinkedCodeBlockImpl<UnlinkedModuleProgramCodeBlock, ModuleProgramExecutable>(vm, source,
++        StrictModeLexicallyScopedFeature, JSParserScriptMode::Module, mode, error, EvalContextType::None,
++        DerivedContextType::None, false, nullptr, nullptr, nullptr, WTF::move(program));
++    if (block)
++        m_sourceCode.addCache(key, SourceCodeValue(vm, block, m_sourceCode.age(), !partition.isEmpty()));
++}
++
+ template <class UnlinkedCodeBlockType, class ExecutableType>
+ UnlinkedCodeBlockType* CodeCache::getUnlinkedGlobalCodeBlock(VM& vm, ExecutableType* executable, const SourceCode& source, JSParserScriptMode scriptMode, OptionSet<CodeGenerationMode> codeGenerationMode, ParserError& error, EvalContextType evalContextType, JSGlobalObject* globalObject)
+@@ -166,7 +193,5 @@ UnlinkedCodeBlockType* CodeCache::getUnlinkedGlobalCodeBlock(VM& vm, ExecutableT
+     // The name field is otherwise empty for programs and modules. Key by the
+     // document partition as well as JSC's flags, host and exact source text.
+-    String partition;
+-    if (globalObject && m_partition && source.length() >= 4096 && source.provider()->sourceOrigin().url().protocolIsInHTTPFamily())
+-        partition = m_partition(*globalObject);
++    String partition = partitionFor(globalObject, source);
+     SourceCodeKey key(
+         source, partition, CacheTypes<UnlinkedCodeBlockType>::codeType, executable->lexicallyScopedFeatures(), scriptMode,
+diff --git a/Source/JavaScriptCore/runtime/CodeCache.h b/Source/JavaScriptCore/runtime/CodeCache.h
+index 9a70289..e6a1ffb 100644
+--- a/Source/JavaScriptCore/runtime/CodeCache.h
++++ b/Source/JavaScriptCore/runtime/CodeCache.h
+@@ -230,4 +230,5 @@ public:
+     UnlinkedProgramCodeBlock* getUnlinkedProgramCodeBlock(VM&, JSGlobalObject&, ProgramExecutable*, const SourceCode&, OptionSet<CodeGenerationMode>, ParserError&);
+     UnlinkedEvalCodeBlock* getUnlinkedEvalCodeBlock(VM&, IndirectEvalExecutable*, const SourceCode&, OptionSet<CodeGenerationMode>, ParserError&, EvalContextType);
++    void precompileModule(JSGlobalObject&, const SourceCode&, std::unique_ptr<ModuleProgramNode>);
+     UnlinkedModuleProgramCodeBlock* getUnlinkedModuleProgramCodeBlock(VM&, JSGlobalObject&, ModuleProgramExecutable*, const SourceCode&, OptionSet<CodeGenerationMode>, ParserError&);
+     UnlinkedFunctionExecutable* getUnlinkedGlobalFunctionExecutable(VM&, const Identifier&, const SourceCode&, LexicallyScopedFeatures, OptionSet<CodeGenerationMode>, std::optional<int> functionConstructorParametersEndPosition, ParserError&);
+@@ -244,4 +245,5 @@ private:
+     UnlinkedCodeBlockType* getUnlinkedGlobalCodeBlock(VM&, ExecutableType*, const SourceCode&, JSParserScriptMode, OptionSet<CodeGenerationMode>, ParserError&, EvalContextType, JSGlobalObject* = nullptr);
+
++    String partitionFor(JSGlobalObject*, const SourceCode&) const;
+     ScriptPartition m_partition { nullptr };
+     unsigned m_reused { 0 };
+diff --git a/Source/JavaScriptCore/runtime/JSModuleLoader.cpp b/Source/JavaScriptCore/runtime/JSModuleLoader.cpp
+index c009ad8..56723af 100644
+--- a/Source/JavaScriptCore/runtime/JSModuleLoader.cpp
++++ b/Source/JavaScriptCore/runtime/JSModuleLoader.cpp
+@@ -30,4 +30,5 @@
+
+ #include "BuiltinNames.h"
++#include "CodeCache.h"
+ #include "Completion.h"
+ #include "GlobalObjectMethodTable.h"
+@@ -1065,7 +1066,8 @@ JSPromise* JSModuleLoader::makeModule(JSGlobalObject* globalObject, const Identi
+
+     ParserError error;
++    bool precompile = Options::useCodeCache() && !globalObject->hasDebugger();
+     std::unique_ptr<ModuleProgramNode> moduleProgramNode = parseRootNode<ModuleProgramNode>(
+         vm, sourceCode, ImplementationVisibility::Public, JSParserBuiltinMode::NotBuiltin,
+-        StrictModeLexicallyScopedFeature, JSParserScriptMode::Module, SourceParseMode::ModuleAnalyzeMode, error);
++        StrictModeLexicallyScopedFeature, JSParserScriptMode::Module, precompile ? SourceParseMode::ModuleEvaluateMode : SourceParseMode::ModuleAnalyzeMode, error);
+     if (error.isValid()) {
+         auto* errorInstance = uncheckedDowncast<ErrorInstance>(error.toErrorObject(globalObject, sourceCode));
+@@ -1088,4 +1090,6 @@ JSPromise* JSModuleLoader::makeModule(JSGlobalObject* globalObject, const Identi
+     }
+
++    if (precompile)
++        vm.codeCache()->precompileModule(*globalObject, sourceCode, WTF::move(moduleProgramNode));
+     promise->fulfill(vm, result.value());
+     RELEASE_AND_RETURN(scope, promise);

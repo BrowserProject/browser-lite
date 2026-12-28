@@ -1777,6 +1777,62 @@ and rose in the other on both sites. The first NDTV baseline hit the 55 s
 cutoff. The run with the 6039 ms click reported 6121 ms in DOMContentLoaded.
 A running event handler still has to finish before the page can take input.
 
+### Live applications and the map module
+
+Linux, 1200 by 780, English, next79 in Chromium and direct Playwright WebKit
+(2026-12-28). Fresh live visits without the replay's button. Two visits per
+engine on different machines for the Swiss map, one comparison for the actions.
+These are observations under varying load, including polling delays.
+
+- On map.geo.admin.ch (1.62.1) both engines reported a complete document with
+  no body text. The first check with a canvas and search field came at 15.1
+  and 21.5 s in Lite, 4.3 and 3.7 s in WebKit. Both showed the base tiles,
+  went from zoom 1 to 2 on a wheel, drew the hiking trails after a click on
+  that layer and gave place suggestions for Bern. A blank body at load is
+  too early to judge the application.
+- On OpenStreetMap London both showed raster tiles, zoomed from 12 to 14,
+  switched to the Shortbread vector layer and accepted London in the search
+  field. In one pair the map in Lite was still missing tiles 14 s after the
+  switch. It filled in by 25 s. WebKit had the tiles at the earlier check.
+  In a repeat both zoomed the vector map to 16.
+- Both went from angular.dev/overview to Essentials and returned the same
+  first five documentation results for component.
+
+The [click replay](#clicks-during-loading) had two worker tasks of 182 and
+159 ms CPU before evaluation. About 89 ms went to tokenization, 160 to the
+syntax checker and 8 to other parsing. The second task included about 12 ms
+under script decoding and hashing. No script cache fetch or decode samples
+in the 1614 ms task itself. The responses came from a replay server. A
+CachedResource completion does not imply an HTTP cache hit.
+
+| Work in the 1614 ms task | Estimated CPU ms |
+| --- | ---: |
+| Lexer, module / functions at first call | 20 / 17 |
+| Parser excluding lexer, module / functions | 36 / 44 |
+| Bytecode generation, module / functions | 83 / 120 |
+| Linking modules and preparing code blocks | 77 |
+| Running script and calls into the engine | 672 |
+| Interpreter property and scope slow paths | 243 |
+| DOM, style and layout | 179 |
+| Garbage collection | 93 |
+| JSC Wasm JIT | 15 |
+| Other | 15 |
+
+6088 stack samples apportioned by thread CPU time. The property row includes
+work after a cache miss. Hits in the interpreter loop count as running script.
+Sampling cannot separate host compilation from the code that needed it.
+In a separate live Chromium trace without CPU sampling, lazy Wasm compilation
+on that thread took 268 ms of a 1480 ms task (256 ms for function indices
+above 128, excluding small JIT modules). With CPU sampling it took 980 of
+3169 ms. These traces include engine startup on the first site, so do not
+subtract those numbers from the replay. See the [shell measurements](jit.md#the-first-two-swiss-map-modules).
+
+Patch 0620 saved CPU on fresh copies of the two modules in a warm engine.
+In two more pairs on the live map in local Chromium, in opposite orders,
+the first check with a canvas and search field went from 8.4 to 7.3 s
+and from 9.4 to 11.2 s. No consistent improvement in readiness. All four
+reached the search results and the hiking layer.
+
 ### First layout of the cards
 
 We loaded the [300 cards](../tests/fixtures/scroll-cards.html) at 390 by 844 in Chromium
