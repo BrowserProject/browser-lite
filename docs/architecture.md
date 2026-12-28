@@ -849,7 +849,8 @@ follows it, and so does the message about its error, as an alert.
 
 **Core** (`packages/core/src/accessibility.ts`). Each node is a `div` over the canvas with the
 attributes from fixed lists of roles, states and tokens; text and names of the page are only ever
-text nodes and attribute values. The container is transparent and takes no pointers, except on hosts
+text nodes and attribute values. The separate layer of damage tiles and host layers is hidden from assistive
+technology (#1115). The container is transparent and takes no pointers, except on hosts
 with a coarse primary pointer, where a screen reader finds elements under the finger only if they
 do. There they and the canvas are one surface (`pointer-surface.ts`): the listeners of `input.ts` and
 of the touch service get the events of both, and the click that follows a press is dropped. What

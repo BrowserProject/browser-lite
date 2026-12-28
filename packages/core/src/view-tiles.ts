@@ -49,6 +49,7 @@ export class ViewTiles {
     private readonly viewId: number,
   ) {
     this.layer.setAttribute('data-bl-tiles', String(viewId));
+    this.layer.setAttribute('aria-hidden', 'true');
     this.hostLayers = new HostLayers(this.layer, worker, viewId);
   }
 

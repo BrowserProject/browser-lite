@@ -236,7 +236,8 @@ Real devices on BrowserStack, demo builds of the working tree:
   Safari on macOS, an iPhone 15 and a Galaxy S25 (2026-12-26) the elements are there in their order,
   Tab moves the focus, bringing an element into view scrolls the page, and a real finger clicks once
   and opens the keyboard of a field.
-  Orca can use browse keys from the first tree in Chromium (#1114). See [open gaps](#open-features).
+  Orca can use browse keys from the first tree in Chromium (#1114) and skips the
+  painting canvases (#1115). See [open gaps](#open-features).
 - Shown wrong before, found by comparing 91 sites with Chromium: Pyodide 314 starts (#776, #810),
   arrows and mathematical symbols have glyphs (#777), focus rings follow rounded corners (#778),
   pages hide the clear button of a search field (#779), a slow web font counts as loading (#780),
