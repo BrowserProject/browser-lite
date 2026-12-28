@@ -240,7 +240,8 @@ Real devices on BrowserStack, demo builds of the working tree:
   them, also accents, Hebrew, Indic and Southeast Asian marks and all of them in vertical text and on
   a canvas (#850, #851), compared with Chromium with the same font files.
 - Upright letters in vertical lines advance by height with their accents. Japanese and Chinese
-  text starts at the vertical origin of each glyph (#1075).
+  text starts at the vertical origin of each glyph (#1075). Vertical punctuation uses the font's
+  vertical forms in HTML and SVG (#949, #1077).
 - Text whose fallback font still loads is blank instead of a row of boxes (#852).
 - A page in Arial shows within 300 ms of its first layout when the requests of its fonts get no
   answer, and gets them once they arrive (#811).
@@ -2218,8 +2219,6 @@ browser (Safari keeps Cmd+L, T and W for itself).
 
 ## Open: features
 
-- Vertical text in SVG keeps the punctuation of horizontal text, so commas, full stops and brackets
-  stand in the wrong corner (#949 cured it for HTML).
 - Third-party cookies without the SameSite attribute are not blocked (#785).
 - DataDome's slider on www.nytimes.com is passed but the next request is blocked, also with the
   WebKitGTK identity of #667 (2026-11-27, local, headed Chromium host 1280x800 under Xvfb, fresh

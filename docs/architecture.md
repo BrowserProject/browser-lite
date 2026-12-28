@@ -1104,6 +1104,8 @@ localStorage of its own for each top site, in a file of its own (patch 0355, #10
 
 For upright text Skia uses the font's vertical origin and advance. HarfBuzz shapes each base
 and its marks together, then the offsets move into the coordinates of the vertical line (#1075).
+SVG places glyphs itself. It takes the metrics from the vertical font and requests vertical
+forms with the OpenType `vert` feature on its horizontal paint font (#1077).
 
 Read-only files outside `/data`: `engine.data` (Noto Sans regular and bold, fontconfig with its
 cache, CA list) in memory, and `/lazy`, files of `lazy/` next to the engine that load on first
