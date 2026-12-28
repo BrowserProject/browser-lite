@@ -115,6 +115,40 @@ a cached engine. Software graphics, no Apple devices.
   three rounds alternating the original split with one including the keyboard recording, the
   first burst in Firefox went from 292 to 388 ms to 1 ms in each run, WebKit from 183 to
   399 ms to 0 or 1 ms. Chromium stayed at 0 or 1 ms.
+- Back to the first page in Firefox also waited for chunks (#1089). Three alternating runs
+  of `hover-history` on the same machine, from the call to the first persisted `pageshow`,
+  took 782, 229 and 11 ms with the keyboard recording alone. Including Back took 8, 13 and
+  16 ms. The second Back in each run took 6 to 10 ms.
+
+## Firefox sweeps on Linux (2026-12-28)
+
+Three runs under Xvfb of each of 155 core and 48 demo scripts, including their usual skips.
+The runs used shared machines, with different builds as fixes landed. Of 609 runs,
+57 failed in 41 scripts. The counts below include failures before a fix.
+
+- Demo failed once in `download-stream`, `find`, `input`, `keyboard-menu`, `shortcut-keys`, `tab-swipe`,
+  `toolbar-focus`, `ui`.
+- Core failed three times in `background`, `host-layers`.
+- Core failed twice in `accessibility-pointer`, `audio`, `hover-history`, `images`, `media`,
+  `memory-release`, `navigation-stops-script`, `network`, `paint-holding`, `request-start`, `smoke`,
+  `websocket-tls`.
+- Core failed once in `abort-signal-gc`, `capture-devices`, `clipboard`, `compositing`, `damage`,
+  `dialogs`, `frame-pause`, `hidden-page-paint`, `images-layers`, `left-page-gc`, `regexp`,
+  `scroll-anchoring`, `scrollbar`, `stack`, `stuck-tile`, `warm-up`, `webgl-frames`, `webrtc`,
+  `worker-load`.
+
+The focused runs of the corrected demo tests and of `accessibility-pointer`, `clipboard`,
+`compositing`, `media`, `network`, `paint-holding`, `smoke` and `websocket-tls` passed in Firefox.
+A container without sound failed `audio`, `webrtc` and one `smoke`. All passed with a sound
+output. One `warm-up` fetched two emoji shards.
+
+The local load average reached 117 on ten CPUs. In one run a 3 s image animation took 20 s.
+In `hover-history` the first restore came after the 10 s limit twice. On a quieter machine
+with the trial split, `background`, `host-layers`, `hover-history`, `memory-release`,
+`navigation-stops-script` and `request-start` passed. Requests arrived in 2 to 6 ms (limit 50).
+The runs do not establish the cause of every failure. In `damage` one comparison after wheel
+input differed from the full frame in the blurred box by at most two levels per channel
+(4420 pixels).
 
 ## WebGL on phones (2026-12-26)
 
@@ -2779,7 +2813,10 @@ browser (Safari keeps Cmd+L, T and W for itself).
 - Hidden views in Firefox (#1081): in 5 of 103 runs of the moving box the base canvas alone
   was white. The box was in the complete frame every time, but in 80 runs its host animation
   still moved. With the animation held, all six samples of each of 105 hidden frames showed
-  the box at the same position. The check reads the complete frame including tiles and layers.
+  the box at the same position. In the same run all 105 moved after showing the view again
+  (six samples starting after 500 ms). An earlier probe starting after 110 ms missed the box
+  in the first sample of one of 105 runs. The next sample showed it. Disabling host layers
+  did not prevent such misses. The check reads the complete frame including tiles and layers.
 - `background-test.mjs` in Firefox with the compositor: the frames per second of a visible view
   vary between CI runs (4, 13, 27, 37, 47; without the compositor about 50), once below the limit.
   Locally (Firefox 155 under Xvfb, 2026-11-02) 39, 56, 59 and 58 with the compositor against 46 to
