@@ -57,6 +57,9 @@ starts the engine on a site whose own service worker adds the isolation headers.
 The HTTP cache tests simulate clearing during a read, store, open or cleanup, a 304
 racing a replacement and a delayed or failed deletion. Range tests count host reads.
 
+Use `openView` from `lib/host.mjs` to open a tab in a browser test. Returning the view itself
+through Playwright can copy the engine heap (#1082).
+
 The demo session suite checks unchanged snapshots, damaged history and quota pressure.
 Core package tests cover worker handoff and cancellation, video frame pacing, transfer
 failures and capture shutdown before a device opens.

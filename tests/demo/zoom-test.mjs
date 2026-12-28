@@ -11,6 +11,7 @@ import {
   finish,
   hasFullscreen,
   launch,
+  openView,
   serve,
   startStack,
   timeLimit,
@@ -104,7 +105,7 @@ const back = await width();
 check('back: the page is narrower again', back === zoomed, `${back} of ${base}`);
 
 // 4) A new tab of the first host gets its zoom; Ctrl+0 there resets both tabs of the host
-await page.evaluate((url) => window.blTest.open(url), `${siteURL}three`);
+await openView(page, `${siteURL}three`);
 check('new tab of the first host', await ready('three@127.0.0.1'));
 check('new tab: 110 %', await indicatorIs('110 %'), await indicator());
 await page.keyboard.press('Control+0');

@@ -2495,6 +2495,8 @@ browser (Safari keeps Cmd+L, T and W for itself).
   The tests in Firefox therefore need memory: `storage-test.mjs` ends at its second tab with 3 GB and
   peaks at 3.2 to 3.8 GB with 4 GB, and `demo/ui-test.mjs` runs out of 4 GB near its end, with the
   engines from before and after #890.
+- `demo/zoom-test.mjs` sent an entire view back through Playwright when opening a tab. Firefox
+  used over 6 GB in one content process. The test now returns only the view id (#1082).
 - `storage-test.mjs` in Firefox: `clearStorage()` right after `destroy()` was refused once in 16 runs
   (`NoModificationAllowedError`, 2026-12-25), also seen before #890. Not analysed; probably a file handle
   of a worker that is just ending.
