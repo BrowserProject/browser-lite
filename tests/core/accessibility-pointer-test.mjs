@@ -204,8 +204,6 @@ async function record(state, names) {
   await tab.evaluate((state) => window.blTest.browser.setAccessibility(state), state);
   const found = {};
   for (const name of names) {
-    // In a narrow Firefox window Playwright scrolls the browser chrome to reach y=690.
-    // The next move can then be off by the height of the toolbar.
     await mouse.move(200, 250);
     await load(tab, new URL(`/?${state}${++round}`, url).href);
     await waitFor(
@@ -257,6 +255,16 @@ check(
   'with the support on its elements lie under the pointer',
   await tab.evaluate(() => !!document.elementFromPoint(60, 40).closest('[data-bl-accessibility]')),
 );
+// Playwright's Firefox sends the host itself a move that is off by the height of its toolbar now and then
+// (60,124 instead of 60,40), also with the support off. And a wheel nobody can cancel reaches the page after
+// the compositor scrolled, under load over what lies there by then
+for (let i = 0; i < 3; i++) {
+  const again = names.filter(difference);
+  if (!again.length) break;
+  console.log(`     once more: ${again.join(', ')}`);
+  Object.assign(off, await record('off', again));
+  Object.assign(on, await record('on', again));
+}
 const click = 'a click at a place of an area';
 check(
   'the click starts at the requested coordinates',
