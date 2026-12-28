@@ -772,7 +772,9 @@ Each finger keeps its own pressure and contact radii in `TouchEvent.touches` whe
 Two fingers zoom the view (`touch-pinch.ts`) once the page answered both touchstarts without
 `preventDefault` and touch-action allows it; the movement until then is kept and the zoom catches
 up with it, also after the fingers lifted, so a pinch while the page keeps the engine thread busy
-is not lost, like Chrome replays the queued touch moves (#505).
+is not lost, like Chrome replays the queued touch moves (#505). The first lift fixes the
+distance and center. The zoom ends when the answer to that lift arrives, so a preceding
+`touchmove` can still cancel it (#1091).
 Only a finger that goes down is hit tested (#649): its touch events go to its touchstart target and
 its pointer to its pointerdown target, which captures it implicitly like in Chrome (patch 0180
 processes the pending capture before the target is picked), so the moves, release and cancel of a

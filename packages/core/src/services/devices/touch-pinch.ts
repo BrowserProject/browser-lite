@@ -29,7 +29,7 @@ const span = ([a, b]: readonly [PinchFinger, PinchFinger]): Span => ({
  */
 export class TouchPinch {
   private state: 'waiting' | 'zooming' | 'done' = 'waiting';
-  private lifted = false;
+  private lifted: Span | null = null;
   /** The fingers as the engine knows them: where they came down until the zoom began. */
   private shown: Span;
 
@@ -51,13 +51,12 @@ export class TouchPinch {
     this.state = 'zooming';
     this.step(0, 1, this.shown.x, this.shown.y);
     this.moved();
-    if (this.lifted) this.finish(2);
   }
 
   /** A finger moved: the zoom follows while it runs. */
   moved(): void {
     if (this.state !== 'zooming') return;
-    const now = span(this.fingers);
+    const now = this.lifted ?? span(this.fingers);
     if (now.x === this.shown.x && now.y === this.shown.y && now.distance === this.shown.distance)
       return;
     if (this.shown.distance > 0 && now.distance > 0)
@@ -65,12 +64,16 @@ export class TouchPinch {
     this.shown = now;
   }
 
-  /** A finger lifted (or was cancelled): the gesture ends, or ends once the answers came. */
+  /** The pinch stops here even if the other finger keeps moving before the answers arrive. */
   lift(cancelled: boolean): void {
+    this.lifted = span(this.fingers);
     this.moved();
     if (cancelled) this.cancel();
-    else if (this.state === 'zooming') this.finish(2);
-    else this.lifted = true;
+  }
+
+  /** The first lift was answered. No earlier touchmove can still cancel the zoom. */
+  end(): void {
+    if (this.state === 'zooming') this.finish(2);
   }
 
   /** The page takes the fingers (preventDefault): the view goes back to the start. */

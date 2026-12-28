@@ -92,7 +92,12 @@ function attachTouch(
         ...(moves.length ? { moves } : {}),
       };
     });
-    answers.push({ start: type === 0 ? touches.get(changedId) : undefined, gesture, pinch });
+    const finger = touches.get(changedId);
+    answers.push({
+      start: type === 0 ? finger : undefined,
+      gesture,
+      pinch: type === 2 && finger && !pinch?.fingers.includes(finger) ? null : pinch,
+    });
     module._bl_touch(view.id, type, ctx.text(JSON.stringify(points)), modifierBits(e), tap ? 1 : 0);
   };
 
@@ -110,6 +115,7 @@ function attachTouch(
     // second finger's touchstart decides the pinch, the first one's came before
     if (data.consumed && data.type < 2) p?.cancel();
     else if (start && start === p?.fingers[1]) p.answered();
+    else if (data.type === 2) p?.end();
   });
 
   // A scroll gesture for the engine (it flings and snaps itself): 0 the finger is down, 1 the

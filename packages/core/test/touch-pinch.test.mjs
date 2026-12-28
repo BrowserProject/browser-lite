@@ -32,6 +32,7 @@ test('touch pinch: answered at once, the zoom follows the fingers', () => {
   spread(150);
   spread(200);
   pinch.lift(false);
+  pinch.end();
   assert.ok(Math.abs(scale() - 2) < 1e-9);
   assert.equal(steps.at(-1)[0], 2);
 });
@@ -41,9 +42,11 @@ test('touch pinch: the answers come after the fingers lifted, the whole zoom cat
   spread(150);
   spread(300);
   pinch.lift(false);
+  fingers[1].x += 70;
   assert.equal(steps.length, 0);
   allow(fingers, true, true);
   pinch.answered();
+  pinch.end();
   assert.deepEqual(
     steps.map(([phase]) => phase),
     [0, 1, 2],
@@ -60,6 +63,7 @@ test('touch pinch: the answers come in the middle, nothing of the movement is lo
   pinch.answered();
   spread(250);
   pinch.lift(false);
+  pinch.end();
   assert.ok(Math.abs(scale() - 2.5) < 1e-9);
 });
 
@@ -99,4 +103,18 @@ test('touch pinch: cancelled fingers before the answers, no zoom', () => {
   allow(fingers, true, true);
   pinch.answered();
   assert.equal(steps.length, 0);
+});
+
+test('touch pinch: a move the page takes after lift still cancels the zoom', () => {
+  const { fingers, steps, pinch, spread } = start();
+  allow(fingers, true, true);
+  pinch.answered();
+  spread(200);
+  pinch.lift(false);
+  pinch.cancel();
+  pinch.end();
+  assert.deepEqual(
+    steps.map(([phase]) => phase),
+    [0, 1, 3],
+  );
 });

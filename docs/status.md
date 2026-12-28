@@ -2340,7 +2340,8 @@ browser (Safari keeps Cmd+L, T and W for itself).
 - `timeZone` applies only at `createBrowser`.
 - Pinch zoom: `visualViewport` events only at the end of the gesture; two fingers wait for the
   page's touchstart answers even without blocking listeners (the zoom catches up with the kept
-  movement, #505), where Chrome zooms at once.
+  movement, #505), where Chrome zooms at once. A late `preventDefault` on a move still cancels
+  the zoom after lift (#1091).
 - Without WebGL a fling or a smooth scroll ends early when content above the view grows meanwhile (300 of
   1285 px in Firefox, 2026-12-26, not new): only the scrolling tree of the compositor moves it along (#957).
 - A service worker that a page unregisters stays registered when the host page is left before the page itself

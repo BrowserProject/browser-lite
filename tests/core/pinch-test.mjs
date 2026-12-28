@@ -507,6 +507,17 @@ check(
   (await viewport())?.scale === 1 && (await unscaled()),
   JSON.stringify(await viewport()),
 );
+// The page takes the movement after the fingers have already lifted.
+results.delete('grabbed');
+await blockEngine(2500);
+await page.waitForTimeout(100);
+await touchPinch(700, 150, 100, 200);
+await page.waitForTimeout(4000);
+check(
+  'preventDefault on touchmove after the fingers lifted cancels the zoom',
+  (await result('grabbed', 5000)) === '1' && (await viewport())?.scale === 1 && (await unscaled()),
+  JSON.stringify(await viewport()),
+);
 await blockEngine(2500);
 await page.waitForTimeout(100);
 const blockedPinchStart = Date.now();
