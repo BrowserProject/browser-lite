@@ -313,6 +313,9 @@ select popup) are in the same sheet.
   page area, only the tab in front shows them (#338, #149); dialogs, permission prompts and
   sign-in dialogs of a tab behind are hidden until it is in front. Escape dismisses the
   permission prompt. Declining buttons come before accepting ones everywhere.
+  A long message scrolls inside the dialog. When even the controls cannot fit, the card
+  scrolls too. Permission sheets and the bookmark and blocked popup bubbles fit the space
+  above the phone keyboard (#1251).
 - **Zoom**: per site like Chrome (`zoom.ts`): Ctrl +/-, Ctrl + mouse wheel, Ctrl+0 and the
   menu's zoom row change the zoom of the host (the host name of an http(s) address, without the port) in all its tabs; a
   tab that shows another host gets that host's zoom, else the default zoom of the settings. The

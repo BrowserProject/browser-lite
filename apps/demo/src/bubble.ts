@@ -1,16 +1,20 @@
 import { watchClose } from '@browser-lite/ui';
 
-/**
- * Makes popover (an auto popover of index.html with the class `bubble`: light dismiss and Escape
- * by the browser) also close on a close request of the host page, the Android back key or
- * Safari's back, while it is open.
- */
-export function closeOnHostBack(popover: HTMLElement): void {
-  let stop: (() => void) | null = null;
+/** Keeps an open toolbar bubble at its button and closes it on host back. */
+export function initBubble(popover: HTMLElement, anchor: () => Element): void {
+  let stop: (() => void) | undefined;
+  const place = () => placeBubble(popover, anchor());
+  const observer = new ResizeObserver(place);
+  popover.addEventListener('beforetoggle', (event) => {
+    if ((event as ToggleEvent).newState === 'open') place();
+  });
   popover.addEventListener('toggle', (event) => {
     stop?.();
-    stop =
-      (event as ToggleEvent).newState === 'open' ? watchClose(() => popover.hidePopover()) : null;
+    observer.disconnect();
+    if ((event as ToggleEvent).newState === 'open') {
+      stop = watchClose(() => popover.hidePopover());
+      observer.observe(document.documentElement);
+    }
   });
 }
 
@@ -19,12 +23,19 @@ export function closeOnHostBack(popover: HTMLElement): void {
  * in the upper half of the window, above it in the lower half (the bar of the phone layout), its
  * right edge at the anchor's.
  */
-export function placeBubble(popover: HTMLElement, anchor: Element): void {
+function placeBubble(popover: HTMLElement, anchor: Element): void {
   const rect = anchor.getBoundingClientRect();
-  const below = rect.top < innerHeight / 2;
-  popover.style.top = below ? `${rect.bottom + 6}px` : 'auto';
-  popover.style.bottom = below ? 'auto' : `${innerHeight - rect.top + 6}px`;
-  const right = Math.max(8, innerWidth - rect.right);
+  // The root follows the visual viewport even when the keyboard only covers the page.
+  const height = document.documentElement.getBoundingClientRect().height;
+  const below = rect.top < height / 2;
+  const gap = 6;
+  const margin = 8;
+  const room = (below ? height - rect.bottom : rect.top) - gap - margin;
+  const inset = below ? 'safe-area-inset-bottom' : 'safe-area-inset-top';
+  popover.style.maxHeight = `calc(${room}px - env(${inset}))`;
+  popover.style.top = below ? `${rect.bottom + gap}px` : 'auto';
+  popover.style.bottom = below ? 'auto' : `${innerHeight - rect.top + gap}px`;
+  const right = Math.max(margin, innerWidth - rect.right);
   popover.style.right = `${right}px`;
-  popover.style.maxWidth = `${innerWidth - right - 8}px`;
+  popover.style.maxWidth = `${innerWidth - right - margin}px`;
 }

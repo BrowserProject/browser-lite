@@ -5,7 +5,7 @@ import {
   removeBookmark,
   renameBookmark,
 } from './bookmarks.js';
-import { closeOnHostBack, placeBubble } from './bubble.js';
+import { initBubble } from './bubble.js';
 import { compactLayout } from './layout.js';
 import { byId, isInternal } from './util.js';
 
@@ -35,7 +35,10 @@ export function initBookmarkBubble(
   focusPage: () => void,
 ): void {
   const popover = bubble();
-  closeOnHostBack(popover);
+  initBubble(popover, () => {
+    const star = byId('bookmark');
+    return star.getClientRects().length ? star : byId('menu-button');
+  });
   // The whole name is selected, so typing replaces it. Safari puts the caret at the start after
   // the focus event, so the toggle event selects it once more unless a key came first
   const field = nameField();
@@ -102,7 +105,4 @@ function fill(page: BookmarkPage): void {
   // The popover focuses the name as it opens, so no key typed right after is lost; not on a
   // phone, where the focus would bring up the keyboard over the page
   field.autofocus = !compactLayout();
-  // The star, or the menu button of the phone layout, which has no star
-  const star = byId('bookmark');
-  placeBubble(bubble(), star.getClientRects().length ? star : byId('menu-button'));
 }

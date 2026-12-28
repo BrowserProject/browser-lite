@@ -3,6 +3,13 @@
 Where the project stands, what was measured, what is open. Numbers like #142 refer to
 [decisions.md](decisions.md); real sites are in [compatibility.md](compatibility.md).
 
+## Demo on short screens (2026-12-28)
+
+In Chromium, Firefox and Playwright WebKit at 360 by 300 the buttons of a long prompt
+ended at y=356 before and y=236 after #1251. At 360 by 220 the bookmark editor started
+9 px above the window before and 8 px inside after. These are emulated window sizes.
+The test also doubles the demo text sizes for permission and sign-in prompts.
+
 ## Compatibility checks of 2026-12-28
 
 - In Chromium, next53 and next67 with their matching packages gave the same

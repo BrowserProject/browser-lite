@@ -670,6 +670,8 @@ svg.favicon {
 .bubble {
   position: fixed;
   inset: auto;
+  overflow-y: auto;
+  overflow-wrap: anywhere;
   width: min(360px, calc(100vw - 16px));
   margin: 0;
   padding: var(--space-4) var(--space-4) var(--space-4) var(--space-5);
@@ -712,6 +714,9 @@ svg.favicon {
   text-align: left;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+#bookmark-bubble input {
+  min-width: 0;
 }
 #bookmark-bubble label {
   display: grid;
@@ -1530,14 +1535,12 @@ svg.favicon {
 .bl-permission-prompt p,
 .bl-login-prompt h2,
 .bl-login-prompt p,
-.bl-login-prompt label,
-.bl-page-dialog h2,
-.bl-page-dialog .bl-message,
-.bl-page-dialog input {
+.bl-login-prompt label {
   flex-basis: 100%;
   margin: 0;
 }
 .bl-permission-prompt p {
+  overflow-wrap: anywhere;
   margin: var(--space-1) 0 var(--space-3);
   font-size: var(--text-md);
   line-height: 1.45;
@@ -1566,6 +1569,7 @@ svg.favicon {
   font-size: var(--text-xs);
 }
 .bl-login-prompt label {
+  min-width: 0;
   display: flex;
   flex-direction: column;
   gap: 6px;
@@ -1585,15 +1589,24 @@ svg.favicon {
   z-index: 6;
   translate: -50% 0;
   width: min(448px, calc(100% - 32px));
+  max-height: calc(100% - 40px);
+  overflow-y: auto;
+  flex-flow: column nowrap;
+  justify-content: flex-start;
   gap: var(--space-4) var(--space-2);
   box-shadow:
     0 0 0 100vmax var(--scrim),
     var(--elev-3);
 }
+.bl-page-dialog > :not(.bl-message) {
+  flex: none;
+  min-width: 0;
+}
 .bl-page-dialog h2 {
   overflow-wrap: anywhere;
 }
 .bl-page-dialog .bl-message {
+  min-height: 1.5em;
   max-height: 50vh;
   overflow-y: auto;
   color: var(--on-surface-variant);
@@ -1603,6 +1616,7 @@ svg.favicon {
 }
 .bl-page-dialog .bl-actions {
   display: flex;
+  flex-wrap: wrap;
   justify-content: flex-end;
   gap: var(--space-2);
   margin-top: var(--space-2);
@@ -2306,7 +2320,8 @@ svg.favicon {
     flex: 1 1 100%;
   }
 
-  /* Bottom sheets on the toolbar: menu and panels */
+  /* Bottom sheets on the toolbar */
+  .bl-permission-prompt,
   #side-panel,
   #side-panel[data-panel="menu"] {
     top: auto;
@@ -2323,6 +2338,7 @@ svg.favicon {
     );
     margin: 0 auto;
     padding: 28px var(--space-3) var(--space-3);
+    overflow-y: auto;
     border-radius: var(--radius-xl) var(--radius-xl) 0 0;
     box-shadow: 0 -4px 24px rgb(0 0 0 / 16%);
   }
@@ -2416,16 +2432,7 @@ svg.favicon {
   }
 
   .bl-permission-prompt {
-    top: auto;
-    left: 0;
-    right: 0;
-    bottom: var(--sheet-bottom);
-    width: auto;
-    max-width: 560px;
-    margin: 0 auto;
     padding: var(--space-5) var(--space-4) var(--space-4);
-    border-radius: var(--radius-xl) var(--radius-xl) 0 0;
-    box-shadow: 0 -4px 24px rgb(0 0 0 / 18%);
     font-size: var(--text-lg);
   }
   .bl-permission-prompt p {
@@ -2455,6 +2462,15 @@ svg.favicon {
     translate: -50% -50%;
     max-height: calc(100% - 16px);
     font-size: var(--text-lg);
+  }
+  @media (max-height: 400px) {
+    .bubble,
+    .bl-page-dialog {
+      padding: var(--space-3) var(--space-4);
+    }
+    .bl-page-dialog {
+      gap: var(--space-2);
+    }
   }
   .bl-context-menu .bl-menu-item {
     min-height: 48px;
