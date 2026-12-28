@@ -41,10 +41,15 @@ Details: [docs/architecture.md](docs/architecture.md).
 Until the packages are on npm, every GitHub release carries the package tarballs
 (`browser-lite-<package>-<version>.tgz` for core, transport-wisp, ui, profile and server), the
 engine (`browser-lite-engine-<version>.tar.gz`) and `SHA256SUMS`, all with a build provenance
-attestation ([docs/build.md](docs/build.md#packaging)):
+attestation ([docs/build.md](docs/build.md#packaging)). Download the matching files together.
+Check `SHA256SUMS` before installing (`sha256sum --check --ignore-missing SHA256SUMS` on Linux).
+
+In a new project run `npm init -y` and `npm pkg set type=module` before using the ES module
+examples with webpack or Next.js. Install the packages in the project that imports them:
 
 ```bash
 npm install ./browser-lite-core-0.1.0.tgz ./browser-lite-transport-wisp-0.1.0.tgz
+npm install ./browser-lite-ui-0.1.0.tgz ./browser-lite-profile-0.1.0.tgz  # optional
 npm install ./browser-lite-server-0.1.0.tgz      # on the server
 ```
 
@@ -64,6 +69,13 @@ Every engine version gets a new folder, so its files can be cached as immutable
 
 ## Quick start
 
+The client snippet expects a bundled ES module, a `#browser` element with a size
+(for example `height: 100vh`), the
+[isolation headers](docs/embedding.md#headers) and an authenticated `/relay-token` endpoint.
+Copy the four files of `node_modules/@browser-lite/core/dist/sw/` to `public/` for a site
+without its own service worker. For plain HTML use the
+[import map example](examples/existing-site/README.md).
+
 ```js
 import { createBrowser } from '@browser-lite/core';
 import { WispTransport } from '@browser-lite/transport-wisp';
@@ -81,8 +93,7 @@ const view = browser.createView({ container: document.querySelector('#browser'),
 view.on('title', ({ title }) => (document.title = title));
 ```
 
-Give `#browser` a size (for example `height: 100vh`). When done, call `await browser.destroy()`
-and `transport.close()` ([Lifecycle](docs/embedding.md#lifecycle)).
+When done, call `await browser.destroy()` and `transport.close()` ([Lifecycle](docs/embedding.md#lifecycle)).
 
 On the server:
 

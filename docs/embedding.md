@@ -89,6 +89,7 @@ isolation.
 | `engine.js` | about 0.3 MB | about 0.06 MB |
 | `lazy/icu/` (ICU data beyond the linked core, 2564 files, loaded on first use) | about 17 MB | about 6 MB |
 | `lazy/fonts/` (Arimo, Tinos, Cousine, Noto Serif, Mono, italics, scripts, symbols, CJK and emoji slices, 694 files, loaded on first use) | about 29 MB | about 17 MB |
+| `lazy/dictionaries/` (spelling and hyphenation) | about 1.4 MB | about 0.5 MB |
 
 A proxy or CDN in front of the server has to pass Brotli on, check it with the network tools of a browser. Behind a
 Cloudflare quick tunnel visitors got gzip (15 instead of 10 MB for `engine.wasm`), and the unpacked 50 MB
@@ -126,8 +127,10 @@ failed to load one of them.
 
 ## Bundlers and frameworks
 
-Vite and webpack 5 bundle the packages without configuration: they emit `audio-worklet.js` and the
-module workers as files of their own. What they do not do:
+Use ES modules in the app ([Install](../README.md#install)). In particular, a project with
+`"type": "commonjs"` rejects the imports in a `.js` entry under webpack and in `.jsx` with
+Next.js and Turbopack. Vite and webpack 5 bundle the packages without configuration: they emit
+`audio-worklet.js` and the module workers as files of their own. What they do not do:
 
 - `sw.js` and its parts have to be at the root of the site. Copy the files of
   `node_modules/@browser-lite/core/dist/sw/` into the folder of static files at build time
@@ -336,6 +339,10 @@ page (#227).
   showing the browser as offline.
 - `clientAddress(req)`: behind a reverse proxy return the client address from the proxy's header
   (the command: `RELAY_TRUST_PROXY`), otherwise all clients share the limit `connectionsPerIp`.
+  With one trusted proxy, restrict access to the relay to that proxy, set `RELAY_TRUST_PROXY=1`
+  and have it overwrite `X-Forwarded-For` with the client address. Forward the original `Host`
+  and `Origin`, the WebSocket upgrade and `Sec-WebSocket-Protocol` (contains the token, omit
+  it from logs). Preserve the trailing slash of `/wisp/` and allow idle WebSockets.
 - The relay connects only to public addresses and the ports 80, 443, 8080 and 8443 by default
   (`policy`). A few sites use others, for example for WebSockets; `ports: 'browser'` opens all that
   browsers open, for users you trust.
@@ -344,7 +351,9 @@ page (#227).
 
 - `storage.namespace` (default `browserlite`) is the OPFS directory, the prefix of the Cache API
   names (`<ns>-http-v<format>`) and the Web Lock `<ns>-data`. Use one
-  namespace per independent browser on an origin.
+  namespace per independent browser on an origin (`^[a-z0-9_]{1,32}$`, for example
+  `storage: { namespace: 'docs_app' }`). This separates data, but scripts on the origin
+  can read every namespace. Use separate origins for separate trust boundaries.
 - One running browser per namespace across all tabs of the origin. A second tab gets the warning
   `storage-locked` and keeps its data in memory (the caches stay shared). One browser per page:
   a second `createBrowser` before `destroy()` throws `already-running`.
