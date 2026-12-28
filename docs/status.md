@@ -1292,88 +1292,70 @@ CPU times are medians of three alternating runs in Node on a shared machine. The
    `new Function` with the same bodies. Its effect on loads is unknown
    ([measurements](jit.md#measured)).
 
-   The former bytecode cache (#135, #139, #212 to #215) saved more than the top level.
-   `updateCache` kept call and construct blocks of known functions until the write
-   5 s after load. Encoding a parent also picked up its nested blocks still present then.
-   A provider lost during GC dropped pending updates. On a hit JSC decoded a function's
-   blocks at first use. A missing block still needed a parse, without the nested function
-   boundaries the syntax check would have left in `SourceProviderCache`. The source hash
-   was already part of JSC's in-memory key. Reading a hit also checked the stored bytes
-   and decoded the source for a full comparison.
+   Bytecode reuse (2026-12-28, Chromium, next61). The former disk cache (#135,
+   #139, #212 to #215) included lazy functions. `updateCache` kept call and
+   construct blocks of known functions until the write 5 s after load. Encoding
+   a parent picked up nested blocks still present then. Losing a provider in GC
+   dropped its pending updates. At first use a hit decoded the function. A miss
+   still parsed it, without the boundaries left by a normal syntax check.
 
-   Repeat visit experiment (2026-12-28, Chromium, next61). A fresh engine per load
-   after warm-up, recorded responses, two pairs per site in opposite orders. The
-   prototype saved JSC's surviving program and module blocks after the first visit,
-   including compiled functions, for sources of at least 4096 characters. It read entries
-   from the Cache API in parallel with navigation and checked SHA-256 before use.
-   This favors hits, including inline scripts. Server CPU time of the engine worker
-   from navigation to load fell 4.0 % and through the next 5 s fell 4.5 % (median
-   of site medians). Only 2 of 24 loads reached idle within that window (under
-   25 ms CPU in 500 ms, checked from 1 s after load). Each pair below gives the
-   percent change with the cache in one order and then the other.
+   Replayed Commerzbank, IKEA, Stripe, Tagesschau and Trivago. After warm-up a
+   fresh engine loaded the first page and then a different page of the same site
+   (private customers, rooms, pricing, national news and the app respectively).
+   The disk prototype saved surviving programs and modules from 4096 characters,
+   including inline scripts and compiled functions. It read a site's entries from
+   the Cache API during navigation, verifying SHA-256 and JSC's full source key.
+   The browser context stayed open, so this did not measure cold disk reads.
+   The second page already had the entries in memory. The alternative kept
+   weak references to live bytecode during navigation (#1152).
 
-   | Site | To load | To idle or cutoff |
-   | --- | ---: | ---: |
-   | commerzbank.de | -5, -49 | -22, -18 |
-   | ikea.com | -1, -5 | +12, -4 |
-   | stripe.com | +38, -5 | +4, -6 |
-   | tagesschau.de | -6, -4 | -8, -7 |
-   | trivago.de | +202, +42 | +41, +22 |
-   | unsplash.com | -16, -38 | -1, -31 |
+   Server engine thread CPU from navigation, percent change against next61,
+   median and range of site medians, two pairs per site in opposite orders.
+   Idle meant under 25 ms of CPU in 500 ms, checked from 1 s after load, with
+   a 10 s cutoff. Counts include both arms. Throttling paused the renderer for
+   5 ms every 10 ms and doubled the sampling interval and cutoff.
 
-   Even with recorded responses, script counts varied (48 to 56 on Trivago).
-   The 12 repeats decoded 3057 to 10885 functions and generated 36 to 3123.
-   By the wall clock on the busy server, reading and checking 14 to 24 MB per site
-   took 92 to 212 ms, copying 6 to 34 ms, decoding the top level 29 to 487 ms and
-   making source keys 0.1 to 2.3 ms. After the first visit encoding took 77 to
-   371 ms and checksumming and writing entries one at a time 153 to 8428 ms.
-   In a separate local run on the first five sites, decoding
-   functions took 81 to 233 ms. The engine generated 36 to 573 functions, against
-   2000 to 9660 when saving only the top level before execution. Of those new
-   blocks, 1 to 113 were for function executables decoded from the late snapshot,
-   69 to 3071 from the early one.
+   | Cache | Visit | To load | To idle or cutoff | Reached idle |
+   | --- | --- | ---: | ---: | ---: |
+   | Disk | Fresh engine | -9.7 (-37 to +98) | -11.5 (-27 to -7) | 4/20 |
+   | Disk | Fresh engine, throttled | -10.2 (-55 to +40) | -5.6 (-13 to +15) | 3/20 |
+   | Disk | Second page | -30.3 (-46 to +49) | -22.2 (-30 to +27) | 15/20 |
+   | Disk | Second page, throttled | -11.0 (-35 to +37) | -4.4 (-20 to +1) | 12/20 |
+   | Weak | First visit | +0.8 (-2 to +31) | -3.8 (-9 to +2) | 3/20 |
+   | Weak | First visit, throttled | +13.2 (-57 to +153) | -3.4 (-9 to +16) | 3/20 |
+   | Weak | Second page | -34.5 (-52 to +211) | -11.1 (-38 to -7) | 16/20 |
+   | Weak | Second page, throttled | -11.3 (-49 to +18) | -12.3 (-30 to +19) | 12/20 |
 
-   A second series on the first five sites allowed 10 s after load and then
-   navigated to another recorded page of the same site (private customers,
-   rooms, pricing, national news and the app respectively). Throttling paused
-   the renderer for 5 ms every 10 ms and doubled the sampling interval and
-   cutoff. CPU changes below are percentages, median and range of the five
-   site medians, two pairs each. Idle counts include both arms. The second
-   page already had the snapshot in memory.
+   Disk saved CPU to load in only 4 of 10 fresh engines, 5 of 10 throttled.
+   A throttled check on a second machine gave -3.3 % to load (-11 to +38) and
+   -1.6 % to cutoff (-8 to +7). None reached idle. One pair was repeated after
+   a host start timeout. An earlier server run including Unsplash, cutoff 5 s,
+   gave -4.0 % (-27 to +122) and -4.5 % (-20 to +31), 2 of 24 reaching idle.
+   No reliable 5 % saving across engine starts (#1151).
 
-   | Server, snapshot | To load | To idle or cutoff | Reached idle |
-   | --- | ---: | ---: | ---: |
-   | Fresh engine | -9.7 (-37 to +98) | -11.5 (-27 to -7) | 4/20 |
-   | Fresh engine, throttled | -10.2 (-55 to +40) | -5.6 (-13 to +15) | 3/20 |
-   | Second page | -30.3 (-46 to +49) | -22.2 (-30 to +27) | 15/20 |
-   | Second page, throttled | -11.0 (-35 to +37) | -4.4 (-20 to +1) | 12/20 |
+   Those 12 repeats decoded 3057 to 10885 functions and generated 36 to 3123.
+   By wall clock on the server, reading and checking 14 to 24 MB took 92 to
+   212 ms, copying 6 to 34 ms, decoding the top level 29 to 487 ms and making
+   keys 0.1 to 2.3 ms (JSC already hashes the source). Encoding took 77 to 371 ms
+   and checksumming and writing entries one at a time 153 to 8428 ms. Locally
+   on the five sites, decoding functions took 81 to 233 ms. JSC generated 36 to
+   573 functions, 1 to 113 for cached executables. Saving only the top level
+   before execution gave 2000 to 9660 and 69 to 3071 respectively.
 
-   Only 4 of 10 fresh engines saved CPU to load, 5 of 10 throttled.
-   The throttled check on a second machine gave -3.3 % to load (-11 to +38)
-   and -1.6 % to cutoff (-8 to +7). None reached idle. One pair was repeated
-   after a timeout starting the host.
-   Even with no previous page and no VM hits, keeping JSC's code cache
-   changed CPU by -6.6 % to load (-22 to +55) and -8.5 % to cutoff
-   (-24 to +2). No reliable 5 % saving across engine starts (#1151).
+   JSC already shares code within a VM. Skipping its cache clear at navigation
+   and memory release gave 2 to 51 second page hits but kept old code alive
+   (#475). CPU changed by -25 % to load (-76 to +150) and -25 % to idle or
+   cutoff (-36 to +16), throttled -12 % (-41 to +54) and -4 % (-27 to +5).
+   Even with no VM hits on the first page the unthrottled differences were
+   -6.6 % (-22 to +55) and -8.5 % (-24 to +2).
 
-   JSC already shares code within a VM. Skipping its cache clear on navigation
-   and memory release gave 2 to 51 hits on the second page. Server CPU changed
-   by -25.1 % to load (-76 to +150) and -25.2 % to idle or cutoff (-36 to +16).
-   Throttled, -11.6 % (-41 to +54) and -3.6 % (-27 to +5). Keeping strong
-   references this way retained old pages' code (#475).
-
-   Keeping weak references until load (#1152) gave 2 to 30 hits per second
-   page in a local check. On the server all ten second pages used less CPU
-   through idle or cutoff. Commerzbank was the exception to faster median load,
-   from 316 to 555 and 300 to 1340 ms, though CPU at cutoff fell 8 and 6 %.
-   First visits stayed within the variation above. The JS heap after full GC
-   in `memory-release-test.mjs` stayed at 4 MB after leaving six more pages
-   (local Chromium).
-
-   | Server, weak references | To load | To idle or cutoff | Reached idle |
-   | --- | ---: | ---: | ---: |
-   | First visit | +0.8 (-2 to +31) | -3.8 (-9 to +2) | 3/20 |
-   | Second page | -34.5 (-52 to +211) | -11.1 (-38 to -7) | 16/20 |
+   Weak references gave 2 to 30 second page hits in a local check. On the
+   server 10 of 10 second pages saved CPU to idle or cutoff, 8 of 10 throttled.
+   Unthrottled, Commerzbank took more CPU to load (316 to 555 and 300 to
+   1340 ms) but 8 and 6 % less to cutoff. First visits were noisy. With throttling 7 of 10
+   saved CPU to load (median of all pairs -4.9 %). On Trivago alone the two
+   changes were -74 and +379 %. The JS heap after full GC stayed at 4 MB
+   after leaving six more pages (local `memory-release-test.mjs`).
 
    First visits, local Chromium. JSC already keeps function boundaries and captures
    so parsing an outer function again can skip inner ones. Disabling that shortcut
