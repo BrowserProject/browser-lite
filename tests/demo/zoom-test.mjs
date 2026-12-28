@@ -117,6 +117,11 @@ const menuZoom = () =>
   page.evaluate(() => document.querySelector('#side-panel .panel-zoom-level')?.textContent ?? '');
 const menuOpen = () => page.evaluate(() => !document.getElementById('side-panel').hidden);
 await page.click('#menu-button');
+check(
+  'the Zoom group announces changes without a separate live item in the menu',
+  (await page.getByRole('group', { name: 'Zoom' }).getAttribute('aria-live')) === 'polite' &&
+    !(await page.locator('.panel-zoom-level').getAttribute('aria-live')),
+);
 check('menu has a zoom row', (await menuZoom()) === '100 %', await menuZoom());
 await page.click('#side-panel [data-item="zoom-in"]');
 check('menu plus: 110 %', await indicatorIs('110 %'), await indicator());

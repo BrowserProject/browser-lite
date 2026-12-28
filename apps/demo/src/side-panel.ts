@@ -340,7 +340,6 @@ function zoomButton(id: string, label: string, name: IconName, action: () => voi
 function zoomRow(close: (run: () => void) => () => void): HTMLElement {
   const fullscreen = !!document.fullscreenElement;
   const level = element('span', { className: 'panel-zoom-level' });
-  level.setAttribute('aria-live', 'polite');
   const row = element(
     'div',
     { className: 'panel-zoom' },
@@ -352,6 +351,7 @@ function zoomRow(close: (run: () => void) => () => void): HTMLElement {
   );
   row.setAttribute('role', 'group');
   row.setAttribute('aria-label', 'Zoom');
+  row.setAttribute('aria-live', 'polite');
   if (document.fullscreenEnabled)
     row.append(
       zoomButton(
