@@ -5,6 +5,8 @@ Where the project stands, what was measured, what is open. Numbers like #142 ref
 
 ## Compatibility checks of 2026-12-28
 
+- A wheel after commit waits for the new layout (#1132). The early wheel and the comparison
+  of left and right origins are in [flows.md](flows.md#confirmed-differences-and-retests).
 - The CSP parser recognizes `manifest-src` (#1130). Application manifest loading stays off.
 - A Unicode regexp matches from the start of a surrogate pair even when `lastIndex` points at
   its second code unit (#1120). Legacy case-insensitive regexps recognize the eight pairs added

@@ -198,6 +198,12 @@ text like Chrome (`typedAddress`, `packages/core/src/address.ts`, #435): without
 right away for localhost, IP addresses, names without a dot and other ports; the engine gets the
 full address.
 
+After commit the scrolling tree can still describe the old page. The engine thread holds
+wheel events for the new document until a rendering update has laid out its body with its
+stylesheets, the first visible layout or the end of loading (#1132). It dispatches them
+outside that update with normal hit testing and cancellation. Another commit drops the
+queue. A partially restored page can scroll before its first visually non-empty layout.
+
 Only immediate speculation rules need a scan of the links after style changes (#1022). A press
 checks the current rules again because the rule or its tag may have changed since that scan (#1121).
 

@@ -46,6 +46,9 @@ void stopForView(int viewId);
 // view's LayerTreeHostWasm
 void finishThread();
 
+// Engine thread: until the new document has a scrolling tree, send wheels to WebView
+void setWaitingForLayout(int viewId, bool);
+
 // Compositor thread: wheel event to the scrolling thread, otherwise to the
 // engine thread
 void wheelEvent(int viewId, const WebCore::PlatformWheelEvent&);

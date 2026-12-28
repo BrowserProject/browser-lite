@@ -173,7 +173,8 @@ ran before the messages of ports and workers posted before its deadline) comes a
     drawn after one over it go into a cover canvas above it; patch 0132 starts the animations a
     layer gets in one commit on one clock reading, so they share a timeline), `ScrollingWasm.cpp`
     (scrolling thread: wheel, swipe and scroll animations on the compositor's ticks; the main
-    frame's position after a wheel or swipe goes to the host from there at once),
+    frame's position after a wheel or swipe goes to the host from there at once;
+    after commit `WebView.cpp` holds wheels for the new layout),
     `WebGLFrames.cpp` (how the frames of WebGL canvases get to the compositor),
     `WorkerGraphics.cpp` (WebGL in dedicated and shared workers, on the worker's own thread)
   - Network: `LoaderStrategy.cpp` (loads, pings, downloads: a navigation that becomes one

@@ -48,18 +48,20 @@ captured. Some final captures timed out.
    sought by 0.30 s. Playwright WebKitGTK downloaded the WAV and did not change the
    WebM's paused flag or volume. Its clock stalled, so seeking was inconclusive.
    With #1131 the engine passed the same pause, volume and WAV seek checks.
+5. The [Wikipedia search](#wikipedia-search) check wheeled 625 px at (630,550)
+   as soon as the article heading matched and the body exceeded 800 characters.
+   Seven hosts missed the scroll. On Arabic the host had reported 625 while
+   the article still had zero. After commit the previous scrolling tree could
+   still receive input. Without layers the wheel reached the page before it
+   had any scroll range. With a stylesheet held across the wheel, Chromium
+   and Playwright WebKitGTK reached 625. The engine stayed at zero with either
+   text direction. With #1132 the host, document and visible band agree at
+   625 with and without layers. A separate test after paint found no direction
+   difference before or after the change. The horizontal offset was -230 on
+   a wide right-to-left page and 230 on a left-to-right page in both runs.
 
 ## Open observations by affected site count
 
-- Seven Wikipedia language hosts. Use the linked home page, insert the indicated city's
-  name in its local script into the search field, wait 700 ms and press Enter. As soon as
-  the article heading matches and the body has over 800 characters, wheel down 625 px at
-  (630,550). In Arabic, Hebrew, Hindi, Thai, Persian, Korean and Chinese, Lite missed
-  scrollY over 200 within 5 s. Chromium scrolled on all seven. WebKit reached five and
-  scrolled on those. On instrumented Thai, Chinese and Arabic runs, the wheel preceded
-  first paint. A second wheel moved the page on Thai, Chinese and Hebrew. On Arabic the
-  host reported 625 while the document still reported zero in the sample. This does
-  not establish lost input on an already visible article.
 - Two travel sites. Open Google Flights or Booking.com, dismiss optional overlays,
   type Paris, select the first matching result and open the calendar. On Flights
   the consent page blocked Lite and WebKit. Both native browsers selected December
