@@ -1292,6 +1292,15 @@ CPU times are medians of three alternating runs in Node on a shared machine. The
    `new Function` with the same bodies. Its effect on loads is unknown
    ([measurements](jit.md#measured)).
 
+   The former bytecode cache (#135, #139, #212 to #215) saved more than the top level.
+   `updateCache` kept call and construct blocks of known functions until the write
+   5 s after load. Encoding a parent also picked up its nested blocks still present then.
+   A provider lost during GC dropped pending updates. On a hit JSC decoded a function's
+   blocks at first use. A missing block still needed a parse, without the nested function
+   boundaries the syntax check would have left in `SourceProviderCache`. The source hash
+   was already part of JSC's in-memory key. Reading a hit also checked the stored bytes
+   and decoded the source for a full comparison.
+
    Earlier, flat (2026-11-01, weather.com, 13 to 21 s of the engine thread):
    parse and bytecode 1.5 to 1.9 s (8 to 11 %), JS runtime about 2 s, interpreter slow paths 1.2
    to 1.5 s, interpreter 0.9 s, compiled code 0.9 s, no function above 0.2 s. A persistent
