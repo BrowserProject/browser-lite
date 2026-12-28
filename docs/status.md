@@ -78,6 +78,27 @@ On next67 with #1190 a scripted pinch on page 19 of a generated 500 page file to
 from 54% to 62%, and on page 17 the iPhone from 51% to 59%. Both stayed at the starting scale
 before. The test dispatched 24 one pixel moves inside the viewer, not a physical gesture.
 
+BrowserStack, next67, one run per file with #1190. The generated PDFs had 500 text pages,
+64 pages with different JPEGs (46,287,201 bytes) and four encrypted pages (AES-256).
+All three devices scrolled, rejected a wrong password, accepted the right one and highlighted
+the only match on the last page of each file. Find includes the PDF.js delay, sampled every
+100 ms. Memory is the sum of width times height times four bytes of attached canvases after
+scrolling and WebAssembly memory in use (MiB). Neither counts the host PDF.js heap or total
+process memory.
+
+| Device | Find ms, text / JPEG / locked | Canvas MiB, same order | Engine MiB | Pinch on text |
+|---|---|---|---|---|
+| Moto G71 Chrome | 567 / 328 / 306 | 48 / 48 / 19 | 51 / 94 / 50 | 54% to 62% |
+| iPhone 15 Safari | 362 / 369 / 360 | 57 / 57 / 23 | 49 / 94 / 49 | 51% to 59% |
+| iPad 10 Safari | 360 / 412 / 360 | 123 / 123 / 49 | 59 / 102 / 58 | 113% to 129% |
+
+Hiding the view for two seconds and showing it again kept the last page on both Apple
+devices. The Moto returned to page 1 on both long documents. Ignoring empty resize reports
+(#1191) kept page 500 on a repeat. This tests view visibility, not suspension by the OS.
+Save through `view.savePage()` opened the original PDF in Safari on both devices. Chrome
+stayed in the reader. The device tests could not verify files on disk. The Chromium and
+Firefox demo tests compare the bytes and name after a click on Download.
+
 ## Animation and scrolling on phones (2026-12-28)
 
 On BrowserStack we ran the spinner with a shadow beside a blur (`filters` in

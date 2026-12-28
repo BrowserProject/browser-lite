@@ -123,6 +123,8 @@ export function open(port: MessagePort, worker: string): void {
     element('scale').textContent = `${Math.round(scale * 100)}%`;
   });
   new ResizeObserver(() => {
+    // Fitting to a hidden frame would shrink the document and reset its scroll position.
+    if (!scroll.clientWidth || !scroll.clientHeight) return;
     const scale = viewer.currentScaleValue;
     if (pdf && ['auto', 'page-width'].includes(scale)) viewer.currentScaleValue = scale;
     viewer.update();

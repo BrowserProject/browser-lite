@@ -183,6 +183,22 @@ await frame.locator('#scale').click();
 await frame.locator('#in').click();
 check('zoom', scale !== (await frame.locator('#scale').textContent()));
 await frame.locator('#scale').click();
+await frame.locator('#page').fill('2');
+await frame.locator('#page').press('Enter');
+const top = () => frame.locator('#scroll').evaluate((scroll) => scroll.scrollTop);
+const position = await top();
+await tab.evaluate(() => window.blTest.view().setVisible(false));
+await tab.waitForTimeout(500);
+await tab.evaluate(() => window.blTest.view().setVisible(true));
+await tab.waitForTimeout(500);
+const restored = await top();
+check(
+  'fit width keeps the reading position across a hidden tab',
+  position > 0 && Math.abs(restored - position) <= 1,
+  [position, restored].join(' to '),
+);
+await frame.locator('#page').fill('1');
+await frame.locator('#page').press('Enter');
 await frame.locator('#find').click();
 await frame.locator('#query').fill('North Trail');
 check(

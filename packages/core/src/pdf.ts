@@ -122,7 +122,9 @@ export class PdfDocuments {
       item.detach();
       return;
     }
-    item.element.style.display = this.visible ? '' : 'none';
+    // Keep the frame laid out. Firefox loses its scroll position at display:none.
+    item.element.style.visibility = this.visible ? '' : 'hidden';
+    item.element.inert = !this.visible;
     item.attach(this.parent);
   }
 
