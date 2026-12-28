@@ -307,6 +307,28 @@ the compositor worker's frame call. The workers overlap, so the times do not add
   in Windows Chrome (24 tiles). Desktop Google Maps stopped at the consent page.
   The Moto OpenStreetMap run had the JIT off.
 
+With the final #1192 and #1193 build the Moto three.js callback took 38.7 to 40.5 ms
+(51 to 54 ms between frames, p90 65 to 67 ms, 18.4 to 19.3 shown/s). The preceding
+next67 run gave 43.1 to 44.1 ms (54 to 55 ms, p90 67 ms, 18.1 to 18.2 shown/s).
+The iPhone took 5.0 ms before and 4.6 to 4.8 ms after, both near 60 fps. The first sample
+of a cold Moto load was as low as 7 fps. These numbers describe warm frames.
+
+### Moving image tiles
+
+[tiles.html](../tests/bench/tiles.html) moves 280 images of 40x40 separately inside
+a 360x490 clip. Each cell gives the two runs in order, alternating next67 and the
+patches (#1192, #1193). Page fps is the median of five 4.8 s samples after warmup.
+The engine counters include warmup.
+
+| Device | Page fps before / after | Shown/s before / after | Composition ms before / after |
+|---|---|---|---|
+| Moto G71 | 42.0, 43.3 / 44.3, 46.5 | 34.7, 35.2 / 35.9, 39.4 | 11.72, 11.51 / 10.18, 9.53 |
+| iPhone 15 | 60.1, 60.1 / 60.1, 60.1 | 49.8, 49.9 / 50.3, 50.0 | 2.03, 2.03 / 1.91, 1.89 |
+
+On the Moto skipping just the unused transforms still took 11.4 ms. Most savings came
+from rejecting flat images outside the clip. Turning off damage tracking on a similar
+grid did not help (11.0 to 12.1 ms). The 44 fps test threshold is for this Moto only.
+
 ## WebGL on phones (2026-12-26)
 
 - WebGL frames no longer go through `readPixels` in Chromium with a GPU (#920), a call into WebGL takes
