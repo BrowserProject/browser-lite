@@ -65,11 +65,15 @@ messages, the file input's "2 files", time labels of media controls) are formatt
 `StringPrintStream` (`vsnprintf`, also positional `%1$d`) and take the same UTF-8 texts as the
 GLib ports (patch 0076, #363). WTF compares strings, hashes 16 bit text, finds set bits and
 reduces vectors with WASM SIMD (`CPU(WASM_SIMD128)`, patch 0212, #795), and the UTF-8 decoder
-copies ASCII in blocks of 16 bytes (patch 0215, #797). A line looks for fallback fonts only for
+copies ASCII in blocks of 16 bytes (patch 0215, #797). The HTML tokenizer copies runs of script and raw text
+up to a less-than sign, null or newline (patch 0382, #1052). A line looks for fallback fonts only for
 characters outside Latin-1 or missing in the primary font (patch 0214, #796). Layout lays a box with a percentage height out again only when
 what its percentages resolve against changed, not on every layout of its parent or of the block
 they resolve against, and a flex item with such descendants only after it was measured in the
-same layout (patch 0098, #461). A transform that comes or goes on a positioned box, which has a
+same layout (patch 0098, #461). While a grid measures its intrinsic column widths, an item
+measured with the same row estimate supplies both widths in one pass (patch 0380, #1050).
+Grid items find the first content-sized track in their span by binary search (patch 0381, #1051).
+A transform that comes or goes on a positioned box, which has a
 layer that paints itself either way, is handled like a transform that changes (and like
 `translate`, `rotate` and `scale`): the overflow of its ancestors is computed again instead of a
 layout of everything around it; the stacking context it makes or a `z-index` that comes or goes

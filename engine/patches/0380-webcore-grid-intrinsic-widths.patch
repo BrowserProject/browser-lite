@@ -1,0 +1,59 @@
+diff --git a/Source/WebCore/rendering/GridTrackSizingAlgorithm.cpp b/Source/WebCore/rendering/GridTrackSizingAlgorithm.cpp
+index 798989b..1e3db54 100644
+--- a/Source/WebCore/rendering/GridTrackSizingAlgorithm.cpp
++++ b/Source/WebCore/rendering/GridTrackSizingAlgorithm.cpp
+@@ -1093,7 +1093,7 @@ LayoutUnit GridTrackSizingAlgorithmStrategy::minContentContributionForGridItem(R
+ 
+         // FIXME: It's unclear if we should return the intrinsic width or the preferred width.
+         // See http://lists.w3.org/Archives/Public/www-style/2013Jan/0245.html
+-        if (gridItem.shouldInvalidateContentWidths() || needsGridItemMinContentContributionForSecondColumnPass || isComputingColumnIntrinsicWidthForNonOrthogonalItem)
++        if (gridItem.shouldInvalidateContentWidths() || needsGridItemMinContentContributionForSecondColumnPass || (isComputingColumnIntrinsicWidthForNonOrthogonalItem && needsIntrinsicWidthInvalidation(gridItem)))
+             gridItem.invalidateContentLogicalWidths();
+ 
+         // Row-axis override for preferred-width computation:
+@@ -1157,7 +1157,7 @@ LayoutUnit GridTrackSizingAlgorithmStrategy::maxContentContributionForGridItem(R
+ 
+         // FIXME: It's unclear if we should return the intrinsic width or the preferred width.
+         // See http://lists.w3.org/Archives/Public/www-style/2013Jan/0245.html
+-        if (gridItem.shouldInvalidateContentWidths() || isComputingColumnIntrinsicWidthForNonOrthogonalItem)
++        if (gridItem.shouldInvalidateContentWidths() || (isComputingColumnIntrinsicWidthForNonOrthogonalItem && needsIntrinsicWidthInvalidation(gridItem)))
+             gridItem.invalidateContentLogicalWidths();
+ 
+         // Row-axis override for preferred-width computation: gridAreaContentLogicalHeight =
+@@ -1364,6 +1364,16 @@ bool GridTrackSizingAlgorithmStrategy::isComputingColumnIntrinsicWidthForNonOrth
+         && !GridLayoutFunctions::isOrthogonalGridItem(*renderGrid(), gridItem);
+ }
+ 
++bool GridTrackSizingAlgorithmStrategy::needsIntrinsicWidthInvalidation(RenderBox& gridItem) const
++{
++    // browser-lite: one strategy per track sizing pass. A direct item gets the same row
++    // estimate for the whole intrinsic column pass. Its first measurement computes both
++    // widths, so invalidating again for the other one doubles the work at every nesting level.
++    if (gridItem.parent() != renderGrid() || renderGrid()->isMasonry())
++        return true;
++    return m_measuredItems.add(gridItem).isNewEntry;
++}
++
+ bool GridTrackSizingAlgorithmStrategy::updateOverridingContainingBlockContentSizeForGridItem(RenderBox& gridItem, Style::GridTrackSizingDirection direction, std::optional<LayoutUnit> overrideSize) const
+ {
+     if (!overrideSize)
+diff --git a/Source/WebCore/rendering/GridTrackSizingAlgorithm.h b/Source/WebCore/rendering/GridTrackSizingAlgorithm.h
+index 7197e41..9db4e1d 100644
+--- a/Source/WebCore/rendering/GridTrackSizingAlgorithm.h
++++ b/Source/WebCore/rendering/GridTrackSizingAlgorithm.h
+@@ -383,6 +383,7 @@ protected:
+     LayoutUnit logicalHeightForGridItem(RenderBox&, RenderGridLayoutState&) const;
+     bool updateOverridingContainingBlockContentSizeForGridItem(RenderBox&, Style::GridTrackSizingDirection, std::optional<LayoutUnit> = std::nullopt) const;
+     bool isComputingColumnIntrinsicWidthForNonOrthogonalItem(const RenderBox&) const;
++    bool needsIntrinsicWidthInvalidation(RenderBox&) const;
+ 
+     // GridTrackSizingAlgorithm accessors for subclasses.
+     LayoutUnit computeTrackBasedSize() const { return m_algorithm.computeTrackBasedSize(); }
+@@ -395,6 +396,7 @@ protected:
+     std::optional<LayoutUnit> availableSpace() const { return m_algorithm.availableSpace(); }
+ 
+     GridTrackSizingAlgorithm& m_algorithm;
++    mutable SingleThreadWeakHashSet<RenderBox> m_measuredItems;
+ };
+ 
+ } // namespace WebCore

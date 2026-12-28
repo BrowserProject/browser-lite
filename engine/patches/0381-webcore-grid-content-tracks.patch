@@ -1,0 +1,67 @@
+diff --git a/Source/WebCore/rendering/GridTrackSizingAlgorithm.cpp b/Source/WebCore/rendering/GridTrackSizingAlgorithm.cpp
+index 1e3db54..f2c642a 100644
+--- a/Source/WebCore/rendering/GridTrackSizingAlgorithm.cpp
++++ b/Source/WebCore/rendering/GridTrackSizingAlgorithm.cpp
+@@ -1837,15 +1837,20 @@ void GridTrackSizingAlgorithm::traverseSubgridTreeForIntrinsicSizing(LeafItemHan
+     }
+ }
+ 
++static bool spansContentSizedTrack(const Vector<unsigned>& indices, const GridSpan& span)
++{
++    // browser-lite: initializeTrackSizes appends indices in order. Starting a scan at
++    // the first row for every item makes laying out a long grid quadratic.
++    auto first = std::ranges::lower_bound(indices, span.startLine());
++    return first != indices.end() && *first < span.endLine();
++}
++
+ void GridTrackSizingAlgorithm::aggregateGridItemsForIntrinsicSizing(Vector<GridItemWithSpan>& itemsSortedByIncreasingSpan, Vector<GridItemWithSpan>& itemsCrossingFlexibleTracks, RenderGridLayoutState& gridLayoutState)
+ {
+     auto& allTracks = tracks(m_direction);
+ 
+     traverseSubgridTreeForIntrinsicSizing([&](RenderBox& gridItem, GridSpan gridItemSpan) {
+-        bool spansContentSizedTracks = std::ranges::any_of(m_contentSizedTracksIndex, [startLine = gridItemSpan.startLine(), endLine = gridItemSpan.endLine()](auto trackIndex) {
+-            return trackIndex >= startLine && trackIndex < endLine;
+-        });
+-        if (!spansContentSizedTracks)
++        if (!spansContentSizedTrack(m_contentSizedTracksIndex, gridItemSpan))
+             return;
+ 
+         if (spanningItemCrossesFlexibleSizedTracks(gridItemSpan))
+@@ -1895,12 +1900,6 @@ void GridTrackSizingAlgorithm::computeDefiniteAndIndefiniteItemsForMasonry(StdMa
+         trackSize.minSize = std::max(trackSize.minSize, m_strategy->minContributionForGridItem(gridItem, gridLayoutState));
+     };
+ 
+-    auto isTrackContentSized = [&](unsigned trackIndex) {
+-        return std::ranges::any_of(m_contentSizedTracksIndex, [trackIndex](auto index) {
+-            return index == trackIndex;
+-        });
+-    };
+-
+     traverseSubgridTreeForIntrinsicSizing([&](RenderBox& gridItem, GridSpan gridItemSpan) {
+         // Determine if this item has an indefinite position in the masonry grid-axis.
+         // Check against the item's immediate parent grid, using the direction mapped
+@@ -1922,7 +1921,7 @@ void GridTrackSizingAlgorithm::computeDefiniteAndIndefiniteItemsForMasonry(StdMa
+             // item to each content-sized track in the subgrid's span.
+             auto subgridSpan = m_renderGrid->gridSpanForGridItem(parentGrid, m_direction);
+             for (auto trackIndex : subgridSpan) {
+-                if (!isTrackContentSized(trackIndex))
++                if (!std::ranges::binary_search(m_contentSizedTracksIndex, trackIndex))
+                     continue;
+                 addDefiniteItem(GridSpan::translatedDefiniteGridSpan(trackIndex, trackIndex + 1), gridItem);
+             }
+@@ -1932,13 +1931,8 @@ void GridTrackSizingAlgorithm::computeDefiniteAndIndefiniteItemsForMasonry(StdMa
+         // Definite items must overlap at least one content-sized track to contribute.
+         // Indefinite items contribute to all content-sized tracks (aggregated by span
+         // length), so they skip this check.
+-        if (!isIndefinite) {
+-            bool spansContentSizedTracks = std::ranges::any_of(m_contentSizedTracksIndex, [startLine = gridItemSpan.startLine(), endLine = gridItemSpan.endLine()](auto trackIndex) {
+-                return trackIndex >= startLine && trackIndex < endLine;
+-            });
+-            if (!spansContentSizedTracks)
+-                return;
+-        }
++        if (!isIndefinite && !spansContentSizedTrack(m_contentSizedTracksIndex, gridItemSpan))
++            return;
+ 
+         auto spanLength = gridItemSpan.integerSpan();
+         if (!isIndefinite)

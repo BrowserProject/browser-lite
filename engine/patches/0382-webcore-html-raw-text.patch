@@ -1,0 +1,106 @@
+diff --git a/Source/WebCore/html/parser/HTMLTokenizer.cpp b/Source/WebCore/html/parser/HTMLTokenizer.cpp
+index 6310730..d6c837e 100644
+--- a/Source/WebCore/html/parser/HTMLTokenizer.cpp
++++ b/Source/WebCore/html/parser/HTMLTokenizer.cpp
+@@ -32,6 +32,7 @@
+ #include "HTMLEntityParser.h"
+ #include "HTMLNames.h"
+ #include "MarkupTokenizerInlines.h"
++#include <wtf/SIMDHelpers.h>
+ #include <wtf/text/MakeString.h>
+ #include <wtf/text/StringBuilder.h>
+ 
+@@ -76,6 +77,37 @@ static std::span<const Latin1Character> findPlainTextInQuotedAttributeValue(std:
+     return span.first(it - span.begin());
+ }
+ 
++// browser-lite: the plain part of script and raw text can include '&'. Leave '<'
++// to the state machine and newlines and nulls to the input stream preprocessor.
++static NEVER_INLINE void appendRawText(HTMLToken& token, SegmentedString& source, const InputStreamPreprocessor& preprocessor, char16_t character)
++{
++    token.appendToCharacter(character);
++    if (preprocessor.skipNextNewLine() || character == '\n')
++        return;
++
++    auto appendRun = [&](auto span) {
++        auto rest = span.subspan(1);
++        auto* end = SIMD::find(rest, [](auto input) {
++            return SIMD::findFirstNonZeroIndex(SIMD::equal<'<', '\r', '\n', '\0'>(input));
++        }, [](auto c) {
++            return c == '<' || c == '\r' || c == '\n' || !c;
++        });
++        auto run = rest.first(end - rest.data());
++        if (!run.empty())
++            token.appendToCharacter(run);
++        return run.size();
++    };
++
++    // Leave the last buffered character current for ADVANCE_TO, even at a substring boundary.
++    if (auto span = source.currentSubstringSpan8(); span.size() > 1) {
++        if (auto count = appendRun(span))
++            source.advancePastMultiple8(count);
++    } else if (auto span = source.currentSubstringSpan16(); span.size() > 1) {
++        if (auto count = appendRun(span))
++            source.advancePastNonNewlines16(count);
++    }
++}
++
+ static inline Latin1Character NODELETE convertASCIIAlphaToLower(char16_t character)
+ {
+     ASSERT(isASCIIAlpha(character));
+@@ -307,7 +339,7 @@ bool HTMLTokenizer::processToken(SegmentedString& source)
+             ADVANCE_PAST_NON_NEWLINE_TO(RAWTEXTLessThanSignState);
+         if (character == kEndOfFileMarker)
+             RECONSUME_IN(DataState);
+-        bufferCharacter(character);
++        appendRawText(m_token, source, m_preprocessor, character);
+         ADVANCE_TO(RAWTEXTState);
+     END_STATE()
+ 
+@@ -316,7 +348,7 @@ bool HTMLTokenizer::processToken(SegmentedString& source)
+             ADVANCE_PAST_NON_NEWLINE_TO(ScriptDataLessThanSignState);
+         if (character == kEndOfFileMarker)
+             RECONSUME_IN(DataState);
+-        bufferCharacter(character);
++        appendRawText(m_token, source, m_preprocessor, character);
+         ADVANCE_TO(ScriptDataState);
+     END_STATE()
+ 
+diff --git a/Source/WebCore/platform/text/SegmentedString.h b/Source/WebCore/platform/text/SegmentedString.h
+index 11355b7..596274f 100644
+--- a/Source/WebCore/platform/text/SegmentedString.h
++++ b/Source/WebCore/platform/text/SegmentedString.h
+@@ -63,6 +63,8 @@ public:
+ 
+     std::span<const Latin1Character> currentSubstringSpan8() const;
+     void advancePastMultiple8(unsigned count);
++    std::span<const char16_t> currentSubstringSpan16() const;
++    void advancePastNonNewlines16(unsigned count);
+ 
+     enum AdvancePastResult { DidNotMatch, DidMatch, NotEnoughCharacters };
+     AdvancePastResult advancePast(ASCIILiteral literal) { return advancePast<false>(literal); }
+@@ -329,6 +331,24 @@ inline void SegmentedString::advancePastMultiple8(unsigned count)
+         updateAdvanceFunctionPointersForSingleCharacterSubstring();
+ }
+ 
++inline std::span<const char16_t> SegmentedString::currentSubstringSpan16() const
++{
++    if (!m_currentSubstring.is8Bit)
++        return m_currentSubstring.s.currentCharacter16;
++    return { };
++}
++
++// The caller keeps at least one character and handles newlines with advance().
++inline void SegmentedString::advancePastNonNewlines16(unsigned count)
++{
++    ASSERT(!m_currentSubstring.is8Bit);
++    ASSERT(count < m_currentSubstring.s.currentCharacter16.size());
++    ASSERT(m_currentCharacter != '\n');
++    skip(m_currentSubstring.s.currentCharacter16, count);
++    m_currentCharacter = m_currentSubstring.s.currentCharacter16.front();
++    updateAdvanceFunctionPointersIfNecessary();
++}
++
+ inline unsigned SegmentedString::numberOfCharactersConsumed() const
+ {
+     return m_numberOfCharactersConsumedPriorToCurrentSubstring + m_currentSubstring.numberOfCharactersConsumed();

@@ -1,0 +1,56 @@
+<!doctype html>
+<title>Text in script and style</title>
+<!-- Patch 0382. The HTML tokenizer can copy the plain parts of script and raw text in runs. -->
+<body>
+<script>
+const parser = new DOMParser();
+const failures = [];
+function check(tag, text, expected) {
+  const source = '<body><' + tag + ' type="text/plain">' + text + '</' + tag + '><b>end</b>';
+  const doc = parser.parseFromString(source, 'text/html');
+  if (doc.body.firstChild.textContent !== expected || doc.body.lastChild.textContent !== 'end')
+    failures.push(tag + '/' + text.length);
+}
+for (const tag of ['script', 'style', 'xmp']) {
+  for (let i = 0; i < 50; i++) {
+    const run = 'x'.repeat(i);
+    for (const special of ['<', '&amp;', '\r\n', '\n', '\r', '\0', '\xe9', '\u2603', '</' + tag + 'x>']) {
+      const text = run + special + run + '\n' + run;
+      const expected = text.replace(/\r\n?/g, '\n').replace(/\0/g, '\ufffd');
+      check(tag, text, expected);
+      check(tag, '\u013c' + text, '\u013c' + expected);
+    }
+    check(tag, run, run);
+    const tail = run + '\u0100' + run;
+    const unclosed = parser.parseFromString('<body><' + tag + '>' + tail, 'text/html');
+    if (unclosed.body.firstChild.textContent !== tail) failures.push('end of input');
+  }
+}
+const escaped = '<!-- <script>text<\/script> -->';
+check('script', escaped, escaped);
+
+// An escaped script still goes through the tokenizer character by character.
+const source = (text) => '<body><script type="text/plain">' + text + '<\/script>';
+function parse(input, expected) {
+  const start = performance.now();
+  const doc = parser.parseFromString(input, 'text/html');
+  const time = performance.now() - start;
+  if (doc.body.firstChild.textContent !== expected) failures.push('long text');
+  return time;
+}
+for (const unit of ['abcdefgh', 'abcdefg\u2603']) {
+  const data = unit.repeat(65536);
+  const escapedData = '<!--' + data + '-->';
+  const plain = source(data);
+  const comment = source(escapedData);
+  let fast = Infinity;
+  let slow = Infinity;
+  for (let i = 0; i < 9; i++) {
+    fast = Math.min(fast, parse(plain, data));
+    slow = Math.min(slow, parse(comment, escapedData));
+  }
+  console.log('RAWTEXT plain=' + fast + ' escaped=' + slow);
+  if (fast > slow * 0.65) failures.push('plain script parsed one character at a time');
+}
+console.log('RAWTEXT done=' + (failures.length ? failures.join(',') : 'ok'));
+</script>

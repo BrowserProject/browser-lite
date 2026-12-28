@@ -1,0 +1,47 @@
+<!doctype html>
+<title>Content-sized grid tracks</title>
+<!-- Patch 0381. Items at the end of the grid find their content-sized rows as
+     quickly as ones at its start. -->
+<style>
+  .grid { display: grid; grid-template-columns: 100px; }
+  .grid > div { grid-column: 1; height: 1px; }
+</style>
+<body>
+<script>
+const failures = [];
+const grid = document.createElement('div');
+grid.className = 'grid';
+document.body.append(grid);
+
+// A span must include a content-sized track. A track just after its end does not count.
+grid.style.gridTemplateRows = '10px auto 20px 30px auto 10px';
+grid.innerHTML = '<div style="grid-row:1/3;height:25px"></div>' +
+  '<div style="grid-row:3/5;height:90px"></div>' +
+  '<div style="grid-row:5/7;height:30px"></div>';
+if (grid.offsetHeight !== 105) failures.push('mixed rows');
+grid.lastChild.style.height = '40px';
+if (grid.offsetHeight !== 115) failures.push('last span');
+
+const rows = 32000;
+const count = 8500;
+grid.style.gridTemplateRows = 'repeat(' + rows + ', auto)';
+function measure(first) {
+  grid.innerHTML = Array.from({ length: count }, (_, i) => '<div style="grid-row:' + (first + i) + '"></div>').join('');
+  if (grid.offsetHeight !== count) failures.push('initial height');
+  let best = Infinity;
+  for (let i = 1; i <= 4; i++) {
+    grid.lastChild.style.height = (1 + i) + 'px';
+    const start = performance.now();
+    const height = grid.offsetHeight;
+    best = Math.min(best, performance.now() - start);
+    if (height !== count + i) failures.push('height ' + height);
+  }
+  return best;
+}
+measure(1);
+const early = measure(1);
+const late = measure(rows - count + 1);
+console.log('GRIDTRACKS early=' + early + ' late=' + late);
+if (late > early * 2.5 + 10) failures.push('scans earlier rows');
+console.log('GRIDTRACKS done=' + (failures.length ? failures.join(',') : 'ok'));
+</script>
