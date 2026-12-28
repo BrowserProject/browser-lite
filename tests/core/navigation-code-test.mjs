@@ -16,19 +16,41 @@ import {
 timeLimit();
 
 let version = 1;
+// Modules can run after load. Hold the document open until the module has run.
+let gate = Promise.withResolvers();
 const { url } = await serve((req, res) => {
   res.setHeader('Cache-Control', 'no-store');
-  if (req.url === '/script.js') {
-    res.setHeader('Content-Type', 'text/javascript');
-    res.end(`/*${'x'.repeat(4096)}*/
-      function run() { return window.input + ${version}; }
-      console.log('RESULT script=' + run());`);
+  if (req.url === '/hold') {
+    gate.promise.then(() => res.writeHead(204).end());
     return;
   }
-  const n = Number(req.url.slice(1));
+  if (req.url === '/done') {
+    gate.resolve();
+    res.writeHead(204).end();
+    return;
+  }
+  if (req.url === '/script.js') {
+    res.setHeader('Content-Type', 'text/javascript');
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    res.end(`/*${'x'.repeat(4096)}*/
+      function run() { return window.input + ${version}; }
+      if (self === top) console.log('RESULT script=' + run());
+      else parent.postMessage(run(), '*');`);
+    return;
+  }
   res.setHeader('Content-Type', 'text/html');
+  if (req.url === '/8') {
+    res.end(`<!doctype html><title>Frame</title>
+      <script>addEventListener('message', e => console.log('RESULT script=' + e.data))</script>
+      <iframe src="${url}child"></iframe>`);
+    return;
+  }
+  const n = req.url === '/child' ? 8 : Number(req.url.slice(1));
+  const module = n >= 6 ? `type="module" onload="fetch('/done')"` : '';
   res.end(`<!doctype html><title>Page ${n}</title>
-    <script>window.input = ${n}</script><script src="${url}script.js"></script>`);
+    ${module ? '<img src="/hold">' : ''}
+    <script>window.input = ${n}</script>
+    <script ${module} src="${url}script.js"></script>`);
 });
 
 const stack = await startStack();
@@ -39,6 +61,7 @@ check('host starts', await openHost(page, stack.app({ url: `${url}1`, log: '1' }
 
 async function visit(n, site, hit) {
   if (n > 1) {
+    gate = Promise.withResolvers();
     results.clear();
     results.logs.length = 0;
     await load(page, `${site}${n}`);
@@ -57,6 +80,10 @@ await visit(3, url, false);
 const other = url.replace('127.0.0.1', 'localhost');
 await visit(4, other, false);
 await visit(5, other, true);
+// Same bytes as a module, then the same module under a different frame site.
+await visit(6, other, false);
+await visit(7, other, true);
+await visit(8, other, false);
 
 await browser.close();
 finish();

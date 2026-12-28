@@ -1325,8 +1325,9 @@ CPU times are medians of three alternating runs in Node on a shared machine. The
    The 12 repeats decoded 3057 to 10885 functions and generated 36 to 3123.
    By the wall clock on the busy server, reading and checking 14 to 24 MB per site
    took 92 to 212 ms, copying 6 to 34 ms, decoding the top level 29 to 487 ms and
-   making source keys 0.1 to 2.3 ms. Encoding alone took 77 to 371 ms
-   after the first visit. In a separate local run on the first five sites, decoding
+   making source keys 0.1 to 2.3 ms. After the first visit encoding took 77 to
+   371 ms and checksumming and writing entries one at a time 153 to 8428 ms.
+   In a separate local run on the first five sites, decoding
    functions took 81 to 233 ms. The engine generated 36 to 573 functions, against
    2000 to 9660 when saving only the top level before execution. Of those new
    blocks, 1 to 113 were for function executables decoded from the late snapshot,
@@ -1360,6 +1361,19 @@ CPU times are medians of three alternating runs in Node on a shared machine. The
    by -25.1 % to load (-76 to +150) and -25.2 % to idle or cutoff (-36 to +16).
    Throttled, -11.6 % (-41 to +54) and -3.6 % (-27 to +5). Keeping strong
    references this way retained old pages' code (#475).
+
+   Keeping weak references until load (#1152) gave 2 to 30 hits per second
+   page in a local check. On the server all ten second pages used less CPU
+   through idle or cutoff. Commerzbank was the exception to faster median load,
+   from 316 to 555 and 300 to 1340 ms, though CPU at cutoff fell 8 and 6 %.
+   First visits stayed within the variation above. The JS heap after full GC
+   in `memory-release-test.mjs` stayed at 4 MB after leaving six more pages
+   (local Chromium).
+
+   | Server, weak references | To load | To idle or cutoff | Reached idle |
+   | --- | ---: | ---: | ---: |
+   | First visit | +0.8 (-2 to +31) | -3.8 (-9 to +2) | 3/20 |
+   | Second page | -34.5 (-52 to +211) | -11.1 (-38 to -7) | 16/20 |
 
    First visits, local Chromium. JSC already keeps function boundaries and captures
    so parsing an outer function again can skip inner ones. Disabling that shortcut
