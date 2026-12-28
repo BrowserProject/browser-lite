@@ -2806,6 +2806,7 @@ void WebView::didNavigateWithinPage()
 
 void WebView::didStopLoading()
 {
+    pageLoadEnded();
     endPaintHolding("load stopped");
     debugLog("View %d: loading cancelled", m_id);
     m_isLoading = false;
@@ -2815,6 +2816,7 @@ void WebView::didStopLoading()
 
 void WebView::didFinishLoading()
 {
+    pageLoadEnded();
     endPaintHolding("loaded");
     debugLog("View %d: finished loading", m_id);
     m_isLoading = false;
@@ -2951,6 +2953,7 @@ void WebView::updateFavicon(bool pageLoaded)
 
 void WebView::didFailLoading(const String& url, const String& description)
 {
+    pageLoadEnded();
     endPaintHolding("load failed");
     m_isLoading = false;
     didChangeProgress(1);

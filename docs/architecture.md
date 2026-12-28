@@ -1425,11 +1425,11 @@ little of what it still needed, #633) it calls `WebCore::releaseMemory` (#61, #6
 the compiled JS of the pages (bytecode and JIT code, patch 0088, #441) and the page left last in
 the back/forward cache (of up to 3) unless memory is short (`critical` below): building the code again blocked the pages for seconds, the GC ages out code that no
 longer runs, and back to a page loaded again showed its top until its load was complete (#451,
-`tests/core/back-cache-test.mjs`). JSC's code cache, which holds the bytecode and the sources of
-every script evaluated with strong references, goes at every release and whenever a view leaves
-its page (`JSC::clearCodeCache`, patch 0102, #475): kept, it held the code of every page and
-frame that was gone, while the functions that live keep their code without it
-(`tests/core/memory-release-test.mjs`). A document drops cached `querySelectorAll` lists at its last reference, including those
+`tests/core/back-cache-test.mjs`). JSC drops strong references to cached bytecode at every
+release and whenever a view closes or commits a new main document (patch 0102, #475).
+Live functions keep their code (`tests/core/memory-release-test.mjs`). During a navigation
+the VM may still find live blocks by source text (patch 0490, #1152).
+A document drops cached `querySelectorAll` lists at its last reference, including those
 of detached subtrees whose nodes would otherwise keep it alive (patch 0400). When views close, a full GC collects what their pages
 left once no view closed for 1 s and the user does not work in a visible view (like the hidden
 views wait, `hiddenViewsWaitForUser`): JSC alone learns of that garbage only at its next full
@@ -1484,8 +1484,14 @@ second structure in the cache of a property read (`get_by_id`, `get_length`) and
 string's `length` without the slow path (patch 0179, #648) and leave mini
 mode off (#122). When a delimiter immediately follows a simple identifier, number, string,
 boolean, `null` or `this`, the assignment expression parser goes straight to the primary
-expression parser (patch 0370, #1041). Scripts are compiled to bytecode on every visit: a persistent bytecode cache
-brought no measurable gain and was removed (#215). A JIT to WebAssembly compiles hot functions
+expression parser (patch 0370, #1041). Persistent bytecode caching gave no consistent saving
+on repeat visits (#215, #1151). At main frame commit the common VM keeps weak references to
+unlinked program and module blocks for HTTP(S) sources of at least 4096 characters. The keys
+hold up to 128 sources and 8 Mi characters in total. They match the HTTP cache partition of
+the document, script host, parse flags and exact source. A hit moves into the ordinary code
+cache with the new source provider. GC may reclaim the bytecode at any time. A load ending,
+a new commit, closing a view or a memory release drops the remaining keys
+(`tests/core/navigation-code-test.mjs`). A JIT to WebAssembly compiles hot functions
 (on by default, [jit.md](jit.md)).
 `JSON.parse` of a string it parsed before (20min.ch parses the same 27 KB config about 1300 times
 in a route change) builds its result from a template of the first result instead of parsing again

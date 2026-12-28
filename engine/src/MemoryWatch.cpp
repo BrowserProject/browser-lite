@@ -15,10 +15,9 @@
 //   limitIsNear): rebuilding the code blocked the pages for seconds, the GC
 //   already ages out the code that does not run, and a page loaded again on
 //   back shows its top until the load is complete.
-//   JSC's code cache goes at every release and whenever a view leaves its
-//   page: it holds the bytecode and the sources of every script evaluated,
-//   also of the pages that are gone, which the code of the pages that live
-//   does not need
+//   Every release, view close and main frame commit drops JSC's strong
+//   references to cached bytecode. Until the new load ends it can still
+//   reuse live blocks in the same HTTP cache partition.
 // - at every growth of malloc by 32 MB, once the malloc area ends above
 //   reserveFrom, grows the memory ahead so that a reserve stays free above the
 //   malloc area; when that fails, the current size is the limit. Not where the
@@ -46,6 +45,7 @@
 #include "EngineConfig.h"
 #include "HiddenViews.h"
 #include "Host.h"
+#include "HttpCache.h"
 #include "WebView.h"
 
 #include <algorithm>
@@ -61,6 +61,8 @@
 #include <JavaScriptCore/VM.h>
 #include <WebCore/BackForwardCache.h>
 #include <WebCore/CommonVM.h>
+#include <WebCore/Document.h>
+#include <WebCore/JSDOMGlobalObject.h>
 #include <WebCore/MemoryRelease.h>
 #include <wtf/MonotonicTime.h>
 #include <wtf/NeverDestroyed.h>
@@ -337,9 +339,27 @@ bool memoryIsShort()
     return limitIsNear() || overBudget(malloc_footprint());
 }
 
+static String scriptPartition(JSC::JSGlobalObject& globalObject)
+{
+    auto* dom = dynamicDowncast<WebCore::JSDOMGlobalObject>(globalObject);
+    RefPtr document = dynamicDowncast<WebCore::Document>(dom ? dom->scriptExecutionContext() : nullptr);
+    return document ? HttpCache::partition(*document) : String();
+}
+
 void pageLeft()
 {
-    JSC::clearCodeCache(WebCore::commonVM());
+    auto& vm = WebCore::commonVM();
+    if (memoryIsShort())
+        JSC::clearCodeCache(vm);
+    else
+        JSC::prepareCodeCacheForNavigation(vm, scriptPartition);
+}
+
+void pageLoadEnded()
+{
+    unsigned reused = JSC::finishCodeCacheNavigation(WebCore::commonVM());
+    if (reused)
+        debugLog("Reused bytecode for %u script%s from the previous page", reused, reused == 1 ? "" : "s");
 }
 
 // Longer than the pause between closing two tabs, so a series of them is collected once
@@ -374,7 +394,7 @@ static void collectClosedViews()
 
 void viewClosed()
 {
-    pageLeft();
+    JSC::clearCodeCache(WebCore::commonVM());
     closedViewsTimer().startOneShot(closedViewsQuietTime);
 }
 

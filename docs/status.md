@@ -1371,6 +1371,96 @@ after resizing and the complex text page were byte identical.
    `new Function` with the same bodies. Its effect on loads is unknown
    ([measurements](jit.md#measured)).
 
+   Bytecode reuse (2026-12-28, Chromium, next61). The former disk cache (#135,
+   #139, #212 to #215) included lazy functions. `updateCache` kept call and
+   construct blocks of known functions until the write 5 s after load. Encoding
+   a parent picked up nested blocks still present then. Losing a provider in GC
+   dropped its pending updates. At first use a hit decoded the function. A miss
+   still parsed it, without the boundaries left by a normal syntax check.
+
+   Replayed Commerzbank, IKEA, Stripe, Tagesschau and Trivago. After warm-up a
+   fresh engine loaded the first page and then a different page of the same site
+   (private customers, rooms, pricing, national news and the app respectively).
+   The disk prototype saved surviving programs and modules from 4096 characters,
+   including inline scripts and compiled functions. It read a site's entries from
+   the Cache API during navigation, verifying SHA-256 and JSC's full source key.
+   The browser context stayed open, so this did not measure cold disk reads.
+   The second page already had the entries in memory. The alternative kept
+   weak references to live bytecode during navigation (#1152).
+
+   Server engine thread CPU from navigation, percent change against next61,
+   median and range of site medians, two pairs per site in opposite orders.
+   Idle meant under 25 ms of CPU in 500 ms, checked from 1 s after load, with
+   a 10 s cutoff. Counts include both arms. Throttling paused the renderer for
+   5 ms every 10 ms and doubled the sampling interval and cutoff.
+
+   | Cache | Visit | To load | To idle or cutoff | Reached idle |
+   | --- | --- | ---: | ---: | ---: |
+   | Disk | Fresh engine | -9.7 (-37 to +98) | -11.5 (-27 to -7) | 4/20 |
+   | Disk | Fresh engine, throttled | -10.2 (-55 to +40) | -5.6 (-13 to +15) | 3/20 |
+   | Disk | Second page | -30.3 (-46 to +49) | -22.2 (-30 to +27) | 15/20 |
+   | Disk | Second page, throttled | -11.0 (-35 to +37) | -4.4 (-20 to +1) | 12/20 |
+   | Weak | First visit | +0.8 (-2 to +31) | -3.8 (-9 to +2) | 3/20 |
+   | Weak | First visit, throttled | +13.2 (-57 to +153) | -3.4 (-9 to +16) | 3/20 |
+   | Weak | Second page | -34.5 (-52 to +211) | -11.1 (-38 to -7) | 16/20 |
+   | Weak | Second page, throttled | -11.3 (-49 to +18) | -12.3 (-30 to +19) | 12/20 |
+
+   Disk saved CPU to load in only 4 of 10 fresh engines, 5 of 10 throttled.
+   A throttled check on a second machine gave -3.3 % to load (-11 to +38) and
+   -1.6 % to cutoff (-8 to +7). None reached idle. One pair was repeated after
+   a host start timeout. An earlier server run including Unsplash, cutoff 5 s,
+   gave -4.0 % (-27 to +122) and -4.5 % (-20 to +31), 2 of 24 reaching idle.
+   No reliable 5 % saving across engine starts (#1151).
+
+   Those 12 repeats decoded 3057 to 10885 functions and generated 36 to 3123.
+   By wall clock on the server, reading and checking 14 to 24 MB took 92 to
+   212 ms, copying 6 to 34 ms, decoding the top level 29 to 487 ms and making
+   keys 0.1 to 2.3 ms (JSC already hashes the source). Encoding took 77 to 371 ms
+   and checksumming and writing entries one at a time 153 to 8428 ms. Locally
+   on the five sites, decoding functions took 81 to 233 ms. JSC generated 36 to
+   573 functions, 1 to 113 for cached executables. Saving only the top level
+   before execution gave 2000 to 9660 and 69 to 3071 respectively.
+
+   JSC already shares code within a VM. Skipping its cache clear at navigation
+   and memory release gave 2 to 51 second page hits but kept old code alive
+   (#475). CPU changed by -25 % to load (-76 to +150) and -25 % to idle or
+   cutoff (-36 to +16), throttled -12 % (-41 to +54) and -4 % (-27 to +5).
+   Even with no VM hits on the first page the unthrottled differences were
+   -6.6 % (-22 to +55) and -8.5 % (-24 to +2).
+
+   Weak references gave 2 to 30 second page hits in a local check. On the
+   server 10 of 10 second pages saved CPU to idle or cutoff, 8 of 10 throttled.
+   Unthrottled, Commerzbank took more CPU to load (316 to 555 and 300 to
+   1340 ms) but 8 and 6 % less to cutoff. First visits were noisy. With
+   throttling 7 of 10 saved CPU to load (median of all pairs -4.9 %). On
+   Trivago alone the two changes were -74 and +379 %. A repeat on the second
+   machine gave +0.1 % to load (-50 to +24), also +0.1 % before repeating
+   one pair after a post-load probe timed out. The JS heap after full GC stayed
+   at 4 MB after leaving six more pages in Chromium and Firefox
+   (`memory-release-test.mjs`).
+
+   First visits, local Chromium. JSC already keeps function boundaries and captures
+   so parsing an outer function again can skip inner ones. Disabling that shortcut
+   raised elapsed time parsing on first call in five of six pairs (median +75 %,
+   -53 to +195 % on Tagesschau, Unsplash and Commerzbank). Building syntax trees
+   for nested bodies in the first parser arena added a median 81 % to top-level
+   compilation (0 to 163 %). The experiment still reparsed on first call.
+   Keeping the boundaries across full GCs retained the source providers. CPU to
+   load changed by -5 % (-54 to +20 % over 18 pairs on Tagesschau, Unsplash and
+   IKEA). Two unchanged runs in the same rotation differed by -8 % (-56 to +63 %).
+
+   Eager compilation depends on guessing which functions run. Four scripts with
+   900 immediately called functions each took 126 ms of engine CPU, 118 ms eager
+   (14 runs, 89 to 140 and 71 to 299). With only 90 of 900 parenthesized functions
+   called, 35 to 99 ms (25 to 53 and 66 to 117). For numbered webpack-style
+   factories, 131 to 109 ms if all ran (83 to 142 and 63 to 126), 36 to 100 ms
+   if 90 ran (27 to 46 and 61 to 122). On the same three sites, CPU to load
+   changed by -1 % for parenthesized or immediately called functions (-46 to +37 %)
+   and -5 % for factories (-35 to +10 %) over 12 pairs each. With 90 calls, building
+   all 900 factory bodies up front took top-level compilation from 24 to 33 ms
+   (16 to 38 and 25 to 56 ms elapsed for four scripts). Even reusing the trees
+   for free could save only the 4.5 ms spent parsing on call (3 to 11 ms).
+
    Earlier, flat (2026-11-01, weather.com, 13 to 21 s of the engine thread):
    parse and bytecode 1.5 to 1.9 s (8 to 11 %), JS runtime about 2 s, interpreter slow paths 1.2
    to 1.5 s, interpreter 0.9 s, compiled code 0.9 s, no function above 0.2 s. A persistent
