@@ -24,10 +24,10 @@ const LINKS = 1000;
 const PATTERNS = 40;
 const PAGE = `<!doctype html><title>Rules</title><base href="/one/"><body><script>
 const report = (key, value) => console.log('RESULT ' + key + '=' + value);
-const rules = (where, eagerness) => {
+const rules = (where, eagerness, tag) => {
   const script = document.createElement('script');
   script.type = 'speculationrules';
-  script.textContent = JSON.stringify({ prefetch: [{ source: 'document', where, eagerness }] });
+  script.textContent = JSON.stringify({ prefetch: [{ source: 'document', where, eagerness, tag }] });
   document.body.append(script);
 };
 const link = (href) => {
@@ -66,14 +66,31 @@ const changes = async () => {
   await pause(500);
   document.querySelector('base').href = '/two/';
   await pause(1000);
+  // While an immediate rule exists, WebKit also records the moderate matches on each link.
+  // Replace the rules without changing the links. A press must use the new rule and its tag.
+  link('/later/removed');
+  link('/later/kept');
+  rules({ href_matches: '/later/*' }, 'moderate', 'old');
+  await pause(200);
+  for (const script of document.querySelectorAll('script[type="speculationrules"]')) script.remove();
+  rules({ href_matches: '/later/kept' }, 'moderate', 'new');
+  await pause(200);
+  for (const anchor of document.querySelectorAll('a[href^="/later/"]'))
+    anchor.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
+  await pause(500);
   report('done', 1);
 })().catch((error) => report('done', error));
 </script>`;
 const prefetched = [];
+const later = [];
 // Only https pages are prefetched
 const certs = makeCerts(path.join(buildDir, 'e2e-certs'));
 const site = https.createServer(certs.good, (request, response) => {
-  if (request.headers['sec-purpose'] === 'prefetch') prefetched.push(request.url);
+  if (request.headers['sec-purpose'] === 'prefetch') {
+    if (request.url.startsWith('/later/'))
+      later.push([request.url, request.headers['sec-speculation-tags']]);
+    else prefetched.push(request.url);
+  }
   response.writeHead(200, { 'Content-Type': 'text/html' }).end(request.url === '/' ? PAGE : 'page');
 });
 await new Promise((resolve) => site.listen(0, '127.0.0.1', resolve));
@@ -92,6 +109,11 @@ check(
   'the links the rule matches are prefetched',
   prefetched.sort().join() === '/one/wanted,/tap/2,/two/wanted',
   prefetched.join(),
+);
+check(
+  'after rules change only the current matches and tags count',
+  later.length === 1 && later[0][0] === '/later/kept' && later[0][1] === '"new"',
+  JSON.stringify(later),
 );
 const ms = Number(results.get('ms'));
 const without = Number(results.get('without'));

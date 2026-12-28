@@ -194,6 +194,9 @@ text like Chrome (`typedAddress`, `packages/core/src/address.ts`, #435): without
 right away for localhost, IP addresses, names without a dot and other ports; the engine gets the
 full address.
 
+Only immediate speculation rules need a scan of the links after style changes (#1022). A press
+checks the current rules again because the rule or its tag may have changed since that scan (#1121).
+
 A main frame navigation pauses the page being left until the answer of the new page (#337). A
 failed or stopped navigation ends as soon as its own loads ended, like in Chrome (patch 0146,
 #576): WebCore also waited until the page being left no longer delayed its load event, and a
@@ -1474,7 +1477,9 @@ first call decides; a pattern in the host is measured in the interpreter again o
 64, 128 and so on, and not while its calls in the host are heavy (#631). The measurements read
 WTF's `MonotonicTime`, which here is the host's `performance.now()` (patch 0166; before it was
 `Date.now()` in whole milliseconds). For a pattern with a fixed start the interpreter looks for that
-start with vector instructions (patch 0362, #1023).
+start with vector instructions (patch 0362, #1023). With `u` or `v`, JSC moves a `lastIndex` inside
+a surrogate pair to its start before either matcher runs (#1120). Without either flag, Yarr uses
+its own case table, generated from the same Unicode version as ICU (#1122).
 WASM frames nest on two stacks: the shadow stack in linear memory, which JSC's limits measure,
 and the browser's machine stack (about 500 KB left in a Chromium worker when a script runs), which
 the browser stops in the middle of the engine's C++ when it is full. Deep recursion through C++ (getters calling getters,

@@ -32,6 +32,10 @@ with ALSA device `null`. Compare the `SPEECH OUTPUT` lines of Orca's `--debug-fi
 Use desktop keys (xdotool), since Playwright keys miss Orca. After the last heading press Tab.
 Check that the Far button has focus both in the host and in the page.
 
+`jsc/basics.js` and `core/regexp-test.mjs` check Unicode matches at a `lastIndex` inside a surrogate pair.
+
+`core/speculation-rules-test.mjs` checks prefetch requests and their tags after a rule change.
+
 The core suite includes `start-cancel-test.mjs` (failed downloads while waiting for the
 storage lock or writing a profile, corrupt Wasm and retry on the same page). The demo address
 bar test covers history reuse and invalidation. The profile and transport suites include

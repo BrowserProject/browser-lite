@@ -1,0 +1,20 @@
+diff --git a/Source/WebCore/html/HTMLAnchorElement.cpp b/Source/WebCore/html/HTMLAnchorElement.cpp
+index d1b670a..7745b60 100644
+--- a/Source/WebCore/html/HTMLAnchorElement.cpp
++++ b/Source/WebCore/html/HTMLAnchorElement.cpp
+@@ -167,12 +167,9 @@ static void appendServerMapMousePosition(StringBuilder& url, Event& event)
+ void HTMLAnchorElement::defaultEventHandler(Event& event)
+ {
+-    if (m_prefetchEagerness == PrefetchEagerness::Conservative && (event.type() == eventNames().keydownEvent || event.type() == eventNames().mousedownEvent || event.type() == eventNames().pointerdownEvent))
+-        protect(document())->prefetch(href(), m_speculationRulesTags, m_prefetchReferrerPolicy);
+-    else if (m_prefetchEagerness == PrefetchEagerness::None
+-        && document().settings().speculationRulesPrefetchEnabled()
++    // The rule that matched during the last scan may have changed or gone away. When
++    // no immediate rules remain, the document no longer scans links at all.
++    if (document().settings().speculationRulesPrefetchEnabled()
+         && (event.type() == eventNames().keydownEvent || event.type() == eventNames().mousedownEvent || event.type() == eventNames().pointerdownEvent)) {
+-        // Lazy matching for conservative rules: evaluate at interaction time
+-        // instead of scanning all links on every style recalculation.
+         if (auto prefetchRule = SpeculationRulesMatcher::hasMatchingRule(protect(document()), *this)) {
+             if (prefetchRule->eagerness != SpeculationRules::Eagerness::Immediate)
+                 protect(document())->prefetch(href(), prefetchRule->tags, prefetchRule->referrerPolicy);
