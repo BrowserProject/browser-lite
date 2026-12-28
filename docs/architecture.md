@@ -71,6 +71,7 @@ what its percentages resolve against changed, not on every layout of its parent 
 they resolve against, and a flex item with such descendants only after it was measured in the
 same layout (patch 0098, #461). While a grid measures its intrinsic column widths, an item
 measured with the same row estimate supplies both widths in one pass (patch 0380, #1050).
+Grid items find the first content-sized track in their span by binary search (patch 0381, #1051).
 A transform that comes or goes on a positioned box, which has a
 layer that paints itself either way, is handled like a transform that changes (and like
 `translate`, `rotate` and `scale`): the overflow of its ancestors is computed again instead of a

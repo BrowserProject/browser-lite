@@ -1138,6 +1138,7 @@ browser (Safari keeps Cmd+L, T and W for itself).
 
 - Measuring the intrinsic width of nested grids repeated the work of the next level for each
   width. Patch 0380 shares the two measurements within a single sizing pass (#1050).
+- An item near the end of a long grid no longer scans all earlier content-sized tracks (#1051).
 
 ## Open: performance (by value)
 
