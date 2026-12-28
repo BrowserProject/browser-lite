@@ -239,8 +239,10 @@ class BrowserImpl implements Browser, ViewHost {
 
   /** The worker of the `serviceWorker` option (media files, downloads), registered once. */
   serviceWorker(): Promise<ServiceWorkerRegistration | null> {
-    this.registration ??= registerServiceWorker(this.config.serviceWorker, (code, message) =>
-      this.warn(code, message),
+    this.registration ??= registerServiceWorker(
+      this.config.serviceWorker,
+      (code, message) => this.warn(code, message),
+      this.lifetime.signal,
     );
     return this.registration;
   }

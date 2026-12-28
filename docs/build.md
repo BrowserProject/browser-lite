@@ -215,7 +215,8 @@ node tools/branch-hints.mjs build/webcore/bin   # writes engine/branch-hints.txt
   `THIRD_PARTY_NOTICES.txt` (`tools/gen-notices.mjs`, inside the toolchain image). CI uploads it
   as the artifact `engine-dist`.
 - `tools/build-images.sh <demo-site-dir|-> <revision>` builds and tests the images of the
-  `Dockerfile` (targets `server` and `demo`).
+  `Dockerfile` (targets `server` and `demo`), including the image health check with a custom
+  `PORT` on the server and the default on the demo.
 - A tag `v<version>` runs `.github/workflows/release.yml`: it takes `engine-dist` of the green CI
   run of that commit and publishes `browser-lite-engine-<version>.tar.gz`, the package tarballs
   (`npm pack`), `SHA256SUMS` and the server image `SERVER_IMAGE:<version>`, each with a build
@@ -224,7 +225,17 @@ node tools/branch-hints.mjs build/webcore/bin   # writes engine/branch-hints.txt
   `gh attestation verify oci://<image>:<version> -R BrowserProject/browser-lite`.
   `tests/contract/packages-test.mjs` checks what `npm pack` puts into the tarballs. To rehearse a
   release install them into a new project (`npm pack --pack-destination <dir> -w packages/core`, the
-  same for the others) and follow [README, Install](../README.md#install).
+  same for the others) and follow [README, Install](../README.md#install). For a local test
+  with a built engine and no toolchain image, make the archive like this from the repo root:
+
+  ```bash
+  mkdir -p build/rehearsal
+  tools/package-engine.sh --no-notices build/webcore/bin build/rehearsal
+  version="$(node -p "require('./package.json').version")"
+  (cd build/rehearsal/engine && tar -czf "../browser-lite-engine-$version.tar.gz" *)
+  ```
+
+  This archive lacks the license notices. Use it only for local tests.
 - `tools/package-demo.sh <engine-dir> <out>` builds the demo with Vite, puts the engine into
   `engine/<hash>/` and precompresses everything (`tools/optimize-assets.mjs`); the result is
   `SITE_DIR` of `browser-lite-server` and of the container image (`Dockerfile`). Deploy:

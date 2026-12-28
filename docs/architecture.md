@@ -985,7 +985,7 @@ redirect and preflights a new target if needed (patch 0401). A load times out af
 worker does not see it, a closed view ends it, and like Chrome it is refused during unload,
 pagehide and beforeunload.
 
-TLS happens inside the engine, so the relay only sees encrypted bytes. On the network the engine
+TLS happens inside the engine ([what the relay sees](security.md)). On the network the engine
 looks like the browser its user agent names, WebKitGTK on Linux (#667; patch 0060 with
 `platform/wasm/NetworkFingerprintWasm.cpp`, curl patch `deps/patches/curl/0002`), because bot
 managers compare that with the user agent: GnuTLS's cipher suites, groups (key shares for P-256

@@ -89,6 +89,7 @@ isolation.
 | `engine.js` | about 0.3 MB | about 0.06 MB |
 | `lazy/icu/` (ICU data beyond the linked core, 2564 files, loaded on first use) | about 17 MB | about 6 MB |
 | `lazy/fonts/` (Arimo, Tinos, Cousine, Noto Serif, Mono, italics, scripts, symbols, CJK and emoji slices, 694 files, loaded on first use) | about 29 MB | about 17 MB |
+| `lazy/dictionaries/` (spelling and hyphenation) | about 1.4 MB | about 0.5 MB |
 
 A proxy or CDN in front of the server has to pass Brotli on, check it with the network tools of a browser. Behind a
 Cloudflare quick tunnel visitors got gzip (15 instead of 10 MB for `engine.wasm`), and the unpacked 50 MB
@@ -126,8 +127,10 @@ failed to load one of them.
 
 ## Bundlers and frameworks
 
-Vite and webpack 5 bundle the packages without configuration: they emit `audio-worklet.js` and the
-module workers as files of their own. What they do not do:
+Use ES modules in the app ([Install](../README.md#install)). In particular, a project with
+`"type": "commonjs"` rejects the imports in a `.js` entry under webpack and in `.jsx` with
+Next.js and Turbopack. Vite and webpack 5 bundle the packages without configuration: they emit
+`audio-worklet.js` and the module workers as files of their own. What they do not do:
 
 - `sw.js` and its parts have to be at the root of the site. Copy the files of
   `node_modules/@browser-lite/core/dist/sw/` into the folder of static files at build time
@@ -139,7 +142,8 @@ module workers as files of their own. What they do not do:
   `server.proxy` of Vite and `devServer.proxy` of webpack with `ws: true`, for the path `/wisp/`.
 
 React runs an effect twice in development (Strict Mode), and a page has room for one browser: start
-the next one when the last has ended.
+the next one when the last has ended. Skip a start or view that is no longer wanted.
+This component expects one instance on the page and a local development relay.
 
 ```jsx
 'use client';
@@ -152,14 +156,26 @@ let last = Promise.resolve();
 export default function Browser({ url }) {
   const container = useRef(null);
   useEffect(() => {
-    const started = last.then(() => createBrowser({
-      engineUrl: '/engine/0.1.0/',
-      transport: new WispTransport({ url: process.env.NEXT_PUBLIC_RELAY_URL }),
-      serviceWorker: { url: '/sw.js' },
-    }));
-    started.then((browser) => browser.createView({ container: container.current, url }), console.error);
+    let ended = false;
+    const transport = new WispTransport({ url: process.env.NEXT_PUBLIC_RELAY_URL });
+    const started = last.then(() => {
+      if (ended) return;
+      return createBrowser({
+        engineUrl: '/engine/0.1.0/',
+        transport,
+        serviceWorker: { url: '/sw.js' },
+      });
+    });
+    started.then((browser) => {
+      if (!ended) browser.createView({ container: container.current, url });
+    }, (error) => {
+      transport.close();
+      console.error(error);
+    });
     return () => {
-      last = started.then((browser) => browser.destroy(), () => {});
+      ended = true;
+      transport.close();
+      last = started.then((browser) => browser?.destroy(), () => {});
     };
   }, [url]);
   return <div ref={container} style={{ height: '100vh' }} />;
@@ -250,7 +266,9 @@ Pages inside the engine are not affected by this policy; the engine enforces the
 
 Needed for `<video>` and `<audio>` with media files (`media-sw.js`), for downloads that stream
 into the host browser's downloads (`download-sw.js`) and for the HTTP cache in Safari
-(`cache-sw.js`); the core never registers one.
+(`cache-sw.js`). The core registers a worker only when given a URL. A provided registration
+stays yours. The wait for control ends on timeout or browser shutdown. Destroying the browser
+does not unregister the worker.
 
 - No own service worker: serve `sw.js`, `media-sw.js`, `download-sw.js` and `cache-sw.js`
   (package exports `@browser-lite/core/sw/<file>`, files in `dist/sw/`) from one folder and pass
@@ -321,6 +339,10 @@ page (#227).
   showing the browser as offline.
 - `clientAddress(req)`: behind a reverse proxy return the client address from the proxy's header
   (the command: `RELAY_TRUST_PROXY`), otherwise all clients share the limit `connectionsPerIp`.
+  With one trusted proxy, restrict access to the relay to that proxy, set `RELAY_TRUST_PROXY=1`
+  and have it overwrite `X-Forwarded-For` with the client address. Forward the original `Host`
+  and `Origin`, the WebSocket upgrade and `Sec-WebSocket-Protocol` (contains the token, omit
+  it from logs). Preserve the trailing slash of `/wisp/` and allow idle WebSockets.
 - The relay connects only to public addresses and the ports 80, 443, 8080 and 8443 by default
   (`policy`). A few sites use others, for example for WebSockets; `ports: 'browser'` opens all that
   browsers open, for users you trust.
@@ -329,7 +351,9 @@ page (#227).
 
 - `storage.namespace` (default `browserlite`) is the OPFS directory, the prefix of the Cache API
   names (`<ns>-http-v<format>`) and the Web Lock `<ns>-data`. Use one
-  namespace per independent browser on an origin.
+  namespace per independent browser on an origin (`^[a-z0-9_]{1,32}$`, for example
+  `storage: { namespace: 'docs_app' }`). This separates data, but scripts on the origin
+  can read every namespace. Use separate origins for separate trust boundaries.
 - One running browser per namespace across all tabs of the origin. A second tab gets the warning
   `storage-locked` and keeps its data in memory (the caches stay shared). One browser per page:
   a second `createBrowser` before `destroy()` throws `already-running`.
@@ -472,6 +496,9 @@ of `context.storage` (default in memory), for example in your user's profile.
 
 ## Lifecycle
 
+- You own the transport. Keep a reference and call `transport.close()` on a Wisp transport
+  after a failed start or when done with the browser, unless you will reuse it.
+  `browser.destroy()` leaves it open. It keeps reconnecting and asking for fresh tokens.
 - `browser.destroy()` closes all views, stops the engine threads and releases the storage lock;
   afterwards `createBrowser` can start a new one in the same page. If the old engine could not be
   stopped, `createBrowser` throws `already-running` and only a page reload helps.
@@ -557,6 +584,17 @@ The engine and `@browser-lite/core` share a contract ([engine/abi.json](../engin
 always deploy the engine release with the same version as the core. Serve the new engine in a new
 folder. Stored data in OPFS and the HTTP cache stay.
 
+1. Upload the complete engine folder first, including precompressed files, chunks and `lazy/`.
+   Check it against the release archive. Exclude the folder from HTML fallback routes.
+2. Switch the HTML, core and service worker together. Revalidate the HTML and service worker.
+   Keep both releases' engine folders and app assets available while old pages may still run.
+3. To roll back, restore the previous app and service worker with their original engine URL.
+   Leave the newer folder in place too. Never replace individual files at an immutable URL.
+
+A successful script response without an engine factory fails with `engine-load-failed` even after
+another engine ran in the same page. The loader cannot detect every mix of valid files. A missing
+chunk after startup can break a running page. Restore the complete folder and reload the page.
+
 ## Resource use
 
 - Memory: one WebAssembly memory of 256 MB that grows up to 4 GB (about 1 GB in a 32 bit browser)
@@ -570,7 +608,8 @@ folder. Stored data in OPFS and the HTTP cache stay.
   ([jit.md](jit.md)), still slower than in the host browser; large news sites take 10 to 60 s to
   load ([status.md](status.md)).
 - Disk: the OPFS namespace plus the HTTP cache (at most 400 MB or a quarter of the quota).
-- Network: everything of the pages goes through the relay as TLS.
+- Network: TCP streams use the relay. HTTPS uses TLS inside the engine. Plain HTTP is visible
+  to the relay ([security](security.md)).
 - Your page's main thread: the relay transport runs there, every packet of the engine waits for
   its long tasks. Read canvases back (`toDataURL`, `getImageData`, for example to keep favicons)
   only from a 2D context with `willReadFrequently: true`: the readback of a GPU canvas waits for

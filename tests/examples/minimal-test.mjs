@@ -108,6 +108,22 @@ try {
   );
   check('minimal: page renders', await rendersRed(page.locator('#view')));
   await context.close();
+
+  // A failed start leaves the page open with an error. Its relay must not keep reconnecting.
+  const failed = await browser.newPage({ serviceWorkers: 'block' });
+  const connected = failed.waitForEvent('websocket', {
+    predicate: (ws) => ws.url().endsWith('/wisp/'),
+  });
+  await failed.route('**/engine/engine.js', async (route) => {
+    await connected;
+    await route.fulfill({ status: 404 });
+  });
+  await failed.goto(PREVIEW);
+  const socket = await connected;
+  await failed.locator('#message').filter({ hasText: 'engine-missing' }).waitFor();
+  if (!socket.isClosed()) await socket.waitForEvent('close', { timeout: 5000 }).catch(() => {});
+  check('minimal: a failed start closes the relay', socket.isClosed());
+  await failed.close();
 } catch (error) {
   check('test ran through', false, error.message);
 } finally {

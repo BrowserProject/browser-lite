@@ -10,7 +10,8 @@ WebAssembly, packaged as libraries you can embed in your own site.
 - JavaScript starts in JSC's interpreter, hot code is compiled to WebAssembly at runtime
   ([docs/jit.md](docs/jit.md)); page WebAssembly runs in the host engine.
 - Network: every TCP connection goes as a stream over a few WebSockets ([Wisp](https://github.com/MercuryWorkshop/wisp-protocol))
-  to a small relay. TLS happens inside the engine, the relay sees only encrypted bytes.
+  to a small relay. The engine handles TLS for HTTPS. The relay can read plain HTTP
+  ([security](docs/security.md)).
 - Media, audio, camera, WebGL and WebCodecs use the host browser's implementations.
 - Storage (cookies, IndexedDB, service workers, caches) lives in the origin private file system.
 
@@ -41,10 +42,15 @@ Details: [docs/architecture.md](docs/architecture.md).
 Until the packages are on npm, every GitHub release carries the package tarballs
 (`browser-lite-<package>-<version>.tgz` for core, transport-wisp, ui, profile and server), the
 engine (`browser-lite-engine-<version>.tar.gz`) and `SHA256SUMS`, all with a build provenance
-attestation ([docs/build.md](docs/build.md#packaging)):
+attestation ([docs/build.md](docs/build.md#packaging)). Download the matching files together.
+Check `SHA256SUMS` before installing (`sha256sum --check --ignore-missing SHA256SUMS` on Linux).
+
+In a new project run `npm init -y` and `npm pkg set type=module` before using the ES module
+examples with webpack or Next.js. Install the packages in the project that imports them:
 
 ```bash
 npm install ./browser-lite-core-0.1.0.tgz ./browser-lite-transport-wisp-0.1.0.tgz
+npm install ./browser-lite-ui-0.1.0.tgz ./browser-lite-profile-0.1.0.tgz  # optional
 npm install ./browser-lite-server-0.1.0.tgz      # on the server
 ```
 
@@ -64,18 +70,31 @@ Every engine version gets a new folder, so its files can be cached as immutable
 
 ## Quick start
 
+The client snippet expects a bundled ES module, a `#browser` element with a size
+(for example `height: 100vh`), the
+[isolation headers](docs/embedding.md#headers) and an authenticated `/relay-token` endpoint.
+Copy the four files of `node_modules/@browser-lite/core/dist/sw/` to `public/` for a site
+without its own service worker. For plain HTML use the
+[import map example](examples/existing-site/README.md).
+
 ```js
 import { createBrowser } from '@browser-lite/core';
 import { WispTransport } from '@browser-lite/transport-wisp';
 
+const transport = new WispTransport({ url: '/wisp/', token: () => fetch('/relay-token').then((r) => r.text()) });
 const browser = await createBrowser({
   engineUrl: '/engine/0.1.0/',
-  transport: new WispTransport({ url: '/wisp/', token: () => fetch('/relay-token').then((r) => r.text()) }),
+  transport,
   serviceWorker: { url: '/sw.js' }, // @browser-lite/core/sw/: sw.js and its parts
+}).catch((error) => {
+  transport.close();
+  throw error;
 });
 const view = browser.createView({ container: document.querySelector('#browser'), url: 'https://example.com/' });
 view.on('title', ({ title }) => (document.title = title));
 ```
+
+When done, call `await browser.destroy()` and `transport.close()` ([Lifecycle](docs/embedding.md#lifecycle)).
 
 On the server:
 

@@ -1,8 +1,8 @@
 # @browser-lite/transport-wisp
 
 The network of the browser-lite engine over a Wisp v1 relay: every TCP connection of the engine
-becomes a stream over one of a few WebSockets. TLS happens inside the engine, the relay only sees
-encrypted bytes. Protocol and server rules: [PROTOCOL.md](PROTOCOL.md). The matching server is
+becomes a stream over one of a few WebSockets. The engine handles TLS for HTTPS. The relay
+can read plain HTTP ([security](../../docs/security.md)). Protocol and server rules: [PROTOCOL.md](PROTOCOL.md). The matching server is
 `createRelay` of [@browser-lite/server](../server/README.md).
 
 ## Install
@@ -25,6 +25,9 @@ const transport = new WispTransport({
 transport.addEventListener('connectedchange', () => console.log('online', transport.connected));
 const browser = await createBrowser({ engineUrl: '/engine/0.1.0/', transport });
 ```
+
+Keep the transport to reuse it, or call `transport.close()` on failure and after
+`await browser.destroy()` ([Lifecycle](../../docs/embedding.md#lifecycle)).
 
 ## API
 

@@ -3,6 +3,26 @@
 Where the project stands, what was measured, what is open. Numbers like #142 refer to
 [decisions.md](decisions.md); real sites are in [compatibility.md](compatibility.md).
 
+## Release rehearsal of 2026-12-28
+
+- An empty engine script after a successful start now rejects instead of taking the previous
+  factory (#1260). Valid files from different builds still need deployment checks.
+- The container health check follows `PORT` (#1261). It needs IPv4 loopback.
+- The examples close the Wisp transport even on a failed start (#1262).
+- A worker that never takes control leaves no listener after timeout or destroy (#1263).
+- Local tarballs and a packaged next75 engine without notices (#1264): the copied examples passed
+  in Chromium and Firefox, including strict CSP. Chromium also ran webpack 5.114.4 under a
+  custom engine path and Next.js 16.5.3 (App Router, production). Two tabs on one origin
+  held distinct namespace locks.
+  The same build served from two paths does not test storage compatibility across releases.
+- Three local runs of the Node 24 CLI with a reverse proxy, signed tokens and the address
+  limit raised to 1200: 1000 idle WebSockets used 99 to 104 MiB RSS in the relay
+  (61 MiB at start), 120 ms CPU in each 5 s sample starting 0.5 s after connecting.
+  With a 2 s idle timeout, a stalled target and a paused client counted as two timeouts.
+  SIGTERM with a stream open exited cleanly in 0.73 to 0.91 s. Reconnect after restart worked.
+  Measure again with your traffic before setting capacity limits.
+- The [threat model](security.md) distinguishes TLS to the target from TLS to the relay (#1265).
+
 ## Compatibility checks of 2026-12-28
 
 - In Chromium, next53 and next67 with their matching packages gave the same

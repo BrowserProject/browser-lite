@@ -15,7 +15,7 @@ npm run build && npm run preview                            # production build i
 
 `?url=https://example.org/` opens another first page. `npm run relay` starts `browser-lite-server`
 of `@browser-lite/server`. Without `RELAY_TOKEN` or `RELAY_SECRET` its relay is open to everyone
-who reaches it, so keep it on `127.0.0.1` (the CLI listens on all interfaces by default); the
+who reaches it, so keep it on `127.0.0.1` (the default without credentials); the
 README of `@browser-lite/server` describes tokens and the other settings. `RELAY_URL` points the
 dev and preview proxy for `/wisp/` to another relay (default `http://127.0.0.1:5001`).
 

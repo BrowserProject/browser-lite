@@ -47,6 +47,9 @@ for (const { name, files } of packages) {
   const paths = new Set(files.map((file) => file.path));
   for (const target of targets([manifest.exports, manifest.types, manifest.bin].filter(Boolean)))
     assert.ok(paths.has(target.replace(/^\.\//, '')), `${name} packs no ${target}`);
+  // Bundlers resolve these workers relative to their modules, outside package exports.
+  if (name === '@browser-lite/core') assert.ok(paths.has('dist/services/frame-reader-worker.js'));
+  if (name === '@browser-lite/profile') assert.ok(paths.has('dist/opfs-writer.js'));
   assert.ok(paths.has('README.md'), `${name} packs no README.md`);
   const strange = [...paths].filter((path) => /\.tsbuildinfo$|(^|\/)test\//.test(path));
   assert.deepEqual(strange, [], `${name} packs more than it needs`);
