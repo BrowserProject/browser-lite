@@ -1,0 +1,10 @@
+diff --git a/Source/WTF/wtf/text/StringView.h b/Source/WTF/wtf/text/StringView.h
+index e518948..525eab0 100644
+--- a/Source/WTF/wtf/text/StringView.h
++++ b/Source/WTF/wtf/text/StringView.h
+@@ -291,4 +291,4 @@
+-WTF_EXPORT_PRIVATE NODELETE std::strong_ordering codePointCompare(StringView, StringView);
++WTF_EXPORT_PRIVATE std::strong_ordering NODELETE codePointCompare(StringView, StringView);
+ inline bool NODELETE codePointCompareLessThan(StringView a, StringView b)
+ {
+     return codePointCompare(a, b) < 0;
