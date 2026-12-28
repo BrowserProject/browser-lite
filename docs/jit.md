@@ -1778,6 +1778,57 @@ and Vue initialization (16.21 and 15.76 ms) were within the spread of the runs. 
 In Chromium, inserting, checking and deleting 100 rows in Vue took 280 and 268 ms
 (eight alternating measurements, 256 to 288 and 248 to 288 ms).
 
+### The first two Swiss map modules
+
+[Live checks and task breakdown](status.md#live-applications-and-the-map-module),
+2026-12-28. The replay's index and utils modules (2.34 and 2.01 MB UTF-8)
+also run in a shell up to the first missing DOM class, HTMLDivElement. The
+shell cannot time the rest of the application. Five fresh processes each,
+local Linux, thread CPU clocks for JSC's parse and bytecode timers. Wasm is
+the test server's prebuilt jsc shell in Node with BL_JIT=1, native is Ubuntu
+WebKitGTK 2.52.6 jsc with the JIT off. Medians and ranges in ms.
+
+| Phase | Wasm jsc | Native jsc |
+| --- | ---: | ---: |
+| Analyze both modules | 607 (546 to 612) | 163 (142 to 199) |
+| Parse again at link | 134 (124 to 151) | 66 (45 to 110) |
+| Generate module bytecode | 239 (199 to 261) | 84 (60 to 100) |
+| Parse functions after that | 67 (47 to 73) | 9 (8 to 15) |
+| Generate their bytecode | 18 (14 to 19) | 10 (8 to 17) |
+| Import to first statement in utils | 1111 (996 to 1190) | 350 (305 to 492) |
+| First statement to exception | 308 (271 to 314) | 45 (29 to 52) |
+
+Last two rows from separate runs with a clock read added to utils. They
+include reading local files, decoding, linking and running code, with no
+browser resource cache. V8 compiles Wasm lazily in Node too. Do not add
+these intervals to the compiler timers or compare totals to a warm browser.
+
+Samples under JSC's microtask dispatch in the shells, percent. One Node
+CPU profile (1522 samples), five native thread CPU profiles (2086 samples
+with frame pointers). Count the lexer apart from the parser. Inlined code,
+truncated stacks and time spent off CPU in Node limit the estimates.
+
+| Work | Wasm | Native |
+| --- | ---: | ---: |
+| Tokenize across all passes | 14 | 22 |
+| Syntax check during analysis | 26 | 23 |
+| Other parsing | 13 | 14 |
+| Generate bytecode | 20 | 26 |
+| Link and prepare code blocks | 10 | 4 |
+| Run, including built-ins | 12 | 7 |
+| Property and scope slow paths | 1 | 2 |
+| GC | <1 | 1 |
+
+The first pass is synchronous in JSModuleLoader. It builds nodes for imports
+and exports and checks ordinary statements with SyntaxChecker. At link
+CodeCache builds the full tree. Both passes can skip nested bodies whose
+boundaries and captures JSC knows. A first call can still parse a body.
+There is no separate preload parser here. The earlier experiment with a
+second VM for classic scripts is #966. CachedScript keeps the decoded text
+and hash and exposes a view, with an ASCII path using the original bytes.
+The two map modules used the 16 bit lexer. Its main token loop and the
+assignment and member expression parsers led the first pass in the replay.
+
 ### Slow paths during a load
 
 Chromium, 2026-12-28, #1230. Replayed 791 responses recorded from public GETs
