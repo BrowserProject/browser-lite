@@ -18,6 +18,7 @@
 modules with `wasm/build.sh`, `wasm-bytes.mjs`, `certs.mjs`, `features.html` for the parity test,
 `device.html` for a tap and guest APIs, `scroll-list.html` for animation callback intervals
 ([device checks](../docs/compatibility.md#device-checks-2026-12-13)),
+`scroll-cards.html` for generation, insertion, layout and scrolling of 300 cards on phones,
 `nested-layout.html` for deep block layout on load and reload and `deep-recursion.html` for deep
 recursion of page scripts (both also Safari device checks),
 `deep-trees.html` for trees and nested sources deeper than any stack (`core/nested-layout-test.mjs`,

@@ -62,7 +62,8 @@ The demo had one tile canvas before and five after. Neither phone showed a clear
 Two builds that both included the filter change gave similar results, 59.9 and 59.7 on the Moto,
 62.1 and 61.9 on the iPhone.
 
-A separate page without network requests made 300 cards with a heading and 120 words each, read the body height,
+A separate page without network requests (see [scroll-cards.html](../tests/fixtures/scroll-cards.html))
+made 300 cards with a heading and 120 words each, read the body height,
 then scrolled 30 px per animation frame for 4 s. Three loads in the same engine after a restart.
 The page timed generation of the HTML, insertion and the forced layout in ms on the first load.
 The demo counted compositor frames from the start of scrolling until the page reported the end.
@@ -72,21 +73,37 @@ The demo counted compositor frames from the start of scrolling until the page re
 | Moto G71 | 215 | 26 | 666 / 361 / 219 | 52.0 / 59.1 / 58.5 |
 | iPhone 15 | 64 | 7 | 168 / 34 / 48 | 58.2 / 59.6 / 59.6 |
 
-The first read of the body height cost most. On the iPhone in Safari itself the same page took
-2, 1 and 12 ms and got 60.2 animation callbacks per second. The longest interval between callbacks on the
-first scroll was 24 ms there, 57 ms in the engine and 187 ms on the Moto. One series each,
-without a site's network or scripts.
+The first read of the body height cost most. In Safari itself the first load took 2, 1 and
+12 ms and got 60.2 animation callbacks per second. In another Moto G71 session in Chrome it took 15, 5
+and 58 ms and got 59.8. The longest interval between callbacks on the first scroll was 24 ms
+in Safari and 20 ms in Chrome, 57 and 187 ms in the engine. One series each.
+
+On the live English Wikipedia article on WebKit the demo measured these times from the
+request to navigate in ms. Our script scrolled as above starting 450 ms after load. It timed
+callbacks also after reaching the end. First visit per device, with different donation banners.
+
+| Device | Commit | First layout | First paint | Load | Callbacks/s | Longest gap (ms) |
+| --- | --- | --- | --- | --- | --- | --- |
+| Moto G71 | 3438 | 6362 | 6753 | 8464 | 2.5 | 1962 |
+| iPhone 15 | 294 | 845 | 1067 | 1897 | 57.1 | 63 |
+| iPad 10 | 433 | 1575 | 1870 | 3817 | 26.1 | 376 |
+
+On two later visits the Moto loaded in 2602 and 1731 ms with 19.9 and 22.4 callbacks/s.
+On that last page a second scroll 10.5 s after the first started got 47.9 callbacks/s,
+the longest gap down from 350 to 69 ms. The trace did not identify which script or rendering
+step cost most during the first scroll.
 
 On iPhone 15 and iPad 10 a second `data:` tab opened right after the first page loaded
 stayed blank. New foreground tabs now start visible (#1092). Views created hidden also resume
 their local requests (#1093). Of two started while the front page loaded, one shown right away
 and one left hidden, neither loaded in 5.5 s before. After, measured from the start of the front
 page, they loaded in 0.45 to 1.30 s and 1.46 to 2.32 s on the iPhone (two runs), 1.61 and 2.62 s
-on the iPad (one run). A third closed right away never loaded.
+on the iPad (one run). The Moto also went from neither to both, in 1.31 to 5.24 s and
+2.32 to 6.25 s (two runs). A third closed right away never loaded.
 
-On both devices a reload with the demo's running mark left in place, as after an unexpected
+On all three devices a reload with the demo's running mark left in place, as after an unexpected
 end, brought both tabs back. Simulated memory pressure discarded a background web page and
-kept the active tab. We did not force an OS shutdown.
+kept the active tab. A real OS eviction is still untested.
 
 ## Page loads on phones (2026-12-26)
 
