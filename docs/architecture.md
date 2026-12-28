@@ -945,8 +945,8 @@ XML; `engine/src/SyncLoad.cpp`, #471) cannot block the engine thread, which is w
 answers arrive. Like a dialog (#258) it defers the page group (`PageGroupLoadDeferrer`) and runs
 the other views in the nested event loop (`waitHoldingPageGroup` in `Clients.cpp`) until the load
 is done, so the page sees a blocking call and the other tabs go on. It uses the HTTP cache of the
-document's partition, cookies and redirects like any load; WebCore checks CORS of the result
-(`DocumentThreadableLoader`) and gives it a timeout of 10 s without data. The page's service
+document's partition and cookies like any load. For XHR, `DocumentThreadableLoader` checks each
+redirect and preflights a new target if needed (patch 0401). A load times out after 10 s without data. The page's service
 worker does not see it, a closed view ends it, and like Chrome it is refused during unload,
 pagehide and beforeunload.
 

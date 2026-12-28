@@ -1,0 +1,78 @@
+diff --git a/Source/WebCore/loader/DocumentThreadableLoader.cpp b/Source/WebCore/loader/DocumentThreadableLoader.cpp
+index 90e9f50..13df2c6 100644
+--- a/Source/WebCore/loader/DocumentThreadableLoader.cpp
++++ b/Source/WebCore/loader/DocumentThreadableLoader.cpp
+@@ -652,7 +652,12 @@ void DocumentThreadableLoader::loadRequest(ResourceRequest&& request, SecurityCh
+     ResourceError error;
+     ResourceResponse response;
+     Ref frameLoader = frame->loader();
+-    auto identifier = frameLoader->loadResourceSynchronously(request, m_options.clientCredentialPolicy, m_options, *m_originalHeaders, error, response, data);
++    // Synchronous XHR has no SubresourceLoader. Ask for one hop so WebCore can check
++    // each response and preflight the next request before sending it.
++    FetchOptions optionsForLoad = m_options;
++    if (m_options.mode == FetchOptions::Mode::Cors)
++        optionsForLoad.redirect = FetchOptions::Redirect::Manual;
++    auto identifier = frameLoader->loadResourceSynchronously(request, m_options.clientCredentialPolicy, optionsForLoad, *m_originalHeaders, error, response, data);
+ 
+     loadTiming.markEndTime();
+ 
+@@ -704,6 +709,44 @@ void DocumentThreadableLoader::loadRequest(ResourceRequest&& request, SecurityCh
+         }
+     }
+ 
++    if (optionsForLoad.redirect == FetchOptions::Redirect::Manual && response.isRedirection() && !response.httpHeaderField(HTTPHeaderName::Location).isEmpty()) {
++        if (!m_options.maxRedirectCount) {
++            logErrorAndFail(ResourceError(errorDomainWebKitInternal, 0, requestURL, "Too many redirects"_s));
++            return;
++        }
++        --m_options.maxRedirectCount;
++        auto next = request.redirectedRequest(response, true);
++        protect(contentSecurityPolicy())->upgradeInsecureRequestIfNeeded(next, ContentSecurityPolicy::InsecureRequestType::Load);
++        if (!next.url().protocolIsInHTTPFamily()) {
++            reportRedirectionWithBadScheme(next.url());
++            return;
++        }
++        if (!isAllowedByContentSecurityPolicy(next.url(), ContentSecurityPolicy::RedirectResponseReceived::Yes, response.url())) {
++            reportContentSecurityPolicyError(response.url());
++            return;
++        }
++        if (!SecurityOrigin::create(response.url())->isSameSiteAs(SecurityOrigin::create(next.url())))
++            next.setIsSameSite(false);
++        // Restart from author headers, without the Origin added by the last CORS request.
++        if (!protocolHostAndPortAreEqual(response.url(), next.url()))
++            m_originalHeaders->remove(HTTPHeaderName::Authorization);
++        if (next.httpMethod() != request.httpMethod())
++            m_originalHeaders->removeRequestBodyHeaders();
++        next.setHTTPHeaderFields(*m_originalHeaders);
++        if (isAllowedRedirect(next.url()))
++            return loadRequest(WTF::move(next), SecurityCheckPolicy::DoSecurityCheck);
++        if (!validateCrossOriginRedirectionURL(next.url()).isNull()) {
++            reportCrossOriginResourceSharingError(next.url());
++            return;
++        }
++        if (!m_sameOriginRequest && !protocolHostAndPortAreEqual(response.url(), next.url()))
++            m_origin = SecurityOrigin::createOpaque();
++        m_sameOriginRequest = false;
++        if (m_options.credentials == FetchOptions::Credentials::SameOrigin)
++            m_options.storedCredentialsPolicy = StoredCredentialsPolicy::DoNotUse;
++        return makeCrossOriginAccessRequest(WTF::move(next));
++    }
++
+     const auto* timing = response.deprecatedNetworkLoadMetricsOrNull();
+     auto resourceTiming = ResourceTiming::fromSynchronousLoad(requestURL, m_options.initiatorType, loadTiming, timing ? *timing : NetworkLoadMetrics::emptyMetrics(), response, securityOrigin());
+ 
+diff --git a/Source/WebCore/loader/CrossOriginPreflightChecker.cpp b/Source/WebCore/loader/CrossOriginPreflightChecker.cpp
+index 05fc161..0a16c4a 100644
+--- a/Source/WebCore/loader/CrossOriginPreflightChecker.cpp
++++ b/Source/WebCore/loader/CrossOriginPreflightChecker.cpp
+@@ -179,7 +179,9 @@ void CrossOriginPreflightChecker::doPreflight(DocumentThreadableLoader& loader,
+     ResourceResponse response;
+     RefPtr<SharedBuffer> data;
+ 
+-    auto identifier = loaderDocument->frame()->loader().loadResourceSynchronously(preflightRequest, ClientCredentialPolicy::CannotAskClientForCredentials, FetchOptions { }, { }, error, response, data);
++    FetchOptions options;
++    options.redirect = FetchOptions::Redirect::Error;
++    auto identifier = loaderDocument->frame()->loader().loadResourceSynchronously(preflightRequest, ClientCredentialPolicy::CannotAskClientForCredentials, options, { }, error, response, data);
+ 
+     if (!error.isNull()) {
+         // If the preflight was cancelled by underlying code, it probably means the request was blocked due to some access control policy.
