@@ -1303,8 +1303,8 @@ CPU times are medians of three alternating runs in Node on a shared machine. The
 
    Repeat visit experiment (2026-12-28, Chromium, next61). A fresh engine per load
    after warm-up, recorded responses, two pairs per site in opposite orders. The
-   prototype saved JSC's surviving program and module blocks for sources from 4 KB
-   after the first visit, including compiled functions. It read that site's entries
+   prototype saved JSC's surviving program and module blocks after the first visit,
+   including compiled functions, for sources of at least 4096 characters. It read entries
    from the Cache API in parallel with navigation and checked SHA-256 before use.
    This favors hits, including inline scripts. Server CPU time of the engine worker
    from navigation to load fell 4.0 % and through the next 5 s fell 4.5 % (median
@@ -1328,7 +1328,9 @@ CPU times are medians of three alternating runs in Node on a shared machine. The
    making source keys 0.1 to 2.3 ms. Encoding alone took 77 to 371 ms
    after the first visit. In a separate local run on the first five sites, decoding
    functions took 81 to 233 ms. The engine generated 36 to 573 functions, against
-   2000 to 9660 when saving only the top level before execution.
+   2000 to 9660 when saving only the top level before execution. Of those new
+   blocks, 1 to 113 were for function executables decoded from the late snapshot,
+   69 to 3071 from the early one.
 
    First visits, local Chromium. JSC already keeps function boundaries and captures
    so parsing an outer function again can skip inner ones. Disabling that shortcut
@@ -1347,7 +1349,10 @@ CPU times are medians of three alternating runs in Node on a shared machine. The
    factories, 131 to 109 ms if all ran (83 to 142 and 63 to 126), 36 to 100 ms
    if 90 ran (27 to 46 and 61 to 122). On the same three sites, CPU to load
    changed by -1 % for parenthesized or immediately called functions (-46 to +37 %)
-   and -5 % for factories (-35 to +10 %) over 12 pairs each.
+   and -5 % for factories (-35 to +10 %) over 12 pairs each. With 90 calls, building
+   all 900 factory bodies up front took top-level compilation from 24 to 33 ms
+   (16 to 38 and 25 to 56 ms elapsed for four scripts). Even reusing the trees
+   for free could save only the 4.5 ms spent parsing on call (3 to 11 ms).
 
    Earlier, flat (2026-11-01, weather.com, 13 to 21 s of the engine thread):
    parse and bytecode 1.5 to 1.9 s (8 to 11 %), JS runtime about 2 s, interpreter slow paths 1.2
