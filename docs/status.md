@@ -16,6 +16,8 @@ Where the project stands, what was measured, what is open. Numbers like #142 ref
   the busiest renderer worker from host navigation. Of 620 screenshot pairs
   after load or timeout and after two 800 px wheels, 231 matched exactly.
   Consent, changing content and late images also changed the pictures.
+  Of 50 URLs that looked different, loaded three more times per engine in turn, none differed
+  steadily. The challenges and time limits came and went with both engines.
 - Firefox scroll restoration (#1133). Under load the former test on next61 passed the
   first Back check in 37 of 37 runs. In the 36 with request logs the second request
   for the page came 0.34 to 15.36 s after the request for the other page (median 2.16 s).
