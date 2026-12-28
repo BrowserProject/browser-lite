@@ -585,7 +585,8 @@ always deploy the engine release with the same version as the core. Serve the ne
 folder. Stored data in OPFS and the HTTP cache stay.
 
 1. Upload the complete engine folder first, including precompressed files, chunks and `lazy/`.
-   Check it against the release archive. Exclude the folder from HTML fallback routes.
+   Check it against the release archive and [verify the files](build.md#packaging).
+   Exclude the folder from HTML fallback routes.
 2. Switch the HTML, core and service worker together. Revalidate the HTML and service worker.
    Keep both releases' engine folders and app assets available while old pages may still run.
 3. To roll back, restore the previous app and service worker with their original engine URL.

@@ -29,7 +29,9 @@ if ! compgen -G "$engine/engine/*/manifest.json" >/dev/null; then
 fi
 manifests=("$engine"/engine/*/manifest.json)
 [ "${#manifests[@]}" -eq 1 ] || bl_die "$engine/engine/ holds more than one engine"
-hash="$(basename "$(dirname "${manifests[0]}")")"
+folder="$(dirname "${manifests[0]}")"
+node "$BL_ROOT/tools/engine-manifest.mjs" "$folder" --check
+hash="$(basename "$folder")"
 
 rm -rf "${out:?}"
 VITE_ENGINE_BASE="engine/$hash/" node "$BL_ROOT/node_modules/vite/bin/vite.js" build "$BL_ROOT/apps/demo" \

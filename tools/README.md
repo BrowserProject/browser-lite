@@ -20,7 +20,7 @@ Scripts for build, packaging and release. The shell scripts load `env.sh` (paths
 | `build-jsc.sh` | JavaScriptCore and the `jsc` shell into `build/jsc/bin/` |
 | `build-webcore.sh` | WebCore, the engine and its native tests (`tests/engine/*.cpp`) into `build/webcore/bin/` |
 | `package-engine.sh` | engine for delivery: `engine/<hash>/` with .br/.gz, `manifest.json`, notices |
-| `engine-manifest.mjs` | writes `manifest.json` (version, pins, SHA256 of the files) |
+| `engine-manifest.mjs` | computes the engine folder name, writes `manifest.json` and [checks the package](../docs/build.md#packaging) |
 | `gen-notices.mjs` | writes `THIRD_PARTY_NOTICES.txt` (runs in the toolchain image) |
 | `licenses.txt` | SPDX and license files of every dependency in `deps/sources.txt` |
 | `package-demo.sh` | demo site (`apps/demo`) with the packaged engine for the server; with the previous site its engine stays and the new one gets deltas against it |
