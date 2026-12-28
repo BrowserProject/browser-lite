@@ -24,6 +24,14 @@ recursion of page scripts (both also Safari device checks),
 `core/stack-test.mjs`),
 the `avif-*.avif` pictures of `core/avif-test.mjs`).
 
+For a [screen reader check](../docs/status.md#screen-reader-checks-2026-12-28), open
+`fixtures/accessibility.html` directly and through the core test host with `accessibility: 'on'`.
+Run the headed browser and Orca in one D-Bus session under Xvfb with AT-SPI enabled. Use
+`--force-renderer-accessibility` in Chromium. Speech Dispatcher can use its dummy module
+with ALSA device `null`. Compare the `SPEECH OUTPUT` lines of Orca's `--debug-file`.
+Use desktop keys (xdotool), since Playwright keys miss Orca. After the last heading press Tab.
+Check that the Far button has focus both in the host and in the page.
+
 The core suite includes `start-cancel-test.mjs` (failed downloads while waiting for the
 storage lock or writing a profile, corrupt Wasm and retry on the same page). The demo address
 bar test covers history reuse and invalidation. The profile and transport suites include

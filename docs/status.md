@@ -220,11 +220,50 @@ Real devices on BrowserStack, demo builds of the working tree:
   which repainted only the lines).
 - iPhone 15, iOS 27: a bitmap of the canvas's size empties a canvas, `null` still does not (#764).
 
+## Screen reader checks (2026-12-28)
+
+Orca 46.1, Chromium 161 and Firefox 162 on Linux under Xvfb, AT-SPI and Speech Dispatcher
+with its dummy output. Compared Orca's `SPEECH OUTPUT` for `tests/fixtures/accessibility.html`
+directly and in the core host. With automatic reading on load disabled, Ctrl+Home and Down, h, k, m, l, i,
+t and g read the top, headings, links, landmarks, lists and items, table and image. Both hosts
+read "Offers heading level 2", "the docs link", "A red ball image" and "Price column header 3".
+Tab after the last heading reached "Far button push button" (#1118). Also heard required and
+invalid entries, checkbox changes, the editable combo box, "Parcel delivered" and "Saved
+successfully" live, the changed toggle, "Sure dialog", its Yes button and the button in a frame.
+Speech can lag a key. The mirror sometimes repeated labels, called an unfocused field read only,
+missed a value or spoke only the field name when tabbing. The native page announced a navigation.
+Switching core views and loading another page did not reliably announce the new title.
+
+On Wikipedia's Earth, Orca read Earth and Etymology. The mirror exposed 4 headings at the top
+against 42 directly. On The Guardian international it read the first two story headings and
+the next link. Chromium had 22 mirrored headings against 184 directly and Firefox 104
+against 183. Counts vary during load. Heading navigation can wrap early (#965).
+
+In the demo, axe-core 4.11 WCAG 2.2 A and AA rules on toolbar, menu and four settings sections in light and
+dark at 1280 by 800 and 320 by 200 in Chromium found no violations after the fixes. At browser
+zoom 400% (318 by 214), Tab from the address reached Tabs and Menu. Enter, End, Enter reached
+Settings with the focused controls in view. Orca in both hosts announced tab names, Close,
+the address combobox, suggestions, menu items and settings. Only these screens were sampled.
+
+Cost on next53 in headless Chromium without Orca, 1000 by 700, fresh browser per pair of pages.
+Each page loaded paragraphs with text, a link and more text, then scrolled four times by 2500 px.
+Container CPU seconds and anonymous memory in MiB at the end, medians (ranges) of four runs per
+setting, off/on/on/off twice. The second page ran after the first in each browser.
+
+| Paragraphs | Mirrored nodes after scroll | CPU off | CPU on | MiB off | MiB on |
+|---|---|---|---|---|---|
+| 950 | 3803 | 4.72 (4.41 to 4.79) | 5.57 (5.01 to 5.74) | 788 (783 to 798) | 839 (818 to 869) |
+| 5000 | 518 | 2.48 (2.48 to 2.83) | 3.29 (3.18 to 3.50) | 820 (811 to 835) | 846 (836 to 855) |
+
+Repeated scrolling on live Wikipedia had overlapping CPU ranges (1.81 to 13.67 s off and 2.39
+to 3.78 s on). The Guardian did not scroll in the cost run. The live runs did not give a reliable cost.
+
 ## What works
 
 - The demo exposes its address suggestions and keyboard selection as a combobox (#1110).
   Escape from the menu or a panel returns focus to its button (#1111). Tab reaches the
-  controls beside the address also in the compact layout (#1112). The menu announces zoom in its Zoom group (#1113).
+  controls beside the address also in the compact layout (#1112). The menu announces zoom
+  in its Zoom group (#1113).
   The tab strip has named tabs with arrow key navigation and separate buttons (#1116).
   Reduced motion also stops the progress and switch animations (#1117). Field outlines
   contrast at least 3:1 with the fill in both color schemes (#1119).
@@ -239,7 +278,7 @@ Real devices on BrowserStack, demo builds of the working tree:
   Safari on macOS, an iPhone 15 and a Galaxy S25 (2026-12-26) the elements are there in their order,
   Tab moves the focus, bringing an element into view scrolls the page, and a real finger clicks once
   and opens the keyboard of a field.
-  Orca can use browse keys from the first tree in Chromium (#1114) and skips the
+  [Orca](#screen-reader-checks-2026-12-28) can use browse keys from the first tree in Chromium (#1114) and skips the
   painting canvases (#1115). Tab after reading a heading enters the mirror again (#1118). See [open gaps](#open-features).
 - Shown wrong before, found by comparing 91 sites with Chromium: Pyodide 314 starts (#776, #810),
   arrows and mathematical symbols have glyphs (#777), focus rings follow rounded corners (#778),
