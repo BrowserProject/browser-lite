@@ -32,16 +32,22 @@ async function start(): Promise<void> {
     showMessage(`This browser cannot run browser-lite (missing: ${support.missing.join(', ')}).`);
     return;
   }
+  const transport = new WispTransport({ url: new URL('wisp/', location.href) });
   const browser = await createBrowser({
     // Same origin as the page (the engine starts workers from it)
     engineUrl: new URL('engine/', location.href),
     // The dev server forwards /wisp/ to browser-lite-server
-    transport: new WispTransport({ url: new URL('wisp/', location.href) }),
+    transport,
     // Needed for <video> and <audio> and for downloads that stream into the host browser's
     // downloads
     serviceWorker: { url: new URL('sw.js', location.href) },
     handlers: defaultHandlers(),
+  }).catch((error) => {
+    transport.close();
+    throw error;
   });
+  window.addEventListener('pagehide', () => transport.close(), { once: true });
+  browser.on('crash', () => transport.close());
   browser.on('warning', ({ message }) => console.warn(message));
   browser.on('crash', () => showMessage('The browser crashed. Reload the page to start again.'));
 

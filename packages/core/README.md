@@ -22,10 +22,14 @@ databases, files, service workers and caches, and cookies of the whole site. See
 import { createBrowser } from '@browser-lite/core';
 import { WispTransport } from '@browser-lite/transport-wisp';
 
+const transport = new WispTransport({ url: 'wss://example.com/wisp/' });
 const browser = await createBrowser({
   engineUrl: '/engine/0.1.0/', // one folder per engine version
-  transport: new WispTransport({ url: 'wss://example.com/wisp/' }),
+  transport,
   serviceWorker: { url: '/sw.js' }, // needed for <video>/<audio> and streamed downloads, see below
+}).catch((error) => {
+  transport.close();
+  throw error;
 });
 const view = browser.createView({ container: document.querySelector('#page'), url: 'https://example.com/' });
 view.on('title', ({ title }) => console.log(title));
@@ -106,7 +110,7 @@ downloading the engine on every start; a worker of your own imports it after its
 | Option | Default | Meaning |
 |---|---|---|
 | `engineUrl` | required | Folder with the engine files, same origin |
-| `transport` | required | Network of the engine (`Transport`, for example `WispTransport`) |
+| `transport` | required | Network of the engine. You own it. Call `transport.close()` on a `WispTransport` when done ([Lifecycle](../../docs/embedding.md#lifecycle)) |
 | `storage.persistent` | `true` | `false` keeps everything in memory (no OPFS, no HTTP cache) |
 | `storage.namespace` | `browserlite` | OPFS directory and prefix of caches and the Web Lock, `^[a-z0-9_]{1,32}$` |
 | `storage.beforeStart` | none | Runs with the namespace directory before the engine starts. Holds the storage lock until the hook settles even if engine loading fails |

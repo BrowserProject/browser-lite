@@ -68,14 +68,21 @@ Every engine version gets a new folder, so its files can be cached as immutable
 import { createBrowser } from '@browser-lite/core';
 import { WispTransport } from '@browser-lite/transport-wisp';
 
+const transport = new WispTransport({ url: '/wisp/', token: () => fetch('/relay-token').then((r) => r.text()) });
 const browser = await createBrowser({
   engineUrl: '/engine/0.1.0/',
-  transport: new WispTransport({ url: '/wisp/', token: () => fetch('/relay-token').then((r) => r.text()) }),
+  transport,
   serviceWorker: { url: '/sw.js' }, // @browser-lite/core/sw/: sw.js and its parts
+}).catch((error) => {
+  transport.close();
+  throw error;
 });
 const view = browser.createView({ container: document.querySelector('#browser'), url: 'https://example.com/' });
 view.on('title', ({ title }) => (document.title = title));
 ```
+
+Give `#browser` a size (for example `height: 100vh`). When done, call `await browser.destroy()`
+and `transport.close()` ([Lifecycle](docs/embedding.md#lifecycle)).
 
 On the server:
 

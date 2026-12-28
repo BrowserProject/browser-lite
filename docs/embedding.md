@@ -139,7 +139,8 @@ module workers as files of their own. What they do not do:
   `server.proxy` of Vite and `devServer.proxy` of webpack with `ws: true`, for the path `/wisp/`.
 
 React runs an effect twice in development (Strict Mode), and a page has room for one browser: start
-the next one when the last has ended.
+the next one when the last has ended. Skip a start or view that is no longer wanted.
+This component expects one instance on the page and a local development relay.
 
 ```jsx
 'use client';
@@ -152,14 +153,26 @@ let last = Promise.resolve();
 export default function Browser({ url }) {
   const container = useRef(null);
   useEffect(() => {
-    const started = last.then(() => createBrowser({
-      engineUrl: '/engine/0.1.0/',
-      transport: new WispTransport({ url: process.env.NEXT_PUBLIC_RELAY_URL }),
-      serviceWorker: { url: '/sw.js' },
-    }));
-    started.then((browser) => browser.createView({ container: container.current, url }), console.error);
+    let ended = false;
+    const transport = new WispTransport({ url: process.env.NEXT_PUBLIC_RELAY_URL });
+    const started = last.then(() => {
+      if (ended) return;
+      return createBrowser({
+        engineUrl: '/engine/0.1.0/',
+        transport,
+        serviceWorker: { url: '/sw.js' },
+      });
+    });
+    started.then((browser) => {
+      if (!ended) browser.createView({ container: container.current, url });
+    }, (error) => {
+      transport.close();
+      console.error(error);
+    });
     return () => {
-      last = started.then((browser) => browser.destroy(), () => {});
+      ended = true;
+      transport.close();
+      last = started.then((browser) => browser?.destroy(), () => {});
     };
   }, [url]);
   return <div ref={container} style={{ height: '100vh' }} />;
@@ -472,6 +485,9 @@ of `context.storage` (default in memory), for example in your user's profile.
 
 ## Lifecycle
 
+- You own the transport. Keep a reference and call `transport.close()` on a Wisp transport
+  after a failed start or when done with the browser, unless you will reuse it.
+  `browser.destroy()` leaves it open. It keeps reconnecting and asking for fresh tokens.
 - `browser.destroy()` closes all views, stops the engine threads and releases the storage lock;
   afterwards `createBrowser` can start a new one in the same page. If the old engine could not be
   stopped, `createBrowser` throws `already-running` and only a page reload helps.

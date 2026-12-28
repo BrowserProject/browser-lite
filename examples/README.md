@@ -16,6 +16,9 @@ The engine needs `SharedArrayBuffer`, so the page that runs it must be cross-ori
 scripts and images without CORP or CORS stop loading. Mode (a) keeps this away from the rest of
 the site; mode (b) isolates only the pages under `/app/`.
 
+Both examples own their Wisp transport and close it on a failed start, a crash or page exit
+([Lifecycle](../docs/embedding.md#lifecycle)).
+
 ## Run
 
 ```bash

@@ -47,14 +47,20 @@ async function start() {
   }
   // The site's own service worker, which imports the parts of the core's
   const registration = await navigator.serviceWorker.register('sw.js');
+  const transport = new WispTransport({ url: new URL('wisp/', location.href), token: relayToken });
   const browser = await createBrowser({
     engineUrl: new URL('engine/', location.href),
-    transport: new WispTransport({ url: new URL('wisp/', location.href), token: relayToken }),
+    transport,
     serviceWorker: { registration },
     handlers: defaultHandlers(),
     // Own OPFS directory and cache names, apart from other storage of the site
     storage: { namespace: 'example_site' },
+  }).catch((error) => {
+    transport.close();
+    throw error;
   });
+  window.addEventListener('pagehide', () => transport.close(), { once: true });
+  browser.on('crash', () => transport.close());
   browser.on('warning', ({ code, message }) => showNotice(`${code}: ${message}`));
   browser.on('crash', () => showNotice('The browser crashed. Reload the page to start again.'));
 

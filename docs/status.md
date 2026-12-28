@@ -8,6 +8,7 @@ Where the project stands, what was measured, what is open. Numbers like #142 ref
 - An empty engine script after a successful start now rejects instead of taking the previous
   factory (#1260). Valid files from different builds still need deployment checks.
 - The container health check follows `PORT` (#1261). It needs IPv4 loopback.
+- The examples close the Wisp transport even on a failed start (#1262).
 
 ## Compatibility checks of 2026-12-28
 

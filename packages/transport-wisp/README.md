@@ -26,6 +26,9 @@ transport.addEventListener('connectedchange', () => console.log('online', transp
 const browser = await createBrowser({ engineUrl: '/engine/0.1.0/', transport });
 ```
 
+Keep the transport to reuse it, or call `transport.close()` on failure and after
+`await browser.destroy()` ([Lifecycle](../../docs/embedding.md#lifecycle)).
+
 ## API
 
 `new WispTransport({ url, token?, connections? })` implements `Transport` of `@browser-lite/core`.
