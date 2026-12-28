@@ -31,6 +31,11 @@ parts at the root, and forwards `/wisp/` and `/profile/` to `BL_SERVER` (default
 `SITE_DIR` of `browser-lite-server`: the Vite build with `VITE_ENGINE_BASE=engine/<hash>/` and
 the engine in `engine/<hash>/`. The engine is never bundled; the core loads it at runtime.
 
+An open window checks for a different demo every five minutes while visible, on return
+and when the connection comes back. Restart rechecks the server and restores the tabs in
+that window. Finish downloads and save form edits first. Later delays the next reminder
+for an hour. An older page without the notice needs a manual reload.
+
 ## URL parameters
 
 | Parameter | |
