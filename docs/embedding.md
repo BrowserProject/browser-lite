@@ -263,7 +263,9 @@ Pages inside the engine are not affected by this policy; the engine enforces the
 
 Needed for `<video>` and `<audio>` with media files (`media-sw.js`), for downloads that stream
 into the host browser's downloads (`download-sw.js`) and for the HTTP cache in Safari
-(`cache-sw.js`); the core never registers one.
+(`cache-sw.js`). The core registers a worker only when given a URL. A provided registration
+stays yours. The wait for control ends on timeout or browser shutdown. Destroying the browser
+does not unregister the worker.
 
 - No own service worker: serve `sw.js`, `media-sw.js`, `download-sw.js` and `cache-sw.js`
   (package exports `@browser-lite/core/sw/<file>`, files in `dist/sw/`) from one folder and pass

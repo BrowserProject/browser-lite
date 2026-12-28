@@ -8,6 +8,7 @@ import type { ServiceWorkerOption, WarningCode } from './types.js';
 export async function registerServiceWorker(
   option: ServiceWorkerOption | undefined,
   warn: (code: WarningCode, message: string) => void,
+  signal: AbortSignal,
 ): Promise<ServiceWorkerRegistration | null> {
   const missing = 'media files do not play and downloads are kept in memory';
   if (!option) {
@@ -29,19 +30,22 @@ export async function registerServiceWorker(
     // On the first visit the worker controls the page only after clients.claim(). Firefox also
     // leaves later visits of a cross-origin isolated page uncontrolled: the worker claims it on
     // request (media-sw.js).
-    if (!navigator.serviceWorker.controller)
+    if (signal.aborted) return null;
+    if (!navigator.serviceWorker.controller) {
+      registration.active?.postMessage({ bl: 'claim' });
       await new Promise<void>((resolve) => {
-        const timer = setTimeout(resolve, 3000);
-        navigator.serviceWorker.addEventListener(
-          'controllerchange',
-          () => {
-            clearTimeout(timer);
-            resolve();
-          },
-          { once: true },
-        );
-        registration.active?.postMessage({ bl: 'claim' });
+        const done = () => {
+          clearTimeout(timer);
+          navigator.serviceWorker.removeEventListener('controllerchange', done);
+          signal.removeEventListener('abort', done);
+          resolve();
+        };
+        const timer = setTimeout(done, 3000);
+        navigator.serviceWorker.addEventListener('controllerchange', done);
+        signal.addEventListener('abort', done);
       });
+    }
+    if (signal.aborted) return null;
     if (!navigator.serviceWorker.controller) {
       warn(
         'sw-missing',
@@ -50,6 +54,7 @@ export async function registerServiceWorker(
     }
     return registration;
   } catch (error) {
+    if (signal.aborted) return null;
     warn('sw-missing', `Service worker failed: ${(error as Error)?.message ?? error}: ${missing}`);
     return null;
   }

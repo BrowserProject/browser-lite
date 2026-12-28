@@ -101,7 +101,7 @@ browser lets you set it, else copy, link or move of its `effectAllowed`). Defaul
 run for untrusted events: a text field of yours inserts nothing unless you do it in `drop`.
 `sw.js` and its parts `media-sw.js`, `download-sw.js` and `cache-sw.js` are package exports
 (`@browser-lite/core/sw/<file>`), so a build step can resolve and copy them; how to serve them or
-load the parts into the site's own worker:
+load the parts into the site's own worker, which stays registered after `destroy()`:
 [Service worker](../../docs/embedding.md#service-worker). `cache-sw.js` keeps Safari from
 downloading the engine on every start; a worker of your own imports it after its `fetch` listener.
 
