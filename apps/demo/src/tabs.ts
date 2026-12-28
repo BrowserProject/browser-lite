@@ -586,12 +586,12 @@ function linkTabPlace(opener: Tab | null, foreground: boolean): Tab | undefined 
   return list[Math.max(at, opened) + 1];
 }
 
-function createView(url?: string) {
+function createView(visible: boolean, url?: string) {
   const browser = runtime.browser;
   if (!browser || !engineRunning()) return null;
   return browser.createView({
     container: pages(),
-    visible: false,
+    visible,
     zoom: startSettings().zoom,
     ...(url ? { url } : {}),
   });
@@ -607,7 +607,7 @@ export function openTab(url: string, before?: Tab, pinned = false): Tab | null {
     if (url) openOnStart(url);
     return null;
   }
-  const view = createView(url);
+  const view = createView(true, url);
   if (!view) return null;
   const tab = new Tab(view, { url, pinned });
   tab.opener = active;
@@ -663,7 +663,7 @@ export function loadInTab(tab: Tab, url: string): void {
  * it; opener is its parent.
  */
 function openBackgroundTab(url: string, opener: Tab): Tab | null {
-  const view = createView(url);
+  const view = createView(false, url);
   if (!view) return null;
   const tab = new Tab(view, { url });
   tab.openedBy = opener;
@@ -678,7 +678,7 @@ function openBackgroundTab(url: string, opener: Tab): Tab | null {
  * empty url: a blank tab.
  */
 function openLinkTab(url: string, opener: Tab): Tab | null {
-  const view = createView(url);
+  const view = createView(true, url);
   if (!view) return null;
   const tab = new Tab(view, { url });
   tab.opener = active;
@@ -700,7 +700,7 @@ function openMenuTab(url: string, opener: Tab): void {
 
 /** Tab of the session that loads only on the first click; `before` keeps its place. */
 export function restoredTab(entry: Omit<SessionEntry, 'active'>, before?: Tab): Tab | null {
-  const view = createView();
+  const view = createView(false);
   if (!view) return null;
   const tab = new Tab(view, {
     url: entry.url,

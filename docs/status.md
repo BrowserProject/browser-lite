@@ -77,6 +77,10 @@ The first read of the body height cost most. On the iPhone in Safari itself the 
 first scroll was 24 ms there, 57 ms in the engine and 187 ms on the Moto. One series each,
 without a site's network or scripts.
 
+On iPhone 15 and iPad 10 a second `data:` tab opened right after the first page loaded
+stayed blank. New foreground tabs now start visible (#1092). Both tabs returned on both devices
+after a reload with the demo's running mark left in place, as after an unexpected end.
+
 ## Page loads on phones (2026-12-26)
 
 Recorded copies of pages, answered by a server behind the same relay and tunnel, as a first visit; the

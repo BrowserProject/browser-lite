@@ -304,5 +304,20 @@ check(
 );
 check('then the address has no ?url= any more', !page.url().includes('url='), page.url());
 
+// A second data: tab opened while hidden views still wait for the first navigation.
+await page.evaluate(() => {
+  const first = window.blTest.view();
+  const off = first.on('load', () => {
+    off();
+    window.blTest.open('data:text/html,<title>Second</title>');
+  });
+  first.load('data:text/html,<title>First</title>');
+});
+check(
+  'a foreground data: tab opened right after a load commits',
+  await waitFor(() => page.evaluate(() => window.blTest.view()?.title === 'Second'), 10000),
+  String(await titles()),
+);
+
 await browser.close();
 finish();
