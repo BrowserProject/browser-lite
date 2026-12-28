@@ -1574,7 +1574,9 @@ void WebView::dispatchWheelEvent(const PlatformWheelEvent& event, OptionSet<Whee
     if (!frame || m_dialogBlocks)
         return;
     if (m_earlyWheels && steps.contains(WheelEventProcessingSteps::SynchronousScrolling)) {
-        m_earlyWheels->append(event);
+        // About two seconds of a wheel. Where the layout never comes nothing should pile up
+        if (m_earlyWheels->size() < 128)
+            m_earlyWheels->append(event);
         return;
     }
     frame->eventHandler().handleWheelEvent(event, steps);
