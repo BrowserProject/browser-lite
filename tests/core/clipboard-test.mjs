@@ -246,7 +246,8 @@ const hostClipboard = async (done) => {
   }
   return copied;
 };
-const copied = await hostClipboard((copied) => copied?.html);
+// The previous paste already put HTML on the clipboard.
+const copied = await hostClipboard((item) => item?.html && item.text?.trim() === 'Copy me');
 check('clipboard: text', copied?.text?.trim() === 'Copy me', JSON.stringify(copied));
 check(
   'clipboard: HTML with formatting',
