@@ -1828,6 +1828,36 @@ second VM for classic scripts is #966. CachedScript keeps the decoded text
 and hash and exposes a view, with an ASCII path using the original bytes.
 The two map modules used the 16 bit lexer. Its main token loop and the
 assignment and member expression parsers led the first pass in the replay.
+Their Wasm bodies were large, but compiling them lazily was a small part
+of the live trace without CPU sampling. The 53 KB lexer body took 3.9 ms,
+the two parser routines (syntax and full versions, 14 to 25 KB each) 4.7 ms
+together, and the 23 KB emitBinaryOp 0.8 ms.
+
+Patch 0620 (#1300) asks the first parser for a full module tree. After
+successful analysis it generates unlinked bytecode from that tree, without
+keeping the arena across network waits. Link uses the normal code cache.
+If the cache lost the entry or generation failed, link can compile as before.
+A cache hit still needs import and export analysis. Existing bytecode saves
+generation, but this pass now builds ordinary statements too.
+
+Local Chromium, four pairs in alternating order, each engine importing the
+two recorded modules five times from a local server. Each import had new
+URLs and a distinct comment in each source. A conditional throw at the start
+of utils stopped execution after linking. Busiest browser thread CPU to the
+caught exception, median and range in ms.
+
+| Import | next79 | 0620 |
+| --- | ---: | ---: |
+| First in each engine (4) | 680 (629 to 728) | 600 (583 to 707) |
+| Fresh sources after the first (16) | 457 (266 to 589) | 387 (209 to 413) |
+
+All four paired medians after the first import fell (14 to 25 percent).
+Two more pairs with Chromium tracing showed the tradeoff. The first worker
+task before requesting utils went from 203 and 209 ms CPU to 327 and 314.
+The next went from 377 and 354 to 273 and 239. For the six later imports
+the longer task took 234 to 287 ms before and 161 to 214 ms after. The first import's
+total CPU in these traces rose from 661 and 653 to 709 and 664 ms.
+No clear first visit saving.
 
 ### Slow paths during a load
 

@@ -29,6 +29,17 @@ compiles() {
     BL_JIT=2 node "$jsc" "$@" "$here/jit-recompile.js" 2>&1 | grep -c '^\[jit\] hot#' || true
 }
 
+# The first hash is the module. Calling read parses its own body separately.
+if module="$(BL_JIT=0 node "$jsc" --reportParseTimes=1 -m "$here/module-analysis.js" 2>&1)" \
+    && grep -q '^OK module' <<< "$module" \
+    && awk '/^Parsed #/ { if (!first) first = $2; if ($2 == first) n++ } END { exit n != 1 }' <<< "$module"; then
+    echo "ok    module-analysis"
+else
+    echo "FAIL  module-analysis: expected one parse of the module"
+    echo "$module" | tail -20
+    fail=1
+fi
+
 for jit in 0 1; do
 run basics "$here/basics.js"
 run primary-expression "$here/primary-expression.js"

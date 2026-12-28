@@ -1794,6 +1794,12 @@ above 128, excluding small JIT modules). With CPU sampling it took 980 of
 3169 ms. These traces include engine startup on the first site, so do not
 subtract those numbers from the replay. See the [shell measurements](jit.md#the-first-two-swiss-map-modules).
 
+Patch 0620 saved CPU on fresh copies of the two modules in a warm engine.
+In two more pairs on the live map in local Chromium, in opposite orders,
+the first check with a canvas and search field went from 8.4 to 7.3 s
+and from 9.4 to 11.2 s. No consistent improvement in readiness. All four
+reached the search results and the hiking layer.
+
 ### First layout of the cards
 
 We loaded the [300 cards](../tests/fixtures/scroll-cards.html) at 390 by 844 in Chromium
