@@ -1858,7 +1858,10 @@ ratios of median CPU times was 0.966. Style took 88.8 (74.4 to 106.6) and
    by site and tier on next75. Named reads took 0.45 to 2.13 % of the busy thread
    after separating getters and layout, function entry 0.06 to 1.53 %. The
    C loop now handles common non-boolean branch conditions inline (#1231)
-   and skips JIT lookups for blocks in empty buckets (#1232).
+   and skips JIT lookups for blocks in empty buckets (#1232). Both saved CPU
+   on fixed work. On 20min six of eight replays used less CPU through load
+   (median -6.8 %, range -22 to +15 %). The amount of script work varied.
+   Caching prototype reads on their first hit gave no clear saving (#1233).
 
    Bytecode reuse (2026-12-28, Chromium, next61). The former disk cache (#135,
    #139, #212 to #215) included lazy functions. `updateCache` kept call and

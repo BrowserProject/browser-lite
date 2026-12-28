@@ -1903,6 +1903,45 @@ calls. Thread CPU in the shell fell from 381 to 319 ms (six alternating pairs
 on the server, ratios 0.75 to 0.93). With 512 functions it took 211 and 188 ms
 (0.67 to 1.54). `tests/jsc/jit-entry.js` also checks the calls after a full GC.
 
+Earlier prototype caching (#1233). In the unchanged shell with the JIT off,
+80 new functions each read an inherited or absent property at 500 sites.
+Setting `prototypeHitCountForLLIntCaching` to one instead of two moved the cost
+of installing watchpoints into the first call. Across six alternating local
+pairs, first calls including compilation took 353 and 428 ms of thread CPU for
+inherited values (ratios 0.89 to 1.48), 219 and 267 for absent ones (0.88 to
+1.41). Second calls fell from 58 to 11 ms and 43 to 7 ms. The paired median
+ratios across both calls were 1.07 (0.76 to 1.28) and 1.04 (0.77 to 1.20).
+No clear saving.
+
+Combined changes (#1231 and #1232). Alternating next75 and the new build
+in both orders, Chromium on the server, engine thread CPU in ms to load
+(NDTV to DOMContentLoaded). Medians per build and median and range of paired
+changes. For Vue each measurement was the median of five cycles after one
+warm-up cycle, inserting, checking and removing 100 rows.
+
+| Work | Pairs | Before | After | Change in % |
+| --- | ---: | ---: | ---: | ---: |
+| NDTV | 4 | 7382 | 6871 | -1.5 (-18 to +11) |
+| 20min | 8 | 6503 | 5986 | -6.8 (-22 to +15) |
+| Corriere | 8 | 6031 | 5267 | -5.1 (-40 to +37) |
+| GitHub | 4 | 1160 | 1071 | -15.5 (-22 to +12) |
+| MSN shell | 4 | 399 | 277 | -30.6 (-65 to +12) |
+| Vue | 4 | 44 | 39 | -7.4 (-22 to +11) |
+
+Six of eight pairs on 20min used less CPU. The same responses did not ensure
+the same work. One second after load the DOM held 65 to 86 scripts on 20min
+and 77 to 86 on Corriere. With the JIT off, 20min changed by +6.7 % in four
+pairs (-0.2 to +140 %). The last baseline stopped with 57 scripts and 5856
+characters of text instead of 8050. These loads do not isolate a speedup.
+
+In the shell, fixed iterations of 15 Octane benchmarks after warm-up, four
+alternating pairs on the server, the geometric mean of median CPU ratios was
+0.998 (rounds 0.970 to 1.020). PdfJS and Box2D took more CPU in all four
+pairs (median ratios 1.14 and 1.15). Repeating Boyer, PdfJS and Box2D alone
+for four passes each, six pairs per machine, did not confirm a consistent loss.
+For the four passes together the median ratios were 1.01, 0.99 and 1.01 on
+the server (all pairs 0.95 to 1.16), 0.95, 1.00 and 0.97 locally (0.89 to 1.22).
+
 ## Phases
 
 1. Infrastructure: emitter, install, entry and tier-up hooks, functions without calls (loops,
