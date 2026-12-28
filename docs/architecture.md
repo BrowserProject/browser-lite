@@ -69,7 +69,9 @@ copies ASCII in blocks of 16 bytes (patch 0215, #797). A line looks for fallback
 characters outside Latin-1 or missing in the primary font (patch 0214, #796). Layout lays a box with a percentage height out again only when
 what its percentages resolve against changed, not on every layout of its parent or of the block
 they resolve against, and a flex item with such descendants only after it was measured in the
-same layout (patch 0098, #461). A transform that comes or goes on a positioned box, which has a
+same layout (patch 0098, #461). While a grid measures its intrinsic column widths, an item
+measured with the same row estimate supplies both widths in one pass (patch 0380, #1050).
+A transform that comes or goes on a positioned box, which has a
 layer that paints itself either way, is handled like a transform that changes (and like
 `translate`, `rotate` and `scale`): the overflow of its ancestors is computed again instead of a
 layout of everything around it; the stacking context it makes or a `z-index` that comes or goes

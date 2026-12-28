@@ -1134,6 +1134,11 @@ Wikipedia after about 2 s, an article after 1 s, back at once; rotating re-laid 
 (#336). macOS Safari 26 and Windows 11 Firefox: tabs, find, zoom and downloads like a desktop
 browser (Safari keeps Cmd+L, T and W for itself).
 
+## Grid layout (2026-12-28)
+
+- Measuring the intrinsic width of nested grids repeated the work of the next level for each
+  width. Patch 0380 shares the two measurements within a single sizing pass (#1050).
+
 ## Open: performance (by value)
 
 1. JavaScript of a page load, flat (2026-11-01, weather.com, 13 to 21 s of the engine thread):
