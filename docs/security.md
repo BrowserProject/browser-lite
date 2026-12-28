@@ -25,8 +25,13 @@ what that means and what to do before going to production. Setup details: [embed
 | Permissions under your origin | The host browser grants camera, location, notifications to your origin once, for all pages inside | Keep the `permission` handler asking per page origin, persist decisions in a `PermissionStore` you control, offer a way to revoke them |
 | Profile on the server | `createProfileStore` stores cookies (sign-ins) unencrypted | `authorize` is required, with its own token audience (`profile`) so a relay token never opens it; the store also checks `Host` (DNS rebinding) and refuses simple cross-site requests |
 
-The relay sees only encrypted bytes (TLS happens inside the engine), but it sees target host
-names and ports, and timing. The engine offers the TLS parameters of the WebKit browser on Linux
+The relay sees target names, ports, traffic sizes and timing. For HTTPS and secure WebSockets
+the engine handles TLS with the target, so the relay cannot read the application data.
+For HTTP and plain WebSockets it can read and change the traffic. A secure WebSocket to
+the relay protects only the hop to the relay. Keep that distinction in mind when implementing
+an address bar: [typed addresses](../packages/core/README.md) can fall back to HTTP.
+
+The engine offers the TLS parameters of the WebKit browser on Linux
 its user agent names (WebKitGTK with GnuTLS, #667), also `rsa_pkcs1_sha1` and `ecdsa_sha1`
 (offered, a server signature with SHA-1 is still refused). Like GnuTLS it sends no extended
 master secret extension; TLS 1.0 and 1.1, which GnuTLS still offers, stay off.

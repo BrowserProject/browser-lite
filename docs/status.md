@@ -21,6 +21,7 @@ Where the project stands, what was measured, what is open. Numbers like #142 ref
   With a 2 s idle timeout, a stalled target and a paused client counted as two timeouts.
   SIGTERM with a stream open exited cleanly in 0.73 to 0.91 s. Reconnect after restart worked.
   Measure again with your traffic before setting capacity limits.
+- The [threat model](security.md) distinguishes TLS to the target from TLS to the relay (#1265).
 
 ## Compatibility checks of 2026-12-28
 

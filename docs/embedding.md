@@ -608,7 +608,8 @@ chunk after startup can break a running page. Restore the complete folder and re
   ([jit.md](jit.md)), still slower than in the host browser; large news sites take 10 to 60 s to
   load ([status.md](status.md)).
 - Disk: the OPFS namespace plus the HTTP cache (at most 400 MB or a quarter of the quota).
-- Network: everything of the pages goes through the relay as TLS.
+- Network: TCP streams use the relay. HTTPS uses TLS inside the engine. Plain HTTP is visible
+  to the relay ([security](security.md)).
 - Your page's main thread: the relay transport runs there, every packet of the engine waits for
   its long tasks. Read canvases back (`toDataURL`, `getImageData`, for example to keep favicons)
   only from a 2D context with `willReadFrequently: true`: the readback of a GPU canvas waits for
