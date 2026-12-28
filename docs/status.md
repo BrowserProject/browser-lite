@@ -1857,6 +1857,15 @@ Compilation is V8 lazy Wasm compilation on the engine thread, part of CPU.
 | Angular overview, complete with button and Search docs | 3.77 (3.66 to 4.14) | 1.03 (0.90 to 1.07) | 1.87 / 0.72 | 0.12 (0.04 to 0.15) | 0.54 (0.53 to 0.73) |
 | Lexical playground, visible populated editable | 2.08 (1.88 to 2.09) | 0.72 (0.65 to 0.80) | 1.22 / 0.46 | 0.14 (0.12 to 0.19) | 0.45 (0.41 to 0.55) |
 
+In table order, extra CPU on the busiest thread amounted to 59 to 69,
+41 to 43, 38 to 43 and 56 to 58 percent of each pair's wall time
+difference. Even counting the whole Lite gap with an outstanding request
+gave only 6 to 25, 8 to 13, 1 to 6 and 9 to 14 percent. These are
+comparisons of durations, not independent causes. The first connection
+through Wisp took 81 to 186 ms up to the end of TLS across the twelve
+Lite loads. The three London workers took 52 to 179 ms each from thread
+creation to entering script evaluation, in parallel.
+
 In the first Swiss pair the document, entry script, OpenLayers script
 and catalog began at 239, 452, 1691 and 2015 ms in Lite, 4, 109, 573
 and 676 in WebKit. Curl finished them at 415, 606, 1743 and 2037 ms.
@@ -1892,6 +1901,23 @@ in painting. Other threads paint too. Sampling changed the workload and
 the server was busy (load 40 to 56 at start). These fractions cannot be
 subtracted from native timings. The earlier 15 to 21 s Swiss loads did
 not recur in the quieter pairs.
+
+In the Swiss catalog task, passing names to proxy traps allocated the same
+strings over and over. With #1311, one million named reads through a class
+handler calling `Reflect.get` took 269 (230 to 318) instead of 320 (274 to
+362) ms of engine thread CPU. Node on the server, four alternating pairs,
+seven samples after warm-up per run. All four run medians fell.
+On the live map in Chromium the same change had no clear effect. Eight
+alternating pairs against next84 without tracing, server load 17 to 40.
+The check went from 7.03 (4.90 to 10.03) to 6.99 (5.68 to 9.70) s.
+Paired changes ranged from 856 ms faster to 1873 ms slower (median 7 ms
+faster). The busiest thread took 5.34 and 5.32 s CPU at the medians.
+
+Delaying the background fetches of the deferred engine chunks for 3 s did
+not consistently help. On next84 the Swiss map took 4.31 to 5.41 s before
+and 4.26 to 6.47 after. Angular took 3.74 to 9.28 and 4.75 to 9.67,
+Lexical 2.50 to 6.37 and 2.20 to 6.83, London 2.65 to 3.09 and 2.33 to
+3.63. Three pairs each under varying server load. Kept #238.
 
 ### First layout of the cards
 

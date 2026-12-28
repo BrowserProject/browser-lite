@@ -243,6 +243,7 @@ run jit-custom-getters-gc --useDollarVM=1 --slowPathAllocsBetweenGCs=10 "$here/j
 # removed ones, the target's invariants, revoked proxies, recursion
 run jit-proxy "$here/jit-proxy.js"
 run jit-proxy-gc --slowPathAllocsBetweenGCs=10 "$here/jit-proxy.js"
+[ "$jit" = 0 ] || run jit-proxy-names "$here/jit-proxy-names.js"
 run jit-deepmerge-gc --slowPathAllocsBetweenGCs=200 "$here/jit-deepmerge.js"
 # Speed of the JIT's fast paths for hashing code against their int32 twins
 [ "$jit" = 0 ] || run jit-hash "$here/jit-hash.js"

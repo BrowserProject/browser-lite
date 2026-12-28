@@ -212,8 +212,13 @@ struct CallTargets final : HeapObserver {
         vm.heap.addObserver(this);
     }
     ~CallTargets() { vm.heap.removeObserver(this); }
-    void willGarbageCollect() final { ++epoch; }
-    void didGarbageCollect(CollectionScope) final { ++epoch; }
+    void clear()
+    {
+        ++epoch;
+        proxyNames.fill(nullptr);
+    }
+    void willGarbageCollect() final { clear(); }
+    void didGarbageCollect(CollectionScope) final { clear(); }
 
     static uintptr_t key(ExecutableBase* executable, bool isConstruct)
     {
@@ -238,6 +243,9 @@ struct CallTargets final : HeapObserver {
     // skips both the callee table and the map, even after the first compile.
     unsigned& compiledInBucket(CodeBlock* block) { return compiledByIndex[index(reinterpret_cast<uintptr_t>(block))]; }
     std::array<unsigned, count> compiledByIndex { };
+
+    // Property names passed to proxy traps. Like the callees, valid only until a GC.
+    std::array<JSString*, 64> proxyNames { };
 };
 
 // Compiled code runs on the thread of its VM (WASM tables are per thread), one VM per thread
@@ -2126,7 +2134,15 @@ struct ProxyKey {
     {
         if (value)
             return value;
-        return uid ? identifierToSafePublicJSValue(vm, name(vm)) : vm.numericStrings.addJSString(vm, static_cast<int>(index));
+        if (!uid)
+            return vm.numericStrings.addJSString(vm, static_cast<int>(index));
+        if (uid->isSymbol())
+            return identifierToSafePublicJSValue(vm, name(vm));
+        auto& names = callTargets(vm).proxyNames;
+        auto& cached = names[uid->existingHash() % names.size()];
+        if (!cached || cached->getValueImpl() != uid)
+            cached = jsString(vm, name(vm).string());
+        return cached;
     }
     bool isPrivateName() const { return uid && PropertyName(uid).isPrivateName(); }
 };

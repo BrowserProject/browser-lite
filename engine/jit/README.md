@@ -12,6 +12,9 @@ it through `LLIntWasmJIT.h`. On unless `BL_JIT=0`.
 | `LentStack.cpp` | The added stacks of Safari: a thread lends its own and runs the call as if it were the borrower, whose imports it calls through `engine/js/lent-stacks.js` (#815) |
 | `WasmModule.cpp` | Writes the WASM module of one compiled function (imports: memory, table, the immutable global `ctx` and the helpers it calls from the runtime module, namespace `rt`, its own small helpers after it, called by their position) or the runtime module of the helpers (exported by their index), with types shared by equal signatures, branch hints (custom section `metadata.code.branch_hint`) for the branches the compiler marks: V8 places the code a branch rarely takes behind the rest of the function; and a name section, so CPU profiles name the compiled function (`js:<name>#<hash>`) and the helpers (`rt:getById`) |
 
+[`ProxyKey`](../../docs/jit.md#shape) reuses named property strings
+between collections (tested by `tests/jsc/jit-proxy-names.js`).
+
 The interpreter skips JIT lookups for empty buckets of compiled blocks
 ([entry](../../docs/jit.md#shape), `tests/jsc/jit-entry.js`).
 
