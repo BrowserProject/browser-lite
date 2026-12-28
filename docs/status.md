@@ -447,7 +447,8 @@ Real devices on BrowserStack, demo builds of the working tree:
   until more came, so answers that come word by word ended too early).
 - **Browsing**: views with popups (opener, name, sandbox; without a user gesture blocked with an
   icon in the demo that opens them or allows the site, #384; like Chrome one popup within 5 s of a
-  click, also from a timer, #504), history incl. back/forward cache
+  click, also from a timer, #504). Cross-Origin-Opener-Policy separates windows and reports the
+  switch to the endpoint named by the response (#1013, #1076). History incl. back/forward cache
   (address and title of the restored page, #367; the page left last stays through the automatic
   memory releases, so back shows it at once where it was scrolled to, #451), favicons for every loaded page (also after a
   page without one or back to a page whose next page never loaded, #389; like Chrome as soon as
