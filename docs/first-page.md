@@ -6,7 +6,13 @@ first call, before the first forced layout on both local pages. They reached
 16 KiB took 93 of 340 CPU ms in Liftoff through that layout, on the rows 83
 of 336. The interpreter also reached few branches, but dispatches in a hot
 loop. All the branches of the WebCore name constructor and memory initializer
-ran. A split there would still have to compile both sides.
+ran. Splitting those would leave all the groups on the first path.
+
+The generated setter switch was the largest body with a narrow first path
+common to all five pages. The serialization switch only ran on Wikipedia
+and MDN. Even a cold side of a branch can run on a first page. Grouping by
+property lets the host compile what each page needs without a list of cold
+paths or a change to the inlining limits for unrelated loops.
 
 ## Reading the measurements
 
@@ -34,16 +40,16 @@ The host's separate stack probes and the JIT's own modules are outside it.
   across machines. Ranges cover observations across the five pages.
 * Branches are percent of distinct `if` and `br_if` sites reached at least once
   in a separate run with [counters](../tools/branch-counts.mjs), excluding
-  guards. This measures coverage of conditions, not instructions or time.
+  guards. Coverage counts conditions regardless of their cost.
   Live pages vary. The two clone readers appeared only in the longer GitHub
   trace. Their counters and the two date initializers came from a repeat
   with six seconds after paint and load.
-* Shape describes the source, not an attribution of bytes to a compiler pass.
+* Shape describes the source of each body.
   G is generated or macro-expanded code, S a switch, L a loop, T a template
   specialization (8 and 16 are character widths), I a large body with
   helpers or initialization. The linked names alone cannot identify which
-  helpers LLVM or Binaryen inlined. The CSS generator trial isolated the
-  effect of single-caller inlining (see [status](status.md#compiling-the-first-page-2026-12-28)).
+  helpers LLVM or Binaryen inlined. The CSS [generator trial](status.md#css-setter-groups-2026-12-28)
+  compared a direct call with a table lookup.
 
 | Function | Shape | Bytes | Pages | Liftoff | TurboFan | Branches (%) |
 | --- | --- | ---: | --- | ---: | ---: | --- |
