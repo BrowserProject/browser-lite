@@ -18,7 +18,7 @@ build() {
     done
     rm -f "$BL_SYSROOT/lib/libhunspell.a"
     emar rcs "$BL_SYSROOT/lib/libhunspell.a" "$build"/*.o
-    cp "$SRC"/src/hunspell/{hunspell.hxx,hunspell.h,hunvisapi.h,w_char.hxx,atypes.hxx} "$BL_SYSROOT/include/hunspell/"
+    cp "$SRC"/src/hunspell/{hunspell.hxx,hunspell.h,hunversion.h,hunvisapi.h,w_char.hxx,atypes.hxx} "$BL_SYSROOT/include/hunspell/"
     cat > "$BL_SYSROOT/lib/pkgconfig/hunspell.pc" <<PC
 prefix=$BL_SYSROOT
 includedir=\${prefix}/include

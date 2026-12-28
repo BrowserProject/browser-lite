@@ -41,6 +41,7 @@ const CASES = {
   foo: { encoding: 'foo', body: BODY, expect: '200:hello' },
   identity: { encoding: 'identity', body: BODY, expect: '200:hello' },
   gzip: { encoding: 'gzip', body: zlib.gzipSync(BODY), expect: '200:hello' },
+  zstd: { encoding: 'zstd', body: zlib.zstdCompressSync(BODY), expect: '200:hello' },
   stacked: {
     encoding: 'gzip, br',
     body: zlib.brotliCompressSync(zlib.gzipSync(BODY)),

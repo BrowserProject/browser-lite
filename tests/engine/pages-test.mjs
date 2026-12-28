@@ -14,6 +14,7 @@
 //   font-metrics.html  Arial, Times and Courier have the widths and line heights of every desktop
 //                  browser, text in other scripts, also from local(), and letters with accents of their own
 //                  stay in their family (patch 0198)
+//   woff2.html    a web font with overlapping contours in a simple glyph
 //   symbols.html   arrows, mathematical operators and letters have a glyph
 //   complex-text.html  Arabic, Hebrew, Indic and Southeast Asian scripts, Latin letters with accents:
 //                  marks and dots lie where Chromium puts them with the same font files, also
@@ -183,6 +184,7 @@ const CASES = [
   { name: 'svg-use', size: [400, 40], wait: 'SVGUSE done' },
   { name: 'font-stacks', wait: 'FONTS done' },
   { name: 'font-metrics', size: [800, 600], wait: 'FONT-METRICS done' },
+  { name: 'woff2', wait: 'WOFF2 done' },
   { name: 'symbols', wait: 'SYMBOLS done' },
   { name: 'computed-style', wait: 'COMPUTED done' },
   { name: 'selector-matching', wait: 'SELECTORS done' },
