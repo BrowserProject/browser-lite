@@ -140,5 +140,21 @@ await page.keyboard.press('Tab');
 const again = await focus();
 check('Tab enters the page at its first element again', again === 'page:req', again);
 
+await page.focus('#menu-button');
+await page.keyboard.press('Enter');
+await page.keyboard.press('End');
+check('End focuses Settings', (await page.locator('[data-item=settings]:focus').count()) === 1);
+await page.keyboard.press('Escape');
+check('Escape returns to the menu button', (await focus()) === 'menu-button');
+await page.keyboard.press('Enter');
+await page.keyboard.press('ArrowDown');
+await page.keyboard.press('Enter');
+check(
+  'History takes focus from the menu',
+  (await page.locator('#side-panel :focus').count()) === 1,
+);
+await page.keyboard.press('Escape');
+check('closing History returns to the menu button', (await focus()) === 'menu-button');
+
 await browser.close();
 finish();

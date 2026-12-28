@@ -164,7 +164,7 @@ select popup) are in the same sheet.
   Back (also the host's back gesture) from the first address returns to it (#513). It shows while
   that document is committed: while a typed address loads, and when the load ends without one (a
   file, a stop), so the tab is "New tab" again with an empty address bar (#508).
-- **Menu**: a dropdown under its button (arrow keys move), with "Profile and site data" and
+- **Menu**: a dropdown under its button (arrow keys move, Escape returns to the button), with "Profile and site data" and
   Settings at the end; history, bookmarks and downloads open as a floating panel at the right of
   the page, below the toolbar. History goes by day with the time of a visit, a page once per day.
   Like Chrome's Remove from history, the cross of a row and its right click menu (Open in new tab,
