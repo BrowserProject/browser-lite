@@ -87,8 +87,8 @@
         pairs.push(inner.kind === 'function' ? 8 : 6, inner.id);
       else if (value instanceof Bytes)
         pairs.push(9, value.bytes);
-      else if (value instanceof Text)
-        pairs.push(10, value.text);
+      else if (typeof value === 'string')
+        pairs.push(10, value);
       else
         pairs.push(5, value);
     }
@@ -109,9 +109,6 @@
   }
   class Bytes {
     constructor(bytes) { this.bytes = bytes; }
-  }
-  class Text {
-    constructor(text) { this.text = text; }
   }
 
   // Run a command, throw errors of the host side as errors here
@@ -361,7 +358,7 @@
       const initial = toAddress(descriptor.initial !== undefined ? descriptor.initial : descriptor.minimum, address, 'initial');
       const maximum = descriptor.maximum === undefined ? undefined : toAddress(descriptor.maximum, address, 'maximum');
       const type = element === 'anyfunc' ? 'funcref' : element;
-      const args = [new Text(element), new Text(address), initial, maximum];
+      const args = [element, address, initial, maximum];
       if (arguments.length > 1)
         args.push(toWasm(value, type));
       const [table] = run(6, args);
@@ -400,7 +397,7 @@
         throw new TypeError('WebAssembly.Global(): Argument 0 must be a global descriptor');
       const type = String(descriptor.value);
       const mutable = !!descriptor.mutable;
-      const args = [new Text(type), mutable];
+      const args = [type, mutable];
       if (value !== undefined)
         args.push(toWasm(value, type));
       const [global] = run(11, args);
@@ -427,7 +424,7 @@
       if (descriptor === null || typeof descriptor !== 'object')
         throw new TypeError('WebAssembly.Tag(): Argument 0 must be a tag type');
       const parameters = [...descriptor.parameters].map(String);
-      const [tag] = run(14, [new Text(JSON.stringify(parameters))]);
+      const [tag] = run(14, [JSON.stringify(parameters)]);
       const id = internals.get(tag).id;
       internals.set(this, { kind: 'tag', id, parameters });
       adopt(this, id);
@@ -477,11 +474,25 @@
     throw new TypeError('WebAssembly.Module(): Argument 0 must be a buffer source');
   }
 
-  class Module {
-    constructor(source) {
-      const bytes = toBytes(source);
-      const [module, infoText] = run(1, [new Bytes(bytes)]);
-      internals.set(this, { kind: 'module', id: internals.get(module).id, info: JSON.parse(infoText), bytes, keep: module });
+  // Snapshot the options before an asynchronous compile starts reading bytes.
+  function compileOptions(options) {
+    if (options == null)
+      return undefined;
+    const list = options.builtins;
+    const builtins = list == null ? [] : Array.prototype.filter.call(list, (name) => typeof name === 'string');
+    const constants = options.importedStringConstants;
+    return JSON.stringify({ builtins, importedStringConstants: typeof constants === 'string' ? constants : undefined });
+  }
+
+  function compileModule(bytes, options, target = Object.create(WasmModule.prototype)) {
+    const [module, infoText] = run(1, [new Bytes(bytes), options]);
+    internals.set(target, { kind: 'module', id: internals.get(module).id, info: JSON.parse(infoText), bytes, keep: module });
+    return target;
+  }
+
+  const WasmModule = class Module {
+    constructor(source, options = undefined) {
+      compileModule(toBytes(source), compileOptions(options), this);
     }
     static imports(module) {
       return inner(module, 'module', 'Module').info.imports.map((entry) => ({ module: entry.module, name: entry.name, kind: entry.kind }));
@@ -509,7 +520,7 @@
         const end = pos + size;
         if (id === 0) {
           const length = u32();
-          const name = new TextDecoder().decode(bytes.subarray(pos, pos + length));
+          const name = new TextDecoder('utf-8', { ignoreBOM: true }).decode(bytes.subarray(pos, pos + length));
           if (name === wanted)
             result.push(bytes.slice(pos + length, end).buffer);
         }
@@ -517,7 +528,7 @@
       }
       return result;
     }
-  }
+  };
 
   class Instance {
     constructor(module, importObject) {
@@ -567,7 +578,7 @@
         case 'global':
           if (internals.has(value) && internals.get(value).kind === 'global')
             imports.push(value);
-          else if (typeof value === 'number' || typeof value === 'bigint')
+          else if (typeof value === 'number' || typeof value === 'bigint' || entry.global.value.endsWith('externref'))
             imports.push(toWasm(value, entry.global.value));
           else
             throw new LinkError(where + ': global import must be a number, valid Wasm reference, or WebAssembly.Global object');
@@ -626,47 +637,50 @@
     return response.arrayBuffer();
   }
 
+  function instantiateBytes(bytes, imports, options) {
+    const module = compileModule(bytes, options);
+    return { module, instance: new Instance(module, imports) };
+  }
+
   const WebAssembly = {
-    validate(source) {
-      return run(19, [new Bytes(toBytes(source))])[0];
-    },
-    compile(source) {
-      let bytes;
+    validate(source, options = undefined) {
+      const bytes = toBytes(source);
+      let config;
       try {
-        bytes = toBytes(source);
-      } catch (e) {
-        return Promise.reject(e);
+        config = compileOptions(options);
+      } catch {
+        return false;
       }
-      return later(() => new Module(bytes));
+      return run(19, [new Bytes(bytes), config])[0];
     },
-    instantiate(source, importObject) {
+    async compile(source, options = undefined) {
+      const bytes = toBytes(source);
+      const config = compileOptions(options);
+      return later(() => compileModule(bytes, config));
+    },
+    async instantiate(source, importObject, options = undefined) {
       if (internals.has(source) && internals.get(source).kind === 'module')
         return later(() => new Instance(source, importObject));
-      let bytes;
-      try {
-        bytes = toBytes(source);
-      } catch (e) {
-        return Promise.reject(e);
-      }
-      return later(() => {
-        const module = new Module(bytes);
-        return { module, instance: new Instance(module, importObject) };
-      });
+      const bytes = toBytes(source);
+      const config = compileOptions(options);
+      return later(() => instantiateBytes(bytes, importObject, config));
     },
-    compileStreaming(source) {
-      return responseBytes(source).then((buffer) => new Module(buffer));
+    async compileStreaming(source, options = undefined) {
+      const config = compileOptions(options);
+      return compileModule(new Uint8Array(await responseBytes(source)), config);
     },
-    instantiateStreaming(source, importObject) {
-      return responseBytes(source).then((buffer) => {
-        const module = new Module(buffer);
-        return { module, instance: new Instance(module, importObject) };
-      });
+    async instantiateStreaming(source, importObject, options = undefined) {
+      const config = compileOptions(options);
+      return instantiateBytes(new Uint8Array(await responseBytes(source)), importObject, config);
     },
   };
-  for (const [name, value] of Object.entries({ Module, Instance, Memory, Table, Global, Tag, Exception, CompileError, LinkError, RuntimeError })) {
+  for (const [name, value] of Object.entries({ Module: WasmModule, Instance, Memory, Table, Global, Tag, Exception, CompileError, LinkError, RuntimeError })) {
     define(WebAssembly, name, value);
     Object.defineProperty(value.prototype, Symbol.toStringTag, { value: 'WebAssembly.' + name, configurable: true });
   }
+  const [jsTag] = run(21, []);
+  if (jsTag)
+    Object.defineProperty(WebAssembly, 'JSTag', { value: hostObject(Tag, 'tag', internals.get(jsTag).id, { parameters: ['externref'] }), configurable: true });
   for (const name of ['validate', 'compile', 'instantiate', 'compileStreaming', 'instantiateStreaming'])
     Object.defineProperty(WebAssembly, name, { enumerable: false });
   Object.defineProperty(WebAssembly, Symbol.toStringTag, { value: 'WebAssembly', configurable: true });

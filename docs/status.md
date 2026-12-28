@@ -1228,7 +1228,8 @@ to 3.78 s on). The Guardian did not scroll in the cost run. The live runs did no
   `MEDIA_ERR_SRC_NOT_SUPPORTED` and never reaches the host `<video>` (#581; before, iPhone
   Safari's own HLS took it and stayed at `NETWORK_LOADING` without an error, so BBC's player
   waited 20 s per CDN and then had a dead play button; now it takes DASH after 0.6 s and plays).
-- **WebAssembly of pages** in the host engine, also memory64 and multiple memories (#152, #184).
+- **WebAssembly of pages** in the host engine, also memory64 and multiple memories (#152, #184),
+  imported string constants and `js-string` builtins when the host supports them (#1290).
 - **Workers and storage**: service workers with soft update and navigation preload (`ready`
   resolves with the active worker set like in Chrome, #483: before, the registration still showed
   only the installing worker and `ready.active.postMessage()` threw; service and shared workers

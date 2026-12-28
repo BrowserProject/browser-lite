@@ -34,6 +34,7 @@
 #include <JavaScriptCore/WeakInlines.h>
 #include <WebCore/WorkerOrWorkletGlobalScope.h>
 #include <WebCore/WorkerOrWorkletScriptController.h>
+#include <array>
 #include <atomic>
 #include <cstdio>
 #include <cstdlib>
@@ -45,6 +46,7 @@
 #include <wtf/NeverDestroyed.h>
 #include <wtf/SharedTask.h>
 #include <wtf/ThreadSafeRefCounted.h>
+#include <wtf/text/StringView.h>
 #include <wtf/text/WTFString.h>
 
 using namespace JSC;
@@ -98,6 +100,7 @@ enum Tag : uint32_t {
     HostFunction = 8,
     Bytes = 9,
     Text = 10,
+    CachedText = 11,
 };
 
 // Unique across all threads: an engine worker gets a new one after a thread
@@ -132,7 +135,32 @@ class RealmOwner final : public WeakHandleOwner {
     void finalize(Handle<Unknown>, void* context) final;
 };
 
+// Both ends remember the same four strings per realm. A miss names the slot
+// to replace in the high word. A hit needs only that slot in either direction.
+struct StringCache {
+    std::array<String, 4> entries;
+    unsigned next { 0 };
+
+    bool encode(Slot& slot, const String& text)
+    {
+        if (text.length() <= 64 || text.length() > 1024 * 1024 || text.impl()->isSubString())
+            return false;
+        for (unsigned i = 0; i < entries.size(); ++i) {
+            if (entries[i].impl() == text.impl()) {
+                slot.tag = CachedText;
+                slot.a = i;
+                return true;
+            }
+        }
+        entries[next] = text;
+        slot.word.hi = next + 1;
+        next = (next + 1) % entries.size();
+        return false;
+    }
+};
+
 struct Realm {
+    StringCache strings;
     // Values from JSC by id, as an invisible property on the global object
     Weak<JSMap> guests;
     uint32_t nextGuest { 1 };
@@ -153,6 +181,8 @@ RealmOwner& realmOwner()
 struct BridgeState {
     HashMap<uint32_t, std::unique_ptr<Realm>> realms;
     HashMap<int, std::unique_ptr<MemoryRecord>> memories;
+    // An import returns to the host before it can read the result strings.
+    Vector<Vector<char16_t>> callbackTexts;
     Slot args[slotCapacity];
     Slot out[slotCapacity];
 };
@@ -208,9 +238,8 @@ void dropReleased(JSGlobalObject* globalObject, Realm& realm)
     realm.released.clear();
 }
 
-// Pairs [tag, value, ...] from JSC into slots. Texts are copied with malloc,
-// "texts" collects them for freeing after the call.
-int writePairs(JSGlobalObject* globalObject, uint32_t realmId, JSValue pairsValue, Slot* slots, int capacity, Vector<char*>& texts)
+// UTF-16 preserves embedded zeros and unpaired surrogates in externref strings.
+int writePairs(JSGlobalObject* globalObject, uint32_t realmId, JSValue pairsValue, Slot* slots, int capacity, Vector<Vector<char16_t>>& texts)
 {
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
@@ -269,14 +298,15 @@ int writePairs(JSGlobalObject* globalObject, uint32_t realmId, JSValue pairsValu
             break;
         }
         case Text: {
-            auto utf8 = value.toWTFString(globalObject).utf8();
+            auto text = value.toWTFString(globalObject);
             RETURN_IF_EXCEPTION(scope, -1);
-            char* copy = static_cast<char*>(malloc(utf8.length() + 1));
-            memcpy(copy, utf8.data(), utf8.length());
-            copy[utf8.length()] = 0;
-            texts.append(copy);
-            slot.word.lo = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(copy));
-            slot.a = static_cast<uint32_t>(utf8.length());
+            if (realm->strings.encode(slot, text))
+                break;
+            texts.constructAndAppend(text.length());
+            auto& copy = texts.last();
+            StringView(text).getCharacters(copy.mutableSpan());
+            slot.word.lo = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(copy.mutableSpan().data()));
+            slot.a = text.length();
             break;
         }
         default:
@@ -289,10 +319,13 @@ int writePairs(JSGlobalObject* globalObject, uint32_t realmId, JSValue pairsValu
 }
 
 // Slots into pairs for JSC. Texts from the host side are freed.
-JSArray* readPairs(JSGlobalObject* globalObject, const Slot* slots, int count)
+JSArray* readPairs(JSGlobalObject* globalObject, uint32_t realmId, const Slot* slots, int count)
 {
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
+    auto* realm = findRealm(realmId);
+    if (!realm)
+        return nullptr;
     JSArray* pairs = constructEmptyArray(globalObject, nullptr, 2 * count);
     RETURN_IF_EXCEPTION(scope, nullptr);
     for (int i = 0; i < count; i++) {
@@ -327,11 +360,20 @@ JSArray* readPairs(JSGlobalObject* globalObject, const Slot* slots, int count)
             value = jsNumber(slot.word.lo);
             break;
         case Text: {
-            auto* text = reinterpret_cast<const char8_t*>(static_cast<uintptr_t>(slot.word.lo));
-            value = jsString(vm, String::fromUTF8(std::span { text, slot.a }));
-            free(const_cast<char8_t*>(text));
+            auto* text = reinterpret_cast<char16_t*>(static_cast<uintptr_t>(slot.word.lo));
+            String string(std::span<const char16_t> { text, slot.a });
+            free(text);
+            if (slot.word.hi) {
+                realm->strings.entries[slot.word.hi - 1] = string;
+                realm->strings.next = slot.word.hi % realm->strings.entries.size();
+            }
+            value = jsString(vm, WTF::move(string));
             break;
         }
+        case CachedText:
+            tag = Text;
+            value = jsString(vm, realm->strings.entries[slot.a]);
+            break;
         default:
             break;
         }
@@ -510,17 +552,16 @@ EncodedJSValue bridgeHost(JSGlobalObject* globalObject, CallFrame* callFrame, ui
     Vector<Slot> ownOut(resultCount > slotCapacity ? resultCount : 0);
     Slot* args = ownArgs.isEmpty() ? s.args : ownArgs.mutableSpan().data();
     Slot* out = ownOut.isEmpty() ? s.out : ownOut.mutableSpan().data();
-    Vector<char*> texts;
+    Vector<Vector<char16_t>> texts;
     int count = writePairs(globalObject, realmId, callFrame->argument(1), args, std::max(argCount, slotCapacity), texts);
     if (count < 0 || scope.exception()) {
-        for (auto* text : texts)
-            free(text);
+        // The host never saw the cache replacements of this aborted write.
+        clearWebAssemblyStrings();
         return { };
     }
     int results = bl_wasm_dispatch(realmId, op, args, count, out, std::max(resultCount, slotCapacity));
-    for (auto* text : texts)
-        free(text);
-    RELEASE_AND_RETURN(scope, JSValue::encode(readPairs(globalObject, out, results)));
+    s.callbackTexts.clear();
+    RELEASE_AND_RETURN(scope, JSValue::encode(readPairs(globalObject, realmId, out, results)));
 }
 
 EncodedJSValue bridgeMemoryCreate(JSGlobalObject* globalObject, CallFrame* callFrame, uint32_t realmId)
@@ -717,6 +758,15 @@ JSC_DEFINE_HOST_FUNCTION(webAssemblySetter, (JSGlobalObject*, CallFrame* callFra
 
 } // namespace
 
+void clearWebAssemblyStrings()
+{
+    if (!bridgeState)
+        return;
+    for (auto& entry : bridgeState->realms)
+        entry.value->strings = { };
+    EM_ASM({ blWasmHost.clearStrings(); });
+}
+
 void initializeWebAssembly()
 {
     WebCore::WorkerOrWorkletScriptController::workerGlobalObjectCreatedHook = [](JSGlobalObject& globalObject) {
@@ -756,7 +806,7 @@ extern "C" EMSCRIPTEN_KEEPALIVE int bl__wasm_call_guest(uint32_t realmId, uint32
         return 0;
     JSGlobalObject* globalObject = object->realm();
     auto scope = DECLARE_TOP_EXCEPTION_SCOPE(vm);
-    JSArray* pairs = readPairs(globalObject, args, count);
+    JSArray* pairs = readPairs(globalObject, realmId, args, count);
     JSValue result;
     if (callDepth >= maxCallDepth) {
         auto throwScope = DECLARE_THROW_SCOPE(vm);
@@ -772,12 +822,13 @@ extern "C" EMSCRIPTEN_KEEPALIVE int bl__wasm_call_guest(uint32_t realmId, uint32
             result = jsUndefined();
         callDepth--;
     }
-    Vector<char*> texts;
+    Vector<Vector<char16_t>> texts;
     int written = -1;
     if (!scope.exception())
         written = writePairs(globalObject, realmId, result, out, capacity, texts);
     if (JSC::Exception* exception = scope.exception()) {
         scope.clearException();
+        clearWebAssemblyStrings();
         // Pass the exception on: status 1 and the value. The realm may have
         // been torn down during the call.
         written = 0;
@@ -792,8 +843,7 @@ extern "C" EMSCRIPTEN_KEEPALIVE int bl__wasm_call_guest(uint32_t realmId, uint32
             written = 2;
         }
     }
-    for (auto* text : texts)
-        free(text);
+    state().callbackTexts = WTF::move(texts);
     return written;
 }
 

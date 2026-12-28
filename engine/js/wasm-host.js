@@ -10,7 +10,8 @@
 // tag: 0 undefined, 1 null, 2 number (f64), 3 BigInt (i64), 4 bool,
 //      5 value from JSC (id, realm a), 6 object here (id), 7 like 5, released
 //      afterwards, 8 function here (id),
-//      9 bytes (pointer, length a), 10 text (pointer, length a, released)
+//      9 bytes (pointer, length a), 10 UTF-16 text (pointer, code units a, cache slot + 1 in hi),
+//      11 cached string (slot a)
 // The first result is always the status: 0 ok, 1 exception from JSC,
 // 2 error (name, text), 3 WebAssembly.Exception.
 //
@@ -30,10 +31,16 @@ var blWasmHost = (function () {
   function realmState(realm) {
     let state = realms.get(realm);
     if (!state) {
-      state = { realm, refs: new Map(), ids: new Map(), tokens: new Map() };
+      state = { realm, refs: new Map(), ids: new Map(), tokens: new Map(), strings: [], nextString: 0 };
       realms.set(realm, state);
     }
     return state;
+  }
+  function clearStrings() {
+    for (const state of realms.values()) {
+      state.strings.length = 0;
+      state.nextString = 0;
+    }
   }
   function releaseRealm(realm) {
     const state = realms.get(realm);
@@ -130,7 +137,19 @@ var blWasmHost = (function () {
         break;
       }
       case 9: values.push(HEAPU8.slice(lo, lo + a)); break;
-      case 10: values.push(UTF8ToString(lo, a)); break;
+      case 10: {
+        const units = new Uint16Array(wasmMemory.buffer, lo, a);
+        let text = '';
+        for (let start = 0; start < a; start += 4096)
+          text += String.fromCharCode(...units.subarray(start, start + 4096));
+        if (hi) {
+          state.strings[hi - 1] = text;
+          state.nextString = hi % 4;
+        }
+        values.push(text);
+        break;
+      }
+      case 11: values.push(state.strings[a]); break;
       default: throw new Error('unknown slot ' + tag);
       }
     }
@@ -144,7 +163,10 @@ var blWasmHost = (function () {
     let f64 = HEAPF64;
     for (let i = 0; i < values.length; i++) {
       const p = ptr + i * SLOT;
-      const value = values[i];
+      // A module can catch a JavaScript exception with JSTag and return it.
+      let value = values[i];
+      if (value instanceof GuestThrow)
+        value = value.token;
       let tag, a = 0;
       u32[(p + 8) >> 2] = 0;
       u32[(p + 12) >> 2] = 0;
@@ -167,11 +189,26 @@ var blWasmHost = (function () {
         tag = 5;
         a = value.realm;
         u32[(p + 8) >> 2] = value.id;
-      } else if (value instanceof Text) {
+      } else if (typeof value === 'string') {
         tag = 10;
-        const length = lengthBytesUTF8(value.text);
-        const buffer = Module._malloc(length + 1);
-        stringToUTF8(value.text, buffer, length + 1);
+        const length = value.length;
+        // See StringCache in WasmBridge.cpp. Repeated calls from a string
+        // polyfill must not copy the whole string for every character.
+        if (length > 64 && length <= 1024 * 1024) {
+          const index = state.strings.indexOf(value);
+          if (index >= 0) {
+            u32[p >> 2] = 11;
+            u32[(p + 4) >> 2] = index;
+            continue;
+          }
+          state.strings[state.nextString] = value;
+          u32[(p + 12) >> 2] = state.nextString + 1;
+          state.nextString = (state.nextString + 1) % 4;
+        }
+        const buffer = Module._malloc(Math.max(2, length * 2));
+        const units = new Uint16Array(wasmMemory.buffer, buffer, length);
+        for (let k = 0; k < length; k++)
+          units[k] = value.charCodeAt(k);
         // malloc may have grown the memory: views of the grown buffer
         u32 = HEAPU32;
         f64 = HEAPF64;
@@ -191,10 +228,7 @@ var blWasmHost = (function () {
     return values.length;
   }
 
-  // Only for write(): text or value from JSC that is released afterwards
-  class Text {
-    constructor(text) { this.text = String(text); }
-  }
+  // Only for write(): a value from JSC that is released afterwards
   class ReleaseGuest {
     constructor(token) { this.token = token; }
   }
@@ -206,7 +240,7 @@ var blWasmHost = (function () {
       return [3, e];
     const name = e && e.name ? String(e.name) : 'Error';
     const message = e && e.message !== undefined ? String(e.message) : String(e);
-    return [2, new Text(name), new Text(message)];
+    return [2, name, message];
   }
 
   // ------------------------------------------------------------ Calls into JSC
@@ -312,29 +346,49 @@ var blWasmHost = (function () {
     }
   }
 
-  function compile(bytes) {
+  function compile(bytes, options) {
     let result;
     try {
-      result = blWasmRewrite(bytes);
+      result = blWasmRewrite(bytes, options);
     } catch (e) {
       // Invalid? Then the browser's message
-      if (!WebAssembly.validate(bytes)) {
+      if (!WebAssembly.validate(bytes, options)) {
         try {
-          new WebAssembly.Module(bytes);
+          new WebAssembly.Module(bytes, options);
         } catch (compileError) {
           return error(compileError);
         }
       }
-      return [2, new Text('CompileError'), new Text('browser-lite: ' + e.message)];
+      return [2, 'CompileError', 'browser-lite: ' + e.message];
     }
-    const module = new WebAssembly.Module(result.bytes);
-    return [0, { module, info: result.info }, new Text(JSON.stringify(result.info))];
+    const { info } = result;
+    // The rewrite replaces memory imports. The original must still reject a
+    // memory in the namespace reserved for string constants.
+    if (options && info.imports.some((entry) => entry.kind === 'memory' && entry.module === options.importedStringConstants))
+      new WebAssembly.Module(bytes, options);
+    const module = new WebAssembly.Module(result.bytes, options);
+    if (options) {
+      // The host omits resolved builtins and constants from reflection. Keep
+      // the types of the remaining imports and the original memory positions.
+      const visible = WebAssembly.Module.imports(module);
+      let index = 0;
+      info.imports = info.imports.filter((entry) => {
+        if (entry.kind === 'memory')
+          return true;
+        const next = visible[index];
+        if (!next || next.module !== entry.module || next.name !== entry.name || next.kind !== entry.kind)
+          return false;
+        index++;
+        return true;
+      });
+    }
+    return [0, { module, info }, JSON.stringify(info)];
   }
 
   // memoryIds: one page memory per memory of the module
   function instantiate(state, compiled, memoryIds, imports) {
     const { module, info } = compiled;
-    const object = {};
+    const object = Object.create(null);
     info.imports.forEach((entry, i) => {
       if (entry.kind === 'memory')
         return;
@@ -343,7 +397,7 @@ var blWasmHost = (function () {
         const token = value;
         value = (...args) => callGuest(token, args);
       }
-      (object[entry.module] || (object[entry.module] = {}))[entry.name] = value;
+      (object[entry.module] || (object[entry.module] = Object.create(null)))[entry.name] = value;
     });
     if (info.rewritten) {
       const bl = { memory: wasmMemory };
@@ -354,7 +408,7 @@ var blWasmHost = (function () {
           throw new Error('Memory is missing');
         Object.assign(bl, { ['grow' + k]: memory.grow, ['base' + k]: memory.base, ['bytes' + k]: memory.bytes, ['pages' + k]: memory.pages });
       });
-      object.__bl = bl;
+      object[info.memoryModule] = bl;
     }
     const instance = new WebAssembly.Instance(module, object);
     if (info.rewritten)
@@ -380,7 +434,7 @@ var blWasmHost = (function () {
   // ------------------------------------------------------------ Commands
 
   const ops = {
-    1: ([bytes]) => compile(bytes),
+    1: ([bytes, options]) => compile(bytes, options && JSON.parse(options)),
     2: ([compiled, ...values], state) => {
       const count = compiled.info.memories.length;
       return instantiate(state, compiled, values.slice(0, count), values.slice(count));
@@ -419,9 +473,10 @@ var blWasmHost = (function () {
     16: ([exception, tag]) => [0, exception.is(tag)],
     17: ([exception, tag, index]) => [0, exception.getArg(tag, index)],
     18: ([id], state) => (release(state, id), [0]),
-    19: ([bytes]) => [0, WebAssembly.validate(bytes) && supported(bytes)],
+    19: ([bytes, options]) => [0, WebAssembly.validate(bytes, options && JSON.parse(options)) && supported(bytes)],
     // Type of a global/table (for the page's API)
-    20: ([object]) => [0, new Text(object instanceof WebAssembly.Table ? 'table' : object instanceof WebAssembly.Global ? 'global' : typeof object)],
+    20: ([object]) => [0, object instanceof WebAssembly.Table ? 'table' : object instanceof WebAssembly.Global ? 'global' : typeof object],
+    21: () => [0, WebAssembly.JSTag],
   };
 
   // Call from C++: run the command, write the result to out
@@ -434,9 +489,9 @@ var blWasmHost = (function () {
       result = error(e);
     }
     if (result.length > cap)
-      result = [2, new Text('RangeError'), new Text('too many results')];
+      result = [2, 'RangeError', 'too many results'];
     return write(outPtr, result, state, cap);
   }
 
-  return { dispatch, memoryCreate, memoryUpdate, releaseRealm };
+  return { dispatch, memoryCreate, memoryUpdate, releaseRealm, clearStrings };
 })();

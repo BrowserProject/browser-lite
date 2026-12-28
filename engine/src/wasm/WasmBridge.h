@@ -13,6 +13,9 @@ class JSGlobalObject;
 
 namespace BrowserLite {
 
+// Drop the string caches of the realms on this thread.
+void clearWebAssemblyStrings();
+
 // At start: set the hook for workers and worklets
 void initializeWebAssembly();
 

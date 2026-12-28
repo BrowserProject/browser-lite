@@ -211,6 +211,175 @@ export const manyRun = (WebAssembly) => {
   return [Object.keys(exports).length, exports.x0(), exports.x2999()].join();
 };
 
+// Compile the same bytes with and without JS string imports, as in Dart and Kotlin.
+export async function stringRun(W) {
+  const assert = (condition, what) => {
+    if (!condition) throw new Error(what);
+  };
+  const opts = { builtins: ['js-string'], importedStringConstants: '' };
+  const prefix = 'A\0\u4e00';
+  const suffix = '\ud83d\ude00\ud800';
+  const source = (ns, text) =>
+    wasm(
+      sec(1, [96, 2, 111, 111, 1, 100, 111], [96, 1, 111, 1, 111], [96, 1, 111, 1, 127]),
+      sec(
+        2,
+        [...str(ns), ...str(text), 3, 100, 111, 0],
+        [...str('env'), ...str('convert'), 0, 1],
+        [...str('wasm:js-string'), ...str('concat'), 0, 0],
+        [...str('wasm:js-string'), ...str('length'), 0, 2],
+      ),
+      sec(3, [1]),
+      sec(5, [0, 1]),
+      sec(7, [...str('join'), 0, 3], [...str('prefix'), 3, 0], [...str('size'), 0, 2]),
+      sec(10, code(35, 0, 32, 0, 16, 1, 16, 0)),
+    );
+  const bytes = source('', prefix);
+  const imports = { env: { convert: (s) => s + '!' } };
+  const response = () => new Response(bytes, { headers: { 'Content-Type': 'application/wasm' } });
+  const a = new W.Module(bytes, opts);
+  const plain = new W.Module(bytes);
+  assert(W.Module.imports(plain).length === 4, 'ordinary imports');
+  assert(
+    W.Module.imports(a)
+      .map((i) => i.name)
+      .join() === 'convert',
+    'resolved imports',
+  );
+  const pending = W.compileStreaming(Promise.resolve(response()), opts);
+  opts.builtins.length = 0;
+  opts.importedStringConstants = 'other';
+  const b = await pending;
+  const options = { builtins: ['js-string'], importedStringConstants: '' };
+  const custom = await W.compile(source('__bl', 'B'), {
+    ...options,
+    importedStringConstants: '__bl',
+  });
+  const other = new W.Instance(custom, imports);
+  for (const instance of [
+    new W.Instance(a, imports),
+    await W.instantiate(b, imports),
+    (await W.instantiate(bytes, imports, options)).instance,
+    (await W.instantiateStreaming(response(), imports, options)).instance,
+  ]) {
+    assert(instance.exports.prefix.value === prefix, 'constant global');
+    assert(instance.exports.join(suffix) === prefix + suffix + '!', 'concat and callback');
+    assert(instance.exports.size(suffix) === suffix.length, 'string length');
+    assert(other.exports.join('') === 'B!', 'independent modules');
+  }
+  const literal = wasm(
+    sec(2, [...str(''), ...str('foo'), 3, 111, 0]),
+    sec(7, [...str('value'), 3, 0]),
+  );
+  assert(
+    new W.Instance(new W.Module(literal, options), {}).exports.value.value === 'foo',
+    'no imports',
+  );
+  const explicit = new W.Instance(new W.Module(literal), { '': { foo: suffix } });
+  assert(explicit.exports.value.value === suffix, 'ordinary externref global');
+  const identity = new W.Instance(a, { env: { convert: (s) => s } }).exports;
+  const values = ['', '\ud800', '\udfff', 'x'.repeat(64), 'x'.repeat(65)];
+  for (let i = 0; i < 8; i++) values.push('z'.repeat(4096) + i + suffix);
+  for (const text of [...values, ...values.reverse()]) {
+    assert(identity.join(text) === prefix + text, 'string round trip');
+    const global = new W.Global({ value: 'externref' }, text);
+    assert(global.value === text && global.value === text, 'string global');
+  }
+  // Dart uses an empty namespace and a Proxy that returns the import name.
+  const named = new W.Module(
+    wasm(
+      sec(2, [...str(''), ...str('\ufeff'), 3, 111, 0], [...str(''), ...str('end'), 3, 111, 0]),
+      sec(7, [...str('a'), 3, 0], [...str('b'), 3, 1]),
+    ),
+    { builtins: ['js-string'] },
+  );
+  const names = new W.Instance(named, { '': new Proxy({}, { get: (_, key) => key }) });
+  assert(names.exports.a.value === '\ufeff' && names.exports.b.value === 'end', 'import names');
+  const mixed = new W.Module(
+    wasm(
+      sec(2, [...str(''), ...str('foo'), 3, 111, 0], [...str('env'), ...str('mem'), 2, 0, 1]),
+      sec(7, [...str('mem'), 2, 0]),
+    ),
+    options,
+  );
+  const mem = new W.Memory({ initial: 1 });
+  assert(W.Module.imports(mixed)[0].name === 'mem', 'memory import');
+  assert(new W.Instance(mixed, { env: { mem } }).exports.mem === mem, 'memory identity');
+  const badName = (type) => wasm(sec(2, [...str(''), ...str('bad'), ...type]));
+  const badBuiltin = wasm(
+    sec(1, [96, 1, 127, 1, 127]),
+    sec(2, [...str('wasm:js-string'), ...str('length'), 0, 0]),
+  );
+  for (const invalid of [
+    badName([3, 127, 0]),
+    badName([3, 111, 1]),
+    badName([2, 0, 1]),
+    badBuiltin,
+  ]) {
+    assert(W.validate(invalid) && !W.validate(invalid, options), 'validation');
+    let rejected = false;
+    try {
+      await W.compile(invalid, options);
+    } catch (e) {
+      rejected = e instanceof W.CompileError;
+    }
+    assert(rejected, 'invalid string import');
+  }
+  return 'ok';
+}
+
+// Dart imports the JS exception tag and catches exceptions from page imports.
+export function jsTagRun(W) {
+  if (!W.JSTag) return 'absent';
+  const bytes = wasm(
+    sec(1, [96, 0, 1, 111], [96, 1, 111, 0]),
+    sec(
+      2,
+      [...str('env'), ...str('raise'), 0, 0],
+      [...str('WebAssembly'), ...str('JSTag'), 4, 0, 1],
+    ),
+    sec(3, [0]),
+    sec(7, [...str('run'), 0, 1], [...str('tag'), 4, 0]),
+    sec(10, code(6, 111, 16, 0, 7, 0, 11)),
+  );
+  const marker = {};
+  const { exports } = new W.Instance(new W.Module(bytes), {
+    env: {
+      raise: () => {
+        throw marker;
+      },
+    },
+    WebAssembly: { JSTag: W.JSTag },
+  });
+  return exports.tag === W.JSTag && exports.run() === marker ? 'ok' : 'wrong tag or value';
+}
+
+// Sum charCodeAt values of a substring, from start (parameter 2) up to end (1).
+export function stringWalk() {
+  const imp = (name, type) => [...str('wasm:js-string'), ...str(name), 0, type];
+  const body = [
+    [1, 1, 127], // i32 sum
+    [32, 0, 65, 0, 32, 0, 16, 0, 16, 2, 33, 0], // substring(s, 0, length(s))
+    [3, 64], // loop
+    [32, 3, 32, 0, 32, 2, 16, 1, 106, 33, 3], // sum += charCodeAt(s, i)
+    [32, 2, 65, 1, 106, 34, 2, 32, 1, 73, 13, 0], // ++i < end
+    [11, 32, 3, 11],
+  ].flat();
+  return wasm(
+    sec(
+      1,
+      [96, 1, 111, 1, 127],
+      [96, 2, 111, 127, 1, 127],
+      [96, 3, 111, 127, 127, 1, 100, 111],
+      [96, 3, 111, 127, 127, 1, 127],
+    ),
+    sec(2, imp('length', 0), imp('charCodeAt', 1), imp('substring', 2)),
+    sec(3, [3]),
+    sec(7, [...str('walk'), 0, 3]),
+    sec(10, [...leb(body.length), ...body]),
+  );
+}
+
 // Source text of all helpers for a test page
 export const source = Object.entries({
   leb,
@@ -224,6 +393,9 @@ export const source = Object.entries({
   multiMemoryRun,
   memory64Run,
   manyRun,
+  stringRun,
+  jsTagRun,
+  stringWalk,
 })
   .map(([name, fn]) => `const ${name} = ${fn};`)
   .join('\n');
