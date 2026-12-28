@@ -1271,6 +1271,27 @@ CPU times are medians of three alternating runs in Node on a shared machine. The
 463 to 494 and 130 to 158 ms. For the script each run used the median of seven batches,
 1.62 to 1.74 and 0.45 to 0.72 ms. These measure fixed work, not page load time.
 
+### First layout of the cards
+
+The [300 cards](../tests/fixtures/scroll-cards.html) in a fresh engine in Chromium at
+390 by 844, without the idle warm-up. In one trace at 4 times CPU throttling the engine
+thread spent 244 ms of CPU time in the first read of the body height, then 72, 65 and
+61 ms on later loads. V8 compiled 884 functions on first call in 103 ms, then none.
+The heap stayed at 256 MiB. No samples showed waits for chunks or other threads.
+
+Of 231 samples of the first read outside that compilation, 22 were in style resolution
+and 139 in inline layout. Building the items took 77, including 53 in text widths and
+15 in HarfBuzz. Laying out lines took 61. Two samples were in ICU, one in FreeType's
+glyph loader. Of 216 samples on later loads, 59 were in style and 68 in inline layout.
+
+Counters in a separate build showed 73200 width lookups on the first layout, 602 misses
+and 530 calls to HarfBuzz, then 15 misses and five calls. Two fonts initialized and
+Skia measured 13 glyph widths. Turning off kerning or ligatures alone still gave 530
+calls, as did `optimizeLegibility`. Only `optimizeSpeed` avoided shaping in these tests.
+Adding character widths instead changed all 97 words with a following space by up to
+0.32 px at 16 px sans-serif. With 0.15 px letter spacing all lookups missed and
+36590 runs went through HarfBuzz on each layout.
+
 ## Open: performance (by value)
 
 1. JavaScript of a page load. Chromium profiles before #1040 to #1042 (2026-12-28),
