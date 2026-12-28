@@ -1097,6 +1097,8 @@ localStorage and sessionStorage hold 5 MiB of UTF-16 code units of keys and valu
 whatever the width of the characters, like Chrome and Firefox (patch 0140, #556); WebKit counted
 bytes, so text outside Latin-1 had half the room. A frame of another site than its page has a
 localStorage of its own for each top site, in a file of its own (patch 0355, #1015).
+`SiteData.cpp` handles both `Clear-Site-Data` and the host's
+[clearSiteData](embedding.md#storage) for a first-party origin.
 
 Read-only files outside `/data`: `engine.data` (Noto Sans regular and bold, fontconfig with its
 cache, CA list) in memory, and `/lazy`, files of `lazy/` next to the engine that load on first

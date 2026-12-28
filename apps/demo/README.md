@@ -378,6 +378,9 @@ permissions and the zoom per site); history, the downloads list, the session and
 tokens stay in localStorage of this device. A window also keeps its session in sessionStorage: a
 reload or restart brings back its own tabs, a new window those of the window that saved last. Pages store in the OPFS namespace `browserlite`.
 
+Profile settings also offer Delete for the current HTTP(S) origin and its site's cookies
+([scope](../../docs/embedding.md#storage)). Permissions and zoom stay.
+
 The prefs of the server only arrive in `storage.beforeStart`, after the engine options are fixed:
 the engine starts with the settings of the last start on this device, takes changed user agent,
 languages, color scheme and page settings right away and starts once more when the time zone

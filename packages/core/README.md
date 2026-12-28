@@ -10,6 +10,12 @@ Not on npm yet: install the tarballs of a GitHub release, usually together with
 `@browser-lite/transport-wisp` ([README, Install](../../README.md#install)). Host the engine
 files of the same release on the same origin as the page.
 
+## Clearing one site
+
+`browser.storage.clearSiteData(view.url)` queues deletion of the HTTP(S) origin's first-party storage,
+databases, files, service workers and caches, and cookies of the whole site. See
+[Storage](../../docs/embedding.md#storage) for scope and timing.
+
 ## Minimal example
 
 ```js

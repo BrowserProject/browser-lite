@@ -356,6 +356,11 @@ export interface BrowserStorage {
    * core takes care of the last changes itself.
    */
   flush(waitMs?: number): void;
+  /**
+   * Queues deletion of the HTTP(S) URL's first-party storage, service workers and caches,
+   * plus cookies of the whole site. Open pages can store new data immediately.
+   */
+  clearSiteData(url: string): void;
   /** Clears the HTTP cache of this namespace. */
   clearCaches(): Promise<void>;
 }

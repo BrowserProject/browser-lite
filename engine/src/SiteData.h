@@ -15,4 +15,7 @@ namespace BrowserLite {
 // its own for frames of other sites
 void clearSiteData(const WebCore::ResourceResponse&, const URL& firstParty);
 
+// Host command for a top-level origin and the cookies of its site.
+void clearSiteData(const URL&);
+
 } // namespace BrowserLite

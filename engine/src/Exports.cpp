@@ -30,6 +30,7 @@
 #include "ScreenGeometry.h"
 #include "Scrollbars.h"
 #include "ScrollingWasm.h"
+#include "SiteData.h"
 #include "Speech.h"
 #include "Spelling.h"
 #include "Storage.h"
@@ -1023,6 +1024,13 @@ EMSCRIPTEN_KEEPALIVE void bl_remove_path(char* path)
             FileSystem::deleteNonEmptyDirectory(path);
         else
             FileSystem::deleteFile(path);
+    });
+}
+
+EMSCRIPTEN_KEEPALIVE void bl_clear_site_data(char* origin)
+{
+    runOnEngineThread([origin = takeString(origin)] {
+        clearSiteData(URL { origin });
     });
 }
 

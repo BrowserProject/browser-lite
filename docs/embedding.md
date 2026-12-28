@@ -317,6 +317,11 @@ page (#227).
   databases in the localStorage of your origin (`<ns>-commits`) until the next start with that
   namespace: at most 700,000 characters of the about 5 million a browser gives an origin. Leave that
   much free; without room for them only the changes of the last moment are lost (#906).
+- `browser.storage.clearSiteData(url)` takes an absolute HTTP(S) URL. It queues the equivalent of
+  `Clear-Site-Data: "*"` on a top-level page of that origin. This includes session and local storage,
+  IndexedDB, Cache API, OPFS, service workers, HTTP and page caches. Cookies go for the whole
+  registrable domain. Storage in another top site's partition stays, as do permissions and
+  history. Open pages can write again immediately. It does not wait for disk or profile sync.
 - `clearStorage(namespace)` deletes the OPFS directory, all Cache API caches and `<ns>-commits` of a
   namespace; it throws `storage-locked` while a browser uses it. `browser.storage.clearCaches()` empties
   only the HTTP cache.

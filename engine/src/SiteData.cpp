@@ -38,12 +38,9 @@ static void deleteCookies(const RegistrableDomain& site)
     session.deleteCookiesForHostnames(ofSite.span(), [] { });
 }
 
-void clearSiteData(const ResourceResponse& response, const URL& firstParty)
+static void clearSiteData(const URL& url, const URL& firstParty, OptionSet<ClearSiteDataValue> types)
 {
-    auto types = parseClearSiteDataHeader(response);
-    if (!types)
-        return;
-    Ref origin = SecurityOrigin::create(response.url());
+    Ref origin = SecurityOrigin::create(url);
     auto top = SecurityOriginData::fromURL(firstParty);
     ClientOrigin client { top.isNull() || top.isOpaque() ? origin->data() : top, origin->data() };
     debugLog("Clear-Site-Data of %s", client.clientOrigin.toString().utf8().data());
@@ -63,6 +60,18 @@ void clearSiteData(const ResourceResponse& response, const URL& firstParty)
         clearFileSystem(client);
         ServiceWorkers::clear(client);
     }
+}
+
+void clearSiteData(const ResourceResponse& response, const URL& firstParty)
+{
+    if (auto types = parseClearSiteDataHeader(response))
+        clearSiteData(response.url(), firstParty, types);
+}
+
+void clearSiteData(const URL& url)
+{
+    if (url.isValid() && url.protocolIsInHTTPFamily())
+        clearSiteData(url, url, { ClearSiteDataValue::Cookies, ClearSiteDataValue::Cache, ClearSiteDataValue::Storage });
 }
 
 } // namespace BrowserLite

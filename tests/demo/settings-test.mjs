@@ -395,6 +395,24 @@ check(
 );
 await page.click('#menu-button');
 await page.click('#side-panel [data-item=profile]');
+await page.click('#settings-clear-current-site');
+await page.keyboard.press('Escape');
+check(
+  'clearing the current origin deletes its storage',
+  (await stored(siteB)) === 'none,none,none',
+);
+check('another port keeps its files and databases', (await stored(siteA)) === keptA);
+await go(siteA + 'cookies');
+check('the two ports share site cookies', await titleStarts('Cookies none'), await page.title());
+// Refill both the cookies and localStorage so the full profile reset still checks them.
+results.delete('written');
+await go(siteA + 'write');
+await results.wait('written');
+results.delete('largewritten');
+await go(siteB + 'large');
+await results.wait('largewritten');
+await page.click('#menu-button');
+await page.click('#side-panel [data-item=profile]');
 const clearReload = page.waitForEvent('load', { timeout: 30000 }).then(
   () => true,
   () => false,

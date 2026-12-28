@@ -14,7 +14,7 @@ import {
   settings,
   ZOOM_LEVELS,
 } from './settings.js';
-import { focusPage } from './tabs.js';
+import { activeTab, focusPage } from './tabs.js';
 import { element, formatSize, formatTime } from './util.js';
 
 type Section = 'general' | 'profile' | 'browser' | 'extensions';
@@ -241,6 +241,7 @@ function renderProfile(section: HTMLElement): void {
     state,
     problem,
     facts,
+    ...currentSiteControls(usable),
     element('h3', { textContent: 'Data of websites in the profile' }),
     sites,
     element('h3', { textContent: 'Only on this device (not in the profile)' }),
@@ -263,6 +264,34 @@ function renderProfile(section: HTMLElement): void {
     },
     (error: unknown) => console.warn('profile:', error),
   );
+}
+
+function currentSiteControls(usable: boolean): HTMLElement[] {
+  const browser = runtime.browser;
+  const url = URL.parse(activeTab()?.view.url ?? '');
+  if (!browser || !url || !['http:', 'https:'].includes(url.protocol)) return [];
+  const { origin } = url;
+  const button = element('button', {
+    id: 'settings-clear-current-site',
+    textContent: 'Delete',
+    disabled: !usable || browser.state !== 'ready',
+  });
+  button.addEventListener('click', () => {
+    if (browser.state !== 'ready') return;
+    if (
+      !confirm(
+        `Delete storage and caches for ${origin} and cookies for the whole site? You may be signed out. Open pages can save new data.`,
+      )
+    )
+      return;
+    browser.storage.clearSiteData(origin);
+    button.disabled = true;
+    button.textContent = 'Deletion requested';
+  });
+  return [
+    element('h3', { textContent: 'Current site' }),
+    card(row(origin, button, 'Storage, caches and site cookies')),
+  ];
 }
 
 function fillProfile(info: ProfileInfo | null, facts: HTMLElement, sites: HTMLElement): void {

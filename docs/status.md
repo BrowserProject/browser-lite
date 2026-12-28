@@ -735,7 +735,7 @@ Real devices on BrowserStack, demo builds of the working tree:
   dropped) and localStorage (5 MiB of UTF-16 code units per origin whatever the characters, like
   Chrome, #556: before, text outside Latin-1 had half the room and Wikipedia's module store was
   refused; other tabs hear its changes, frames of other sites have their own, #1015), all in an
-  OPFS namespace (#142), emptied by `Clear-Site-Data` (#1017),
+  OPFS namespace (#142), emptied by `Clear-Site-Data` (#1017) or the host for a top-level origin (#1074),
   HTTP cache in the host Cache API (#70), partitioned by site like Chrome (#213), with ranges
   (206, media pieces) like Chrome's sparse entries (#222).
 - **Robustness**: watchdog for scripts that keep input or a call waiting (#146, #501), crash and hang detection with in-page restart
