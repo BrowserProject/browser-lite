@@ -1,0 +1,57 @@
+diff --git a/Source/WebCore/page/csp/ContentSecurityPolicyDirectiveNames.h b/Source/WebCore/page/csp/ContentSecurityPolicyDirectiveNames.h
+index e83221c..9d3f4f5 100644
+--- a/Source/WebCore/page/csp/ContentSecurityPolicyDirectiveNames.h
++++ b/Source/WebCore/page/csp/ContentSecurityPolicyDirectiveNames.h
+@@ -40,9 +40,7 @@ extern ASCIILiteral formAction;
+ extern ASCIILiteral frameAncestors;
+ extern ASCIILiteral frameSrc;
+ extern ASCIILiteral imgSrc;
+-#if ENABLE(APPLICATION_MANIFEST)
+ extern ASCIILiteral manifestSrc;
+-#endif
+ extern ASCIILiteral mediaSrc;
+ extern ASCIILiteral objectSrc;
+ extern ASCIILiteral pluginTypes;
+diff --git a/Source/WebCore/page/csp/ContentSecurityPolicyDirectiveNames.cpp b/Source/WebCore/page/csp/ContentSecurityPolicyDirectiveNames.cpp
+index 0468fd6..f64d545 100644
+--- a/Source/WebCore/page/csp/ContentSecurityPolicyDirectiveNames.cpp
++++ b/Source/WebCore/page/csp/ContentSecurityPolicyDirectiveNames.cpp
+@@ -40,9 +40,7 @@ ASCIILiteral fontSrc = "font-src"_s;
+ ASCIILiteral formAction = "form-action"_s;
+ ASCIILiteral frameAncestors = "frame-ancestors"_s;
+ ASCIILiteral frameSrc = "frame-src"_s;
+-#if ENABLE(APPLICATION_MANIFEST)
+ ASCIILiteral manifestSrc = "manifest-src"_s;
+-#endif
+ ASCIILiteral imgSrc = "img-src"_s;
+ ASCIILiteral mediaSrc = "media-src"_s;
+ ASCIILiteral objectSrc = "object-src"_s;
+diff --git a/Source/WebCore/page/csp/ContentSecurityPolicyDirectiveList.h b/Source/WebCore/page/csp/ContentSecurityPolicyDirectiveList.h
+index 95a0dcf..9dffb43 100644
+--- a/Source/WebCore/page/csp/ContentSecurityPolicyDirectiveList.h
++++ b/Source/WebCore/page/csp/ContentSecurityPolicyDirectiveList.h
+@@ -153,9 +153,7 @@ private:
+     std::unique_ptr<ContentSecurityPolicySourceListDirective> m_frameAncestors;
+     std::unique_ptr<ContentSecurityPolicySourceListDirective> m_frameSrc;
+     std::unique_ptr<ContentSecurityPolicySourceListDirective> m_imgSrc;
+-#if ENABLE(APPLICATION_MANIFEST)
+     std::unique_ptr<ContentSecurityPolicySourceListDirective> m_manifestSrc;
+-#endif
+     std::unique_ptr<ContentSecurityPolicySourceListDirective> m_mediaSrc;
+     std::unique_ptr<ContentSecurityPolicySourceListDirective> m_objectSrc;
+     std::unique_ptr<ContentSecurityPolicySourceListDirective> m_prefetchSrc;
+diff --git a/Source/WebCore/page/csp/ContentSecurityPolicyDirectiveList.cpp b/Source/WebCore/page/csp/ContentSecurityPolicyDirectiveList.cpp
+index 063f430..aae104c 100644
+--- a/Source/WebCore/page/csp/ContentSecurityPolicyDirectiveList.cpp
++++ b/Source/WebCore/page/csp/ContentSecurityPolicyDirectiveList.cpp
+@@ -725,10 +725,8 @@ void ContentSecurityPolicyDirectiveList::addDirective(ParsedDirective&& directiv
+         setCSPDirective<ContentSecurityPolicySourceListDirective>(WTF::move(directive), m_imgSrc);
+     else if (directive.name == ContentSecurityPolicyDirectiveNames::fontSrc)
+         setCSPDirective<ContentSecurityPolicySourceListDirective>(WTF::move(directive), m_fontSrc);
+-#if ENABLE(APPLICATION_MANIFEST)
+     else if (directive.name == ContentSecurityPolicyDirectiveNames::manifestSrc)
+         setCSPDirective<ContentSecurityPolicySourceListDirective>(WTF::move(directive), m_manifestSrc);
+-#endif
+     else if (directive.name == ContentSecurityPolicyDirectiveNames::mediaSrc)
+         setCSPDirective<ContentSecurityPolicySourceListDirective>(WTF::move(directive), m_mediaSrc);
+     else if (directive.name == ContentSecurityPolicyDirectiveNames::connectSrc)

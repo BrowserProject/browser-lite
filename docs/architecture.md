@@ -981,7 +981,8 @@ fetch metadata. Not like WebKitGTK: OpenSSL's extension order and point formats 
 no TLS 1.0 and 1.1 and no `http/1.0` in ALPN, no RFC 7540 priority in HEADERS frames (nghttp2
 dropped it), on HTTP/1.1 `Host` first and `Connection` last (curl); the TCP/IP fingerprint is
 the relay's. All loaders share one request path (`LoaderStrategy.cpp`: cookies, at most 20
-redirects, CORS and CSP for pings). On a browsing context group switch, WebCore resolves the
+redirects, CORS and CSP for pings). WebCore parses the CSP directive `manifest-src`
+even without application manifest loading (#1130). On a browsing context group switch, WebCore resolves the
 incoming Cross-Origin-Opener-Policy report against the response's Reporting-Endpoints before
 the new document exists (#1076). Whether a request is same-site for SameSite cookies comes from
 WebCore, for loads the engine starts itself from the engine, and a redirect over another site ends

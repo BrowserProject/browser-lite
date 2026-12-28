@@ -39,6 +39,9 @@ captured. Some final captures timed out.
    answer. A cache-only worker and an explicitly stopped test relay both worked immediately.
    One extra baseline with Playwright request interception aborted on a resource load
    while offline. The repeat substituting the old script at the test server succeeded.
+3. OpenStreetMap, MDN Document and GitHub sent a CSP with `manifest-src`. WebCore
+   reported it as unknown because the port does not fetch application manifests.
+   Patch 0470 parses its source list. A duplicate still gets a diagnostic.
 
 ## Open observations by affected site count
 
@@ -51,10 +54,6 @@ captured. Some final captures timed out.
   first paint. A second wheel moved the page on Thai, Chinese and Hebrew. On Arabic the
   host reported 625 while the document still reported zero in the sample. This does
   not establish lost input on an already visible article.
-- Three sites logged an unknown manifest-src directive. Load OpenStreetMap, MDN
-  Document or the GitHub repository and check the console. WebCore gates the
-  directive on APPLICATION_MANIFEST. No functional failure on these steps was
-  traced to the warning.
 - Two travel sites. Open Google Flights or Booking.com, dismiss optional overlays,
   type Paris, select the first matching result and open the calendar. On Flights
   the consent page blocked Lite and WebKit. Both native browsers selected December

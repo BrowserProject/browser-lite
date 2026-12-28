@@ -5,6 +5,7 @@ Where the project stands, what was measured, what is open. Numbers like #142 ref
 
 ## Compatibility checks of 2026-12-28
 
+- The CSP parser recognizes `manifest-src` (#1130). Application manifest loading stays off.
 - A Unicode regexp matches from the start of a surrogate pair even when `lastIndex` points at
   its second code unit (#1120). Legacy case-insensitive regexps recognize the eight pairs added
   in Unicode 16 and 17 (#1122).
