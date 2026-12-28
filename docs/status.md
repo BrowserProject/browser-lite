@@ -46,6 +46,37 @@ Moto G71, Galaxy S25, Pixel 9, macOS Safari, Windows Firefox, Chrome and Edge. I
   animated left its half blended picture in view (#909). A callback of a transition that removes its own
   frame ended the engine (#910). Found with test pages in Chromium, Firefox and WebKit, not on a device.
 
+## Animation and scrolling on phones (2026-12-28)
+
+On BrowserStack we ran the spinner with a shadow beside a blur (`filters` in
+`tests/core/damage-tiles-test.mjs`, #1028). The demo counted compositor frames with
+`framesShown`, which can run ahead of the display. The table gives the median fps and range of
+three 8 s runs per build, alternating after one pair to warm up.
+
+| Device | Before #1028 | After #1028 |
+| --- | --- | --- |
+| Moto G71 | 59.7 (59.7 to 59.9) | 59.9 (59.7 to 59.9) |
+| iPhone 15 | 62.5 (61.5 to 63.0) | 61.8 (61.5 to 62.0) |
+
+The demo had one tile canvas before and five after. Neither phone showed a clear gain in fps.
+Two builds that both included the filter change gave similar results, 59.9 and 59.7 on the Moto,
+62.1 and 61.9 on the iPhone.
+
+A separate page without network requests made 300 cards with a heading and 120 words each, read the body height,
+then scrolled 30 px per animation frame for 4 s. Three loads in the same engine after a restart.
+The page timed generation of the HTML, insertion and the forced layout in ms on the first load.
+The demo counted compositor frames from the start of scrolling until the page reported the end.
+
+| Device | Generate | Insert | Layout, first / second / third | Scrolling fps, first / second / third |
+| --- | --- | --- | --- | --- |
+| Moto G71 | 215 | 26 | 666 / 361 / 219 | 52.0 / 59.1 / 58.5 |
+| iPhone 15 | 64 | 7 | 168 / 34 / 48 | 58.2 / 59.6 / 59.6 |
+
+The first read of the body height cost most. On the iPhone in Safari itself the same page took
+2, 1 and 12 ms and got 60.2 animation callbacks per second. The longest interval between callbacks on the
+first scroll was 24 ms there, 57 ms in the engine and 187 ms on the Moto. One series each,
+without a site's network or scripts.
+
 ## Page loads on phones (2026-12-26)
 
 Recorded copies of pages, answered by a server behind the same relay and tunnel, as a first visit; the
