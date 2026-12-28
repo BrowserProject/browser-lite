@@ -1748,6 +1748,27 @@ start to the first compiled function than before this change).
 The differential check of #692: 500 generated programs (half with a GC every 50 allocations) and the
 253 programs of JSTests closest to these paths without a difference to the interpreter.
 
+Cold code (#1040 to #1042, 2026-12-28). In Chromium, constructing 400 functions of three
+bodies and calling each six times (`interp`) spent 60 % of the busy engine thread emitting
+modules and 16 % installing them. In the shell 79 % of the samples under the C loop were in
+`compileWarm`. Waiting for the second fire and counting calls per copy cut the 400
+functions' compiles in Chromium from 16441 to 115 over 90 rounds. Both runs reused
+modules on all but three compiles. V8 had to make a new instance each time.
+Median CPU time per round fell from 20.19 to 3.74 ms
+(six alternating measurements, 17 to 21 % of the original time). With 400 distinct bodies
+there was no clear saving, nor on `interp` immediately after them.
+
+One fresh function with 800 object initializers and updates (`cold`) spent 42 % parsing
+and 28 % generating bytecode in Chromium, 49 and 30 % under the C loop in the shell.
+Parsing a nested function with an array of 30000 identifiers took 3.25 ms before, 2.05 ms
+after and 3.13 ms with only the JIT changes. Moving a space from after each comma to
+before it bypasses #1041 (3.28 and 3.27 ms). The differences on `cold` (8.96 and 8.69 ms)
+and Vue initialization (16.21 and 15.76 ms) were within the spread of the runs. Across
+12 Octane tests in the shell, the geometric mean of paired median CPU ratios was 0.993
+(six rounds ranging from 0.950 to 1.027 on the server, two local series 1.02 and 1.03).
+In Chromium, inserting, checking and deleting 100 rows in Vue took 280 and 268 ms
+(eight alternating measurements, 256 to 288 and 248 to 288 ms).
+
 ## Phases
 
 1. Infrastructure: emitter, install, entry and tier-up hooks, functions without calls (loops,

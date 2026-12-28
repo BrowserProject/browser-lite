@@ -1136,15 +1136,24 @@ browser (Safari keeps Cmd+L, T and W for itself).
 
 ## Open: performance (by value)
 
-1. JavaScript of a page load. Copies of hot functions that run only once can inherit
-   a hot interpreter counter. The JIT now waits for a second fire on the copy and counts
-   calls from compiled code toward each fire per copy (#1040, #1042, [jit.md](jit.md)). In Chromium profiles of GitHub, Corriere and NDTV (2026-12-28),
-   JIT compilation and installation together took at most 1.6 % of the busy engine
-   thread. The effect is much larger for repeated `new Function` with the same bodies.
-   On those loads, parsing took 10 to 14 %, bytecode generation 6 %, linking 1 to 2 %,
-   the interpreter loop including its inline operations 1 to 7 %, property slow paths 1 to
-   4 % and GC 1 to 5 %. Single tokens ending an expression now take a shorter path in
-   both syntax checking and building the syntax tree (#1041).
+1. JavaScript of a page load. Chromium profiles before #1040 to #1042 (2026-12-28),
+   percent of busy engine thread samples by nearest matching frame. The interpreter
+   loop includes inline operations. Install includes V8 making the module and instance.
+   Background compilation is outside this thread.
+
+   | Load | Parse | Bytecode | Link | Loop | Property slow paths | Other slow paths | GC | JIT compile | Install |
+   | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+   | github.com | 13.9 | 6.3 | 0.7 | 1.5 | 1.1 | 1.4 | 1.5 | 0 | 0 |
+   | corriere.it | 13.6 | 5.8 | 1.4 | 3.9 | 3.8 | 6.6 | 2.3 | 0.5 | 0.3 |
+   | ndtv.com | 10.3 | 5.9 | 2.0 | 7.2 | 4.2 | 8.0 | 5.0 | 0.8 | 0.7 |
+   | msn.com | 22.2 | 12.6 | 3.0 | 9.9 | 3.4 | 8.8 | 2.7 | 2.6 | 0.7 |
+
+   Call and scope paths each took under 1 % on every load. Single tokens ending an
+   expression now take a shorter path in syntax checking and tree building (#1041).
+   The JIT waits for a second fire on a fresh copy of hot code and counts calls from
+   compiled code toward each fire per copy (#1040, #1042). The gain is clear for repeated
+   `new Function` with the same bodies. Its effect on loads is unknown
+   ([measurements](jit.md#measured)).
 
    Earlier, flat (2026-11-01, weather.com, 13 to 21 s of the engine thread):
    parse and bytecode 1.5 to 1.9 s (8 to 11 %), JS runtime about 2 s, interpreter slow paths 1.2
