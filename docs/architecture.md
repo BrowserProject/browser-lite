@@ -810,7 +810,8 @@ element untrusted drag events with the data and the page a point outside the vie
 there ends the page's drag with the drop effect (`bl_drag` phase 3, `drag-out.ts`, #534). Copy and cut and the page's `navigator.clipboard.writeText()` and `write()`
 put text and HTML on the engine's clipboard, which the host gets as the event `clipboard`
 (handler `clipboardWrite`; the async Clipboard API through `Pasteboard::writeCustomData`,
-patch 0100, #469). A single item with a PNG goes through `onEngineClipboardImage` instead
+patch 0100, #469). Copy and cut handlers that set several formats use the same path to send
+one item with both text and HTML (patch 0430, #1100). A single item with a PNG goes through `onEngineClipboardImage` instead
 (ABI 54, #724). WebCore decodes and encodes the PNG before the host receives it with the text
 and HTML of the same item. The host still decides whether the write is allowed. A page's `navigator.clipboard.read()` and `readText()` in a user activation ask
 the embedder asynchronously (patch 0150, `EditorClient::requestClipboardRead`): frames need the
@@ -1081,7 +1082,9 @@ document until the engine reports its icon (#615).
 (`bl_set_online`: the host's `navigator.onLine` and `transport.connected`, #158). The engine's
 `NetworkStateNotifier` (`platform/wasm/NetworkStateNotifierWasm.cpp`, patch 0008) takes the state
 without an event when its first listener comes, so only a real change of the host fires the events,
-never a read of `navigator.onLine` (#653).
+never a read of `navigator.onLine` (#653). Wisp checks its WebSockets on both host events
+(#1101). A network request can then fail and let a service worker use its cache even when a
+dead connection still looks open to the host.
 
 ## Storage
 

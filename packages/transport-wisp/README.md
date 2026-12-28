@@ -63,9 +63,9 @@ Behaviour:
 - Acknowledges what arrived, so a relay of `@browser-lite/server` keeps only about two round
   trips of data on the way and a small response does not queue behind large downloads
   ([PROTOCOL.md](PROTOCOL.md)); other Wisp servers ignore it.
-- Dead connections (sleep, network change, `online` event of the page) are detected with a probe
-  and replaced: with open streams after 10 s without a packet, also in the middle of a download.
-  Without open streams no timer runs.
+- With open streams, a relay silent for 10 s gets a probe. A host `offline` or `online` event
+  requests a probe immediately, even on idle connections. The transport gives the relay 5 s to
+  answer before replacing the connection (#1101). A probe waits for queued sends to drain.
 - A page cannot read the status of a refused WebSocket. `refused` therefore needs a server
   whose plain HTTP answer the page may read (same origin, or CORS), else the transport is only
   offline. Any HTTP server counts, so word the message of `refused` neutrally.

@@ -168,6 +168,12 @@ engine main had in the night before (WebKit 2.54.1), on two busy machines (load 
   same on both engines. The sites and the runs above come from the engine before #825, 5 rounds with
   the one after it agree.
 
+## Longer flows on 2026-12-28
+
+The [comparison with native WebKit and Chromium](flows.md) covers 107 flows and attempts.
+It led to one clipboard write for all formats of a selection (#1100) and a relay check
+on the host's offline event (#1101). The table records the checks before these fixes.
+
 ## Survey of 98 popular sites on 2026-12-27
 
 - 93 loaded, 4 showed only a bot check (codepen, sciencedirect, fandom, quora). www.ndtv.com did not
@@ -341,7 +347,8 @@ to 3.78 s on). The Guardian did not scroll in the cost run. The live runs did no
   (#754). On 2026-12-22 the whole suite in Firefox and half of it in Chromium showed no violation by
   the demo itself, only by two tests, since changed. WebKit 26.6 also lets `connect-src 'self'` open
   the relay of the same origin.
-- A relay link that goes silent during a download is noticed after 10 s and replaced. A server
+- A relay link that goes silent during a download is probed after 10 s, on a host network
+  change at once (#1101). A server
   that answers but accepts no connection is reported as `refused` instead of offline, without
   the reason, which a page cannot read (#755).
 - Engine downloads that break off are tried three times. After a failed start the demo offers
@@ -578,7 +585,7 @@ to 3.78 s on). The Guardian did not scroll in the cost run. The live runs did no
   a right click on one selects it and the menu offers up to 3 corrections and Add to dictionary
   (kept for every view and the next start), the preference `spellcheck` to turn it off (before,
   nothing was checked and the menu had no corrections, #624), clipboard with HTML and files
-  (#126), copy buttons of sites through `navigator.clipboard.writeText()` and `write()` (text
+  (#126), text and HTML together from copy and cut handlers (#1100), copy buttons of sites through `navigator.clipboard.writeText()` and `write()` (text
   and HTML, #469; before, the promise resolved and nothing reached the clipboard), Paste buttons
   of sites through `navigator.clipboard.readText()` and `read()` after Chrome's question (text,
   HTML and PNG, frames with `allow="clipboard-read"`, #587; before, both rejected at once with

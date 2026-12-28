@@ -302,3 +302,29 @@ test('a stream takes an open WebSocket before one that still connects', async (t
   await settle();
   assert.deepEqual(events, ['open', 'open']);
 });
+
+test('host offline probes open links at once and keeps the ones that answer', async (t) => {
+  const host = new EventTarget();
+  globalThis.addEventListener = host.addEventListener.bind(host);
+  globalThis.removeEventListener = host.removeEventListener.bind(host);
+  try {
+    const { transport, sockets } = await severalOpen(t, 2);
+    const closed = [];
+    for (const port of [80, 443])
+      transport.openTCP('example.org', port).onclose = (reason) => closed.push([port, reason]);
+    await settle();
+    host.dispatchEvent(new Event('offline'));
+    for (const socket of sockets)
+      assert.deepEqual([...socket.packets.at(-1)], [1, 2, 0, 0, 0, 1, 0, 0]);
+    sockets[1].receive(Uint8Array.of(4, 2, 0, 0, 0, 0x41).buffer);
+    t.mock.timers.tick(4999);
+    assert.deepEqual(closed, []);
+    t.mock.timers.tick(1);
+    assert.deepEqual(closed, [[80, 'transport-down']]);
+    assert.equal(transport.connected, true);
+    transport.close();
+  } finally {
+    delete globalThis.addEventListener;
+    delete globalThis.removeEventListener;
+  }
+});

@@ -214,7 +214,7 @@ ran before the messages of ports and workers posted before its deadline) comes a
     (polyfills and host bridge),
     `UserContent.cpp` (scripts and CSS of the host's extensions, isolated worlds),
     `WebRTCPolyfill.cpp`, `DeviceClients.cpp`, `Permissions.cpp`, `Gamepad.cpp`, `Speech.cpp`,
-    `PlatformStrategies.cpp` (PNG clipboard writes with text alternatives, #724),
+    `PlatformStrategies.cpp` (clipboard writes with text alternatives, #724, #1100),
     `HostClipboard.cpp` (the host clipboard on the engine clipboard: a paste, and a page's
     `navigator.clipboard.read()` after the permission `clipboard-read`, patch 0150),
     `PlatformResources.cpp` (WebCore's own images: broken image icon, text area corner)

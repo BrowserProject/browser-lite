@@ -1,0 +1,15 @@
+diff --git a/Source/WebCore/dom/DataTransfer.cpp b/Source/WebCore/dom/DataTransfer.cpp
+--- a/Source/WebCore/dom/DataTransfer.cpp
++++ b/Source/WebCore/dom/DataTransfer.cpp
+@@ -501,4 +501,11 @@
+     auto customData = staticPasteboard.takeCustomData();
++#if PLATFORM(WASM)
++    // The host replaces its clipboard on every write. Send all formats of a copy or cut together.
++    if (m_type == Type::CopyAndPaste) {
++        nativePasteboard.writeCustomData({ customData });
++        return;
++    }
++#endif
+     if (DeprecatedGlobalSettings::customPasteboardDataEnabled()) {
+         customData.setOrigin(m_originIdentifier);
+         nativePasteboard.writeCustomData({ customData });
