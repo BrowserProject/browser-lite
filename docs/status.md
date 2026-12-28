@@ -239,7 +239,7 @@ Real devices on BrowserStack, demo builds of the working tree:
   Tab moves the focus, bringing an element into view scrolls the page, and a real finger clicks once
   and opens the keyboard of a field.
   Orca can use browse keys from the first tree in Chromium (#1114) and skips the
-  painting canvases (#1115). See [open gaps](#open-features).
+  painting canvases (#1115). Tab after reading a heading enters the mirror again (#1118). See [open gaps](#open-features).
 - Shown wrong before, found by comparing 91 sites with Chromium: Pyodide 314 starts (#776, #810),
   arrows and mathematical symbols have glyphs (#777), focus rings follow rounded corners (#778),
   pages hide the clear button of a search field (#779), a slow web font counts as loading (#780),
@@ -2470,7 +2470,9 @@ browser (Safari keeps Cmd+L, T and W for itself).
   Payment Request, Web MIDI/USB/HID/Serial, WebXR.
 - Accessibility (#960): checked by the elements, axe-core and the browsers' own trees, not yet with a
   person and NVDA, JAWS, VoiceOver or TalkBack. Known gaps: text next to a link or a bold word is an
-  element of its own, so a screen reader that goes line by line stops at each; on hosts with a mouse
+  element of its own, so a screen reader that goes line by line can stop at each. Tab entering
+  from outside uses focusable nodes in tree order, so it can include a programmatically focusable
+  element with negative tabindex or miss the positive tabindex order of the page. Also, on hosts with a mouse
   the elements take no pointer, so reading what is under it finds the canvas; an element that a
   scroll box inside the page hides comes into view with a press or the focus, not while reading;
   `Element.ariaNotify()`, spelling errors, text selected outside fields and the addresses of links

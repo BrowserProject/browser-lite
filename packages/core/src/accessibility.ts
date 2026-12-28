@@ -163,7 +163,10 @@ export function attributesOf(node: TreeNode, idOf: (node: number) => string): Ma
   }
   if (typeof node.lang === 'string' && /^[A-Za-z0-9-]{1,35}$/.test(node.lang))
     attributes.set('lang', node.lang);
-  if (node.focusable === true) attributes.set('tabindex', '-1');
+  // Reading a heading can leave focus on the host body. The next Tab starts at the
+  // reading cursor in the mirror, before the page gets keys again.
+  if (node.focusable === true)
+    attributes.set('tabindex', role === 'document' || node.disabled === true ? '-1' : '0');
   return attributes;
 }
 

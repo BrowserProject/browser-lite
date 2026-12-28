@@ -452,6 +452,16 @@ await equal(
     ) <= 1,
   true,
 );
+// Like Orca reading a heading with h: the caret is there, the host has no focused element.
+await by('heading', 'The part below').evaluate((heading) => {
+  heading.tabIndex = -1;
+  heading.focus();
+  heading.blur();
+  getSelection().collapse(heading.firstChild, 0);
+});
+await tab.keyboard.press('Tab');
+await equal('Tab after reading a heading reaches the next button', focused, 'button Far button');
+await equal('also in the page', () => page('document.activeElement.id'), 'far');
 await press(by('button', 'Far button'));
 await equal('and takes a press', events, ['far']);
 await press(by('link', 'Down'));
