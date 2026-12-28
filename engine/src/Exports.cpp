@@ -1325,9 +1325,11 @@ static void printMemoryReport(int full)
     }
     struct mallinfo info = mallinfo();
     auto& cache = WebCore::MemoryCache::singleton();
-    printf("[memory] malloc used %zu MB, free %zu MB, JS heap %zu MB (capacity %zu MB), documents %u, cache %u KB\n",
+    unsigned codeBlocks = 0;
+    vm.heap.forEachCodeBlock([&](JSC::CodeBlock*) { ++codeBlocks; });
+    printf("[memory] malloc used %zu MB, free %zu MB, JS heap %zu MB (capacity %zu MB), documents %u, cache %u KB, code blocks %u\n",
         static_cast<size_t>(info.uordblks) >> 20, static_cast<size_t>(info.fordblks) >> 20,
-        vm.heap.size() >> 20, vm.heap.capacity() >> 20, WebCore::Document::allDocumentsMap().size(), cache.size() >> 10);
+        vm.heap.size() >> 20, vm.heap.capacity() >> 20, WebCore::Document::allDocumentsMap().size(), cache.size() >> 10, codeBlocks);
     auto statistics = cache.getStatistics();
     printf("[memory]   cache images %d (%d KB, decoded %d KB), scripts %d KB, CSS %d KB, fonts %d KB\n",
         statistics.images.count, statistics.images.size >> 10, statistics.images.decodedSize >> 10,

@@ -1435,7 +1435,8 @@ the back/forward cache (of up to 3) unless memory is short (`critical` below): b
 longer runs, and back to a page loaded again showed its top until its load was complete (#451,
 `tests/core/back-cache-test.mjs`). JSC drops strong references to cached bytecode at every
 release and whenever a view closes or commits a new main document (patch 0102, #475).
-Live functions keep their code (`tests/core/memory-release-test.mjs`). During a navigation
+Live functions keep their code. `tests/core/memory-release-test.mjs` counts linked code blocks
+before and after calling them with `bl_memory_report(0)`, which runs no GC (#1202). During a navigation
 the VM may still find live blocks by source text (patch 0490, #1152).
 A document drops cached `querySelectorAll` lists at its last reference, including those
 of detached subtrees whose nodes would otherwise keep it alive (patch 0400). When views close, a full GC collects what their pages

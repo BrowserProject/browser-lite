@@ -236,6 +236,11 @@ The runs do not establish the cause of every failure. In `damage` one comparison
 input differed from the full frame in the blurred box by at most two levels per channel
 (4420 pixels).
 
+Under load in Firefox, 3000 calls after a normal release took 56 ms (warm 13 ms,
+cold 1874 ms). The old check failed above 46 ms. Counting linked code blocks (#1202)
+in Chromium and Firefox gave 3014 both before and after the calls. Under pressure
+both went from zero to 3001.
+
 ## Long sessions on Linux (2026-12-28)
 
 The core test host kept a blob URL for every favicon. In Chromium and Firefox the favicon

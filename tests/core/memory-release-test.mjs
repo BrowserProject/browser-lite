@@ -2,7 +2,8 @@
 // of malloc by 32 MB releases caches like memory pressure, but keeps the compiled JS of the pages
 // (patch 0088): functions that ran before the release do not need their bytecode built again. Only
 // when memory is short (here the malloc area full above BL_MEMORY_PRESSURE_MB: the page holds what
-// malloc grew by) does the release take the code too, and the first calls after it cost as much as the very first ones. The code of pages
+// malloc grew by) does the release take the code too, and the next calls rebuild it. Count JSC code
+// blocks before and after the calls to exclude delays on a busy host. The code of pages
 // and frames that are gone goes: a view that leaves its page and every release drop JSC's code
 // cache, which held the bytecode and the sources of every script evaluated (patch 0102). The
 // threshold comes from the host: 512 MB with 8 GB of memory or more, else 192 MB. A release due
@@ -91,7 +92,16 @@ const browser = await launch();
 const QUIET_MS = 3000;
 const quiet = (page) => page.waitForTimeout(QUIET_MS + 500);
 
-// Times of the first calls, the next ones and the first ones after an automatic release
+// Report 0 counts linked code blocks without a GC that could drop them itself.
+async function codeBlocks(page) {
+  const line = page.waitForEvent('console', {
+    predicate: (message) => /\[memory\] malloc used/.test(message.text()),
+    timeout: 60000,
+  });
+  await page.evaluate(() => window.blTest.memory(0));
+  return Number(/code blocks (\d+)/.exec((await line).text())?.[1]);
+}
+
 async function measure(label, env) {
   const page = await browser.newPage();
   const results = collect(page);
@@ -99,12 +109,15 @@ async function measure(label, env) {
     `${label}: host page starts`,
     await openHost(page, stack.app({ url: siteURL, log: '1', env })),
   );
-  const cold = parseFloat(await results.wait('cold'));
+  const [cold, sum] = (await results.wait('cold')).split('/').map(Number);
   const run = async (name) => {
     await page.evaluate((name) => window.blTest.eval(`run('${name}')`), name);
-    return parseFloat(await results.wait(name));
+    const [elapsed, value] = (await results.wait(name)).split('/').map(Number);
+    check(`${label}: ${name} gives the same sum`, value === sum);
+    return elapsed;
   };
   const warm = Math.min(await run('warm1'), await run('warm2'));
+  const initial = await codeBlocks(page);
   await quiet(page);
   const released = () => results.logs.filter((line) => line.includes('Memory released')).length;
   const before = released();
@@ -114,9 +127,12 @@ async function measure(label, env) {
     await page.waitForTimeout(200);
   }
   const lines = results.logs.filter((line) => line.includes('Memory released')).slice(before);
+  const remaining = await codeBlocks(page);
   const after = await run('after');
+  const called = await codeBlocks(page);
   await page.close();
-  return { cold, warm, after, lines };
+  const detail = `code blocks ${initial} -> ${remaining} -> ${called}, cold ${cold} ms, warm ${warm} ms, after ${after} ms`;
+  return { cold, warm, initial, remaining, called, detail, lines };
 }
 
 // The release starts at 64 MB, memory is short only from 4 GB (never here)
@@ -132,9 +148,9 @@ check(
   kept.lines.join(' | '),
 );
 check(
-  'after the release the functions run like before it',
-  kept.after <= kept.warm * 2 + 20,
-  `cold ${kept.cold} ms, warm ${kept.warm} ms, after the release ${kept.after} ms`,
+  'the release keeps the code of all the functions',
+  kept.initial >= FUNCTIONS && kept.remaining >= FUNCTIONS && kept.called === kept.remaining,
+  kept.detail,
 );
 
 // Above the budget from 64 MB on with the area full: the release deletes the code as under
@@ -145,12 +161,12 @@ check(
   short.lines.some((line) => line.includes('with the JS code')),
   short.lines.join(' | '),
 );
-// Clearly slower than warm (without the release about as fast, at most warm); less than cold,
-// the sources stay, and cold varies a lot on a busy machine
 check(
   'after it the first calls build the bytecode again',
-  short.after > short.warm * 2 + 5,
-  `cold ${short.cold} ms, warm ${short.warm} ms, after the release ${short.after} ms`,
+  short.initial >= FUNCTIONS &&
+    short.remaining < FUNCTIONS &&
+    short.called >= short.remaining + FUNCTIONS,
+  short.detail,
 );
 
 // Code of what is gone: JSC's code cache held the bytecode and the sources of every script
