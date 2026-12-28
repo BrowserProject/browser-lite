@@ -1637,6 +1637,8 @@ after resizing and the complex text page were byte identical.
 
 ### Compiling the first page (2026-12-28)
 
+For the follow-up on next71 see the [large functions by page and compiler tier](first-page.md).
+
 On next67 the first height read of the cards in Chromium at 4 times CPU throttling
 spent 39 of 163 engine thread CPU ms in 875 lazy compilations, the second 0 of 63.
 After the idle warm-up (#932) another first read spent 0.46 of 49 ms in 18.
