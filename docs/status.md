@@ -1134,11 +1134,19 @@ Wikipedia after about 2 s, an article after 1 s, back at once; rotating re-laid 
 (#336). macOS Safari 26 and Windows 11 Firefox: tabs, find, zoom and downloads like a desktop
 browser (Safari keeps Cmd+L, T and W for itself).
 
-## Grid layout (2026-12-28)
+## Layout and HTML parsing (2026-12-28)
 
-- Measuring the intrinsic width of nested grids repeated the work of the next level for each
-  width. Patch 0380 shares the two measurements within a single sizing pass (#1050).
-- An item near the end of a long grid no longer scans all earlier content-sized tracks (#1051).
+- Changing the innermost width of 14 nested auto grids took 24561 intrinsic grid width
+  computations, now 92. One style resolution, one layout and 27 grid layouts either way.
+  Both widths use the same measurement within a sizing pass (#1050).
+- Laying out 8500 items in the last rows of a grid of 32000 auto rows took 485 ms of CPU
+  time, now 147 ms. An item no longer scans all earlier content-sized tracks (#1051).
+- Copying runs of script and raw text with SIMD (#1052) cut the time to parse 64 KiB of
+  inline scripts from corriere.it as one inert script from 1.63 to 0.68 ms.
+
+CPU times are medians of three alternating runs in Node on a shared machine. The grid took
+463 to 494 and 130 to 158 ms. For the script each run used the median of seven batches,
+1.62 to 1.74 and 0.45 to 0.72 ms. These measure fixed work, not page load time.
 
 ## Open: performance (by value)
 
