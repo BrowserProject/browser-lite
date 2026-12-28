@@ -202,7 +202,8 @@ select popup) are in the same sheet.
   errors", on by default (`preferences.spellcheck`).
   Screen reader support is off until the user turns it on here or with the hidden button before
   the page that only a screen reader sees (`accessibility` 'auto'); it stays on for the next start.
-- **Tabs**: tabs share the width of the strip down to a minimum, then it scrolls like in Chrome
+- **Tabs**: Left, Right, Home and End select a tab when the strip has keyboard focus.
+  The close and sound buttons are separate from its named tabs (#1116). Tabs share the width of the strip down to a minimum, then it scrolls like in Chrome
   and Firefox: the active tab stays fully in view when it becomes active (also a new tab, Ctrl+1
   to 9, Ctrl+Tab) and whenever a tab or the strip changes size, a strip the user scrolled stays
   put otherwise, and the vertical mouse wheel scrolls it sideways (`tab-strip.ts`, #542); narrow tabs

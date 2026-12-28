@@ -118,6 +118,41 @@ for (const name of ['b', 'c', 'd']) {
 }
 check('four tabs', await orderIs('ABCD'), await order());
 
+// The tablist has one tab stop, arrow keys wrap, and a screen reader can activate a tab
+// with a click that has no preceding mouse press.
+const selected = () =>
+  page
+    .getByRole('tab', { selected: true })
+    .evaluate((tab) => [
+      tab.getAttribute('aria-label'),
+      tab === document.activeElement,
+      tab.tabIndex,
+    ]);
+await page.locator('#new-tab').focus();
+await page.keyboard.press('Shift+Tab');
+await page.keyboard.press('Shift+Tab');
+check('the selected tab is a tab stop before Close', (await selected()).join() === 'D,true,0');
+await page.keyboard.press('ArrowRight');
+check('Right wraps to the first tab with focus', (await selected()).join() === 'A,true,0');
+await page.keyboard.press('End');
+check('End moves to the last tab', (await selected()).join() === 'D,true,0');
+await page.getByRole('tab', { name: 'B', exact: true }).evaluate((tab) => tab.click());
+check('click without a mouse selects B', await activeIs('B'));
+const tabList = page.getByRole('tablist', { name: 'Tabs' });
+check(
+  'the tablist owns the tabs in strip order without their other buttons',
+  (await tabList.evaluate((list) =>
+    list
+      .getAttribute('aria-owns')
+      .split(' ')
+      .map((id) => {
+        const tab = document.getElementById(id);
+        return tab.querySelector('button') ? '?' : tab.getAttribute('aria-label');
+      })
+      .join(''),
+  )) === 'ABCD',
+);
+
 // A click without movement only activates
 const c = await box('C');
 await page.mouse.click(c.x + c.width / 2, c.y + c.height / 2);

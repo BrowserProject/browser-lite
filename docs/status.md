@@ -225,6 +225,7 @@ Real devices on BrowserStack, demo builds of the working tree:
 - The demo exposes its address suggestions and keyboard selection as a combobox (#1110).
   Escape from the menu or a panel returns focus to its button (#1111). Tab reaches the
   controls beside the address also in the compact layout (#1112). The menu announces zoom in its Zoom group (#1113).
+  The tab strip has named tabs with arrow key navigation and separate buttons (#1116).
 - Screen readers and other assistive technology get the pages once their user turned the support on
   (#960 to #965): headings, landmarks, links, lists, tables, fields, widgets, dialogs, live regions
   and frames, with the focus, the caret, presses and scrolling in both directions. Roles, names and

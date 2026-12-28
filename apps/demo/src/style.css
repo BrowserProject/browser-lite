@@ -364,6 +364,9 @@ svg.favicon {
   height: 42px;
   padding: 0 var(--space-2) 0 0;
 }
+#tab-selectors {
+  position: absolute;
+}
 #tab-list {
   display: flex;
   flex: 0 1 auto;
@@ -453,6 +456,21 @@ svg.favicon {
     display: none;
   }
 }
+.tab [role="tab"] {
+  display: flex;
+  align-items: center;
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  gap: var(--space-2);
+}
+.tab:has([role="tab"]:focus-visible) {
+  outline: 2px solid var(--primary);
+  outline-offset: -2px;
+}
+.tab [role="tab"]:focus-visible {
+  outline: none;
+}
 .tab .icon {
   display: inline-grid;
   flex: none;
@@ -489,8 +507,8 @@ svg.favicon {
   display: inline-grid;
   place-items: center;
   flex: none;
-  width: 22px;
-  height: 22px;
+  width: 24px;
+  height: 24px;
   padding: 0;
   border-radius: 50%;
   color: inherit;
@@ -521,6 +539,11 @@ svg.favicon {
   .tab .title,
   .tab.active .icon {
     display: none;
+  }
+  .tab.active [role="tab"] {
+    position: absolute;
+    inset: 0;
+    z-index: -1;
   }
   .tab .icon,
   .tab .close {
