@@ -1774,6 +1774,116 @@ and Vue initialization (16.21 and 15.76 ms) were within the spread of the runs. 
 In Chromium, inserting, checking and deleting 100 rows in Vue took 280 and 268 ms
 (eight alternating measurements, 256 to 288 and 248 to 288 ms).
 
+### Slow paths during a load
+
+Chromium, 2026-12-28, #1230. Replayed 791 responses recorded from public GETs
+on the five home pages. A fresh next75 engine per load after warm-up, until less
+than 25 ms of engine CPU in half a second from 1 s after load, or 3 s after load.
+The wait for load ended at 30 s (16.5 s for NDTV, which never reached load).
+MSN served a shell with 14 scripts and no body text. One run with counters and
+one with CPU sampling. The latter also cut off 20min before load. Scripts,
+workers and timers ran live, so the runs need not do the same amount of work.
+
+Busy engine thread samples in percent, ranked by estimated total cost across
+the five traces (sample fraction times thread CPU). The nearest slow path wins.
+Stop at a new interpreter entry, a parser, bytecode generator, GC, WebCore or
+a getter call. Charging those frames to the enclosing access put named reads at
+6.6 % on GitHub, mostly layout. Sampling misses short calls and inlined code.
+
+| Path | NDTV | 20min | Corriere | GitHub | MSN |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| get_by_id | 1.41 | 2.13 | 1.34 | 0.45 | 1.07 |
+| enter | 0.87 | 1.53 | 0.37 | 0.06 | 0.07 |
+| replace | 1.13 | 1.07 | 0.45 | 0.02 | 0 |
+| default call | 1.00 | 0.62 | 0.75 | 0.13 | 0.34 |
+| put_by_id | 0.49 | 0.95 | 0.54 | 0.25 | 0.46 |
+| JSON.parse | 0.20 | 1.02 | 0.49 | 0.49 | 0.83 |
+| get_by_val | 0.64 | 0.58 | 0.33 | 0.04 | 0 |
+| put_by_val | 0.41 | 0.64 | 0.24 | 0.10 | 0.15 |
+| jtrue and jfalse | 0.16 | 0.31 | 0.08 | 0.01 | 0 |
+
+Approximate entries in C++ from interpreter / compiled code. Temporary counters
+around slow paths, runtime functions and the JIT helpers used a shared flag
+inside `runCompiled`, cleared in `CLoop::execute`. A helper may call another
+row. Concurrent workers can affect the split. Calls handled entirely in Wasm
+do not appear. The call and apply row counts entries to the builtins, excluding
+forwarded calls. Map and Set count prototype functions. Iterator paths include
+arrays, destructuring and other iterables. Public fields use ordinary property
+operations. Template objects are constants initialized at link time.
+
+| Path | NDTV | 20min | Corriere | GitHub | MSN |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| enter | 861365/0 | 2616132/0 | 438282/16 | 149001/0 | 5163/0 |
+| runCompiled | 161393/7589 | 885500/59473 | 115396/20 | 23764/3 | 0/0 |
+| call or construct helper | 0/7729 | 0/226972 | 19/12004 | 0/9603 | 0/0 |
+| varargs helper | 0/23841 | 0/149542 | 0/0 | 0/0 | 0/0 |
+| link, default | 47799/0 | 61818/0 | 36684/6 | 14188/0 | 1830/0 |
+| link, virtual or polymorphic | 2122/0 | 3167/0 | 1856/1 | 957/0 | 43/0 |
+| get_by_id | 247263/4 | 544322/324 | 167954/9 | 110143/9 | 3248/0 |
+| put_by_id | 103415/0 | 79135/1186 | 47769/358 | 67047/16404 | 1768/0 |
+| get_by_val | 159000/398 | 291182/4956 | 176231/1663 | 14250/0 | 695/0 |
+| put_by_val | 53885/286 | 116012/1113 | 33881/3 | 7372/0 | 99/0 |
+| resolve_scope | 77/0 | 13668/0 | 739/3 | 21/0 | 25/0 |
+| get_from_scope | 1820/14 | 19406/158 | 2659/4 | 758/0 | 183/0 |
+| jtrue and jfalse | 896241/0 | 896127/0 | 249424/1 | 68903/0 | 878/0 |
+| new_func and expressions | 97329/0 | 267255/1015 | 84050/24 | 56773/1 | 1735/0 |
+| lexical environment | 50813/0 | 171889/1078 | 34802/79 | 37343/8 | 512/0 |
+| new_object | 68772/95 | 317329/1836 | 144871/74 | 35803/3 | 1038/0 |
+| create_this | 42660/44 | 39731/297 | 9480/0 | 8145/2267 | 29/0 |
+| in_by_id | 330/0 | 17873/0 | 2711/0 | 2119/0 | 5/0 |
+| typeof and tests | 53750/0 | 125660/11 | 33687/1 | 2441/0 | 93/0 |
+| instanceof | 59686/0 | 76453/0 | 6387/1 | 143/0 | 64/0 |
+| spread and array with spread | 1739/0 | 9488/0 | 1435/0 | 666/2 | 26/0 |
+| iterator open | 975/0 | 17029/137 | 1021/357 | 10352/1538 | 47/0 |
+| iterator next | 2593/0 | 40496/102 | 2155/0 | 19865/1539 | 127/0 |
+| strcat | 114721/0 | 31629/606 | 2626/0 | 1059/0 | 208/0 |
+| private field writes | 2/0 | 19/0 | 42/0 | 97/0 | 0/0 |
+| async functions | 376/0 | 837/0 | 397/0 | 1015/0 | 40/0 |
+| microtasks | 1490/0 | 3025/0 | 2410/1 | 874/0 | 17/0 |
+| throw | 18/0 | 147/1 | 19/0 | 0/0 | 4/0 |
+| catch | 56/0 | 133/0 | 112/0 | 1/0 | 8/0 |
+| call and apply | 131/0 | 159/0 | 48/0 | 0/0 | 0/0 |
+| bind | 123/0 | 8428/0 | 490/0 | 3024/0 | 9/0 |
+| Object.keys | 2345/0 | 14110/2741 | 2585/0 | 396/0 | 10/0 |
+| Object.assign | 2198/0 | 15600/10390 | 96967/9157 | 1396/0 | 11/0 |
+| Object.defineProperty | 1883/0 | 7945/0 | 2076/4 | 11577/2546 | 68/0 |
+| JSON.parse | 237/0 | 1023/0 | 271/0 | 12/0 | 14/0 |
+| JSON.stringify | 197/0 | 551/0 | 170/0 | 37/0 | 10/0 |
+| RegExp.exec | 11519/789 | 17348/7896 | 590/0 | 1658/0 | 8/0 |
+| Map | 68788/64505 | 79153/179978 | 16160/0 | 3378/0 | 119/0 |
+| Set | 18834/3341 | 34536/104452 | 20739/47504 | 20679/23364 | 4/0 |
+
+Cache state at slow path entry across both tiers. First means the first miss
+seen at a metadata address. A different structure compares two successive
+misses there and can overlap either repeat row. The address counts are estimates
+because GC can reuse addresses. The default call checks the seen flag before
+linking. Block counts include interpreter entries that ran compiled code.
+
+| Path | NDTV | 20min | Corriere | GitHub | MSN |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Reads, first | 36065 | 63124 | 34304 | 29389 | 1890 |
+| Reads, repeat with cache | 73435 | 231411 | 96173 | 47254 | 138 |
+| Reads, repeat without cache | 137767 | 250111 | 37486 | 33509 | 1220 |
+| Reads, different structure | 31227 | 119244 | 54923 | 29592 | 133 |
+| Writes, first | 88187 | 53229 | 40821 | 23792 | 1580 |
+| Writes, repeat with cache | 3846 | 6380 | 3198 | 3726 | 11 |
+| Writes, repeat without cache | 11382 | 20712 | 4108 | 55933 | 177 |
+| Writes, different structure | 4269 | 8847 | 3522 | 7124 | 17 |
+| Writes, property added | 100608 | 70759 | 43091 | 79263 | 1549 |
+| Code blocks entered once | 2757 | 1802 | 5289 | 1630 | 280 |
+| Code blocks entered twice | 950 | 858 | 1198 | 208 | 60 |
+| Code blocks entered more often | 4393 | 6012 | 3648 | 806 | 133 |
+| Default call, seen flag clear | 33867 | 44156 | 27270 | 12143 | 1529 |
+| Default call, seen flag set | 13932 | 17662 | 9420 | 2045 | 301 |
+| VM entry | 50777 | 385823 | 83681 | 40837 | 320 |
+
+A second structure alone would miss much of this work. Among named lookups
+including length and iterator helpers, 20min had 224721 accessors and 124953
+absences, NDTV had 176764 inherited values. The cache of own values cannot
+hold a getter. Prototype caching waits for repeated hits. Of 13668 scope
+resolutions on 20min, 12964 were closure variables with var injection checks.
+On the other four sites together 696 of 865 were still unresolved.
+
 ## Phases
 
 1. Infrastructure: emitter, install, entry and tier-up hooks, functions without calls (loops,

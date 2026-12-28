@@ -1854,6 +1854,10 @@ ratios of median CPU times was 0.966. Style took 88.8 (74.4 to 106.6) and
    `new Function` with the same bodies. Its effect on loads is unknown
    ([measurements](jit.md#measured)).
 
+   [Slow paths during a load](jit.md#slow-paths-during-a-load) gives the counts
+   by site and tier on next75. Named reads took 0.45 to 2.13 % of the busy thread
+   after separating getters and layout, function entry 0.06 to 1.53 %.
+
    Bytecode reuse (2026-12-28, Chromium, next61). The former disk cache (#135,
    #139, #212 to #215) included lazy functions. `updateCache` kept call and
    construct blocks of known functions until the write 5 s after load. Encoding
