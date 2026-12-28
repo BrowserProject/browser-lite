@@ -283,7 +283,9 @@ while waiting for that thread (a new thread, `MAIN_THREAD_EM_ASM`).
 The browser lifetime signal cancels outstanding engine fetches and deferred timers. Chunks
 compiled after shutdown cannot reach the replacement engine (#729). Storage preparation
 owns its lock until the profile hook settles and then either releases it on a failed start
-or passes it to the live browser (#730).
+or passes it to the live browser (#730). The profile splits the open response into one
+buffer per file before writing it to OPFS. WebKit can write the entire underlying buffer
+of a typed array even when the array only spans a few bytes (#1282).
 
 Every thread instantiates `engine.wasm` itself. A split engine (#238) has the code that the
 start and common pages do not run in chunks `engine.deferred-<n>.wasm`: the core compiles them

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { beforeEach, test } from 'node:test';
 import { createProfile, statusTexts } from '../dist/index.js';
-import { FakeDir } from './fake-fs.mjs';
+import { FakeDir, FakeFile } from './fake-fs.mjs';
 import { FakeServer } from './fake-server.mjs';
 
 // Memory localStorage shared by the client instances of one test (like one origin)
@@ -80,6 +80,23 @@ test('beforeStart puts the server profile into the directory', async () => {
   assert.deepEqual(profile.prefs('bookmarks'), [{ url: 'https://a.com' }]);
   assert.equal(profile.prefs('settings'), undefined, 'null on the server reads as undefined');
   assert.match(server.device, / on /);
+});
+
+test('a host writing whole buffers gets only the bytes of each profile file', async (t) => {
+  const create = FakeFile.prototype.createWritable;
+  t.mock.method(FakeFile.prototype, 'createWritable', async function () {
+    const stream = await create.call(this);
+    const write = stream.write;
+    stream.write = (data) => write(ArrayBuffer.isView(data) ? data.buffer : data);
+    return stream;
+  });
+  const db = 'indexeddb/v1/https_a.com_0/db/IndexedDB.sqlite3';
+  server.files.set('cookies.db', new TextEncoder().encode('cookies'));
+  server.files.set(db, new TextEncoder().encode('notes'));
+  const dir = new FakeDir();
+  await open().beforeStart(dir);
+  assert.equal(dir.text('cookies.db'), 'cookies');
+  assert.equal(dir.text(db), 'notes');
 });
 
 test('methods work unbound', async () => {

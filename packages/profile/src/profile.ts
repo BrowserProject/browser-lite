@@ -417,7 +417,7 @@ class ProfileClient implements Profile {
     );
     for (const file of files) {
       if (keep.has(unitOf(file.path))) continue;
-      const written = await writeFile(top, file.path, file.data as Uint8Array<ArrayBuffer>);
+      const written = await writeFile(top, file.path, file.data);
       stamps[file.path] = [written.size, written.lastModified];
     }
     await writeFile(top, MARKER, head.id);
