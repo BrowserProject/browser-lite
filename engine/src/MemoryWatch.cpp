@@ -367,6 +367,11 @@ static constexpr Seconds closedViewsQuietTime = 1_s;
 // How often the collection checks again while the user works in a visible view
 static constexpr Seconds closedViewsCheckInterval = 250_ms;
 
+// When the collection freed next to nothing it runs once more after this time
+static constexpr Seconds closedViewsRepeatTime = 5_s;
+// The size of the JS heap before the first collection after a view closed, 0 before it ran
+static size_t s_heapBeforeCollection;
+
 static void collectClosedViews();
 
 static RunLoop::Timer& closedViewsTimer()
@@ -385,6 +390,15 @@ static void collectClosedViews()
     }
     auto& vm = WebCore::commonVM();
     JSC::JSLockHolder lock(vm);
+    // An old pointer on a stack or in a register can keep a whole page through the one collection, and
+    // without allocations the next one is minutes away
+    if (s_heapBeforeCollection) {
+        if (vm.heap.sizeAfterLastFullCollection() < s_heapBeforeCollection / 10 * 9)
+            return;
+    } else {
+        s_heapBeforeCollection = std::max<size_t>(vm.heap.sizeAfterLastFullCollection(), 1);
+        closedViewsTimer().startOneShot(closedViewsRepeatTime);
+    }
     // heap.size() is expensive, only for the debug output
     if (debugEnabled())
         debugLog("Collecting the garbage of closed views (JS heap %zu MB)", vm.heap.size() >> 20);
@@ -395,6 +409,7 @@ static void collectClosedViews()
 void viewClosed()
 {
     JSC::clearCodeCache(WebCore::commonVM());
+    s_heapBeforeCollection = 0;
     closedViewsTimer().startOneShot(closedViewsQuietTime);
 }
 
