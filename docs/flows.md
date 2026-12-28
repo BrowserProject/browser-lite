@@ -43,11 +43,12 @@ captured. Some final captures timed out.
    reported it as unknown because the port does not fetch application manifests.
    Patch 0470 parses its source list. A duplicate still gets a diagnostic.
 4. Space left the direct MDN MP4 and MP3 playing with the body focused. The original
-   check accepted ended playback too. In a local comparison with a generated WAV and
-   WebM, Chromium paused both and changed volume by 0.05. On the 30 s WAV the arrows
-   sought by 0.30 s. Playwright WebKitGTK downloaded the WAV and did not change the
-   WebM's paused flag or volume. Its clock stalled, so seeking was inconclusive.
-   With #1131 the engine passed the same pause, volume and WAV seek checks.
+   check accepted ended playback too. Repeat with looping playback, checking for
+   paused and not ended. With #1131 both paused on Space, Up and Down changed volume
+   by 0.05 and Right and Left sought by 0.051 s on the MP4 and 0.021 s on the MP3,
+   matching Chromium. Playwright WebKitGTK downloaded both files and a generated
+   WAV. It played a generated WebM but did not change its paused flag or volume.
+   Its clock stalled, so seeking was inconclusive.
 5. [Wikipedia search](#wikipedia-search). Insert the city in local script on the
    home page, wait 700 ms and press Enter. Wheel 625 px at (630,550) as soon as
    the heading matches and the body has over 800 characters. Seven hosts missed
