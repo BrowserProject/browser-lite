@@ -76,6 +76,9 @@ numbers are in decisions 931 to 933, 953, 954 and 966 to 969.
   phone.
 - Fixed since: with the warm-up on and `engine.compositing: false`, the first CPU frame could
   take the view canvas before GPU setup and keep it on the CPU until the view closed (#1080).
+  Chromium fell back in 5 of 12 starts and then none of 12, Firefox in neither set. With an
+  800 ms delay before attachment both took the 2D context in all three starts and after the
+  fix the bitmap renderer in all three.
 - Open: a page that called `querySelectorAll` on an element outside its document keeps that document
   after it is left, until the next memory release (`Document::m_querySelectorAllResults`). Found with the
   warm-up, which clears it for its own page.
@@ -108,7 +111,10 @@ a cached engine. Software graphics, no Apple devices.
   #1084. Before it stopped too early in all five runs.
 - Host keydown to page keydown, median of 15, wall ms at 1 ms resolution. Right after first
   paint 1, 885 and 178 ms (Firefox 167 to 1197). A second burst after 1.2 s, 50 ms apart,
-  took 0, 1 and 1 ms. The first keys could wait for deferred code (#1089).
+  took 0, 1 and 1 ms. The first keys could wait for deferred code (#1089). In a further
+  three rounds alternating the original split with one including the keyboard recording, the
+  first burst in Firefox went from 292 to 388 ms to 1 ms in each run, WebKit from 183 to
+  399 ms to 0 or 1 ms. Chromium stayed at 0 or 1 ms.
 
 ## WebGL on phones (2026-12-26)
 
