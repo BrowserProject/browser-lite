@@ -338,6 +338,11 @@ page (#227).
   databases in the localStorage of your origin (`<ns>-commits`) until the next start with that
   namespace: at most 700,000 characters of the about 5 million a browser gives an origin. Leave that
   much free; without room for them only the changes of the last moment are lost (#906).
+- `browser.storage.clearSiteData(url)` takes an absolute HTTP(S) URL. It queues the equivalent of
+  `Clear-Site-Data: "*"` on a top-level page of that origin. This includes session and local storage,
+  IndexedDB, Cache API, OPFS, service workers, HTTP and page caches. Cookies go for the whole
+  registrable domain. Storage in another top site's partition stays, as do permissions and
+  history. Open pages can write again immediately. It does not wait for disk or profile sync.
 - `clearStorage(namespace)` deletes the OPFS directory, all Cache API caches and `<ns>-commits` of a
   namespace; it throws `storage-locked` while a browser uses it. `browser.storage.clearCaches()` empties
   only the HTTP cache.
@@ -372,7 +377,9 @@ never asks for this kind, the browser UI offers it (the demo: an icon in the add
 A link clicked with Ctrl/Cmd, the middle button or Shift (with a user gesture) leaves the page
 where it is and sends the view event `open-tab` with its `url` and a `disposition` like Chrome's:
 `background` (Ctrl/Cmd or middle), `foreground` (with Shift as well) or `window` (Shift alone).
-The host opens it; without windows, a tab in front fits `window` (the demo does this).
+Use `browser.createView({ url, linkSource: view })` for links, also from the context menu, to
+apply the source page's SameSite cookie rules. Without windows, a tab in front fits `window`.
+Save the full history entries including `sameSite` to keep the same rules on restore.
 
 HTTP authentication (401 with Basic or Digest) goes to the `authenticate` handler (default:
 cancel, the page shows the 401 response), like Chrome only for the main frame and same origin

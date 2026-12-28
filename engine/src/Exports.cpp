@@ -30,6 +30,7 @@
 #include "ScreenGeometry.h"
 #include "Scrollbars.h"
 #include "ScrollingWasm.h"
+#include "SiteData.h"
 #include "Speech.h"
 #include "Spelling.h"
 #include "Storage.h"
@@ -262,13 +263,13 @@ EMSCRIPTEN_KEEPALIVE void bl_destroy_view(int id)
     });
 }
 
-EMSCRIPTEN_KEEPALIVE void bl_load_url(int id, char* url)
+EMSCRIPTEN_KEEPALIVE void bl_load_url(int id, char* url, int linkSource)
 {
     String address = takeString(url);
     auto request = userNavigationRequested(id, address);
-    withNavigation(id, request, [address = WTF::move(address)](WebView& view) {
+    withNavigation(id, request, [linkSource, address = WTF::move(address)](WebView& view) {
         debugLog("bl_load_url %s", address.utf8().data());
-        view.loadURL(address);
+        view.loadURL(address, linkSource);
     });
 }
 
@@ -1023,6 +1024,13 @@ EMSCRIPTEN_KEEPALIVE void bl_remove_path(char* path)
             FileSystem::deleteNonEmptyDirectory(path);
         else
             FileSystem::deleteFile(path);
+    });
+}
+
+EMSCRIPTEN_KEEPALIVE void bl_clear_site_data(char* origin)
+{
+    runOnEngineThread([origin = takeString(origin)] {
+        clearSiteData(URL { origin });
     });
 }
 

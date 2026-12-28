@@ -1,0 +1,78 @@
+diff --git a/Source/WebCore/loader/CrossOriginOpenerPolicy.cpp b/Source/WebCore/loader/CrossOriginOpenerPolicy.cpp
+index 0c5f32c..3925f29 100644
+--- a/Source/WebCore/loader/CrossOriginOpenerPolicy.cpp
++++ b/Source/WebCore/loader/CrossOriginOpenerPolicy.cpp
+@@ -37,6 +37,7 @@
+ #include "RFC8941.h"
+ #include "Report.h"
+ #include "ReportingClient.h"
++#include "ReportingScope.h"
+ #include "ResourceResponse.h"
+ #include "ScriptExecutionContext.h"
+ #include "SecurityPolicy.h"
+@@ -79,12 +80,19 @@ static ASCIILiteral crossOriginOpenerPolicyValueToEffectivePolicyString(CrossOri
+ }
+ 
+ // https://html.spec.whatwg.org/multipage/origin.html#coop-violation-navigation-to
+-static void sendViolationReportWhenNavigatingToCOOPResponse(ReportingClient& reportingClient, CrossOriginOpenerPolicy coop, COOPDisposition disposition, const URL& coopURL, const URL& previousResponseURL, const SecurityOrigin& coopOrigin, const SecurityOrigin& previousResponseOrigin, const String& referrer)
++static void sendViolationReportWhenNavigatingToCOOPResponse(ReportingClient& reportingClient, CrossOriginOpenerPolicy coop, COOPDisposition disposition, const ResourceResponse& response, const URL& previousResponseURL, const SecurityOrigin& coopOrigin, const SecurityOrigin& previousResponseOrigin, const String& referrer)
+ {
+     auto& endpoint = coop.reportingEndpointForDisposition(disposition);
+     if (endpoint.isEmpty())
+         return;
+ 
++    // The incoming document does not exist yet. Resolve its token against
++    // its own response, never the document this navigation is leaving.
++    auto& coopURL = response.url();
++    auto endpointURL = ReportingScope::parseReportingEndpointsFromHeader(response.httpHeaderField(HTTPHeaderName::ReportingEndpoints), coopURL).get(endpoint);
++    if (endpointURL.isEmpty())
++        return;
++
+     Ref report = Report::createReportFormDataForViolation("coop"_s, coopURL, reportingClient.httpUserAgent(), endpoint, [&](auto& body) {
+         body.setString("disposition"_s, disposition == COOPDisposition::Reporting ? "reporting"_s : "enforce"_s);
+         body.setString("effectivePolicy"_s, crossOriginOpenerPolicyValueToEffectivePolicyString(disposition == COOPDisposition::Reporting ? coop.reportOnlyValue : coop.value));
+@@ -92,7 +100,7 @@ static void sendViolationReportWhenNavigatingToCOOPResponse(ReportingClient& rep
+         body.setString("type"_s, "navigation-to-response"_s);
+         body.setString("referrer"_s, referrer);
+     });
+-    reportingClient.sendReportToEndpoints(coopURL, { }, singleElementSpan(endpoint), WTF::move(report), ViolationReportType::CrossOriginOpenerPolicy);
++    reportingClient.sendReportToEndpoints(coopURL, singleElementSpan(endpointURL), { }, WTF::move(report), ViolationReportType::CrossOriginOpenerPolicy);
+ }
+ 
+ // https://html.spec.whatwg.org/multipage/origin.html#coop-violation-navigation-from
+@@ -182,8 +190,9 @@ static std::pair<Ref<SecurityOrigin>, CrossOriginOpenerPolicy> computeResponseOr
+ }
+ 
+ // https://html.spec.whatwg.org/multipage/origin.html#coop-enforce
+-static CrossOriginOpenerPolicyEnforcementResult enforceResponseCrossOriginOpenerPolicy(ReportingClient& reportingClient, const CrossOriginOpenerPolicyEnforcementResult& currentCoopEnforcementResult, const URL& responseURL, SecurityOrigin& responseOrigin, const CrossOriginOpenerPolicy& responseCOOP, const String& referrer, bool isDisplayingInitialEmptyDocument)
++static CrossOriginOpenerPolicyEnforcementResult enforceResponseCrossOriginOpenerPolicy(ReportingClient& reportingClient, const CrossOriginOpenerPolicyEnforcementResult& currentCoopEnforcementResult, const ResourceResponse& response, SecurityOrigin& responseOrigin, const CrossOriginOpenerPolicy& responseCOOP, const String& referrer, bool isDisplayingInitialEmptyDocument)
+ {
++    auto& responseURL = response.url();
+     CrossOriginOpenerPolicyEnforcementResult newCOOPEnforcementResult = {
+         responseURL,
+         responseOrigin,
+@@ -195,13 +204,13 @@ static CrossOriginOpenerPolicyEnforcementResult enforceResponseCrossOriginOpener
+ 
+     if (coopValuesRequireBrowsingContextGroupSwitch(isDisplayingInitialEmptyDocument ? IsInitialAboutBlank::Yes : IsInitialAboutBlank::No, currentCoopEnforcementResult.crossOriginOpenerPolicy.value, currentCoopEnforcementResult.currentOrigin, responseCOOP.value, responseOrigin)) {
+         newCOOPEnforcementResult.needsBrowsingContextGroupSwitch = true;
+-        sendViolationReportWhenNavigatingToCOOPResponse(reportingClient, responseCOOP, COOPDisposition::Enforce, responseURL, currentCoopEnforcementResult.url, responseOrigin, currentCoopEnforcementResult.currentOrigin, referrer);
++        sendViolationReportWhenNavigatingToCOOPResponse(reportingClient, responseCOOP, COOPDisposition::Enforce, response, currentCoopEnforcementResult.url, responseOrigin, currentCoopEnforcementResult.currentOrigin, referrer);
+         sendViolationReportWhenNavigatingAwayFromCOOPResponse(reportingClient, currentCoopEnforcementResult.crossOriginOpenerPolicy, COOPDisposition::Enforce, currentCoopEnforcementResult.url, responseURL, currentCoopEnforcementResult.currentOrigin, responseOrigin, currentCoopEnforcementResult.isCurrentContextNavigationSource);
+     }
+ 
+     if (checkIfEnforcingReportOnlyCOOPWouldRequireBrowsingContextGroupSwitch(isDisplayingInitialEmptyDocument ? IsInitialAboutBlank::Yes : IsInitialAboutBlank::No, currentCoopEnforcementResult.crossOriginOpenerPolicy, currentCoopEnforcementResult.currentOrigin, responseCOOP, responseOrigin)) {
+         newCOOPEnforcementResult.needsBrowsingContextGroupSwitchDueToReportOnly = true;
+-        sendViolationReportWhenNavigatingToCOOPResponse(reportingClient, responseCOOP, COOPDisposition::Reporting, responseURL, currentCoopEnforcementResult.url, responseOrigin, currentCoopEnforcementResult.currentOrigin, referrer);
++        sendViolationReportWhenNavigatingToCOOPResponse(reportingClient, responseCOOP, COOPDisposition::Reporting, response, currentCoopEnforcementResult.url, responseOrigin, currentCoopEnforcementResult.currentOrigin, referrer);
+         sendViolationReportWhenNavigatingAwayFromCOOPResponse(reportingClient, currentCoopEnforcementResult.crossOriginOpenerPolicy, COOPDisposition::Reporting, currentCoopEnforcementResult.url, responseURL, currentCoopEnforcementResult.currentOrigin, responseOrigin, currentCoopEnforcementResult.isCurrentContextNavigationSource);
+     }
+ 
+@@ -286,7 +295,7 @@ std::optional<CrossOriginOpenerPolicyEnforcementResult> doCrossOriginOpenerHandl
+     if (responseCOOP.value != CrossOriginOpenerPolicyValue::UnsafeNone && !effectiveSandboxFlags.isEmpty())
+         return std::nullopt;
+ 
+-    return enforceResponseCrossOriginOpenerPolicy(reportingClient, currentCoopEnforcementResult, response.url(), responseOrigin, responseCOOP, referrer, isDisplayingInitialEmptyDocument);
++    return enforceResponseCrossOriginOpenerPolicy(reportingClient, currentCoopEnforcementResult, response, responseOrigin, responseCOOP, referrer, isDisplayingInitialEmptyDocument);
+ }
+ 
+ CrossOriginOpenerPolicyEnforcementResult CrossOriginOpenerPolicyEnforcementResult::from(const URL& currentURL, Ref<SecurityOrigin>&& currentOrigin, const CrossOriginOpenerPolicy& crossOriginOpenerPolicy, std::optional<NavigationRequester> requester, const URL& openerURL)

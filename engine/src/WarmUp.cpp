@@ -92,12 +92,8 @@ static void finish(const char* why)
     debugLog("[warm-up] %s: %u steps, %.0f ms (longest %.0f ms), %.0f ms after its start", why, state.steps, state.time.milliseconds(), state.longest.milliseconds(), (MonotonicTime::now() - state.start).milliseconds());
     state.step.clear();
     if (RefPtr page = std::exchange(state.page, nullptr)) {
-        if (RefPtr frame = page->localMainFrame()) {
-            // What querySelectorAll found in an element that was removed since would keep the document
-            if (RefPtr document = frame->document())
-                document->clearQuerySelectorAllResults();
+        if (RefPtr frame = page->localMainFrame())
             frame->loader().detachFromParent();
-        }
     }
 }
 

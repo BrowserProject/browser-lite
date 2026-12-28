@@ -95,8 +95,9 @@ export interface SessionHistory {
   /**
    * `scrollX`/`scrollY`: where the page of the entry was scrolled to (main frame, in pixels),
    * where it comes back to after `restoreHistory`; 0 when absent.
+   * `sameSite` records whether the original navigation was same-site for cookies. Defaults to true.
    */
-  entries: { url: string; title: string; scrollX?: number; scrollY?: number }[];
+  entries: { url: string; title: string; scrollX?: number; scrollY?: number; sameSite?: boolean }[];
 }
 
 /** Rectangle in CSS pixels relative to the view canvas. */
@@ -383,6 +384,11 @@ export interface BrowserStorage {
    * core takes care of the last changes itself.
    */
   flush(waitMs?: number): void;
+  /**
+   * Queues deletion of the HTTP(S) URL's first-party storage, service workers and caches,
+   * plus cookies of the whole site. Open pages can store new data immediately.
+   */
+  clearSiteData(url: string): void;
   /** Clears the HTTP cache of this namespace. */
   clearCaches(): Promise<void>;
 }
@@ -467,6 +473,8 @@ export type WarningCode = 'storage-locked' | 'sw-missing';
 export interface ViewOptions {
   /** First address, like typed into an address bar (see {@link View.load}). */
   url?: string;
+  /** Source view when opening a link as `url`. Determines SameSite cookies without creating a window opener. */
+  linkSource?: View;
   /** First page as an HTML string under a base URL (instead of `url`). */
   html?: { html: string; baseURL: string };
   /** Restores back/forward and loads the current entry. */

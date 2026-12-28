@@ -90,9 +90,22 @@ const PAGES = {
   '/embedder': EMBEDDER,
   '/left': LEFT,
 };
+const reports = [];
 const site = await serve((request, response) => {
+  if (request.url === '/reports' && request.method === 'POST') {
+    let body = '';
+    request.on('data', (chunk) => (body += chunk));
+    request.on('end', () => {
+      reports.push(...JSON.parse(body));
+      response.writeHead(204).end();
+    });
+    return;
+  }
   const { pathname, searchParams } = new URL(request.url, 'http://x');
-  if (searchParams.has('policy') || pathname === '/left')
+  if (searchParams.has('own')) {
+    response.setHeader('Cross-Origin-Opener-Policy', 'same-origin; report-to="group"');
+    response.setHeader('Reporting-Endpoints', 'group="/reports"');
+  } else if (searchParams.has('policy') || pathname === '/left')
     response.setHeader('Cross-Origin-Opener-Policy', 'same-origin');
   if (searchParams.has('embed') || pathname === '/embedder')
     response.setHeader('Cross-Origin-Embedder-Policy', 'require-corp');
@@ -126,6 +139,19 @@ await equal('not with the policy', 'own', '?own&policy,false,,true');
 await equal('nor when the popup goes on to such a page', 'later', '?later&policy,false,,true');
 await equal('nor after a redirect with it', 'redirected', '?redirected,false,,true');
 await results.wait('done');
+for (let i = 0; i < 50 && !reports.length; i++) await page.waitForTimeout(100);
+check(
+  'a popup reports the switch to the endpoint of its own response',
+  reports.some(
+    ({ type, url, body }) =>
+      type === 'coop' &&
+      url === `${site.url}popup?own&policy` &&
+      body.type === 'navigation-to-response' &&
+      body.disposition === 'enforce' &&
+      body.effectivePolicy === 'same-origin',
+  ),
+  JSON.stringify(reports),
+);
 
 await open('embedder');
 await equal('only frames with the embedder policy', 'frames', '?with&embed,nothing');

@@ -1,0 +1,115 @@
+diff --git a/Source/WebCore/rendering/svg/RenderSVGInlineText.cpp b/Source/WebCore/rendering/svg/RenderSVGInlineText.cpp
+index af27399..ea0faf2 100644
+--- a/Source/WebCore/rendering/svg/RenderSVGInlineText.cpp
++++ b/Source/WebCore/rendering/svg/RenderSVGInlineText.cpp
+@@ -271,6 +271,15 @@ bool RenderSVGInlineText::computeNewScaledFontForStyle(const RenderObject& rende
+     // FIXME: We need to better handle the case when we compute very small fonts below (below 1pt).
+     fontDescription.setComputedSize(Style::computedFontSizeFromSpecifiedSizeForSVGInlineText(fontDescription.specifiedSize(), fontDescription.isAbsoluteSize(), scalingFactor, protect(renderer.document())));
+ 
++    // SVG positions each glyph itself, but upright punctuation still needs
++    // the font's vertical forms when shaped with a horizontal font.
++    auto writingMode = style.writingMode();
++    if (writingMode.isVerticalTypographic() && writingMode.computedTextOrientation() != TextOrientation::Sideways) {
++        auto features = fontDescription.featureSettings();
++        features.insert({ fontFeatureTag("vert"), 1 });
++        fontDescription.setFeatureSettings(WTF::move(features));
++    }
++
+     // SVG controls its own glyph orientation, so don't allow writing-mode
+     // to affect it.
+     if (fontDescription.orientation() != FontOrientation::Horizontal)
+diff --git a/Source/WebCore/rendering/svg/SVGTextLayoutEngineBaseline.cpp b/Source/WebCore/rendering/svg/SVGTextLayoutEngineBaseline.cpp
+index d38f93f..f753623 100644
+--- a/Source/WebCore/rendering/svg/SVGTextLayoutEngineBaseline.cpp
++++ b/Source/WebCore/rendering/svg/SVGTextLayoutEngineBaseline.cpp
+@@ -23,6 +23,8 @@
+ #include "SVGTextLayoutEngineBaseline.h"
+ 
+ #include "FontCascadeInlines.h"
++#include "FontInlines.h"
++#include "OpenTypeVerticalData.h"
+ #include "RenderElementInlines.h"
+ #include "RenderSVGInlineText.h"
+ #include "SVGLengthContext.h"
+@@ -182,8 +184,14 @@ float SVGTextLayoutEngineBaseline::calculateGlyphOrientationAngle(bool isVertica
+             case U_VO_UPRIGHT:
+             case U_VO_TRANSFORMED_UPRIGHT:
+                 return 0.0f;
++            case U_VO_TRANSFORMED_ROTATED: {
++                // Rotate only as a fallback when the font has no vertical form.
++                auto glyph = m_font->glyphDataForCharacter(character, false);
++                if (glyph.font && glyph.font->verticalData() && glyph.glyph != glyph.font->verticalRightOrientationFont().glyphForCharacter(character))
++                    return 0.0f;
++                return 90.0f;
++            }
+             case U_VO_ROTATED:
+-            case U_VO_TRANSFORMED_ROTATED:
+                 return 90.0f;
+             }
+             RELEASE_ASSERT_NOT_REACHED();
+@@ -199,7 +207,7 @@ static inline bool glyphOrientationIsMultiplyOf180Degrees(float orientationAngle
+     return !(fmodf(orientationAngle, 180));
+ }
+ 
+-float SVGTextLayoutEngineBaseline::calculateGlyphAdvanceAndOrientation(bool isVerticalText, const SVGTextMetrics& metrics, float angle, float& xOrientationShift, float& yOrientationShift) const
++float SVGTextLayoutEngineBaseline::calculateGlyphAdvanceAndOrientation(bool isVerticalText, char32_t character, const SVGTextMetrics& metrics, float angle, float& xOrientationShift, float& yOrientationShift) const
+ {
+     bool orientationIsMultiplyOf180Degrees = glyphOrientationIsMultiplyOf180Degrees(angle);
+ 
+@@ -218,6 +226,16 @@ float SVGTextLayoutEngineBaseline::calculateGlyphAdvanceAndOrientation(bool isVe
+         if (!angle) {
+             xOrientationShift = (ascentMinusDescent - metrics.width()) / 2;
+             yOrientationShift = ascent;
++            // The unscaled style font already has the vertical glyph, while
++            // the horizontal font that paints it has no vertical metrics.
++            auto glyph = m_font->glyphDataForCharacter(character, false);
++            if (glyph.glyph && glyph.font && glyph.font->hasVerticalGlyphs()) {
++                auto* data = glyph.font->verticalData();
++                float translation[2];
++                data->getVerticalTranslationsForGlyphs(glyph.font.get(), &glyph.glyph, 1, translation);
++                yOrientationShift = -translation[1];
++                return data->advanceHeight(glyph.font.get(), glyph.glyph);
++            }
+         } else if (angle == 180)
+             xOrientationShift = (ascentMinusDescent + metrics.width()) / 2;
+         else if (angle == 270) {
+diff --git a/Source/WebCore/rendering/svg/SVGTextLayoutEngineBaseline.h b/Source/WebCore/rendering/svg/SVGTextLayoutEngineBaseline.h
+index 24d99a7..695c6ba 100644
+--- a/Source/WebCore/rendering/svg/SVGTextLayoutEngineBaseline.h
++++ b/Source/WebCore/rendering/svg/SVGTextLayoutEngineBaseline.h
+@@ -43,7 +43,7 @@ public:
+     float calculateBaselineShift(const Style::ComputedStyle&) const;
+     float calculateAlignmentBaselineShift(bool isVerticalText, const RenderSVGInlineText& textRenderer) const;
+     float calculateGlyphOrientationAngle(bool isVerticalText, const Style::ComputedStyle&, const char32_t& character) const;
+-    float calculateGlyphAdvanceAndOrientation(bool isVerticalText, const SVGTextMetrics&, float angle, float& xOrientationShift, float& yOrientationShift) const;
++    float calculateGlyphAdvanceAndOrientation(bool isVerticalText, char32_t character, const SVGTextMetrics&, float angle, float& xOrientationShift, float& yOrientationShift) const;
+ 
+ private:
+     AlignmentBaseline NODELETE dominantBaselineToAlignmentBaseline(bool isVerticalText, const RenderElement& textRenderer) const;
+diff --git a/Source/WebCore/rendering/svg/SVGTextLayoutEngine.cpp b/Source/WebCore/rendering/svg/SVGTextLayoutEngine.cpp
+index 3a933cf..39163d6 100644
+--- a/Source/WebCore/rendering/svg/SVGTextLayoutEngine.cpp
++++ b/Source/WebCore/rendering/svg/SVGTextLayoutEngine.cpp
+@@ -547,7 +547,7 @@ void SVGTextLayoutEngine::layoutTextOnLineOrPath(InlineIterator::SVGTextBoxItera
+         // Calculate glyph advance & x/y orientation shifts.
+         float xOrientationShift = 0;
+         float yOrientationShift = 0;
+-        float glyphAdvance = baselineLayout.calculateGlyphAdvanceAndOrientation(m_isVerticalText, visualMetrics, orientationAngle, xOrientationShift, yOrientationShift);
++        float glyphAdvance = baselineLayout.calculateGlyphAdvanceAndOrientation(m_isVerticalText, currentCodePoint, visualMetrics, orientationAngle, xOrientationShift, yOrientationShift);
+ 
+         // Assign current text position to x/y values, if needed.
+         updateCharacterPositionIfNeeded(x, y);
+diff --git a/Source/WebCore/platform/graphics/FontCascade.cpp b/Source/WebCore/platform/graphics/FontCascade.cpp
+index b6638e4..9577bde 100644
+--- a/Source/WebCore/platform/graphics/FontCascade.cpp
++++ b/Source/WebCore/platform/graphics/FontCascade.cpp
+@@ -731,7 +731,8 @@ FontCascade::CodePath FontCascade::codePath(const TextRun& run, std::optional<un
+     // FIXME: https://bugs.webkit.org/show_bug.cgi?id=150791: @font-face features should also cause this to be complex.
+ 
+ #if !USE(FONT_VARIANT_VIA_FEATURES) && !USE(FREETYPE)
+-    if (run.length() > 1 && (enableKerning() || requiresShaping()))
++    // Even a single character may have a substitution (vertical punctuation in SVG).
++    if (!fontDescription().featureSettings().isEmpty() || (run.length() > 1 && (enableKerning() || requiresShaping())))
+         return CodePath::Complex;
+ #endif
+ 

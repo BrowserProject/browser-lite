@@ -30,9 +30,7 @@ function trim(tab: SessionTab): SessionHistory | undefined {
   const history = tab.sessionHistory;
   if (!history?.entries?.length) return undefined;
   const start = Math.max(0, history.index - 20);
-  const entries = history.entries
-    .slice(start, start + 25)
-    .map(({ url, title, scrollX, scrollY }) => ({ url, title, scrollX, scrollY }));
+  const entries = history.entries.slice(start, start + 25).map((entry) => ({ ...entry }));
   const index = Math.min(history.index - start, entries.length - 1);
   // The title often comes after the navigation
   const current = entries[index];

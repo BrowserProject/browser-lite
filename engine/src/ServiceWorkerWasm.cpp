@@ -20,6 +20,7 @@
 #include <WebCore/BackgroundFetchRecordInformation.h>
 #include <WebCore/BackgroundFetchStore.h>
 #include <WebCore/CacheStorageProvider.h>
+#include <WebCore/ContentSecurityPolicy.h>
 #include <WebCore/ContentSecurityPolicyResponseHeaders.h>
 #include <WebCore/CookieChangeSubscription.h>
 #include <WebCore/CachedResource.h>
@@ -1302,7 +1303,7 @@ class WorkerPageChromeClient final : public EmptyChromeClient {
 };
 
 // Page in which a service worker or shared worker runs (without a window)
-static Ref<Page> createWorkerPage(const URL& scriptURL, const SecurityOriginData& topOrigin, const String& referrerPolicy, OptionSet<AdvancedPrivacyProtections> privacy)
+static Ref<Page> createWorkerPage(const URL& scriptURL, const SecurityOriginData& topOrigin, const String& referrerPolicy, const ContentSecurityPolicyResponseHeaders& headers, OptionSet<AdvancedPrivacyProtections> privacy)
 {
     auto configuration = pageConfigurationWithEmptyClients(PageIdentifier::generate(), PAL::SessionID::defaultSessionID());
     // Without the sandbox of the empty configuration, like WebKit2's worker pages: the
@@ -1327,6 +1328,12 @@ static Ref<Page> createWorkerPage(const URL& scriptURL, const SecurityOriginData
     settings.setGlobalPrivacyControlEnabled(WebView::preferences().contains(WebView::Preference::GlobalPrivacyControl));
     settings.setShouldUseServiceWorkerShortTimeout(engineConfig().serviceWorkerShortTimeout);
     page->setupForRemoteWorker(scriptURL, topOrigin, referrerPolicy, privacy);
+    // CachedResourceLoader upgrades redirects using this document, not the worker global scope.
+    if (RefPtr frame = page->localMainFrame(); frame && frame->document()) {
+        auto policy = makeUnique<ContentSecurityPolicy>(URL { scriptURL }, nullptr, nullptr);
+        policy->didReceiveHeaders(headers, { }, ContentSecurityPolicy::ReportParsingErrors::No);
+        frame->document()->contentSecurityPolicy()->copyUpgradeInsecureRequestStateFrom(*policy);
+    }
     return page;
 }
 
@@ -1336,7 +1343,7 @@ void ContextConnection::installServiceWorkerContext(const ServiceWorkerContextDa
     m_workers.add(identifier);
     workerConnections().set(identifier, WeakPtr<SWServerToContextConnection> { *this });
 
-    Ref page = createWorkerPage(contextData.scriptURL, contextData.registration.key.topOrigin(), contextData.referrerPolicy, privacy);
+    Ref page = createWorkerPage(contextData.scriptURL, contextData.registration.key.topOrigin(), contextData.referrerPolicy, contextData.contentSecurityPolicy, privacy);
 
     debugLog("Service worker %s: starting", contextData.scriptURL.string().utf8().data());
     auto proxy = ServiceWorkerThreadProxy::create(WTF::move(page), contextData.isolatedCopy(), workerData.isolatedCopy(), String { userAgent }, mode, cacheStorageProvider().get(), createServiceWorkerNotificationClient());
@@ -2452,7 +2459,7 @@ void SharedWorkerConnection::didFetchScript(SharedWorkerEntry& entry, WorkerFetc
         data.userAgent = standardUserAgent();
     if (!data.clientIdentifier)
         data.clientIdentifier = ScriptExecutionContextIdentifier::generate();
-    Ref page = createWorkerPage(result.responseURL, entry.key.origin.topOrigin, result.referrerPolicy, data.advancedPrivacyProtections);
+    Ref page = createWorkerPage(result.responseURL, entry.key.origin.topOrigin, result.referrerPolicy, result.contentSecurityPolicy, data.advancedPrivacyProtections);
     debugLog("SharedWorker %s: starting", entry.key.url.string().utf8().data());
     auto proxy = SharedWorkerThreadProxy::create(WTF::move(page), entry.identifier, entry.key.origin, WTF::move(result), WorkerOptions { entry.options }, WTF::move(data), cacheStorageProvider().get());
     SharedWorkerContextManager::singleton().registerSharedWorkerThread(WTF::move(proxy));

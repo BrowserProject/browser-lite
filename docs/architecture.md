@@ -51,7 +51,7 @@ it (#103, #483). WebCore calls the Cache API's connection on the thread of the p
 that uses it (WebKit2's only sends messages), so the engine's runs a worker's call on the engine
 thread and settles its promise with a copy for the worker (#567). Like WebKit2's, the page a
 service worker or shared worker runs in has no sandbox, so its placeholder document, which the
-worker's loads are checked against, has the worker's origin (#484). A service worker gets the
+worker's loads are checked against, has the worker's origin (#484) and the script's upgrade policy for redirects (#1072). A service worker gets the
 page's request without the headers the loader added for the network (#982). Redirects ask the
 service workers again (#1010), and a request with a preflight one of them leaves alone goes back to
 WebCore for the preflight (#1011). The workers share the engine's process, so a service worker that does
@@ -948,8 +948,8 @@ XML; `engine/src/SyncLoad.cpp`, #471) cannot block the engine thread, which is w
 answers arrive. Like a dialog (#258) it defers the page group (`PageGroupLoadDeferrer`) and runs
 the other views in the nested event loop (`waitHoldingPageGroup` in `Clients.cpp`) until the load
 is done, so the page sees a blocking call and the other tabs go on. It uses the HTTP cache of the
-document's partition, cookies and redirects like any load; WebCore checks CORS of the result
-(`DocumentThreadableLoader`) and gives it a timeout of 10 s without data. The page's service
+document's partition and cookies like any load. For XHR, `DocumentThreadableLoader` checks each
+redirect and preflights a new target if needed (patch 0401). A load times out after 10 s without data. The page's service
 worker does not see it, a closed view ends it, and like Chrome it is refused during unload,
 pagehide and beforeunload.
 
@@ -967,9 +967,12 @@ fetch metadata. Not like WebKitGTK: OpenSSL's extension order and point formats 
 no TLS 1.0 and 1.1 and no `http/1.0` in ALPN, no RFC 7540 priority in HEADERS frames (nghttp2
 dropped it), on HTTP/1.1 `Host` first and `Connection` last (curl); the TCP/IP fingerprint is
 the relay's. All loaders share one request path (`LoaderStrategy.cpp`: cookies, at most 20
-redirects, CORS and CSP for pings). Whether a request is same-site for SameSite cookies comes from
+redirects, CORS and CSP for pings). On a browsing context group switch, WebCore resolves the
+incoming Cross-Origin-Opener-Policy report against the response's Reporting-Endpoints before
+the new document exists (#1076). Whether a request is same-site for SameSite cookies comes from
 WebCore, for loads the engine starts itself from the engine, and a redirect over another site ends
-it (patch 0193, #785). A shared or service worker counts for the top site of the frame that started
+it (patch 0193, #785). A link opened by the host takes its site from the source view. Session
+history keeps the decision for each entry (#1071). A shared or service worker counts for the top site of the frame that started
 it (patch 0197, #782). The responses carry curl's load timing up to the headers like
 `NetworkDataTaskCurl`, which `performance.timing` reads, converted from the time origin like the
 timeline's entries (patch 0178), and an https load on an open connection has `fetchStart` as its
@@ -1099,6 +1102,13 @@ localStorage and sessionStorage hold 5 MiB of UTF-16 code units of keys and valu
 whatever the width of the characters, like Chrome and Firefox (patch 0140, #556); WebKit counted
 bytes, so text outside Latin-1 had half the room. A frame of another site than its page has a
 localStorage of its own for each top site, in a file of its own (patch 0355, #1015).
+`SiteData.cpp` handles both `Clear-Site-Data` and the host's
+[clearSiteData](embedding.md#storage) for a first-party origin.
+
+For upright text Skia uses the font's vertical origin and advance. HarfBuzz shapes each base
+and its marks together, then the offsets move into the coordinates of the vertical line (#1075).
+SVG places glyphs itself. It takes the metrics from the vertical font and requests vertical
+forms with the OpenType `vert` feature on its horizontal paint font (#1077).
 
 Read-only files outside `/data`: `engine.data` (Noto Sans regular and bold, fontconfig with its
 cache, CA list) in memory, and `/lazy`, files of `lazy/` next to the engine that load on first
@@ -1391,7 +1401,8 @@ longer runs, and back to a page loaded again showed its top until its load was c
 every script evaluated with strong references, goes at every release and whenever a view leaves
 its page (`JSC::clearCodeCache`, patch 0102, #475): kept, it held the code of every page and
 frame that was gone, while the functions that live keep their code without it
-(`tests/core/memory-release-test.mjs`). When views close, a full GC collects what their pages
+(`tests/core/memory-release-test.mjs`). A document drops cached `querySelectorAll` lists at its last reference, including those
+of detached subtrees whose nodes would otherwise keep it alive (patch 0400). When views close, a full GC collects what their pages
 left once no view closed for 1 s and the user does not work in a visible view (like the hidden
 views wait, `hiddenViewsWaitForUser`): JSC alone learns of that garbage only at its next full
 collection, and without allocations its timer waits longer the less the last full GC freed, so

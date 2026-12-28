@@ -1,0 +1,70 @@
+diff --git a/Source/WebCore/platform/graphics/skia/ComplexTextControllerSkia.cpp b/Source/WebCore/platform/graphics/skia/ComplexTextControllerSkia.cpp
+index 28e0fa5..8b83b93 100644
+--- a/Source/WebCore/platform/graphics/skia/ComplexTextControllerSkia.cpp
++++ b/Source/WebCore/platform/graphics/skia/ComplexTextControllerSkia.cpp
+@@ -67,6 +67,8 @@ ComplexTextController::ComplexTextRun::ComplexTextRun(hb_buffer_t* buffer, const
+     hb_glyph_info_t* glyphInfos = hb_buffer_get_glyph_infos(buffer, nullptr);
+     hb_glyph_position_t* glyphPositions = hb_buffer_get_glyph_positions(buffer, nullptr);
+ 
++    float clusterWidth = 0;
++    float clusterHeight = 0;
+     // HarfBuzz returns the shaping result in visual order. We don't need to flip for RTL.
+     for (unsigned i = 0; i < m_glyphCount; ++i) {
+         m_coreTextIndices[i] = glyphInfos[i].cluster;
+@@ -85,6 +87,23 @@ ComplexTextController::ComplexTextRun::ComplexTextRun(hb_buffer_t* buffer, const
+         float advanceY = harfBuzzPositionToFloat(glyphPositions[i].y_advance);
+ 
+         m_glyphs[i] = glyph;
++        // Shape upright clusters horizontally for their marks, then advance down the line.
++        // The paint offsets are in line coordinates. A mark is relative to its base's centre.
++        if (font.platformData().orientation() == FontOrientation::Vertical) {
++            float inlineOffset = -offsetY;
++            float crossOffset = offsetX;
++            if (advanceX) {
++                clusterWidth = advanceX;
++                clusterHeight = font.verticalData() ? font.verticalData()->advanceHeight(&font, glyph) : font.fontMetrics().intHeight();
++                advanceX = clusterHeight;
++            } else if (clusterHeight) {
++                // HB_BUFFER_CLUSTER_LEVEL_CHARACTERS gives a mark its own index.
++                inlineOffset -= clusterHeight;
++                crossOffset += clusterWidth / 2;
++            }
++            offsetX = inlineOffset;
++            offsetY = crossOffset;
++        }
+         m_baseAdvances[i] = { advanceX, advanceY };
+         m_glyphOrigins[i] = { offsetX, offsetY };
+     }
+diff --git a/Source/WebCore/platform/graphics/skia/FontSkia.cpp b/Source/WebCore/platform/graphics/skia/FontSkia.cpp
+index 43fa2f7..4123e45 100644
+--- a/Source/WebCore/platform/graphics/skia/FontSkia.cpp
++++ b/Source/WebCore/platform/graphics/skia/FontSkia.cpp
+@@ -26,6 +26,7 @@
+ #include "config.h"
+ #include "Font.h"
+ 
++#include "FontInlines.h"
+ #include "GlyphBuffer.h"
+ #include "NotImplemented.h"
+ #include "PathSkia.h"
+@@ -253,9 +254,18 @@ sk_sp<SkTextBlob> Font::buildTextBlob(std::span<const GlyphBufferGlyph> glyphs,
+         bufferGlyphs[i] = glyphs[i];
+ 
+         if (isVertical) {
++            // The line is rotated back by GraphicsContextSkia. Align each glyph's
++            // vertical origin to the centre of the line before moving the pen.
++            float translation[2];
++            if (auto* data = verticalData(); data && glyphs[i] && glyphs[i] != deletedGlyph)
++                data->getVerticalTranslationsForGlyphs(this, &glyphs[i], 1, translation);
++            else {
++                translation[0] = -platformWidthForGlyph(glyphs[i]) / 2;
++                translation[1] = -fontMetrics().ascent();
++            }
++            bufferPositions[2 * i] = (fontMetrics().ascent() - fontMetrics().descent()) / 2 + translation[0] - glyphPosition.height();
++            bufferPositions[2 * i + 1] = glyphPosition.width() - translation[1];
+             glyphPosition += advances[i];
+-            bufferPositions[2 * i] = glyphPosition.height();
+-            bufferPositions[2 * i + 1] = glyphPosition.width();
+         } else if (isOnBaseline) {
+             bufferPositions[i] = glyphPosition.width();
+             glyphPosition += advances[i];

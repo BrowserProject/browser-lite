@@ -8,6 +8,7 @@
 import {
   check,
   collect,
+  evalPage,
   finish,
   launch,
   openHost,
@@ -140,6 +141,31 @@ await equal('"cookies": also those scripts do not see', 'cookies', ALL.replace(/
 await equal('"storage": the rest', 'storage', 'nothing');
 await equal('it can be filled again', 'again', ALL);
 await equal('"cache": the HTTP cache, which goes on afterwards', 'cache', 'true,false,true');
+const rejected = await page.evaluate(() => {
+  const { storage } = window.blTest.browser;
+  return ['data:,test', 'not a URL', 'file:///page', 'blob:https://example.org/id'].every((url) => {
+    try {
+      storage.clearSiteData(url);
+      return false;
+    } catch (error) {
+      return error.code === 'invalid-options';
+    }
+  });
+});
+check('the host rejects invalid and non-HTTP addresses', rejected);
+await evalPage(page, "stored().then(value => report('cachedBefore', value))");
+const cachedBefore = await results.wait('cachedBefore');
+await page.evaluate((url) => window.blTest.browser.storage.clearSiteData(url), site.url + 'path?q');
+await evalPage(
+  page,
+  "list().then(value => report('host', value)); number().then(value => report('cachedAfter', value))",
+);
+await equal('the host clears storage, cookies and service workers', 'host', 'nothing');
+const cachedAfter = await results.wait('cachedAfter');
+check(
+  'the host clears the HTTP cache',
+  !!cachedAfter && cachedBefore !== 'never' && cachedAfter !== cachedBefore,
+);
 await open(`${other}?still`);
 await equal('another origin keeps its storage', 'still', '1');
 check('nothing broke', !results.get('broken'), results.get('broken'));

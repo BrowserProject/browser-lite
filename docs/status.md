@@ -77,9 +77,6 @@ numbers are in decisions 931 to 933, 953, 954 and 966 to 969.
 - Open: with the warm-up on and `engine.compositing: false` the view often paints on the CPU after the
   start (5 of 6 runs of `core/compositing-test.mjs`): its first frame seems to come before the WebGL
   context. The suites run without the warm-up, so CI does not show it.
-- Open: a page that called `querySelectorAll` on an element outside its document keeps that document
-  after it is left, until the next memory release (`Document::m_querySelectorAllResults`). Found with the
-  warm-up, which clears it for its own page.
 
 ## WebGL on phones (2026-12-26)
 
@@ -288,6 +285,9 @@ to 3.78 s on). The Guardian did not scroll in the cost run. The live runs did no
 - Arabic, Persian and Urdu words sit on one line with their dots and vowel signs where the font puts
   them, also accents, Hebrew, Indic and Southeast Asian marks and all of them in vertical text and on
   a canvas (#850, #851), compared with Chromium with the same font files.
+- Upright letters in vertical lines advance by height with their accents. Japanese and Chinese
+  text starts at the vertical origin of each glyph (#1075). Vertical punctuation uses the font's
+  vertical forms in HTML and SVG (#949, #1077).
 - Text whose fallback font still loads is blank instead of a row of boxes (#852).
 - A page in Arial shows within 300 ms of its first layout when the requests of its fonts get no
   answer, and gets them once they arrive (#811).
@@ -300,7 +300,8 @@ to 3.78 s on). The Guardian did not scroll in the cost run. The live runs did no
   ms without the page's event loop. 2000 requests to one server take 4.1 instead of 6.1 s with a
   quarter less CPU of the network thread. An upload keeps its `load` event when the server answers
   early (40 of 40, 27 of 40 without the fix in #786).
-- Cookies with `SameSite=Strict` or `Lax` stay out of requests other sites start (#785), and
+- A cross-site link opened by the demo in another tab sends `SameSite=Lax` cookies and leaves
+  out `SameSite=Strict` cookies. Restored history keeps that distinction (#785, #1071).
   BroadcastChannel messages reach the other tabs, frames and workers of an origin (#793).
   `samesite-cookies-test.mjs` and `broadcast-channel-test.mjs` fail on the engine of 5cf7b89.
 - A YouTube video keeps its last picture while the next page loads: before, its area turned white
@@ -493,7 +494,8 @@ to 3.78 s on). The Guardian did not scroll in the cost run. The live runs did no
   until more came, so answers that come word by word ended too early).
 - **Browsing**: views with popups (opener, name, sandbox; without a user gesture blocked with an
   icon in the demo that opens them or allows the site, #384; like Chrome one popup within 5 s of a
-  click, also from a timer, #504), history incl. back/forward cache
+  click, also from a timer, #504). Cross-Origin-Opener-Policy separates windows and reports the
+  switch to the endpoint named by the response (#1013, #1076). History incl. back/forward cache
   (address and title of the restored page, #367; the page left last stays through the automatic
   memory releases, so back shows it at once where it was scrolled to, #451), favicons for every loaded page (also after a
   page without one or back to a page whose next page never loaded, #389; like Chrome as soon as
@@ -548,7 +550,8 @@ to 3.78 s on). The Guardian did not scroll in the cost run. The live runs did no
   events when the user switches them (before, pages always saw `no-preference`, so sites kept
   their animations and autoplaying carousels for users who asked for less motion, #623;
   `forced-colors` stays `none` like in WebKit and in Chrome outside Windows),
-  synchronous `XMLHttpRequest`, where only its page waits like below a dialog (before it always
+  upgrades of insecure redirects in shared and service workers under `upgrade-insecure-requests` (#1072),
+  synchronous `XMLHttpRequest` including cross-origin redirects (#1073), where only its page waits like below a dialog (before it always
   failed with `NetworkError`, so Akamai's bot check reloaded amazon.de in a loop, #471),
   permission prompts like Chrome's that go away when their page is left and close with Escape
   in the view (#462; before, a prompt stayed over the next site and Allow stored the grant for
@@ -783,7 +786,7 @@ to 3.78 s on). The Guardian did not scroll in the cost run. The live runs did no
   dropped) and localStorage (5 MiB of UTF-16 code units per origin whatever the characters, like
   Chrome, #556: before, text outside Latin-1 had half the room and Wikipedia's module store was
   refused; other tabs hear its changes, frames of other sites have their own, #1015), all in an
-  OPFS namespace (#142), emptied by `Clear-Site-Data` (#1017),
+  OPFS namespace (#142), emptied by `Clear-Site-Data` (#1017) or the host for a top-level origin (#1074),
   HTTP cache in the host Cache API (#70), partitioned by site like Chrome (#213), with ranges
   (206, media pieces) like Chrome's sparse entries (#222).
 - **Robustness**: watchdog for scripts that keep input or a call waiting (#146, #501), crash and hang detection with in-page restart
@@ -2262,17 +2265,10 @@ browser (Safari keeps Cmd+L, T and W for itself).
 
 ## Open: features
 
-- Letters with `text-orientation: upright` in vertical text advance by their width instead of their
-  height, so they overlap, and their marks lie beside them. Upright Chinese, Japanese and Korean
-  letters stand 0.12 em further along the line than in Chromium and 0.06 em beside its place, all
-  alike: WebKit's Skia port draws them from the baseline of horizontal text instead of the vertical
-  origin of the font.
-- Vertical text in SVG keeps the punctuation of horizontal text, so commas, full stops and brackets
-  stand in the wrong corner (#949 cured it for HTML).
-- SameSite cookies (#785): a link the host opens in a new tab (Ctrl or middle click, context menu)
-  loads like a typed address, so `Strict` cookies go along; Chrome leaves them out. It needs the
-  page the link comes from in `createView` of the core. A restored session also counts every
-  entry as the user's own navigation. Third-party cookies without the attribute are not blocked.
+- Third-party cookies without the SameSite attribute are not blocked (#785).
+- Also missing in WPE WebKit 2.54.5: Navigation API `precommitHandler` and `display-p3` canvas
+  (both available in Playwright WebKit 27.2). WebKit 2.54.5 rejects a `ReadableStream` upload
+  and buffers other streamed request bodies before sending them (`FetchResponse.cpp`).
 - DataDome's slider on www.nytimes.com is passed but the next request is blocked, also with the
   WebKitGTK identity of #667 (2026-11-27, local, headed Chromium host 1280x800 under Xvfb, fresh
   profiles, the slider dragged once like a person: 3 of 3 runs blocked before and after #667;

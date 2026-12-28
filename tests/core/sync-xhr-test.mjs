@@ -36,6 +36,21 @@ const { url: otherURL } = await serve((req, res) => {
     'Access-Control-Allow-Methods': 'PUT',
     'Access-Control-Allow-Headers': 'X-Test',
   };
+  if (path === '/target') {
+    if (req.method === 'OPTIONS') return res.writeHead(204, cors).end();
+    return res
+      .writeHead(200, cors)
+      .end(
+        [
+          req.method,
+          req.headers.origin,
+          req.headers.cookie ?? '-',
+          req.headers['x-test'] ?? '-',
+        ].join(),
+      );
+  }
+  if (path === '/denied') return res.writeHead(302, { Location: '/unreached' }).end();
+  if (path === '/back') return res.writeHead(302, { ...cors, Location: siteURL + 'back' }).end();
   if (path === '/cors' && req.method === 'OPTIONS') return res.writeHead(204, cors).end();
   if (path === '/cors') return res.writeHead(200, cors).end(`cors-${req.method}`);
   res.writeHead(200, { 'Content-Type': 'text/plain' }).end('plain');
@@ -63,6 +78,11 @@ window.requests = () => setTimeout(() => {
   report('get', sync('GET', '/data'));
   report('post', sync('POST', '/echo', 'a=1'));
   report('redirect', sync('GET', '/redirect'));
+  report('cross', sync('GET', '/cross'));
+  report('crossPut', sync('PUT', '/cross', 'body', { 'X-Test': 'yes' }));
+  report('denied', sync('GET', '${otherURL}denied'));
+  report('crossDenied', sync('GET', '/cross-denied'));
+  report('back', sync('GET', '${otherURL}back'));
   report('cookie', sync('GET', '/cookie'));
   report('cached1', sync('GET', '/cached'));
   report('cors', sync('GET', '${otherURL}cors'));
@@ -106,6 +126,10 @@ const { url: siteURL } = await serve((req, res) => {
     });
     return req.on('end', () => text(`${req.method}-${body}`));
   }
+  if (path === '/cross') return res.writeHead(307, { Location: otherURL + 'target' }).end();
+  if (path === '/cross-denied') return res.writeHead(302, { Location: otherURL + 'plain' }).end();
+  if (path === '/back')
+    return text(req.headers.origin ?? '-', { 'Access-Control-Allow-Origin': 'null' });
   if (path === '/redirect') return res.writeHead(302, { Location: '/data' }).end();
   if (path === '/cookie') return text(req.headers.cookie ?? 'none');
   if (path === '/cached') return text('cached', { 'Cache-Control': 'max-age=600' });
@@ -157,6 +181,14 @@ const expect = async (name, expected) => {
 await expect('get', '200:hello');
 await expect('post', '200:POST-a=1');
 await expect('redirect', '200:hello');
+const origin = new URL(siteURL).origin;
+await expect('cross', `200:GET,${origin},-,-`);
+await expect('crossPut', `200:PUT,${origin},-,yes`);
+await expect('denied', 'ERR:NetworkError');
+await expect('crossDenied', 'ERR:NetworkError');
+await expect('back', '200:null');
+check('the redirect target saw the preflight', hits.includes('other OPTIONS /target'));
+check('a redirect without CORS is not followed', !hits.includes('other GET /unreached'));
 await expect('cookie', '200:sync=yes');
 await expect('cached1', '200:cached');
 await expect('cors', '200:cors-GET');

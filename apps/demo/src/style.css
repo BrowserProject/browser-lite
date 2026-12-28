@@ -238,6 +238,7 @@ svg.favicon {
   .bl-page-dialog button,
   .bl-picker-sheet button,
   .settings-actions button,
+  .settings-row button,
   .panel-action,
   #profile-notice button,
   #print-preview button:not(.print-close),
@@ -276,7 +277,7 @@ svg.favicon {
 .settings-actions button.danger {
   color: var(--danger);
 }
-:where(.settings-actions button, .panel-action, #boot button):disabled {
+:where(.settings-actions button, .settings-row button, .panel-action, #boot button):disabled {
   opacity: 0.38;
 }
 
@@ -1765,6 +1766,7 @@ svg.favicon {
   }
 }
 .settings-row > span {
+  overflow-wrap: anywhere;
   display: flex;
   flex-direction: column;
   gap: 2px;

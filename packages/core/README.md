@@ -10,6 +10,12 @@ Not on npm yet: install the tarballs of a GitHub release, usually together with
 `@browser-lite/transport-wisp` ([README, Install](../../README.md#install)). Host the engine
 files of the same release on the same origin as the page.
 
+## Clearing one site
+
+`browser.storage.clearSiteData(view.url)` queues deletion of the HTTP(S) origin's first-party storage,
+databases, files, service workers and caches, and cookies of the whole site. See
+[Storage](../../docs/embedding.md#storage) for scope and timing.
+
 ## Minimal example
 
 ```js
@@ -176,7 +182,7 @@ what a browser UI has to do, and nothing happens without a listener:
 | Event | What the host does |
 |---|---|
 | `new-view` (browser) | `window.open` or `target=_blank`: the view runs but has no container, so it cannot be seen. `view.attach(element)` it (for example in a new tab), or `view.close()` it |
-| `open-tab` | Ctrl/Cmd, middle or Shift click on a link, also one with `target=_blank`, or `view.viewSource()` (`view-source:<url>`, `foreground`): open `url` in a new view as `disposition` says (`background`, `foreground` or `window`, like Chrome), or ignore it |
+| `open-tab` | Ctrl/Cmd, middle or Shift click on a link, also one with `target=_blank`, or `view.viewSource()` (`view-source:<url>`, `foreground`): use `browser.createView({ url, linkSource: view })` for the source view's SameSite cookie rules and open as `disposition` says (`background`, `foreground` or `window`, like Chrome), or ignore it |
 | `external-url` | `mailto:`, `tel:` and app links: hand `url` to the host with `window.open(url, '_blank', 'noopener')`, or ignore it. The page chose the address: never navigate your own page to it, a web mailer, a fallback address or an error page could take its place (#808) |
 | `popup-blocked` | A popup without a user gesture did not open (like in Chrome): show that, offer to open `url` and to allow the site with `browser.setPermission(origin, 'popups', 'grant')` |
 | `context-menu` | A right click, long press (`touch` true, the menu comes when the finger lifts), the release of a selection handle (`touch` true, only the selection), menu key or Shift+F10 (for the focused element, the selection or the corner of the view, like Chrome on Linux) the page did not handle: show a menu (`showContextMenu` and `defaultMenuItems` of `@browser-lite/ui`). With the link, image and selection there, whether the point is editable and whether the page has an edit to undo or redo (`canUndo`, `canRedo`) |
@@ -241,7 +247,7 @@ logs), then usually the engine's error page commits (`commit` with `errorPage`).
 that page is the message for users; showing `description` as well only repeats it in words they
 do not understand.
 
-`view.history` holds the back/forward list with the scroll position of every entry; for the
+`view.history` holds the back/forward list with the scroll position and SameSite cookie decision of every entry; for the
 page shown it follows the `history` event (at most once a second while it scrolls). When the
 embedding page goes into the background or away (`visibilitychange`, `pagehide`) the positions
 not reported yet arrive as `history` events before it goes, so a session saved from them is

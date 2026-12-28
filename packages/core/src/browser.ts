@@ -158,6 +158,14 @@ class StorageImpl implements BrowserStorage {
     if (this.persistent && this.browser.ready) this.browser.module._bl_storage_leave(waitMs);
   }
 
+  clearSiteData(url: string): void {
+    this.browser.assertReady();
+    const target = typeof url === 'string' && URL.canParse(url) ? new URL(url) : null;
+    if (!target || (target.protocol !== 'http:' && target.protocol !== 'https:'))
+      throw new BrowserLiteError('invalid-options', 'clearSiteData needs an HTTP or HTTPS URL');
+    this.browser.module._bl_clear_site_data(this.browser.text(target.origin));
+  }
+
   async clearCaches(): Promise<void> {
     const { module } = this.browser;
     await module.blClearHttpCache?.().catch(() => {});
@@ -675,6 +683,12 @@ class BrowserImpl implements Browser, ViewHost {
       throw new BrowserLiteError('invalid-options', 'createView needs an options object');
     if (options.container !== undefined && !(options.container instanceof HTMLElement))
       throw new BrowserLiteError('invalid-options', 'container must be an HTMLElement');
+    const source = options.linkSource;
+    if (source !== undefined && (!source || this.views.get(source.id) !== source))
+      throw new BrowserLiteError(
+        'invalid-options',
+        'linkSource must be an open view of this browser',
+      );
     const id = this.nextViewId++;
     return this.addView(id, options, false);
   }
@@ -741,7 +755,7 @@ class BrowserImpl implements Browser, ViewHost {
     return this.events.on(type, listener);
   }
 
-  private assertReady(): void {
+  assertReady(): void {
     if (this.phase === 'destroyed')
       throw new BrowserLiteError('destroyed', 'The browser was destroyed');
     if (this.phase === 'crashed') throw new BrowserLiteError('crashed', 'The engine crashed');

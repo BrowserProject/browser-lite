@@ -627,7 +627,7 @@ function linkTabPlace(opener: Tab | null, foreground: boolean): Tab | undefined 
   return list[Math.max(at, opened) + 1];
 }
 
-function createView(url?: string) {
+function createView(url?: string, linkSource?: View) {
   const browser = runtime.browser;
   if (!browser || !engineRunning()) return null;
   return browser.createView({
@@ -635,6 +635,7 @@ function createView(url?: string) {
     visible: false,
     zoom: startSettings().zoom,
     ...(url ? { url } : {}),
+    ...(linkSource ? { linkSource } : {}),
   });
 }
 
@@ -704,7 +705,7 @@ export function loadInTab(tab: Tab, url: string): void {
  * it; opener is its parent.
  */
 function openBackgroundTab(url: string, opener: Tab): Tab | null {
-  const view = createView(url);
+  const view = createView(url, opener.view);
   if (!view) return null;
   const tab = new Tab(view, { url });
   tab.openedBy = opener;
@@ -719,7 +720,7 @@ function openBackgroundTab(url: string, opener: Tab): Tab | null {
  * empty url: a blank tab.
  */
 function openLinkTab(url: string, opener: Tab): Tab | null {
-  const view = createView(url);
+  const view = createView(url, opener.view);
   if (!view) return null;
   const tab = new Tab(view, { url });
   tab.opener = active;

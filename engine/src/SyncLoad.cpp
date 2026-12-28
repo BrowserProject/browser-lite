@@ -44,9 +44,9 @@ namespace {
 // One synchronous load: the HTTP cache, then curl (one request after the other with redirects)
 class SyncLoad final : public RefCounted<SyncLoad>, public CurlRequestClient {
 public:
-    static Ref<SyncLoad> create(ResourceRequest&& request, FetchOptions::Credentials credentials, Ref<SecurityOrigin>&& origin, String&& partition)
+    static Ref<SyncLoad> create(ResourceRequest&& request, const FetchOptions& options, Ref<SecurityOrigin>&& origin, String&& partition)
     {
-        return adoptRef(*new SyncLoad(WTF::move(request), credentials, WTF::move(origin), WTF::move(partition)));
+        return adoptRef(*new SyncLoad(WTF::move(request), options, WTF::move(origin), WTF::move(partition)));
     }
 
     void ref() const final { RefCounted::ref(); }
@@ -84,9 +84,10 @@ public:
     }
 
 private:
-    SyncLoad(ResourceRequest&& request, FetchOptions::Credentials credentials, Ref<SecurityOrigin>&& origin, String&& partition)
+    SyncLoad(ResourceRequest&& request, const FetchOptions& options, Ref<SecurityOrigin>&& origin, String&& partition)
         : m_request(WTF::move(request))
-        , m_credentials(credentials)
+        , m_credentials(options.credentials)
+        , m_redirect(options.redirect)
         , m_origin(WTF::move(origin))
         , m_partition(WTF::move(partition))
     {
@@ -132,6 +133,10 @@ private:
     // credentials same-origin end at the first foreign target (fetch)
     void redirect()
     {
+        if (m_redirect == FetchOptions::Redirect::Manual)
+            return finish();
+        if (m_redirect == FetchOptions::Redirect::Error)
+            return fail(ResourceError(loadErrorDomain, 0, m_response.url(), "Redirect not allowed"_s));
         auto next = redirectedRequest(m_request, m_response, ++m_redirectCount);
         if (!next)
             return fail(WTF::move(next.error()));
@@ -193,6 +198,7 @@ private:
     // The request so far, without what curl adds (cookies, validation headers)
     ResourceRequest m_request;
     FetchOptions::Credentials m_credentials;
+    FetchOptions::Redirect m_redirect;
     Ref<SecurityOrigin> m_origin;
     String m_partition;
     RefPtr<CurlRequest> m_curlRequest;
@@ -242,7 +248,7 @@ void loadSynchronously(FrameLoader& frameLoader, const ResourceRequest& request,
     ResourceRequest first { request };
     if (options.credentials == FetchOptions::Credentials::Omit)
         first.setAllowCookies(false);
-    Ref load = SyncLoad::create(WTF::move(first), options.credentials, Ref { document->securityOrigin() }, HttpCache::partition(*document));
+    Ref load = SyncLoad::create(WTF::move(first), options, Ref { document->securityOrigin() }, HttpCache::partition(*document));
 
     // Pages of service and shared workers belong to no view
     RefPtr<WebView> view;
