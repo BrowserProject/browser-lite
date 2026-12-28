@@ -348,6 +348,8 @@ a cached engine. Software graphics, no Apple devices.
 
 ## Firefox sweeps on Linux (2026-12-28)
 
+The core host now installs the Firefox worker listener also for packaged engines (#1320).
+
 Three runs under Xvfb of each of 155 core and 48 demo scripts, including their usual skips.
 The runs used shared machines, with different builds as fixes landed. Of 609 runs,
 57 failed in 41 scripts. The counts below include failures before a fix.
