@@ -140,6 +140,34 @@ function browserOptions(
     engineUrl: new URL(ENGINE_BASE, location.href),
     transport,
     storage: openProfile ? { beforeStart: profile.beforeStart } : {},
+    pdfViewer(request) {
+      const { port1, port2 } = new MessageChannel();
+      request.signal.addEventListener(
+        'abort',
+        () => {
+          port1.close();
+          port2.close();
+        },
+        { once: true },
+      );
+      request.container.textContent = 'Opening PDF...';
+      void import('./pdf/host.js')
+        .then(({ mount }) => {
+          if (!request.signal.aborted) mount(request, port1, port2);
+        })
+        .catch(() => {
+          if (!request.signal.aborted)
+            request.container.textContent = 'Could not load the PDF viewer.';
+        });
+      return {
+        find: (text, options) => port1.postMessage({ type: 'find', text, ...options }),
+        print: () => {
+          setStatus('');
+          port1.postMessage({ type: 'print' });
+        },
+        zoom: (factor) => port1.postMessage({ type: 'zoom', factor }),
+      };
+    },
     serviceWorker: { url: new URL('sw.js', location.href) },
     // WebRTC of the pages goes through the host browser (not the relay), like in Chrome
     services: [...defaultServices(), webrtc()],

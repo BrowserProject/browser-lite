@@ -476,6 +476,7 @@ Real devices on BrowserStack, demo builds of the working tree:
   a tab discarded under memory pressure, reopened (Ctrl+Shift+T) or from the last session back
   at the scroll position of its page like Chrome, also when the demo or the tab is closed right
   after a scroll (#440, #452, #453),
+  [inline PDFs](embedding.md#inline-pdf) with the demo's sandboxed PDF.js viewer (#1061),
   print to PDF, view source in a tab directly after its page like Chrome (#468), `view-source:`
   addresses as pages with history, also typed into the address bar (#490), XML files and RSS or
   Atom feeds without style information as an XML tree like Chrome (before, their text ran

@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="referrer" content="no-referrer">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src blob: 'wasm-unsafe-eval' HASH; worker-src blob:; img-src data: blob:; base-uri 'none'; form-action 'none'">
+<title>PDF viewer</title></head>
+<body>
+<header>
+  <strong id="name"></strong>
+  <div class="group"><input id="page" inputmode="numeric" aria-label="Page" value="1"><span id="pages"></span></div>
+  <div class="group">
+    <button type="button" id="out" title="Zoom out" data-icon="minus"></button>
+    <button type="button" id="scale" title="Fit width">Fit</button>
+    <button type="button" id="in" title="Zoom in" data-icon="plus"></button>
+  </div>
+  <div class="group">
+    <button type="button" id="find" title="Find" data-icon="search"></button>
+    <button type="button" id="print" title="Print" data-icon="print"></button>
+    <button type="button" id="save" title="Download" data-icon="download"></button>
+  </div>
+</header>
+<div id="scroll" tabindex="-1"><div class="pdfViewer"></div></div>
+<div id="search" hidden>
+  <input id="query" type="search" placeholder="Find in PDF" aria-label="Find in PDF">
+  <span id="matches"></span>
+  <button type="button" id="prev" title="Previous match" data-icon="chevron-up"></button>
+  <button type="button" id="next" title="Next match" data-icon="chevron-down"></button>
+  <button type="button" id="close" title="Close" data-icon="close"></button>
+</div>
+<p id="status" role="status">Opening PDF...</p>
+<dialog><label id="prompt" for="password">Password required</label>
+  <input id="password" type="password" autocomplete="off">
+  <button type="button" id="unlock">Open</button>
+</dialog>
+<div id="paper"></div>
+</body></html>

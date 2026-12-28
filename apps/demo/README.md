@@ -56,18 +56,32 @@ slots), `checkMemory()` (discards a background tab, returns the
 new view id or 0), `memoryUsed()`, `gpu(action)`, `profile`, `settings()`, `addressToURL(text)`,
 `transport`, `relay`, `options`.
 
+## PDF
+
+Inline PDFs open in a sandboxed PDF.js viewer on the first PDF navigation, also in frames,
+`embed` and `object`. The toolbar has page entry, zoom, fit width (the percentage), find, print
+and download. The original file stays available after a POST. Attachments download as before.
+The viewer has no PDF scripting or interactive forms. Print renders the pages to images in the
+sandbox. The separate print preview for ordinary web pages still uses the host browser.
+See [embedding](../../docs/embedding.md#inline-pdf) for limits and the core option and
+[licensing](../../docs/licensing.md#packages-and-server) for notices.
+
 ## Content Security Policy
 
 The demo runs under the policy of [docs/embedding.md](../../docs/embedding.md#content-security-policy)
-(without the import map) with two directives of its own, `tests/demo/csp-test.mjs` checks both:
+(without the import map) with these directives of its own (`tests/demo/csp-test.mjs`):
 
 ```
-img-src 'self' blob: data:; frame-src 'self' blob:
+img-src 'self' blob: data:; frame-src 'self' blob:;
+script-src 'self' 'wasm-unsafe-eval' blob: 'sha256-QJrJHtRHBE51/gVzYArm6biNzE7GQqh8Y2ay/GR9BLY='; worker-src 'self' blob:
 ```
 
 `img-src` is for the favicons (`blob:` and `data:`) and the marks in the style sheet (`data:`),
 `blob:` in `frame-src` for the PDF of the print preview. A relay on another origin (`?relay=`)
-needs its address in `connect-src`.
+needs its address in `connect-src`. The script hash allows only [boot.js](src/pdf/boot.js)
+inline. The sandbox uses `blob:` for modules and workers. Its own policy denies network access.
+Its private port accepts the original document and bundled assets, with an allowlist of file
+names for fonts, CMaps and decoders. No PDF code runs in the demo page.
 
 ## Look and behaviour
 

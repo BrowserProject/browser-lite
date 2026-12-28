@@ -236,7 +236,8 @@ base-uri 'none'; form-action 'self'; frame-ancestors 'self'
   if your UI shows favicons or other images.
 - `serveStatic` sends the policy with your pages (`contentSecurityPolicy`). The command
   `browser-lite-server` does it with those of `SITE_DIR` (`SITE_CSP` changes it); for the demo it
-  adds that `img-src` and `frame-src 'self' blob:` for the PDF of the print preview.
+  adds the [demo directives](../apps/demo/README.md#content-security-policy) for icons, print
+  preview and the PDF sandbox.
 - `frame-ancestors 'self'`: in the iframe mode list the embedding origin instead.
 - If your server sends a CSP header also with `engine.js`, that policy applies to the engine
   workers and needs `'wasm-unsafe-eval'` too (pages' WebAssembly is compiled there).
