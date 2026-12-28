@@ -1381,8 +1381,8 @@ to 3.78 s on). The Guardian did not scroll in the cost run. The live runs did no
   menu, a select list or another overlay open closes it and the tab stays, like Chrome on Android
   and Safari, also on a tab without a back entry, where before the tab went back under the open
   overlay, #558; checked on a Pixel 9 with the Android back key and on an iPhone 16 with Safari's
-  back button; dialogs, permission prompts and sign-in dialogs of a page and the find bar are no
-  such overlays yet: a back there still goes back in the tab and the page left ends them), the
+  back button. Back also closes Find in the phone layout (#1250). With a page dialog,
+  permission prompt or sign-in dialog, Back still goes back in the tab), the
   host's forward and the mouse forward button go forward in the tab also while it can
   still go back (#467), the bottom bar slides away while the user scrolls a page down and comes
   back when they scroll up, like Chrome's toolbar (in landscape on a Pixel 9 the page got 235 of

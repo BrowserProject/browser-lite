@@ -1,4 +1,5 @@
 import type { View, ViewEvents } from '@browser-lite/core';
+import { watchClose } from '@browser-lite/ui';
 import { compactLayout } from './layout.js';
 import { byId } from './util.js';
 
@@ -38,12 +39,30 @@ function countText({ text, matches, index, more }: FindResult): string {
   return more ? `${total} matches` : `1 of ${total}`;
 }
 
-/** Hides the bar; the page gets the focus back when the bar had it. */
-function hide(): void {
-  const focused = bar.contains(document.activeElement);
+// On a phone the bar replaces the toolbar. Back must bring the toolbar back first.
+let stopWatching: (() => void) | undefined;
+function followLayout(): void {
+  if (!bar.hidden && compactLayout()) {
+    stopWatching ??= watchClose(() => closeFind());
+  } else {
+    stopWatching?.();
+    stopWatching = undefined;
+  }
+}
+
+function show(): void {
+  bar.hidden = false;
+  followLayout();
+  addEventListener('resize', followLayout);
+}
+
+/** Hides the bar, by default returning focus to the page if the bar had it. */
+function hide(focusPage = bar.contains(document.activeElement)): void {
+  removeEventListener('resize', followLayout);
   bar.hidden = true;
+  followLayout();
   count.textContent = '';
-  if (focused) api.focusPage();
+  if (focusPage) api.focusPage();
 }
 
 /**
@@ -55,7 +74,7 @@ export function openFind(): void {
   const view = api.view();
   if (!view) return;
   shown = view;
-  bar.hidden = false;
+  show();
   input.focus();
   input.select();
 }
@@ -70,10 +89,8 @@ export function findAgain(backwards: boolean): void {
 export function closeFind(focusPage = true): void {
   if (bar.hidden) return;
   cancelPendingSearch();
-  bar.hidden = true;
-  count.textContent = '';
   api.view()?.stopFind();
-  if (focusPage) api.focusPage();
+  hide(focusPage);
 }
 
 /**
@@ -105,7 +122,7 @@ export function showFindOf(view: View): void {
   input.value = session.text;
   input.defaultValue = session.text;
   count.textContent = session.count;
-  bar.hidden = false;
+  show();
 }
 
 /** A new document in view (navigation or reload) ends its find, like Chrome closes the bar. */

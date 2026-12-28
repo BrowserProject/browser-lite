@@ -145,7 +145,8 @@ select popup) are in the same sheet.
   field (a result of an earlier search is dropped, typing clears it), past 1000 matches as
   `1000+` like Safari. Opened again, the bar selects the last text without searching it, like
   Firefox: typing replaces it, Enter, F3 or Ctrl+G search it (#464). In the phone layout it
-  takes the toolbar's place like in Safari and mobile Chrome (#523).
+  takes the toolbar's place like in Safari and mobile Chrome (#523). Host Back then closes
+  Find and keeps the page (#1250).
 - **Keyboard shortcuts** (`shortcuts.ts`): like Chrome the page of the focused tab gets them
   first and they run only when it does not handle the key (`unhandled-key` of the core), so an
   editor keeps its own Ctrl+F, Ctrl+L or Ctrl+P and Ctrl+U underlines in rich text. Only the ones
