@@ -1309,7 +1309,8 @@ CPU times are medians of three alternating runs in Node on a shared machine. The
    This favors hits, including inline scripts. Server CPU time of the engine worker
    from navigation to load fell 4.0 % and through the next 5 s fell 4.5 % (median
    of site medians). Only 2 of 24 loads reached idle within that window (under
-   25 ms CPU in 500 ms, checked from 1 s after load). Paired changes in percent:
+   25 ms CPU in 500 ms, checked from 1 s after load). Each pair below gives the
+   percent change with the cache in one order and then the other.
 
    | Site | To load | To idle or cutoff |
    | --- | ---: | ---: |
@@ -1328,6 +1329,24 @@ CPU times are medians of three alternating runs in Node on a shared machine. The
    after the first visit. In a separate local run on the first five sites, decoding
    functions took 81 to 233 ms. The engine generated 36 to 573 functions, against
    2000 to 9660 when saving only the top level before execution.
+
+   First visits, local Chromium. JSC already keeps function boundaries and captures
+   so parsing an outer function again can skip inner ones. Disabling that shortcut
+   raised elapsed time parsing on first call in five of six pairs (median +75 %,
+   -53 to +195 % on Tagesschau, Unsplash and Commerzbank). Building syntax trees
+   for nested bodies in the first parser arena added a median 81 % to top-level
+   compilation (0 to 163 %). This measures the cost of building them, not reuse.
+   Keeping the boundaries across full GCs changed CPU to load by -5 % (-46 to +33 %,
+   11 pairs on Tagesschau, Unsplash and IKEA) and kept the source providers too.
+
+   Eager compilation depends on guessing which functions run. Four scripts with
+   900 immediately called functions each took 126 ms of engine CPU, 118 ms eager
+   (14 runs, 89 to 140 and 71 to 299). With only 90 of 900 parenthesized functions
+   called, 35 to 99 ms (25 to 53 and 66 to 117). For numbered webpack-style
+   factories, 131 to 109 ms if all ran (83 to 142 and 63 to 126), 36 to 100 ms
+   if 90 ran (27 to 46 and 61 to 122). On the same three sites, CPU to load
+   changed by -1 % for parenthesized or immediately called functions (-46 to +37 %)
+   and -5 % for factories (-35 to +10 %) over 12 pairs each.
 
    Earlier, flat (2026-11-01, weather.com, 13 to 21 s of the engine thread):
    parse and bytecode 1.5 to 1.9 s (8 to 11 %), JS runtime about 2 s, interpreter slow paths 1.2
