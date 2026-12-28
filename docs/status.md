@@ -54,6 +54,12 @@ Moto G71, Galaxy S25, Pixel 9, macOS Safari, Windows Firefox, Chrome and Edge. I
   animated left its half blended picture in view (#909). A callback of a transition that removes its own
   frame ended the engine (#910). Found with test pages in Chromium, Firefox and WebKit, not on a device.
 
+## PDF files on devices (2026-12-28)
+
+With the engine of #1031 and the viewer of #1061, https://arxiv.org/pdf/1706.03762 (15 pages) opened on
+an iPhone 15 (Safari), a Pixel 9 (Chrome) and macOS (Safari) with sharp text, its links and the controls of the
+viewer in reach. Not tried on a device: printing, passwords, files of 50 MB.
+
 ## Animation and scrolling on phones (2026-12-28)
 
 On BrowserStack we ran the spinner with a shadow beside a blur (`filters` in
