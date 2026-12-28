@@ -20,15 +20,23 @@ const { url } = await serve((req, res) =>
 const stack = await startStack({ app: 'demo', token: 'updates-test-0123456789abcdef' });
 const browser = await launch();
 const page = await browser.newPage();
-let response = 'changed';
-await page.route(stack.origin + '/', (route) => {
-  if (route.request().isNavigationRequest() || response === 'same') return route.continue();
-  if (response === 'lost') return route.abort();
-  return route.fulfill({
-    contentType: 'text/html',
-    body: '<script type="module" src="./assets/other.js"></script>',
-  });
+// A service worker can take the request before Playwright sees it.
+await page.addInitScript(() => {
+  const request = window.fetch;
+  window.updateResponse = 'changed';
+  window.updateRequests = 0;
+  window.fetch = async (input, options) => {
+    if (input !== './') return request(input, options);
+    window.updateRequests++;
+    if (window.updateResponse === 'same') return request(input, options);
+    if (window.updateResponse === 'lost') throw new TypeError('Offline');
+    return new Response('<script type="module" src="./assets/other.js"></script>');
+  };
 });
+const respond = (answer) =>
+  page.evaluate((value) => {
+    window.updateResponse = value;
+  }, answer);
 await page.goto(stack.app({ url }));
 await page.waitForFunction(
   () => window.blTest?.view()?.title === 'Form' && window.blTest.flags.loaded,
@@ -46,20 +54,20 @@ const restart = page.locator('#update-restart');
 const poll = () => page.evaluate(() => window.dispatchEvent(new Event('online')));
 await poll();
 await notice.waitFor();
-response = 'same';
+await respond('same');
 await poll();
 await notice.waitFor({ state: 'hidden' });
-response = 'changed';
+await respond('changed');
 await poll();
 await notice.waitFor();
-response = 'lost';
+await respond('lost');
 await restart.click();
 await page.getByText(/Cannot reach the update/).waitFor();
 check(
   'the old page stays usable when the connection is lost',
   (await read('draft.value')) === 'in progress',
 );
-response = 'changed';
+await respond('changed');
 await Promise.all([page.waitForEvent('domcontentloaded'), restart.click()]);
 await page.waitForFunction(
   () => window.blTest?.view()?.title === 'Form' && window.blTest.flags.loaded,
@@ -75,7 +83,19 @@ check(
 );
 await poll();
 await page.click('#update-later');
+const calls = await page.evaluate(() => window.updateRequests);
 await poll();
-check('Later hides the notice', await notice.isHidden());
+check(
+  'Later pauses checks',
+  (await notice.isHidden()) && (await page.evaluate((n) => window.updateRequests === n, calls)),
+);
+// Time on the host passes without advancing the engine's timers.
+await page.clock.setFixedTime(new Date(Date.now() + 61 * 60 * 1000));
+await poll();
+await notice.waitFor();
+check(
+  'the reminder leaves the session running',
+  await page.evaluate(() => window.blTest.views().length === 2),
+);
 await browser.close();
 finish();

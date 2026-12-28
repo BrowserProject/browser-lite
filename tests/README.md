@@ -39,6 +39,12 @@ Check that the Far button has focus both in the host and in the page.
 
 `core/speculation-rules-test.mjs` checks prefetch requests and their tags after a rule change.
 
+To rehearse a demo update, package two different engines with their matching demos.
+Pass the first site as `<previous>` to `tools/package-demo.sh` for the second.
+Run `node tests/bench/demo-update.mjs build/old build/new` with each `BL_BROWSER`.
+It switches folders on one origin, rolls back and reopens a persistent profile.
+It uses a manual reload for builds from before the restart notice.
+
 The core suite includes `start-cancel-test.mjs` (failed downloads while waiting for the
 storage lock or writing a profile, corrupt Wasm and retry on the same page). The demo address
 bar test covers history reuse and invalidation. The profile and transport suites include
