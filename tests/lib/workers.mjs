@@ -78,8 +78,11 @@ function listen(name) {
 export function engineForWorkerCalls(engine, dir) {
   if (!LISTENS) return engine;
   fs.mkdirSync(dir);
-  for (const name of fs.readdirSync(engine))
-    if (name !== 'engine.js') fs.symlinkSync(path.resolve(engine, name), path.join(dir, name));
+  for (const name of fs.readdirSync(engine)) {
+    // Compressed variants of the original script would take precedence over the listener.
+    if (name === 'engine.js' || name.startsWith('engine.js.')) continue;
+    fs.symlinkSync(path.resolve(engine, name), path.join(dir, name));
+  }
   const script = fs.readFileSync(path.join(engine, 'engine.js'), 'utf8');
   fs.writeFileSync(
     path.join(dir, 'engine.js'),

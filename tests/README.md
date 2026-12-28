@@ -137,7 +137,8 @@ microphone, autoplay).
 
 `inWorkers(page, fn)` and `inNewWorkers(page, fn)` of `lib/workers.mjs` run a function in the web workers
 of a page. Not with Playwright's `worker.evaluate`: Firefox 162 crashes when the thread of the worker
-waits, so there the host page gets an `engine.js` that listens for the functions (#974).
+waits, so there the host page gets an `engine.js` that listens for the functions (#974). Its test
+folder omits compressed copies of the original script (#1320).
 
 `tests/run.mjs` runs every `*-test.mjs` of the suite one after the other and prints a summary
 (GitHub groups in CI, exit code 1 on a failure). The engine folder is `--engine`, `BL_ENGINE_DIR`
