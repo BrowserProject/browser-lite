@@ -146,14 +146,45 @@ export class Tab implements SessionTab {
     this.newTab = isNewTabPage(this.url);
     this.zoom = view.zoom;
     this.element = element('div', { className: 'tab' });
-    this.element.setAttribute('role', 'tab');
-    this.element.setAttribute('aria-selected', 'false');
     this.element.innerHTML =
-      '<span class="icon"></span><span class="title"></span>' +
+      '<span role="tab" aria-selected="false" tabindex="-1">' +
+      '<span class="icon"></span><span class="title"></span></span>' +
       '<span class="recording" title="Camera, microphone or screen in use" hidden></span>' +
       '<span class="dialog-blocked" title="Dialog suppressed" hidden></span>' +
       '<button type="button" class="audio" hidden></button>' +
       '<button type="button" class="close" title="Close tab" aria-label="Close tab"></button>';
+    const selector = this.part('[role=tab]');
+    selector.id = `tab-${view.id}`;
+    selector.addEventListener('click', () => activate(this));
+    selector.addEventListener('keydown', (event) => {
+      if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+      const index = list.indexOf(this);
+      let next: Tab | undefined;
+      switch (event.key) {
+        case 'ArrowLeft':
+          next = list.at(index - 1);
+          break;
+        case 'ArrowRight':
+          next = list[(index + 1) % list.length];
+          break;
+        case 'Home':
+          next = list[0];
+          break;
+        case 'End':
+          next = list.at(-1);
+          break;
+        case 'Enter':
+        case ' ':
+          next = this;
+          break;
+        default:
+          return;
+      }
+      event.preventDefault();
+      if (!next) return;
+      activate(next);
+      next.part('[role=tab]').focus({ preventScroll: true });
+    });
     this.part('.icon').append(defaultFavicon());
     this.part('.dialog-blocked').append(icon('blocked'));
     this.part('.close').append(icon('close'));
@@ -412,6 +443,8 @@ export class Tab implements SessionTab {
   updateTitle(): void {
     this.shownLabel = this.label;
     this.part('.title').textContent = this.shownLabel;
+    this.part('[role=tab]').setAttribute('aria-label', this.shownLabel);
+    this.part('.close').setAttribute('aria-label', `Close ${this.shownLabel}`);
     this.element.title = this.title;
     if (this.isActive) document.title = `${this.label} - browser-lite`;
     tabsChanged(this);
@@ -482,7 +515,9 @@ export class Tab implements SessionTab {
   show(visible: boolean): void {
     this.view.setVisible(visible);
     this.element.classList.toggle('active', visible);
-    this.element.setAttribute('aria-selected', String(visible));
+    const selector = this.part('[role=tab]');
+    selector.setAttribute('aria-selected', String(visible));
+    selector.tabIndex = visible ? 0 : -1;
     this.hideLinkStatus?.();
     this.hideLinkStatus = visible ? linkStatus(this.view) : null;
   }
@@ -520,6 +555,12 @@ export function onTabsChange(listener: (changed?: Tab) => void): void {
 }
 
 function tabsChanged(changed?: Tab): void {
+  // The tablist owns just the tabs. Their close and audio buttons are separate controls.
+  if (!changed) {
+    const selectors = byId('tab-selectors');
+    selectors.hidden = !list.length;
+    selectors.setAttribute('aria-owns', list.map((tab) => `tab-${tab.view.id}`).join(' '));
+  }
   for (const listener of changeListeners) listener(changed);
 }
 

@@ -292,7 +292,7 @@ svg.favicon {
 ) {
   height: 44px;
   padding: 0 var(--space-3);
-  border: 1px solid transparent;
+  border: 1px solid var(--outline);
   border-radius: var(--radius-md);
   background-color: var(--field);
   color: var(--on-surface);
@@ -364,6 +364,9 @@ svg.favicon {
   height: 42px;
   padding: 0 var(--space-2) 0 0;
 }
+#tab-selectors {
+  position: absolute;
+}
 #tab-list {
   display: flex;
   flex: 0 1 auto;
@@ -402,6 +405,7 @@ svg.favicon {
 }
 .tab.active {
   z-index: 1;
+  box-shadow: inset 0 3px var(--primary);
   background: var(--surface);
   color: var(--on-surface);
 }
@@ -453,6 +457,21 @@ svg.favicon {
     display: none;
   }
 }
+.tab [role="tab"] {
+  display: flex;
+  align-items: center;
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  gap: var(--space-2);
+}
+.tab:has([role="tab"]:focus-visible) {
+  outline: 2px solid var(--primary);
+  outline-offset: -2px;
+}
+.tab [role="tab"]:focus-visible {
+  outline: none;
+}
 .tab .icon {
   display: inline-grid;
   flex: none;
@@ -489,8 +508,8 @@ svg.favicon {
   display: inline-grid;
   place-items: center;
   flex: none;
-  width: 22px;
-  height: 22px;
+  width: 24px;
+  height: 24px;
   padding: 0;
   border-radius: 50%;
   color: inherit;
@@ -521,6 +540,11 @@ svg.favicon {
   .tab .title,
   .tab.active .icon {
     display: none;
+  }
+  .tab.active [role="tab"] {
+    position: absolute;
+    inset: 0;
+    z-index: -1;
   }
   .tab .icon,
   .tab .close {
@@ -559,6 +583,7 @@ svg.favicon {
   align-items: center;
   height: 40px;
   margin: 0 var(--space-2);
+  border: 1px solid var(--outline);
   border-radius: var(--radius-full);
   background: var(--field);
   transition:
@@ -1018,9 +1043,8 @@ svg.favicon {
   width: 240px;
   height: 36px;
   padding: 0 var(--space-3);
-  border: none;
+  border: 1px solid var(--outline);
   border-radius: var(--radius-sm);
-  outline: none;
   background: none;
 }
 #find-count {
@@ -1066,7 +1090,8 @@ svg.favicon {
   height: 18px;
   color: var(--on-surface-variant);
 }
-.suggestion.selected {
+.suggestion[aria-selected="true"] {
+  box-shadow: inset 3px 0 var(--primary);
   --layer: var(--state-hover);
 }
 .suggestion-title {
@@ -1149,6 +1174,9 @@ svg.favicon {
   text-align: left;
   color: var(--on-surface);
 }
+.panel-menu-item:focus-visible {
+  outline-offset: -2px;
+}
 .panel-menu-item .ui-icon {
   color: var(--on-surface-variant);
 }
@@ -1205,7 +1233,7 @@ svg.favicon {
   flex: none;
   height: 44px;
   padding: 0 var(--space-4) 0 44px;
-  border: 1px solid transparent;
+  border: 1px solid var(--outline);
   border-radius: var(--radius-full);
   outline: none;
   background: var(--search-mark) no-repeat 14px center / 20px var(--field);
@@ -2036,15 +2064,25 @@ svg.favicon {
   .bl-context-menu .bl-menu-item {
     min-height: 48px;
   }
-  /* The dialog focuses its button for the keyboard; a finger needs no ring there */
-  .bl-page-dialog button:focus-visible {
-    outline: none;
-  }
   /* A finger needs a larger target: only the active tab keeps its cross a little earlier */
   @container (max-width: 150px) {
     .tab:not(.active) .close {
       display: none;
     }
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --fast: 0s;
+    --medium: 0s;
+    --slow: 0s;
+  }
+  .boot-card progress:indeterminate {
+    animation: none;
+  }
+  #progress {
+    transition: none;
   }
 }
 

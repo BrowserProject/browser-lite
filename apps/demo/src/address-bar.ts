@@ -188,6 +188,8 @@ export function focusSearch(): void {
 
 function hideSuggestions(): void {
   resetSuggestions();
+  address.removeAttribute('aria-activedescendant');
+  address.setAttribute('aria-expanded', 'false');
   box.hidden = true;
   rows = [];
   selected = -1;
@@ -195,9 +197,13 @@ function hideSuggestions(): void {
 }
 
 function select(index: number): void {
-  box.children[selected]?.classList.remove('selected');
+  box.children[selected]?.setAttribute('aria-selected', 'false');
   selected = index;
-  box.children[selected]?.classList.add('selected');
+  const option = box.children[index];
+  if (!option) return;
+  option.setAttribute('aria-selected', 'true');
+  address.setAttribute('aria-activedescendant', option.id);
+  option.scrollIntoView({ block: 'nearest' });
 }
 
 function rowElement(row: Row, start: Node, title: string, url = ''): HTMLElement {
@@ -208,7 +214,9 @@ function rowElement(row: Row, start: Node, title: string, url = ''): HTMLElement
     element('span', { className: 'suggestion-title', textContent: title }),
   );
   if (url) node.append(element('span', { className: 'suggestion-url', textContent: url }));
+  node.id = `suggestion-${rows.length}`;
   node.setAttribute('role', 'option');
+  node.setAttribute('aria-selected', 'false');
   node.addEventListener('pointerdown', (e) => {
     e.preventDefault();
     go(row.url);
@@ -287,9 +295,10 @@ function addSearchRow(query: string, text: string, url = searchURL(query)): stri
 }
 
 function openSuggestions(): void {
-  select(0);
   box.hidden = false;
   placeSuggestions();
+  address.setAttribute('aria-expanded', 'true');
+  select(0);
 }
 
 /**

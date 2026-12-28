@@ -98,7 +98,7 @@ export function openPanel(name: PanelName): void {
 
 /** Opens the panel `name`, or closes it when it is open (null closes any). */
 export function togglePanel(name: PanelName | null): void {
-  const wasMenu = current === 'menu';
+  const hadFocus = panel.contains(document.activeElement);
   stopWatch?.();
   stopWatch = null;
   if (!name || name === current) {
@@ -107,8 +107,7 @@ export function togglePanel(name: PanelName | null): void {
     panel.hidden = true;
     delete panel.dataset.panel;
     menuButton.setAttribute('aria-expanded', 'false');
-    // Back to the menu button when the keyboard was in the menu
-    if (wasMenu && panel.contains(document.activeElement)) menuButton.focus();
+    if (hadFocus) menuButton.focus();
     return;
   }
   current = name;
@@ -121,6 +120,8 @@ export function togglePanel(name: PanelName | null): void {
   render();
   // The menu and the panels share this scroll container: one opened from another starts at its top
   panel.scrollTop = 0;
+  if (hadFocus && !panel.contains(document.activeElement))
+    panel.querySelector<HTMLElement>('.panel-close')?.focus();
 }
 
 function refresh(name: PanelName): void {
@@ -339,7 +340,6 @@ function zoomButton(id: string, label: string, name: IconName, action: () => voi
 function zoomRow(close: (run: () => void) => () => void): HTMLElement {
   const fullscreen = !!document.fullscreenElement;
   const level = element('span', { className: 'panel-zoom-level' });
-  level.setAttribute('aria-live', 'polite');
   const row = element(
     'div',
     { className: 'panel-zoom' },
@@ -351,6 +351,7 @@ function zoomRow(close: (run: () => void) => () => void): HTMLElement {
   );
   row.setAttribute('role', 'group');
   row.setAttribute('aria-label', 'Zoom');
+  row.setAttribute('aria-live', 'polite');
   if (document.fullscreenEnabled)
     row.append(
       zoomButton(

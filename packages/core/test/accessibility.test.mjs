@@ -19,7 +19,7 @@ test('role, name, states and relations become ARIA attributes', () => {
       'aria-label': 'News',
       'aria-checked': 'mixed',
       lang: 'de-CH',
-      tabindex: '-1',
+      tabindex: '0',
     },
   );
   assert.deepEqual(attributes({ role: 'heading', level: 2 }), {
@@ -35,6 +35,14 @@ test('role, name, states and relations become ARIA attributes', () => {
     'aria-activedescendant': 'n7',
   });
   assert.deepEqual(attributes({ role: 'button', controls: [3, 4] })['aria-controls'], 'n3 n4');
+});
+
+test('host Tab can enter the page at a control after the reading cursor', () => {
+  const tab = (role, disabled) => attributes({ role, focusable: true, disabled }).tabindex;
+  assert.equal(tab('link'), '0');
+  assert.equal(tab('button', true), '-1');
+  assert.equal(tab('document'), '-1');
+  assert.equal(attributes({ role: 'heading' }).tabindex, undefined);
 });
 
 test('text has no attributes, a name needs a role that takes one', () => {

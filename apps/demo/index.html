@@ -10,7 +10,8 @@
 <body>
   <header id="chrome">
     <div id="tabs">
-      <div id="tab-list" role="tablist" aria-label="Tabs"></div>
+      <div id="tab-selectors" role="tablist" aria-label="Tabs" hidden></div>
+      <div id="tab-list"></div>
       <button type="button" id="new-tab" title="New tab" aria-label="New tab" data-icon="plus"></button>
     </div>
     <div id="toolbar">
@@ -19,7 +20,7 @@
       <button type="button" id="reload" title="Reload" aria-label="Reload" data-icon="reload"></button>
       <form id="address-form">
         <span id="security" hidden></span>
-        <input id="address" type="text" spellcheck="false" autocomplete="off" autocapitalize="off" enterkeyhint="go" placeholder="Search or enter address" aria-label="Address and search bar">
+        <input id="address" type="text" role="combobox" aria-autocomplete="both" aria-controls="suggestions" aria-expanded="false" spellcheck="false" autocomplete="off" autocapitalize="off" enterkeyhint="go" placeholder="Search or enter address" aria-label="Address and search bar">
         <button type="button" id="popups" aria-haspopup="dialog" aria-expanded="false" aria-controls="popup-bubble" hidden data-icon="popup-blocked"></button>
         <button type="button" id="bookmark" title="Bookmark this page" aria-label="Bookmark this page" aria-haspopup="dialog" popovertarget="bookmark-bubble" disabled data-icon="star"></button>
       </form>

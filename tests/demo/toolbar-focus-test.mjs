@@ -140,5 +140,82 @@ await page.keyboard.press('Tab');
 const again = await focus();
 check('Tab enters the page at its first element again', again === 'page:req', again);
 
+await page.focus('#menu-button');
+await page.keyboard.press('Enter');
+await page.keyboard.press('End');
+check('End focuses Settings', (await page.locator('[data-item=settings]:focus').count()) === 1);
+await page.keyboard.press('Escape');
+check('Escape returns to the menu button', (await focus()) === 'menu-button');
+await page.keyboard.press('Enter');
+await page.keyboard.press('ArrowDown');
+await page.keyboard.press('Enter');
+check(
+  'History takes focus from the menu',
+  (await page.locator('#side-panel :focus').count()) === 1,
+);
+await page.keyboard.press('Escape');
+check('closing History returns to the menu button', (await focus()) === 'menu-button');
+
+// The available CSS pixels of a 1280 by 800 viewport at 400% zoom.
+await page.setViewportSize({ width: 320, height: 200 });
+await page.focus('#address');
+await page.keyboard.press('Shift+Tab');
+check('compact: Back before the address', (await focus()) === 'back');
+await page.focus('#address');
+await page.keyboard.press('Tab');
+check('compact: Tabs after the address', (await focus()) === 'tab-count');
+await page.keyboard.press('Tab');
+check('compact: Menu after Tabs', (await focus()) === 'menu-button');
+
+await page.emulateMedia({ reducedMotion: 'reduce' });
+await page.keyboard.press('Enter');
+await page.keyboard.press('End');
+await page.keyboard.press('Enter');
+await page.waitForSelector('#settings[open]');
+check(
+  'reduced motion stops progress and switch animations',
+  await page.evaluate(() => {
+    const card = document.createElement('div');
+    card.className = 'boot-card';
+    const progress = card.appendChild(document.createElement('progress'));
+    document.body.append(card);
+    const still = getComputedStyle(progress).animationName === 'none';
+    card.remove();
+    return (
+      still &&
+      ['#progress', '#settings input[type=checkbox]'].every((selector) =>
+        getComputedStyle(document.querySelector(selector))
+          .transitionDuration.split(',')
+          .every((s) => Number.parseFloat(s) === 0),
+      )
+    );
+  }),
+);
+
+for (const colorScheme of ['light', 'dark']) {
+  await page.emulateMedia({ colorScheme, reducedMotion: 'reduce' });
+  const ratios = await page.evaluate(() => {
+    const luminance = (color) => {
+      const [r, g, b] = color.match(/\d+/g).map((value) => {
+        const c = Number(value) / 255;
+        return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+      });
+      return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    };
+    return ['#address-form', '#setting-search', '#setting-home'].map((selector) => {
+      const style = getComputedStyle(document.querySelector(selector));
+      if (style.borderStyle === 'none' || style.borderColor === 'rgba(0, 0, 0, 0)') return 0;
+      const a = luminance(style.backgroundColor);
+      const b = luminance(style.borderColor);
+      return (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
+    });
+  });
+  check(
+    `${colorScheme}: field outlines have 3:1 contrast`,
+    ratios.every((n) => n >= 3),
+    ratios.join(),
+  );
+}
+
 await browser.close();
 finish();

@@ -163,7 +163,10 @@ export function attributesOf(node: TreeNode, idOf: (node: number) => string): Ma
   }
   if (typeof node.lang === 'string' && /^[A-Za-z0-9-]{1,35}$/.test(node.lang))
     attributes.set('lang', node.lang);
-  if (node.focusable === true) attributes.set('tabindex', '-1');
+  // Reading a heading can leave focus on the host body. The next Tab starts at the
+  // reading cursor in the mirror, before the page gets keys again.
+  if (node.focusable === true)
+    attributes.set('tabindex', role === 'document' || node.disabled === true ? '-1' : '0');
   return attributes;
 }
 
@@ -321,12 +324,15 @@ export class AccessibilityMirror {
     if (focused && (data.focus !== undefined || newRoot || lost)) this.moveFocus();
   }
 
-  /** Puts the host's focus where the page's is; before the first tree into the keyboard field. */
+  /** Puts the host's focus where the page's is; before the first tree on the layer. */
   moveFocus(): void {
-    const target = this.fieldNode
-      ? undefined
-      : (this.entries.get(this.focus) ?? this.entries.get(this.root));
-    this.focusOn(target?.element ?? this.host.field);
+    // A temporary focus on a text area switches Orca to focus mode, swallowing browse keys.
+    const target = this.entries.get(this.focus) ?? this.entries.get(this.root);
+    this.focusOn(
+      this.fieldNode || this.layer.style.display === 'none'
+        ? this.host.field
+        : (target?.element ?? this.layer),
+    );
   }
 
   private focusOn(target: HTMLElement): void {

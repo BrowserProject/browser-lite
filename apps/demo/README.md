@@ -77,8 +77,9 @@ mode), the type scale of the system fonts (no font download), spacing, radii, th
 and motion. Every button draws a state layer of `currentColor` (8% hover, 12% pressed) over its
 own color, the icons are inline SVG of `icons.ts` (`currentColor`, one stroke width), hover styles
 only apply with a mouse or trackpad (`(hover: hover) and (pointer: fine)`, a tap leaves no grey circle),
-keyboard focus shows a ring (`:focus-visible`), and tabs, menus, sheets and dialogs appear with
-short transitions that `prefers-reduced-motion` turns off. No `backdrop-filter` and no animated
+keyboard focus shows a ring (`:focus-visible`), fields have contrasting outlines (#1119), and tabs, menus, sheets and dialogs appear with
+short transitions that `prefers-reduced-motion` turns off, along with the switch and progress
+animations (#1117). No `backdrop-filter` and no animated
 shadows, for weak phones. The base rules set what Safari 18's own style sheet sets differently
 from the other browsers, so the layout does not depend on it: buttons stretch their content like
 in Chrome (`align-items: normal`; Safari 18 aligns it at the start, which shrank the preview of
@@ -102,7 +103,8 @@ select popup) are in the same sheet.
   the phone layout ends an edit with the keyboard). An address that is still
   loading (a slow server, a sign in prompt) stays in the bar and names a tab without a title
   until its page commits, without the indicator of the page being left; Stop goes back to the
-  page's address (the view's `pendingURL`, #382). The suggestions start
+  page's address (the view's `pendingURL`, #382). The field is a combobox. Its active option follows the arrow keys (#1110).
+  The suggestions start
   with what Enter does (open the typed address, `Search Bing for "weather"`; Bing is the default search, #343; like Chrome
   an invalid address such as a port above 65535 is a search, #407, and so is a host without a
   top level domain of IANA's list in `tlds.ts`, like `node.js`, whose address is the row after
@@ -148,7 +150,7 @@ select popup) are in the same sheet.
   (closing its own dialog), the address bar (restores the address) or the find bar (#437).
 - **Keyboard focus** (`focus-order.ts`): like Chrome Tab and Shift+Tab go through the controls
   of the top bar in their order (Shift+Tab from the address bar to Reload, Forward, Back, Tab to
-  the star and the menu), Tab from the last control enters the page at its first element,
+  the star and the menu, in the compact layout back to Back or on to Tabs and Menu), Tab from the last control enters the page at its first element,
   Shift+Tab before the page's first element comes back to that control and Tab past its last
   element goes to the address bar. F6 and Shift+F6 go from the top bar to the page, where its
   focus was, and from anywhere else to the address bar (#593).
@@ -163,8 +165,8 @@ select popup) are in the same sheet.
   Back (also the host's back gesture) from the first address returns to it (#513). It shows while
   that document is committed: while a typed address loads, and when the load ends without one (a
   file, a stop), so the tab is "New tab" again with an empty address bar (#508).
-- **Menu**: a dropdown under its button (arrow keys move), with "Profile and site data" and
-  Settings at the end; history, bookmarks and downloads open as a floating panel at the right of
+- **Menu**: a dropdown under its button (arrow keys move, Escape returns to the button), with "Profile and site data" and
+  Settings at the end. The Zoom group announces changes (#1113). History, bookmarks and downloads open as a floating panel at the right of
   the page, below the toolbar. History goes by day with the time of a visit, a page once per day.
   Like Chrome's Remove from history, the cross of a row and its right click menu (Open in new tab,
   Remove from history) remove the visits of that page on that day; the keyboard moves to the next
@@ -201,7 +203,8 @@ select popup) are in the same sheet.
   errors", on by default (`preferences.spellcheck`).
   Screen reader support is off until the user turns it on here or with the hidden button before
   the page that only a screen reader sees (`accessibility` 'auto'); it stays on for the next start.
-- **Tabs**: tabs share the width of the strip down to a minimum, then it scrolls like in Chrome
+- **Tabs**: Left, Right, Home and End select a tab when the strip has keyboard focus.
+  The close and sound buttons are separate from its named tabs (#1116). Tabs share the width of the strip down to a minimum, then it scrolls like in Chrome
   and Firefox: the active tab stays fully in view when it becomes active (also a new tab, Ctrl+1
   to 9, Ctrl+Tab) and whenever a tab or the strip changes size, a strip the user scrolled stays
   put otherwise, and the vertical mouse wheel scrolls it sideways (`tab-strip.ts`, #542); narrow tabs

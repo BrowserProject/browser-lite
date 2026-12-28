@@ -91,7 +91,11 @@ await tab.evaluate(() => {
   window.blHost.select(0);
   blank.close();
 });
-await button.evaluate((element) => element.click());
+const initialFocus = await button.evaluate((element) => {
+  element.click();
+  return document.activeElement.matches('[data-bl-accessibility]');
+});
+check('before the tree arrives focus waits on the layer, outside text entry', initialFocus);
 await appears('the button turns the page on', mirror.getByRole('main'), 60000);
 check(
   'and is gone, like the picture',
@@ -448,6 +452,16 @@ await equal(
     ) <= 1,
   true,
 );
+// Like Orca reading a heading with h: the caret is there, the host has no focused element.
+await by('heading', 'The part below').evaluate((heading) => {
+  heading.tabIndex = -1;
+  heading.focus();
+  heading.blur();
+  getSelection().collapse(heading.firstChild, 0);
+});
+await tab.keyboard.press('Tab');
+await equal('Tab after reading a heading reaches the next button', focused, 'button Far button');
+await equal('also in the page', () => page('document.activeElement.id'), 'far');
 await press(by('button', 'Far button'));
 await equal('and takes a press', events, ['far']);
 await press(by('link', 'Down'));

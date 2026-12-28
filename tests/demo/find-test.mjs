@@ -123,6 +123,10 @@ const openBar = async (key) => {
   });
 };
 await openBar('Control+f');
+check(
+  'keyboard focus on the find field has a visible outline',
+  await page.evaluate(() => getComputedStyle(document.activeElement).outlineStyle !== 'none'),
+);
 await page.keyboard.type('qwx');
 check('first search counts', await countIs(/^\d+ of 100$/), await count());
 const first = await count();

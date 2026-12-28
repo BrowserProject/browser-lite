@@ -1,4 +1,5 @@
 import { focusAddress } from './address-bar.js';
+import { compactLayout } from './layout.js';
 import { activeTab, focusPage, onTabCreated } from './tabs.js';
 import { byId } from './util.js';
 
@@ -42,8 +43,28 @@ export function focusNextPane(): void {
 /** Tab between the top bar and the page of the active tab. */
 export function installFocusOrder(): void {
   chrome().addEventListener('keydown', (e) => {
-    if (e.key !== 'Tab' || e.shiftKey || e.ctrlKey || e.altKey || e.metaKey) return;
-    if (e.defaultPrevented || e.isComposing || e.target !== chromeControls().at(-1)) return;
+    if (
+      e.key !== 'Tab' ||
+      e.ctrlKey ||
+      e.altKey ||
+      e.metaKey ||
+      e.defaultPrevented ||
+      e.isComposing
+    )
+      return;
+    // Editing hides the other controls. Reveal them before finding the next tab stop.
+    const address = byId('address');
+    if (e.target === address && compactLayout()) {
+      address.blur();
+      const controls = chromeControls();
+      const next = controls[controls.indexOf(address) + (e.shiftKey ? -1 : 1)];
+      if (next) {
+        e.preventDefault();
+        next.focus();
+      }
+      return;
+    }
+    if (e.shiftKey || e.target !== chromeControls().at(-1)) return;
     const tab = activeTab();
     // The new tab page follows the top bar in the document
     if (!tab || tab.newTab) return;

@@ -314,6 +314,10 @@ for (const [ratio, path] of [
 
   let tiles = 0;
   await waitFor(async () => (tiles = (await shown(page, false)).tiles) > 0, 15000, 200);
+  check(
+    `${name}: screen readers skip the extra canvases`,
+    (await page.locator('[data-bl-tiles][aria-hidden=true] canvas').count()) > 0,
+  );
   check(`${name}: the spinner gets tiles`, tiles >= 1 && tiles <= 9, `${tiles} tiles`);
 
   const viewBefore = await shown(page, false);
