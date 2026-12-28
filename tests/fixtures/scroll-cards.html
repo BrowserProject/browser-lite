@@ -1,0 +1,50 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>Cards</title>
+<style>
+  body { font: 16px/1.5 sans-serif; margin: 0 }
+  article { padding: 10px; height: 225px; overflow: hidden; box-shadow: inset 0 0 8px #2223 }
+  article:nth-child(2n) { background: #cdf }
+  h2 { margin: 0 }
+  output { position: fixed; top: 0; left: 0; background: white; color: black; padding: 4px }
+</style>
+<body>
+<script>
+  const start = performance.now();
+  const elapsed = () => Math.round(performance.now() - start);
+  const html = Array.from({ length: 300 }, (_, i) =>
+    '<article><h2>Story ' + i + '</h2>' +
+    Array.from({ length: 120 }, (_, j) => 'word' + (i + j) % 97).join(' ') + '</article>',
+  ).join('');
+  const generated = elapsed();
+  document.body.insertAdjacentHTML('beforeend', html);
+  const inserted = elapsed();
+  const height = document.body.offsetHeight;
+  const laidOut = elapsed();
+  const load = 'generate ' + generated + ', insert ' + (inserted - generated) +
+    ', layout ' + (laidOut - inserted) + ' ms';
+  let first, last, count = 0, longest = 0;
+  function frame() {
+    const now = performance.now();
+    first ??= now;
+    last ??= now;
+    longest = Math.max(longest, now - last);
+    last = now;
+    scrollBy(0, 30);
+    if (now - first < 4000) {
+      count++;
+      requestAnimationFrame(frame);
+      return;
+    }
+    const rate = (count * 1000 / (now - first)).toFixed(1);
+    const result = document.createElement('output');
+    result.textContent = document.title = load + ', ' + rate + ' callbacks/s, longest gap ' +
+      Math.round(longest) + ' ms, y ' + Math.round(scrollY) + ' of ' + height;
+    document.body.append(result);
+  }
+  requestAnimationFrame(() => {
+    document.title = load;
+    setTimeout(() => requestAnimationFrame(frame), 1000);
+  });
+</script>

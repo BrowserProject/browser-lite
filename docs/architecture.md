@@ -324,7 +324,10 @@ for 1 s, after keys or text while the focus stays in a text field for up to 10 s
 view loads a new page until its load event (at most 10 s), and after a view became visible (a switch of tabs, urgent
 like input) until it made the frame that was due, which comes before its own waiting tasks
 (`HiddenViews.cpp`, #364, #394, #419, #531, #537), so a heavy page loading in a background tab does not
-hold up typing in, loading or switching to the front one. A script of a hidden view that already
+hold up typing in, loading or switching to the front one. When the wait ends, the loader strategy
+also restarts `data:` and `blob:` requests that WebCore held before making a handle (#1093).
+The demo creates a new foreground tab visible so that its first load never enters this wait
+(#1092). A script of a hidden view that already
 runs when input, a call of the host or a compositor answer comes pauses at its next safepoint
 (patch 0149, #585): the sending thread sets the safepoint trap, the engine thread runs the urgent
 work in the nested event loop of dialogs while the page waits and the view holds back like below
@@ -775,10 +778,13 @@ the event `context-menu` carries `spelling` (the selected or caret word, if miss
 3 corrections) and `bl_spelling_action` replaces it (`insertReplacementText`) or adds it to the
 dictionary, kept in `/data/spelling/custom-dictionary.txt` for all views. The preference
 `spellcheck` (flag 16 of `bl_set_preferences`) turns it off and takes the underlines away.
+Each finger keeps its own pressure and contact radii in `TouchEvent.touches` when another moves or lifts (#1090).
 Two fingers zoom the view (`touch-pinch.ts`) once the page answered both touchstarts without
 `preventDefault` and touch-action allows it; the movement until then is kept and the zoom catches
 up with it, also after the fingers lifted, so a pinch while the page keeps the engine thread busy
-is not lost, like Chrome replays the queued touch moves (#505).
+is not lost, like Chrome replays the queued touch moves (#505). The first lift fixes the
+distance and center. The zoom ends when the answer to that lift arrives, so a preceding
+`touchmove` can still cancel it (#1091).
 Only a finger that goes down is hit tested (#649): its touch events go to its touchstart target and
 its pointer to its pointerdown target, which captures it implicitly like in Chrome (patch 0180
 processes the pending capture before the target is picked), so the moves, release and cancel of a

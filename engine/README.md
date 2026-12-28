@@ -177,7 +177,8 @@ ran before the messages of ports and workers posted before its deadline) comes a
   - Network: `LoaderStrategy.cpp` (loads, pings, downloads: a navigation that becomes one
     keeps its request; favicons, `data:` and `blob:` ones without a request; named like in
     Chrome, patch 0155; responses carry curl's load timing for `performance.timing`, #644;
-    after WebCore checks a redirect, the target goes through the HTTP cache in its own partition),
+    after WebCore checks a redirect, the target goes through the HTTP cache in its own partition;
+    when loading resumes, also starts local requests held by WebCore, #1093),
     `SyncLoad.cpp` (synchronous loads like a synchronous `XMLHttpRequest`:
     the page waits like below a dialog, the other views go on), `Sockets.cpp`, `HttpCache.cpp`
     (with `HttpCacheIndex.cpp`, which resources it may have, so a script's other requests leave at

@@ -15,7 +15,14 @@ interface TouchResult {
   panY?: boolean;
 }
 
+const contact = (e: PointerEvent) => ({
+  rx: (e.width || 1) / 2,
+  ry: (e.height || 1) / 2,
+  force: e.pressure || 0,
+});
+
 interface Point extends PinchFinger {
+  contact: ReturnType<typeof contact>;
   id: number;
 }
 
@@ -68,29 +75,29 @@ function attachTouch(
 
   // tap: the end of a tap, the engine clicks there itself (in the same task as the touchend)
   const send = (type: number, changedId: number, state: number, e: PointerEvent, tap = false) => {
-    const finger = (move: PointerEvent) => ({
-      rx: (move.width || 1) / 2,
-      ry: (move.height || 1) / 2,
-      force: move.pressure || 0,
-    });
     const points = [...touches.entries()].map(([pointerId, t]) => {
       const changed = pointerId === changedId;
       const moves = (changed && type === 1 ? joinedMoves(e) : []).map((joined) => ({
         x: t.x + joined.offsetX,
         y: t.y + joined.offsetY,
         age: joined.age,
-        ...finger(joined.move),
+        ...contact(joined.move),
       }));
       return {
         id: t.id,
         x: t.x,
         y: t.y,
         state: changed ? state : 3, // 3: stationary
-        ...finger(e),
+        ...t.contact,
         ...(moves.length ? { moves } : {}),
       };
     });
-    answers.push({ start: type === 0 ? touches.get(changedId) : undefined, gesture, pinch });
+    const finger = touches.get(changedId);
+    answers.push({
+      start: type === 0 ? finger : undefined,
+      gesture,
+      pinch: type === 2 && finger && !pinch?.fingers.includes(finger) ? null : pinch,
+    });
     module._bl_touch(view.id, type, ctx.text(JSON.stringify(points)), modifierBits(e), tap ? 1 : 0);
   };
 
@@ -108,6 +115,7 @@ function attachTouch(
     // second finger's touchstart decides the pinch, the first one's came before
     if (data.consumed && data.type < 2) p?.cancel();
     else if (start && start === p?.fingers[1]) p.answered();
+    else if (data.type === 2) p?.end();
   });
 
   // A scroll gesture for the engine (it flings and snaps itself): 0 the finger is down, 1 the
@@ -127,7 +135,7 @@ function attachTouch(
       view.userInput();
       canvas.setPointerCapture(e.pointerId);
       const [x, y] = view.position(e);
-      const finger: Point = { id: e.pointerId, x, y };
+      const finger: Point = { id: e.pointerId, x, y, contact: contact(e) };
       touches.set(e.pointerId, finger);
       if (touches.size === 1) {
         const current: Gesture = {
@@ -182,6 +190,7 @@ function attachTouch(
       const [x, y] = view.position(e);
       touch.x = x;
       touch.y = y;
+      touch.contact = contact(e);
       send(1, e.pointerId, 2, e);
       if (pinch?.fingers.includes(touch)) pinch.moved();
       if (!gesture || touches.size !== 1) return;
@@ -215,6 +224,7 @@ function attachTouch(
     const [x, y] = view.position(e);
     touch.x = x;
     touch.y = y;
+    touch.contact = contact(e);
     const g = touches.size === 1 ? gesture : null;
     const tap = !!g && !cancelled && !g.consumed && !g.longPress && !g.moved;
     send(cancelled ? 3 : 2, e.pointerId, cancelled ? 4 : 0, e, tap);

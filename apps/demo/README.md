@@ -226,6 +226,7 @@ select popup) are in the same sheet.
   at its right edge while its title still shows, and without a title a tab shows only its icon
   (background) or its cross (active), so a click on a narrow background tab selects it (#591). A tab
   and the window are named after the page's title, without one after its address (#367).
+  New foreground tabs start visible so loading can begin right away (#1092).
   Ctrl/Cmd+click, middle click (also on a `target=_blank` link) and Open link or image in new
   tab of the context menu open a background tab like Chrome; in the phone layout a message
   offers to switch to it (#391). Like Chrome a tab opened from a link goes right after its page:

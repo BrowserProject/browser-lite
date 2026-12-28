@@ -54,6 +54,65 @@ Moto G71, Galaxy S25, Pixel 9, macOS Safari, Windows Firefox, Chrome and Edge. I
   animated left its half blended picture in view (#909). A callback of a transition that removes its own
   frame ended the engine (#910). Found with test pages in Chromium, Firefox and WebKit, not on a device.
 
+## Animation and scrolling on phones (2026-12-28)
+
+On BrowserStack we ran the spinner with a shadow beside a blur (`filters` in
+`tests/core/damage-tiles-test.mjs`, #1028). The demo counted compositor frames with
+`framesShown`, which can run ahead of the display. The table gives the median fps and range of
+three 8 s runs per build, alternating after one pair to warm up.
+
+| Device | Before #1028 | After #1028 |
+| --- | --- | --- |
+| Moto G71 | 59.7 (59.7 to 59.9) | 59.9 (59.7 to 59.9) |
+| iPhone 15 | 62.5 (61.5 to 63.0) | 61.8 (61.5 to 62.0) |
+
+The demo had one tile canvas before and five after. Neither phone showed a clear gain in fps.
+Two builds that both included the filter change gave similar results, 59.9 and 59.7 on the Moto,
+62.1 and 61.9 on the iPhone.
+
+A separate page without network requests (see [scroll-cards.html](../tests/fixtures/scroll-cards.html))
+made 300 cards with a heading and 120 words each, read the body height,
+then scrolled 30 px per animation frame for 4 s. Three loads in the same engine after a restart.
+The page timed generation of the HTML, insertion and the forced layout in ms on the first load.
+The demo counted compositor frames from the start of scrolling until the page reported the end.
+
+| Device | Generate | Insert | Layout, first / second / third | Scrolling fps, first / second / third |
+| --- | --- | --- | --- | --- |
+| Moto G71 | 215 | 26 | 666 / 361 / 219 | 52.0 / 59.1 / 58.5 |
+| iPhone 15 | 64 | 7 | 168 / 34 / 48 | 58.2 / 59.6 / 59.6 |
+
+The first read of the body height cost most. In Safari itself the first load took 2, 1 and
+12 ms and got 60.2 animation callbacks per second. In another Moto G71 session in Chrome it took 15, 5
+and 58 ms and got 59.8. The longest interval between callbacks on the first scroll was 24 ms
+in Safari and 20 ms in Chrome, 57 and 187 ms in the engine. One series each.
+
+On the live English Wikipedia article on WebKit the demo measured these times from the
+request to navigate in ms. Our script scrolled as above starting 450 ms after load. It timed
+callbacks also after reaching the end. First visit per device, with different donation banners.
+
+| Device | Commit | First layout | First paint | Load | Callbacks/s | Longest gap (ms) |
+| --- | --- | --- | --- | --- | --- | --- |
+| Moto G71 | 3438 | 6362 | 6753 | 8464 | 2.5 | 1962 |
+| iPhone 15 | 294 | 845 | 1067 | 1897 | 57.1 | 63 |
+| iPad 10 | 433 | 1575 | 1870 | 3817 | 26.1 | 376 |
+
+On two later visits the Moto loaded in 2602 and 1731 ms with 19.9 and 22.4 callbacks/s.
+On that last page a second scroll 10.5 s after the first started got 47.9 callbacks/s,
+the longest gap down from 350 to 69 ms. The trace did not identify which script or rendering
+step cost most during the first scroll.
+
+On iPhone 15 and iPad 10 a second `data:` tab opened right after the first page loaded
+stayed blank. New foreground tabs now start visible (#1092). Views created hidden also resume
+their local requests (#1093). Of two started while the front page loaded, one shown right away
+and one left hidden, neither loaded in 5.5 s before. After, measured from the start of the front
+page, they loaded in 0.45 to 1.30 s and 1.46 to 2.32 s on the iPhone (two runs), 1.61 and 2.62 s
+on the iPad (one run). The Moto also went from neither to both, in 1.31 to 5.24 s and
+2.32 to 6.25 s (two runs). A third closed right away never loaded.
+
+On all three devices a reload with the demo's running mark left in place, as after an unexpected
+end, brought both tabs back. Simulated memory pressure discarded a background web page and
+kept the active tab. A real OS eviction is still untested.
+
 ## Page loads on phones (2026-12-26)
 
 Recorded copies of pages, answered by a server behind the same relay and tunnel, as a first visit; the
@@ -593,7 +652,7 @@ to 3.78 s on). The Guardian did not scroll in the cost run. The live runs did no
   (#125), also out of the page onto the embedding page, where the demo opens a link or text
   dropped on the tab strip in a new tab or the tab under it and one dropped on the address bar in
   the active tab like Chrome (#534: before, nothing outside the view could take a drag of
-  the page), touch with pointer events (#316), swiping along `touch-action`
+  the page), touch with pointer events (#316) and the pressure and radius of each finger (#1090), swiping along `touch-action`
   without wheel events (#314) with scroll snapping and the engine's fling (#319), pointer lock, ctrl + wheel to the page first (#167), keys to the page before the browser's shortcuts like Chrome (an editor's own Ctrl+F, Ctrl+P, Ctrl+L, Ctrl+U underline, #436), and keys typed right after such a shortcut wait for the page's answer like in Chrome, so with a busy page (YouTube, Wikipedia) the letters after Ctrl+L or Ctrl+F all land in the address or find bar instead of reaching the page as its own shortcuts (#507), while plain typing does not wait, so keys typed during a 5 s engine stall reach the page within about 0.25 s after it instead of one engine round trip per key (#524), Escape stops a loading page like Chrome's Stop when neither the page nor a field of the demo takes it (#437), F5, Ctrl+R, Ctrl+F5, Ctrl+Shift+R and Shift+F5 reload the tab and never the demo's own page (#580),
   `buttons` and `pressure` of mouse and pointer events, also with chorded buttons (#370),
   Tab to links (#372) and color inputs (#535), Space, PageDown and PageUp page by 87.5 % of the view like Chrome (#588; before, Safari's 80 %, 565 instead of 617 px in a 706 px view), focus on click of buttons, checkboxes and links like Chrome (#450), mouse leave of the view (`:hover` and link address go away, #381),
@@ -2411,7 +2470,8 @@ CPU times are medians of three alternating runs in Node on a shared machine. The
 - `timeZone` applies only at `createBrowser`.
 - Pinch zoom: `visualViewport` events only at the end of the gesture; two fingers wait for the
   page's touchstart answers even without blocking listeners (the zoom catches up with the kept
-  movement, #505), where Chrome zooms at once.
+  movement, #505), where Chrome zooms at once. A late `preventDefault` on a move still cancels
+  the zoom after lift (#1091).
 - Without WebGL a fling or a smooth scroll ends early when content above the view grows meanwhile (300 of
   1285 px in Firefox, 2026-12-26, not new): only the scrolling tree of the compositor moves it along (#957).
 - A service worker that a page unregisters stays registered when the host page is left before the page itself
