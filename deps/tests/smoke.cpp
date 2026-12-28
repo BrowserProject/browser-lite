@@ -26,6 +26,7 @@
 #include <png.h>
 #include <sqlite3.h>
 #include <unicode/ubrk.h>
+#include <unicode/uchar.h>
 #include <unicode/ucol.h>
 #include <unicode/uversion.h>
 #include <webp/decode.h>
@@ -98,6 +99,11 @@ int main()
         char vs[U_MAX_VERSION_STRING_LENGTH];
         u_getVersion(v);
         u_versionToString(v, vs);
+        UVersionInfo unicode;
+        char unicodeVersion[U_MAX_VERSION_STRING_LENGTH];
+        u_getUnicodeVersion(unicode);
+        u_versionToString(unicode, unicodeVersion);
+        check("Unicode", !std::strcmp(unicodeVersion, BL_EMOJI_VERSION), std::string(unicodeVersion) + ", emoji " BL_EMOJI_VERSION);
         // Collation needs the built-in ICU data, so this tests it too.
         UErrorCode status = U_ZERO_ERROR;
         UCollator* coll = ucol_open("de_CH", &status);

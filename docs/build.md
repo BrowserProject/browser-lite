@@ -80,6 +80,29 @@ docker run --rm -v "$PWD:/src" -w /src browser-lite-toolchain deps/test.sh      
 Output: `sysroot/` (headers, static libraries) and `sysroot/runtime/` (fonts, fontconfig, CA
 certificates), which becomes `engine.data`. Recipes and stamps: [deps/README.md](../deps/README.md).
 
+### Release review of 2026-12-28
+
+The [update targets](security.md#security-updates) apply to the paths the engine uses.
+Upstream speed claims below describe candidates for measurement. None of the codec releases
+announces a new Wasm SIMD path.
+
+| Library | What changes for this build |
+|---|---|
+| [WOFF2 1.0.3](https://github.com/google/woff2/releases/tag/v1.0.3) | Web fonts reach the 32-bit buffer, contour endpoint and glyph overflow fixes. The decoder also reads the overlap bitmap. WebKit supplies its own output buffer. |
+| [zstd 1.6.0](https://github.com/facebook/zstd/blob/v1.6.0/CHANGELOG) | Streaming a malformed HTTP response could expose uninitialized memory (#5023). curl decodes an explicit zstd response even though it does not advertise zstd. The dictionary and encoder fixes and Arm speedups do not apply. |
+| [HarfBuzz 15.2.0](https://github.com/harfbuzz/harfbuzz/blob/15.2.0/NEWS) | Web fonts reach shaping. 14.6 fixes out-of-range glyph IDs, 15.0 malformed fonts, 15.1 and 15.2 crashes, hangs and excess memory use. 15.2 also speeds up GSUB and GPOS and fixes mark positioning and vertical kerning. The experimental Wasm shaper stays off. |
+| [dav1d 1.6.0](https://downloads.videolan.org/pub/videolan/dav1d/1.6.0/) | AVIF gains checks of dimensions and tile groups, error reporting for missing tiles and less loop filtering. libavif uses one thread and no assembly. The stride fixes concern special picture buffers. |
+| [zlib 1.4](https://github.com/madler/zlib/blob/v1.4/ChangeLog) | 1.3.2 initializes inflate state and 1.4 improves stream accounting. The gzip file, dictionary, sync, prime and inflateBack fixes concern other APIs (#761). Build only static zlib. |
+| [libjpeg-turbo 3.2.2](https://github.com/libjpeg-turbo/libjpeg-turbo/blob/3.2.2/ChangeLog.md) | Maintenance. The 3.2.1 crop and 3.2.2 scaling fixes need merged upsampling. WebKit decodes whole images with fancy upsampling. TurboJPEG, tools and native assembly are off. |
+| [SQLite 3.55.0](https://sqlite.org/changes.html) | 3.54.1 fixes a 32-bit heap overflow. The notes do not establish exposure through bound values. 3.55 adds SQL limits and planner improvements. Pages supply data for storage, cookies and IndexedDB, while the engine supplies SQL. |
+| [Hunspell 1.7.6](https://github.com/hunspell/hunspell/blob/v1.7.6/NEWS) | Page text reaches spelling and suggestions. 1.7.3 bounds UTF-8 reads and limits recursion, 1.7.4 improves suggestions and dictionary memory use, 1.7.5 and 1.7.6 add fuzz fixes. The compressed and Hungarian dictionary issues do not apply to plain en_US. |
+| [FontTools 4.69.1](https://github.com/fonttools/fonttools/blob/4.69.1/NEWS.rst) and [Noto Sans Mono 2.015](https://github.com/notofonts/latin-greek-cyrillic/compare/NotoSansMono-v2.014...NotoSansMono-v2.015) | Pages cannot supply the build inputs. The slicer gains layout and color glyph fixes. The 4.60.2 varLib fix concerns a command we do not run. Mono gains combining mark anchors and geometric shapes that take one cell instead of two. |
+| [ICU 79.1](https://github.com/unicode-org/icu/releases/tag/release-79.1) | Keep 78.3. Faster backward line breaking comes with Unicode 18 and CLDR 49. Move the JSC case table (0452), ICU data and break rules, emoji groups and fonts together. |
+| [Fontconfig 2.19](https://gitlab.freedesktop.org/fontconfig/fontconfig/-/blob/2.19.0/NEWS) | Keep 2.17.1. 2.18.4 hardens cache validation and 2.19 bounds font scans and changes family matching and case folding. The cache and scanned fonts come from our build. Web fonts go through WebKit and Skia. |
+| [Meson 1.13.1](https://mesonbuild.com/Release-notes-for-1-13-0.html) | Passed the SDK 7 build. The new compiler cache and freestanding options are unused. Wait for the next toolchain rebuild. |
+| [Tailscale 1.106.8](https://github.com/tailscale/tailscale/compare/v1.106.7...v1.106.8) | Server setup only. The tag adds machine key types. The stable apt indexes for Ubuntu Noble and Debian Bookworm stop at 1.106.6. |
+| [Emscripten 7.0.5](https://github.com/emscripten-core/emscripten/blob/7.0.5/ChangeLog.md) | 6.0.13 changes export wrapping above 2 GB, 7 changes libc++ headers and OPFS handles, 7.0.1 changes JS constants and fixes the Safari pthread clock. Keep 6.0.10 after the [trial](status.md#emscripten-7-trial-of-2026-12-28). |
+
 ## JavaScriptCore alone
 
 ```bash

@@ -46,6 +46,9 @@ Each lib has a stamp in `sysroot/.stamps/`: a hash of its `sources.txt` line, re
 in `DEP_FILES`, patches in `patches/<name>/`, `lib.sh`, `build-all.sh`, compiler flags and the
 stamp of the previous lib. Everything from the first changed lib onwards is rebuilt.
 
+The smoke test compares the Unicode version of ICU with the emoji groups. Keep the JSC case
+table in sync too. See the [release review](../docs/build.md#release-review-of-2026-12-28).
+
 ## Adding a dependency
 
 1. Line in `sources.txt` (`name type version url sha256`, type `tar`, `zip`, `file`, `git`

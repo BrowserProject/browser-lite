@@ -82,6 +82,9 @@ for (const family of ['Arial', '"Times New Roman"', '"Courier New"', '"Noto Seri
   ])
     near(`${name}-in-${family}`, box(`${family}, "Noto Sans"`, text).width, box(family, plain).width, 0.1);
 }
+// The geometric shapes in Noto Sans Mono each take one cell.
+for (const style of ['', 'font-weight: bold'])
+  near('mono-shapes', box('"Noto Sans Mono"', '\u25a2\u25ad\u25b3\u25c7', style).width, box('"Noto Sans Mono"', 'MMMM', style).width, 0.1);
 near('cyrillic-mono', box('Courier', SCRIPTS.cyrillic.repeat(9)).width, 518.48, 1);
 near('cyrillic-mono-italic', box('"Noto Sans Mono"', SCRIPTS.cyrillic.repeat(9), 'font-style: italic').width, 518.4, 1);
 console.log('FONT-METRICS done=' + (failures.length ? failures.join(',').replace(/ /g, '_') : 'ok'));

@@ -19,11 +19,47 @@ Where the project stands, what was measured, what is open. Numbers like #142 ref
 - A wheel after commit waits for the new layout (#1132). The early wheel and the comparison
   of left and right origins are in [flows.md](flows.md#confirmed-differences-and-retests).
 - The CSP parser recognizes `manifest-src` (#1130). Application manifest loading stays off.
+- [Library review](build.md#release-review-of-2026-12-28) for compressed responses, images,
+  fonts and storage (#1160). The 694 font slices grew by 13,432 bytes.
+  Complex text, canvas text, CJK, font stacks, symbols and WOFF2
+  gave identical pixels. In the font metrics test only the Cyrillic line changed (1,562 pixels
+  with the revised outlines in Noto Sans Mono). Four geometric shapes now take four cells
+  instead of eight, in regular and bold. ICU and the emoji data stay on Unicode 17.
 - A Unicode regexp matches from the start of a surrogate pair even when `lastIndex` points at
   its second code unit (#1120). Legacy case-insensitive regexps recognize the eight pairs added
   in Unicode 16 and 17 (#1122).
 - Pressing a link uses the current prefetch rules even after the page replaces a set of rules
   that included an immediate one (#1121).
+
+## Emscripten 7 trial of 2026-12-28
+
+WebKit 2.54.6, same list of hot functions. Six starts each in rotating order, fresh Chromium
+to host ready on a blank page. Median and range in ms. CPU counts the whole test container.
+
+| Build | First Wasm bytes | All Wasm bytes | Start CPU | Start elapsed |
+| --- | ---: | ---: | ---: | ---: |
+| next61, SDK 6.0.10 | 64,079,656 | 101,424,323 | 3119 (2688 to 3423) | 1317 (1041 to 2623) |
+| #1160, SDK 6.0.10 | 64,216,527 | 101,328,360 | 3154 (3015 to 3328) | 1160.5 (1047 to 2006) |
+| #1160, SDK 7.0.5 | 65,392,389 | 101,207,657 | 3209 (2851 to 3353) | 1199 (1024 to 2055) |
+
+In five rotating rounds of `bin/bench`, the geometric mean of the nine median CPU times
+relative to next61 was 1.018 for #1160 with SDK 6 and 1.004 with SDK 7. The geometric
+means per round ranged from 0.858 to 1.248 and 0.665 to 1.222 respectively. With the
+same libraries the SDK 7 to SDK 6 ratio was 0.987 (rounds from 0.535 to 1.107).
+
+Octane v9 in the JSC shell with the JIT and #1160 scored 3289 (2232 to 3922) on SDK 6
+and 2529 (2208 to 4245) on SDK 7. Three runs each in order 6, 7, 7, 6, 6, 7. The score
+depends on elapsed time and varied widely under load.
+
+Both builds with #1160 passed core smoke in Chromium and Firefox. With SDK 6 the image,
+AVIF, font, vertical text, cookie, storage, compression and spelling checks passed in both.
+The engine suite passed except for the limits page, killed at the 4 GiB container limit
+with both next61 and #1160.
+
+Keep SDK 6 (#1163). SDK 7 saved 120,703 Wasm bytes overall but added 1,175,862 to
+the first module. Equal speed is unproven. The trial (#1161, #1162) needed a Clang
+attribute fix and changes to the mailbox and OPFS glue. The linker still warned
+about dependencies on internal SDK constants.
 
 ## Security update of 2026-12-22
 

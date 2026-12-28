@@ -1,0 +1,18 @@
+<!doctype html>
+<title>WOFF2</title>
+<!-- A plus made of two overlapping rectangles (OVERLAP_SIMPLE in the WOFF2 bitmap).
+     Its advance is 900 of 1000 units, the bars are 800 by 200 units. -->
+<canvas width="100" height="100"></canvas>
+<script>
+const face = new FontFace('Cross', 'url(data:font/woff2;base64,d09GMgABAAAAAAFMAAoAAAAAAvQAAAECAAEAAAAAAAAAAAAAAAAAAAAAAAAAAAAABmAANAooQQE2AiQDCAsGAAQgBYFYByYbVALgnge2TWq7krE8T5Rh9Ske/tsvvW9mdgNAXwVYKGAftggtC1Mr69lYOr7VaZAFnvn1BZn/1jjrDk7ffuHTge9X/JYUp9CWxphgFmjzG+Y2tkRP4I1c/ehFOX2OagpJAFevwZy57CVy5SsAoAIJGb2yQK+iQlEE5l7UHywAIYGChEY0AwoglZKjy0VD9fmvvn7OV2BNIPi4++WXjv1vzPkv/Dn+OcKNXGXIEgj2sJ9wkQnS41+UG0gaJZAAn250JUCoIUDSoCZA0aZVgLo2Q7IoTUKzyUaTdstaDFvBeju5iStvpmCowAtZNr3x7K239ly69t6DU8O5it7CQuIIazsAAAA=) format("woff2")');
+document.fonts.add(face);
+face.load().then(() => {
+  const context = document.querySelector('canvas').getContext('2d');
+  context.font = '100px Cross';
+  context.fillText('+', 0, 80);
+  const alpha = (x, y) => context.getImageData(x, y, 1, 1).data[3];
+  const ok = Math.abs(context.measureText('+').width - 90) < 0.1
+    && alpha(10, 10) === 0 && alpha(10, 40) === 255 && alpha(40, 10) === 255 && alpha(40, 40) === 255;
+  console.log('WOFF2 done=' + (ok ? 'ok' : 'wrong-glyph'));
+}, () => console.log('WOFF2 done=load-failed'));
+</script>
