@@ -142,6 +142,12 @@ single caller goes into it only up to 600 bytes (`--one-caller-inline-max-functi
 `engine.cmake`, by default without a limit, #931): otherwise functions of up to 345 KB come out, which
 V8 compiles whole although most calls run a small part of them.
 
+The CSS style builder uses an array of functions for groups of eight consecutive
+property IDs (patch 0560). A call compiles just the requested group in a lazy
+host. Taking their addresses keeps both Clang and wasm-opt from merging them
+into one large switch. The [style builder test](../tests/core/style-builder-test.mjs)
+checks body sizes after the link and the three kinds of CSS assignment.
+
 ### Split engine
 
 After the link `tools/split-engine.mjs` (binaryen's `wasm-split`, `wasm-merge`, `wasm-as` of the

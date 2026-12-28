@@ -1,0 +1,57 @@
+diff --git a/Source/WebCore/css/scripts/process-css-properties.py b/Source/WebCore/css/scripts/process-css-properties.py
+index 1376d0d..67381a2 100755
+--- a/Source/WebCore/css/scripts/process-css-properties.py
++++ b/Source/WebCore/css/scripts/process-css-properties.py
+@@ -4887,23 +4887,45 @@ class GenerateStyleBuilderGenerated:
+         to.write(f"}};")
+ 
+     def _generate_style_builder_generated_cpp_builder_generated_apply(self, *, to):
++        # Taking the addresses keeps wasm-opt from inlining the groups again.
++        properties = self.properties_and_descriptors.all_unique
++        group_size = 8
++        groups = [properties[i:i + group_size] for i in range(0, len(properties), group_size)]
++        for index, group in enumerate(groups):
++            self._generate_apply_group(to, index, group)
++
+         to.write_block("""
+             void BuilderGenerated::applyProperty(CSSPropertyID id, BuilderState& builderState, CSSValue& value, ApplyValueType valueType)
+             {
+-                switch (id) {
+-                case CSSPropertyID::CSSPropertyInvalid:
+-                    break;
+-                case CSSPropertyID::CSSPropertyCustom:
+-                    ASSERT_NOT_REACHED();
+-                    break;""")
++                if (id < firstCSSProperty || id >= cssPropertyIDEnumValueCount) {
++                    ASSERT(id == CSSPropertyID::CSSPropertyInvalid);
++                    return;
++                }
++                static constexpr std::array groups {""")
++        with to.indent():
++            with to.indent():
++                for index in range(len(groups)):
++                    to.write(f"applyPropertyGroup{index},")
++            to.write("};")
++            to.write(f"groups[(id - firstCSSProperty) / {group_size}](id, builderState, value, valueType);")
++        to.write("}")
+ 
++    def _generate_apply_group(self, to, index, group):
++        to.write(f"static void applyPropertyGroup{index}(CSSPropertyID id, [[maybe_unused]] BuilderState& builderState, [[maybe_unused]] CSSValue& value, [[maybe_unused]] ApplyValueType valueType)")
++        to.write("{")
+         with to.indent():
++            to.write("switch (id) {")
++            to.write("default:")
++            with to.indent():
++                to.write("ASSERT_NOT_REACHED();")
++                to.write("return;")
++
+             def scope_for_function(property, function):
+                 if function in property.codegen_properties.style_builder_custom:
+                     return "BuilderCustom"
+                 return "BuilderFunctions"
+ 
+-            for property in self.properties_and_descriptors.all_unique:
++            for property in group:
+                 if not isinstance(property, StyleProperty):
+                     to.write(f"case {property.id}:")
+                     with to.indent():
