@@ -32,9 +32,9 @@ import {
   launch,
   load,
   openHost,
-  pagePixel,
   screenshot,
   serve,
+  shownPixel,
   startStack,
   timeLimit,
   waitEvent,
@@ -373,7 +373,7 @@ check(
 
 // A frame with the red box must be on the canvas
 const redBox = async () => {
-  const color = await pagePixel(page, 70, 70);
+  const color = await shownPixel(page, 70, 70);
   return color && { r: color[0], g: color[1], b: color[2] };
 };
 const isRed = (pixel) => pixel && pixel.r > 200 && pixel.g < 40 && pixel.b < 40;
@@ -383,11 +383,15 @@ check('red box painted', isRed(pixel), JSON.stringify(pixel));
 
 // GPU context lost (GPU reset): the engine keeps painting on the CPU
 await page.evaluate(() => window.blTest.browser.debug.gpu('lose'));
+const gpuLost = await waitFor(
+  () => consoleLines.some((line) => line.includes('GPU: WebGL context lost')),
+  10000,
+);
 await page.waitForTimeout(1500);
 const pixelAfterLoss = await redBox();
 check(
   'painting continues after GPU loss',
-  isRed(pixelAfterLoss) && consoleLines.some((line) => line.includes('GPU: WebGL context lost')),
+  gpuLost && isRed(pixelAfterLoss),
   JSON.stringify(pixelAfterLoss),
 );
 
