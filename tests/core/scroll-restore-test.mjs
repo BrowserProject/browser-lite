@@ -10,6 +10,7 @@ import {
   evalPage,
   finish,
   launch,
+  load,
   openHost,
   pageReader,
   serve,
@@ -57,10 +58,10 @@ const site = await serve((request, response) => {
     pathname === '/manual' ? "<script>history.scrollRestoration = 'manual'</script>" : '';
   response.write(
     `<!doctype html><title>Page</title><style>body { margin: 0 }</style>${manual}
-    <a href="/other" style="position: fixed; top: 0; left: 0">Other page</a>
     <div style="height: 1200px">First part</div><img src="/slow.png">${' '.repeat(4096)}`,
   );
-  const rest = '<div id="rest" style="height: 5000px">Rest</div>';
+  const rest = `<div id="rest" style="height: 5000px">Rest</div>
+    <script>requestAnimationFrame(() => requestAnimationFrame(() => window.laidOut = true))</script>`;
   if (requests++) release = () => response.end(rest);
   else response.end(rest);
 });
@@ -80,26 +81,44 @@ async function run(path, again, meanwhile) {
   const state = async () =>
     (await read('[!!window.rest, Math.round(scrollY), document.readyState, location.pathname]')) ??
     [];
-  await waitFor(async () => (await state())[0]);
+  async function expectStep(name, condition) {
+    if (await waitFor(condition)) return;
+    const view = await page.evaluate(() => {
+      const { canGoBack, loading, pendingURL } = window.blTest.view();
+      return { canGoBack, loading, pendingURL };
+    });
+    throw new Error(
+      `${path} ${again}: ${name}, ${await state()}, ${JSON.stringify(view)}, ${requests} requests`,
+    );
+  }
+  await expectStep('first response', async () => (await state())[0]);
+  await expectStep('first frame', () => page.evaluate(() => window.blTest.flags.firstPaint));
   await page.mouse.move(400, 300);
   await page.mouse.wheel(0, 2000);
-  await waitFor(async () => (await state())[1] === 2000);
+  await expectStep('wheel', async () => (await state())[1] === 2000);
   if (again === 'back') {
-    // By a link: before the load event a script's navigation replaces the entry
-    await page.mouse.click(20, 10);
-    await waitFor(async () => (await state())[3] === '/other');
-    await waitFor(() => page.evaluate(() => window.blTest.view().canGoBack));
-    // Out of the back/forward cache, so that it loads again
+    // A host navigation adds a history entry even before the load event. A
+    // script navigation would replace it, and a click needs a painted link.
+    await load(page, `${site.url}other`);
+    await expectStep('left the page', async () => (await state())[3] === '/other');
+    await expectStep('history entry', () => page.evaluate(() => window.blTest.view().canGoBack));
+    // memory(3) queues the release. Wait for the report before going back.
+    const report = page.waitForEvent('console', {
+      predicate: (message) => /\[memory\] malloc used/.test(message.text()),
+    });
     await page.evaluate(() => window.blTest.memory(3));
+    await report;
     await page.evaluate(() => window.blTest.view().back());
   } else await page.evaluate(() => window.blTest.view().reload());
-  await waitFor(() => release);
-  await page.waitForTimeout(800);
-  await meanwhile?.(page);
+  await expectStep('second request', () => release);
+  await expectStep('first part', async () => {
+    const [rest, , , pathname] = await state();
+    return pathname === `/${path}` && !rest && (await read('!!document.images.length'));
+  });
+  await meanwhile?.(page, expectStep, read);
   release();
-  await page.waitForTimeout(800);
-  const [rest, y, ready, pathname] = await state();
-  if (!rest) check(`${path}: its second part is there`, false, `${pathname} ${ready}`);
+  await expectStep('second part laid out', () => read('window.laidOut'));
+  const [, y, ready] = await state();
   await page.close();
   return { y, ready };
 }
@@ -112,9 +131,10 @@ for (const again of ['back', 'reload']) {
     `${y} ${ready}`,
   );
 }
-const user = await run('page', 'back', async (page) => {
+const user = await run('page', 'back', async (page, expectStep, read) => {
+  await expectStep('partial restoration', () => read('scrollY >= 600'));
   await page.mouse.wheel(0, -200);
-  await page.waitForTimeout(300);
+  await expectStep('user scroll', () => read('scrollY > 0 && scrollY < 600'));
 });
 check('a user who scrolled meanwhile stays there', user.y > 0 && user.y < 600, user.y);
 const manual = await run('manual', 'back');

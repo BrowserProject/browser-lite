@@ -39,22 +39,37 @@ captured. Some final captures timed out.
    answer. A cache-only worker and an explicitly stopped test relay both worked immediately.
    One extra baseline with Playwright request interception aborted on a resource load
    while offline. The repeat substituting the old script at the test server succeeded.
+3. OpenStreetMap, MDN Document and GitHub sent a CSP with `manifest-src`. WebCore
+   reported it as unknown because the port does not fetch application manifests.
+   Patch 0470 parses its source list. A duplicate still gets a diagnostic.
+4. Space left the direct MDN MP4 and MP3 playing with the body focused. The original
+   check accepted ended playback too. Repeat with looping playback, checking for
+   paused and not ended. With #1131 both paused on Space, Up and Down changed volume
+   by 0.05 and Right and Left sought by 0.051 s on the MP4 and 0.021 s on the MP3,
+   matching Chromium. Playwright WebKitGTK downloaded both files and a generated
+   WAV. It played a generated WebM but did not change its paused flag or volume.
+   Its clock stalled, so seeking was inconclusive.
+5. [Wikipedia search](#wikipedia-search). Insert the city in local script on the
+   home page, wait 700 ms and press Enter. Wheel 625 px at (630,550) as soon as
+   the heading matches and the body has over 800 characters. Seven hosts missed
+   the scroll. On Arabic the host reported 625 while the article still had zero.
+
+   Repeat in Chromium at 1200 by 780, navigating directly to each article and
+   dispatching one wheel on the canvas at commit. On Arabic, Hebrew, Hindi,
+   Thai, Persian, Korean and Chinese the old scrolling tree received it. The
+   unchanged engine reported 625 before first paint on all seven, but 4 s after
+   paint the articles were at zero. With #1132 both the host and the article
+   reached 625 on all seven. One run per article and engine.
+
+   Without layers the event reached the new page before it had a scroll range.
+   With a stylesheet held across the wheel, Chromium and Playwright WebKitGTK
+   reached 625. The engine stayed at zero with either text direction. With #1132
+   the host, document and visible band agree at 625 with and without layers.
+   After paint a wide page scrolled to -230 horizontally in right-to-left text
+   and 230 in left-to-right text, before and after the change.
 
 ## Open observations by affected site count
 
-- Seven Wikipedia language hosts. Use the linked home page, insert the indicated city's
-  name in its local script into the search field, wait 700 ms and press Enter. As soon as
-  the article heading matches and the body has over 800 characters, wheel down 625 px at
-  (630,550). In Arabic, Hebrew, Hindi, Thai, Persian, Korean and Chinese, Lite missed
-  scrollY over 200 within 5 s. Chromium scrolled on all seven. WebKit reached five and
-  scrolled on those. On instrumented Thai, Chinese and Arabic runs, the wheel preceded
-  first paint. A second wheel moved the page on Thai, Chinese and Hebrew. On Arabic the
-  host reported 625 while the document still reported zero in the sample. This does
-  not establish lost input on an already visible article.
-- Three sites logged an unknown manifest-src directive. Load OpenStreetMap, MDN
-  Document or the GitHub repository and check the console. WebCore gates the
-  directive on APPLICATION_MANIFEST. No functional failure on these steps was
-  traced to the warning.
 - Two travel sites. Open Google Flights or Booking.com, dismiss optional overlays,
   type Paris, select the first matching result and open the calendar. On Flights
   the consent page blocked Lite and WebKit. Both native browsers selected December
@@ -63,15 +78,14 @@ captured. Some final captures timed out.
   the selected date at 26.0 s from navigation. The table keeps the original wait.
   Kayak used localized controls or a challenge. Rome2Rio showed a verification page,
   Trainline an overlay. No reservations were made.
-- Two standalone media files on one MDN host. Open the MP4 or MP3 below, focus the media
-  element and send Space during playback. In a separate check for paused and not ended,
-  Lite kept playing with BODY focused. Chromium paused. A local WebKit retry started a
-  download. The server WebKit run reached the end of the files, so it did not establish
-  keyboard pause. The table uses the first check for paused, which also accepts ended.
 - One map site. On Google Maps London with touch enabled, scroll down and reject
   optional cookies. The Lite run initially stopped at consent. A retry reached
-  Google's browser update notice, consistent with the known mobile identity issue
-  (#670). Both native browsers reached London. A separate Lite desktop run without
+  Google's browser update notice (#670). Both native browsers reached London
+  with their usual identities. In a repeat with the WebKitGTK mobile user agent,
+  390 by 844 and touch, Playwright WebKitGTK reached the map controls with
+  `isMobile` off. With it on, the map returned HTTP 200 after consent, then
+  navigated to the same update notice as Lite. WebKit's list has no Maps
+  exception and #671 excludes local additions. A separate Lite desktop run without
   touch reached the map at 10.0 s. Drag from (730,415) to (885,373), then wheel
   up 300 px. The map reached zoom 13 from 12 at 14.4 s, with no further change
   in the URL zoom after synthetic touch input.
@@ -111,8 +125,13 @@ captured. Some final captures timed out.
 - Grid notes. DataTables, Grid.js and Tabulator times are to a changed first cell
   after clicking the first header, before pressing Right, Down and scrolling.
   DataTables Next worked, the disabled check after Last failed in all three.
-  AG Grid uses an aria-sort change. The virtual viewport scroll check failed on Lite
-  and Chromium. WebKit did not expose the expected header in time. The Handsontable
+  AG Grid uses an aria-sort change. The first wheel in a repeat at the grid center
+  moved the outer page 188 px in both Lite and Chromium. The grid uses
+  `.ag-grid-viewport` and has no `.ag-body-viewport`. Center it in the window and
+  wheel 625 px over a data cell three quarters down the viewport. In both browsers
+  its scrollTop went from 0 to 625 and the row under the pointer from 2 to 17,
+  with the page still at 188. WebKit did not expose the expected header in time.
+  The Handsontable
   public demo path gave 404, so the tests used an embedded 80-row grid with version
   14.6.1. Edit Item 1 to Sample and undo, or sort Price, expand the selection with
   Shift+Down and Shift+Right and wheel down 510 px.

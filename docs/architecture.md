@@ -202,6 +202,12 @@ text like Chrome (`typedAddress`, `packages/core/src/address.ts`, #435): without
 right away for localhost, IP addresses, names without a dot and other ports; the engine gets the
 full address.
 
+After commit the scrolling tree can still describe the old page. The engine thread holds
+wheel events for the new document until a rendering update has laid out its body with its
+stylesheets, the first visible layout or the end of loading (#1132). It dispatches them
+outside that update with normal hit testing and cancellation. Another commit drops the
+queue. A partially restored page can scroll before its first visually non-empty layout.
+
 Only immediate speculation rules need a scan of the links after style changes (#1022). A press
 checks the current rules again because the rule or its tag may have changed since that scan (#1121).
 
@@ -985,7 +991,8 @@ fetch metadata. Not like WebKitGTK: OpenSSL's extension order and point formats 
 no TLS 1.0 and 1.1 and no `http/1.0` in ALPN, no RFC 7540 priority in HEADERS frames (nghttp2
 dropped it), on HTTP/1.1 `Host` first and `Connection` last (curl); the TCP/IP fingerprint is
 the relay's. All loaders share one request path (`LoaderStrategy.cpp`: cookies, at most 20
-redirects, CORS and CSP for pings). On a browsing context group switch, WebCore resolves the
+redirects, CORS and CSP for pings). WebCore parses the CSP directive `manifest-src`
+even without application manifest loading (#1130). On a browsing context group switch, WebCore resolves the
 incoming Cross-Origin-Opener-Policy report against the response's Reporting-Endpoints before
 the new document exists (#1076). Whether a request is same-site for SameSite cookies comes from
 WebCore, for loads the engine starts itself from the engine, and a redirect over another site ends
@@ -1332,7 +1339,8 @@ so the controls show their fullscreen button inline and the exit button in fulls
 `webkitEnterFullscreen()` works (#476). Patch 0135 gives them the keys and the double click of
 Chrome's controls: on the focused element Space and Enter play or pause, the arrows left and right
 step by a hundredth of the duration, Home and End seek to the ends, up and down change the volume,
-and a double click on the video toggles fullscreen (#552). Patch 0142 keeps the focus in a
+and a double click on the video toggles fullscreen (#552). In a standalone media document
+the body also takes these keys through the window listener (#1131). Patch 0142 keeps the focus in a
 layout of the controls: a control already in its place stays in the tree, a moved control gets its
 focus back (the start button is the play button, which moves into the bar when playback starts),
 and the media element gets it when the control is gone; a control shows its focus only after the

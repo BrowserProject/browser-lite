@@ -868,6 +868,8 @@ static int s_viewHidingItself;
 
 void WebView::renderingUpdateEnded(MonotonicTime start)
 {
+    if (m_earlyWheels)
+        resumeWheelEventsAfterLayout();
     FrameLoaderClient::updatePDFs(*this);
     m_renderingUpdatedAt = MonotonicTime::now();
     m_renderingUpdateTime = m_renderingUpdatedAt - start;
@@ -1530,6 +1532,35 @@ PlatformWheelEvent WebView::makeTouchScrollEvent(double x, double y, double delt
     return TouchScrollEvent { x, y, deltaX, deltaY, phase };
 }
 
+// A wheel after commit belongs to the new document. A partial page can already
+// scroll before it qualifies as visually non-empty (e.g. during history restore).
+void WebView::resumeWheelEventsAfterLayout()
+{
+    if (m_isLoading && m_firstPaint == FirstPaint::WaitingForLayout) {
+        RefPtr frame = mainFrame();
+        RefPtr document = frame ? frame->document() : nullptr;
+        RefPtr view = frame ? frame->view() : nullptr;
+        if (!view || !view->didFirstLayout() || !document || !document->body() || !document->haveStylesheetsLoaded())
+            return;
+    }
+    Scrolling::setWaitingForLayout(m_id, false);
+    auto events = std::exchange(m_earlyWheels, std::nullopt);
+    if (events->isEmpty())
+        return;
+    // Page listeners must run outside the rendering update and only in this document.
+    RefPtr frame = mainFrame();
+    WeakPtr<Document, WeakPtrImplWithEventTargetData> document = frame ? frame->document() : nullptr;
+    runNextOnEngineThread([id = m_id, document, events = WTF::move(*events)] {
+        for (auto& event : events) {
+            RefPtr view = fromID(id);
+            RefPtr frame = view ? view->mainFrame() : nullptr;
+            if (!frame || !document || frame->document() != document.get())
+                return;
+            view->dispatchWheelEvent(event, { WheelEventProcessingSteps::SynchronousScrolling, WheelEventProcessingSteps::BlockingDOMEventDispatch });
+        }
+    });
+}
+
 void WebView::wheelEvent(double x, double y, double deltaX, double deltaY, double wheelDeltaX, double wheelDeltaY, int modifiers)
 {
     dispatchWheelEvent(makeWheelEvent(m_id, x, y, deltaX, deltaY, wheelDeltaX, wheelDeltaY, modifiers), { WheelEventProcessingSteps::SynchronousScrolling, WheelEventProcessingSteps::BlockingDOMEventDispatch });
@@ -1540,6 +1571,10 @@ void WebView::dispatchWheelEvent(const PlatformWheelEvent& event, OptionSet<Whee
     RefPtr frame = mainFrame();
     if (!frame || m_dialogBlocks)
         return;
+    if (m_earlyWheels && steps.contains(WheelEventProcessingSteps::SynchronousScrolling)) {
+        m_earlyWheels->append(event);
+        return;
+    }
     frame->eventHandler().handleWheelEvent(event, steps);
 }
 
@@ -2668,6 +2703,8 @@ void WebView::didCommitLoad()
     // A commit without a response (substitute data): the new document must not stay paused
     resumeLeavingPage();
     m_firstPaint = FirstPaint::WaitingForLayout;
+    m_earlyWheels.emplace();
+    Scrolling::setWaitingForLayout(m_id, true);
     m_faviconURL = { };
     m_faviconLoading = { };
     resetPinchZoom();

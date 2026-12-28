@@ -138,6 +138,10 @@ host that has it. `PARITY_UPDATE=1` writes `core/parity-baseline.txt` again, `SI
 `compat/site-test.mjs` are in its head, `SOAK_ROUNDS`/`SOAK_TABS` shorten the two soak tests
 (`core/` and `demo/`, shared pages and procedure in `fixtures/soak.mjs`).
 
+For navigation and scrolling, `core/wheel-commit-test.mjs` holds the stylesheet across
+a wheel and compares the host, page and pixels. `core/scroll-restore-test.mjs` holds
+part of the document and an image separately to check restoration before load.
+
 `core/stress.mjs` is not part of a suite: it uses several views at random (navigation, gestures,
 forms, find, dialogs, fullscreen, printing, opening and closing) on the changing pages of
 `fixtures/stress-pages.mjs` until the engine ends, and prints the last actions and the stack. Run it

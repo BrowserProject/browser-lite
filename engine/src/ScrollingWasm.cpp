@@ -65,6 +65,7 @@ struct PendingWheel {
 
 struct Entry {
     RefPtr<ThreadedScrollingTree> tree;
+    bool waitingForLayout { false };
     bool animatedScroll { false };
     // A wheel event scrolled, the next frame of the compositor has not come yet
     bool wheelScrolled { false };
@@ -99,7 +100,7 @@ RefPtr<ThreadedScrollingTree> treeForView(int viewId)
 {
     Locker locker { s_lock };
     auto it = entries().find(viewId);
-    return it == entries().end() ? nullptr : it->value.tree;
+    return it == entries().end() || it->value.waitingForLayout ? nullptr : it->value.tree;
 }
 
 // Without a scrolling thread: DOM event and scrolling on the engine thread
@@ -224,6 +225,21 @@ void stopForView(int viewId)
 {
     Locker locker { s_lock };
     entries().remove(viewId);
+}
+
+void setWaitingForLayout(int viewId, bool waiting)
+{
+    Locker locker { s_lock };
+    auto it = entries().find(viewId);
+    if (it == entries().end())
+        return;
+    auto& entry = it->value;
+    entry.waitingForLayout = waiting;
+    if (waiting) {
+        entry.scrollSent = false;
+        entry.nonBlockingUntil = { };
+        entry.pendingWheels.clear();
+    }
 }
 
 void finishThread()
@@ -362,6 +378,7 @@ namespace BrowserLite::Scrolling {
 // Without a scrolling thread the engine thread scrolls
 void stopForView(int) { }
 void finishThread() { }
+void setWaitingForLayout(int, bool) { }
 void wheelEvent(int viewId, const WebCore::PlatformWheelEvent& event)
 {
     runOnEngineThread([viewId, event] {

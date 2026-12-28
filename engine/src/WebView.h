@@ -429,6 +429,8 @@ private:
     // compositor thread reports it with the frame that shows it
     enum class FirstPaint : uint8_t { None, WaitingForLayout, WaitingForUpdate };
     FirstPaint m_firstPaint { FirstPaint::None };
+    void resumeWheelEventsAfterLayout();
+    std::optional<Vector<WebCore::PlatformWheelEvent>> m_earlyWheels;
     // After each rendering update; with the last one's end and duration
     void renderingUpdateEnded(WTF::MonotonicTime start);
     bool updateBeforeWaitingTasks();

@@ -1,0 +1,14 @@
+diff --git a/Source/WebCore/Modules/modern-media-controls/media/media-controller.js b/Source/WebCore/Modules/modern-media-controls/media/media-controller.js
+index a848acd..1bda3b5 100644
+--- a/Source/WebCore/Modules/modern-media-controls/media/media-controller.js
++++ b/Source/WebCore/Modules/modern-media-controls/media/media-controller.js
+@@ -306,7 +306,8 @@ class MediaController
+         } else if (event.type === "keyup" && this.isFullscreen && event.key === " ") {
+             event.preventDefault();
+             event.stopPropagation();
+-        } else if (event.type === "keydown" && event.currentTarget === this.media && this._handleMediaKeyDown(event))
++        } else if (event.type === "keydown" && (event.currentTarget === this.media
++            || (this.mediaDocumentController && event.target === document.body)) && this._handleMediaKeyDown(event))
+             event.preventDefault();
+         else if (event.type === "dragstart" && this.isFullscreen)
+             event.preventDefault();

@@ -5,6 +5,20 @@ Where the project stands, what was measured, what is open. Numbers like #142 ref
 
 ## Compatibility checks of 2026-12-28
 
+- Firefox scroll restoration (#1133). Under load the former test on next61 passed the
+  first Back check in 37 of 37 runs. In the 36 with request logs the second request
+  for the page came 0.34 to 15.36 s after the request for the other page (median 2.16 s).
+  One run hit the 300 s limit later in the separate cache check. The other 36 passed.
+  In three controlled runs, missing the link left no Back entry and took 60.3 s from
+  click to timeout. Skipping eviction restored the page from cache and took 20.5 s.
+  Skipping Back left the other page in view and took 20.4 s. Only the first fits the
+  64 s CI run including startup. CI recorded no intermediate state, so the original
+  cause remains an inference.
+- [AG Grid](flows.md#reading-the-flows) scrolled by the requested 625 px in the unchanged
+  engine and Chromium when the wheel targeted a visible data cell.
+- A wheel after commit waits for the new layout (#1132). The early wheel and the comparison
+  of left and right origins are in [flows.md](flows.md#confirmed-differences-and-retests).
+- The CSP parser recognizes `manifest-src` (#1130). Application manifest loading stays off.
 - A Unicode regexp matches from the start of a surrogate pair even when `lastIndex` points at
   its second code unit (#1120). Legacy case-insensitive regexps recognize the eight pairs added
   in Unicode 16 and 17 (#1122).
@@ -828,6 +842,7 @@ to 3.78 s on). The Guardian did not scroll in the cost run. The live runs did no
   `<audio controls>` Space and Enter play or pause without scrolling the page, the arrows, Home and
   End seek and change the volume, and a double click on the video enters or leaves fullscreen
   (before, the keys only worked in fullscreen and a double click just paused and played).
+  The keys also work on a direct audio or video link while the body has focus (#1131).
   A click on the start button in the middle of a `<video controls>` leaves the video focused, so
   Space pauses it (#569; the button moves into the controls bar when playback starts, which
   dropped the focus to the body, and Space scrolled the page instead).
@@ -2468,7 +2483,8 @@ after resizing and the complex text page were byte identical.
   (#671) have no entry for Maps; Maps loads with a `Chrome` token, the Mac platform or the desktop
   form, and refuses every phone user agent that names Android without Chrome (also WebKitGTK's
   `Android 12.0.0` quirk form). Accepted (owner decision): no rule of our own, the same as GNOME
-  Web on a Linux phone.
+  Web on a Linux phone. The [mobile WebKitGTK comparison](flows.md#open-observations-by-affected-site-count)
+  reproduced the notice with the same user agent on 2026-12-28.
 - Google Maps on a host without a GPU (SwiftShader): with WebKit's "Apple GPU" (#667) Maps draws
   with WebGL again and the readback of its frames holds the engine thread, as before #496
   (2026-11-27, local, core host with SwiftShader, 3 interleaved runs each, after the consent page:
