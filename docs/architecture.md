@@ -870,7 +870,7 @@ where a link into the page led to), and for a text field on the keyboard field (
 page's field and its place in the tree (`aria-owns`), and holds the field's whole text and selection
 (`caret` with `selected` and `after`) instead of the text before the caret, so a screen reader reads
 what is typed and where the caret goes, and input methods and on-screen keyboards work as always.
-While an update has taken the focused element out and is not complete, the container holds the focus,
+Before the first tree (#1114) and while an update replaces a focused element, the container holds focus,
 so keys keep going to the page. Live regions need nothing of their own: the host's screen reader follows the mirrored ones.
 
 ## Network

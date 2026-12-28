@@ -91,7 +91,11 @@ await tab.evaluate(() => {
   window.blHost.select(0);
   blank.close();
 });
-await button.evaluate((element) => element.click());
+const initialFocus = await button.evaluate((element) => {
+  element.click();
+  return document.activeElement.matches('[data-bl-accessibility]');
+});
+check('before the tree arrives focus waits on the layer, outside text entry', initialFocus);
 await appears('the button turns the page on', mirror.getByRole('main'), 60000);
 check(
   'and is gone, like the picture',
