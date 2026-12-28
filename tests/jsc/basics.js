@@ -36,6 +36,16 @@ for (const flags of ["gu", "iyu", "gv", "yv"]) {
     regexp.lastIndex = 4;
     assert(!regexp.test(text) && regexp.lastIndex === 0, flags + " after pair");
 }
+// The legacy regexp table includes the case pairs added in Unicode 16 and 17 (patch 0452).
+for (const upper of "\u1c89\ua7cb\ua7cc\ua7ce\ua7d2\ua7d4\ua7da\ua7dc") {
+    const lower = upper.toLowerCase();
+    assert(upper !== lower, "case pair " + upper);
+    for (const [from, to] of [[upper, lower], [lower, upper]]) {
+        assert(new RegExp(from + "x", "i").test(to + "X"), "literal " + from);
+        assert(new RegExp("[" + from + "]x", "i").test(to + "X"), "class " + from);
+    }
+}
+assert(!/\u212ax/i.test("kx") && !/\u017fx/i.test("sx"), "legacy folding to ASCII");
 assert(new Map([[1, 2]]).get(1) === 2, "map");
 assert(typeof Symbol.iterator === "symbol", "symbol");
 assert(10n ** 20n === 100000000000000000000n, "bigint");

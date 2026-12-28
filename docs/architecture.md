@@ -1461,7 +1461,8 @@ first call decides; a pattern in the host is measured in the interpreter again o
 WTF's `MonotonicTime`, which here is the host's `performance.now()` (patch 0166; before it was
 `Date.now()` in whole milliseconds). For a pattern with a fixed start the interpreter looks for that
 start with vector instructions (patch 0362, #1023). With `u` or `v`, JSC moves a `lastIndex` inside
-a surrogate pair to its start before either matcher runs (#1120).
+a surrogate pair to its start before either matcher runs (#1120). Without either flag, Yarr uses
+its own case table, generated from the same Unicode version as ICU (#1122).
 WASM frames nest on two stacks: the shadow stack in linear memory, which JSC's limits measure,
 and the browser's machine stack (about 500 KB left in a Chromium worker when a script runs), which
 the browser stops in the middle of the engine's C++ when it is full. Deep recursion through C++ (getters calling getters,
