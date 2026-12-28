@@ -380,6 +380,51 @@ export function stringWalk() {
   );
 }
 
+// A JS import copies bytes through two exports while the outer call stays on the stack.
+export function indexedRun(W, count) {
+  const array = [32, 0, 251, 26, 251, 22, 0, 32, 1]; // externref as array, then index
+  const bytes = wasm(
+    sec(
+      1,
+      [94, 120, 1], // mutable array of i8
+      [96, 1, 111, 0],
+      [96, 3, 111, 127, 127, 0],
+      [96, 2, 111, 127, 1, 127],
+      [96, 0, 0],
+    ),
+    sec(2, [...str('env'), ...str('copy'), 0, 1]),
+    sec(3, [2], [3], [4]),
+    sec(7, [...str('set'), 0, 1], [...str('get'), 0, 2], [...str('run'), 0, 3]),
+    sec(
+      10,
+      code(...array, 32, 2, 251, 14, 0),
+      code(...array, 251, 13, 0),
+      code(65, 128, 32, 251, 7, 0, 251, 27, 16, 0), // copy(new byte[4096])
+    ),
+  );
+  let result = false;
+  const { exports } = new W.Instance(new W.Module(bytes), {
+    env: {
+      copy(a) {
+        const { set, get } = exports;
+        for (let i = 0; i < count; i++) {
+          set(a, i & 4095, i);
+          if (get(a, i & 4095) !== (i & 255)) return;
+        }
+        set(a, '1', { valueOf: () => 300 });
+        if (get(a, 1) !== 44) return;
+        try {
+          get(a, 4096);
+        } catch (error) {
+          result = error instanceof W.RuntimeError && get(a, 1) === 44;
+        }
+      },
+    },
+  });
+  exports.run();
+  return result;
+}
+
 // Source text of all helpers for a test page
 export const source = Object.entries({
   leb,
@@ -396,6 +441,7 @@ export const source = Object.entries({
   stringRun,
   jsTagRun,
   stringWalk,
+  indexedRun,
 })
   .map(([name, fn]) => `const ${name} = ${fn};`)
   .join('\n');

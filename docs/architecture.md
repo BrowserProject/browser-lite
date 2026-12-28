@@ -1426,6 +1426,11 @@ keep a much larger buffer alive. Memory release clears the caches on the engine
 thread. Realm teardown drops them in pages and workers.
 The page gets the host's `WebAssembly.JSTag` when available. A module that catches
 a JavaScript exception with it can return the original value to the page (#1292).
+An import can call back into a module once per byte before JSC can collect (#1294).
+Exports taking a host reference and an i32 index to read or write an i32 reuse
+their argument slots. The bridge reads the slots before entering the module, so
+even a recursive call can reuse them. The result crosses as a number or undefined.
+Other arguments and exceptions still take the general path.
 Like the engine's polyfills (`callEngineFunction`), the API is evaluated with the source URL
 `browser-lite`, whose functions print as `[native code]` like JSC's builtins (patch 0169, #634).
 

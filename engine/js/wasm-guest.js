@@ -94,14 +94,15 @@
     }
     return pairs;
   }
-  function decode(pairs) {
+  function decode(pairs, instantiating = false) {
     const values = [];
     for (let i = 0; i < pairs.length; i += 2) {
       const tag = pairs[i], value = pairs[i + 1];
       if (tag === 6)
         values.push(opaque(value));
       else if (tag === 8)
-        values.push(exportedFunction(value));
+        // Instance knows the signatures. Wait for them before making wrappers.
+        values.push(instantiating ? value : exportedFunction(value));
       else
         values.push(value);
     }
@@ -113,7 +114,9 @@
 
   // Run a command, throw errors of the host side as errors here
   function run(op, values, results = 0) {
-    const result = decode(host(op, encode(values), results + 1));
+    return unpack(decode(host(op, encode(values), results + 1), op === 2));
+  }
+  function unpack(result) {
     const status = result[0];
     if (status === 0)
       return result.slice(1);
@@ -182,21 +185,42 @@
       }
     }
     return cached(id, () => {
-      const fn = (...args) => {
+      const general = (...args) => {
         const sig = signatures.get(id);
-        return convertResults(sig, run(3, [fnRef(id), ...convertArgs(sig, args)]));
+        return convertResults(sig, run(3, [fn, ...convertArgs(sig, args)]));
       };
+      const fn = indexedFunction(id, signature, general);
       Object.defineProperty(fn, 'name', { value: String(index !== undefined ? index : id) });
       Object.defineProperty(fn, 'length', { value: signature ? signature.params.length : 0 });
       internals.set(fn, { kind: 'function', id });
       return fn;
     });
   }
-  // Placeholder for encode: a function of the host side by id
-  function fnRef(id) {
-    const ref = Object.create(null);
-    internals.set(ref, { kind: 'function', id });
-    return ref;
+  // Bulk copies into GC arrays can call an export once per byte inside
+  // an import. JSC cannot collect temporary arrays in that nested VM entry.
+  function indexedFunction(id, signature, general) {
+    if (!signature)
+      return general;
+    const { params, results } = signature;
+    const store = params.length === 3 && params[2] === 'i32' && results.length === 0;
+    const load = params.length === 2 && results.length === 1 && results[0] === 'i32';
+    if ((!load && !store) || params[0] !== 'externref' || params[1] !== 'i32')
+      return general;
+    const pairs = store ? [8, id, 6, 0, 2, 0, 2, 0] : [8, id, 6, 0, 2, 0];
+    return (array, index, value) => {
+      const ref = internals.get(array);
+      if (!ref || ref.kind !== 'ref' || typeof index !== 'number' || (store && typeof value !== 'number'))
+        return general(array, index, value);
+      // The bridge reads all arguments before a nested call can reuse them.
+      pairs[3] = ref.id;
+      pairs[5] = index | 0;
+      if (store)
+        pairs[7] = value | 0;
+      const result = host(3, pairs, 0);
+      if (result === undefined || typeof result === 'number')
+        return result;
+      return unpack(decode(result))[0];
+    };
   }
 
   // Function from JS as import: called by C++ with pairs
@@ -603,10 +627,12 @@
           continue;
         }
         const value = result[next++];
+        if (entry.kind === 'function') {
+          exports[entry.name] = exportedFunction(value, entry.signature, entry.index);
+          continue;
+        }
         const id = internals.get(value).id;
-        if (entry.kind === 'function')
-          exports[entry.name] = exportedFunction(id, entry.signature, entry.index);
-        else if (entry.kind === 'table')
+        if (entry.kind === 'table')
           exports[entry.name] = hostObject(Table, 'table', id, { type: entry.table.element, address: entry.table.address });
         else if (entry.kind === 'global')
           exports[entry.name] = hostObject(Global, 'global', id, entry.global ? { type: entry.global.value, mutable: entry.global.mutable } : {});

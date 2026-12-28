@@ -292,7 +292,15 @@ export function createBridgeSim() {
         const out = results > CAP ? malloc(results * SLOT) : outBuffer;
         const n = writePairs(args, pairs, realm);
         const count = hostApi.dispatch(id, op, args, n, out, Math.max(results, CAP));
-        return readPairs(out, count, realm);
+        const result = readPairs(out, count, realm);
+        if (
+          op === 3 &&
+          results === 0 &&
+          result[1] === 0 &&
+          (count === 1 || (count === 2 && result[2] === 2))
+        )
+          return result[3];
+        return result;
       },
       memoryCreate: (initial, maximum) => memoryCreate(id, initial, maximum),
       // No alias possible in node: a copy

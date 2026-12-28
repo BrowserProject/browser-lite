@@ -561,6 +561,14 @@ EncodedJSValue bridgeHost(JSGlobalObject* globalObject, CallFrame* callFrame, ui
     }
     int results = bl_wasm_dispatch(realmId, op, args, count, out, std::max(resultCount, slotCapacity));
     s.callbackTexts.clear();
+    // indexedFunction requests a scalar result with capacity zero. Errors
+    // still take the usual path with their status and exception values.
+    if (op == 3 && !resultCount && results && out[0].tag == Number && !out[0].number) {
+        if (results == 1)
+            return JSValue::encode(jsUndefined());
+        if (results == 2 && out[1].tag == Number)
+            return JSValue::encode(jsNumber(out[1].number));
+    }
     RELEASE_AND_RETURN(scope, JSValue::encode(readPairs(globalObject, realmId, out, results)));
 }
 

@@ -160,6 +160,8 @@ part of the document and an image separately to check restoration before load.
 engine, on a page and in a worker, including JS exceptions caught by a module.
 `engine-js/api-test.mjs` runs the same cases in Node. The browser test also compares
 the time for 1024 imported character reads on strings of 1024 and 65536 code units.
+`core/wasm-indexed-test.mjs` measures memory growth when a worker copies bytes
+through WebAssembly exports from inside an import.
 
 `core/stress.mjs` is not part of a suite: it uses several views at random (navigation, gestures,
 forms, find, dialogs, fullscreen, printing, opening and closing) on the changing pages of
