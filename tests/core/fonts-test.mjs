@@ -232,7 +232,8 @@ await tab.evaluate((url) => window.blTest.load(url), `${siteURL}khmer`);
     return lines;
   };
   await results.wait('khmerfirst', 20000);
-  const held = await inkUntil(([, missing]) => missing > 0);
+  // The picture of the page before can still be there
+  const held = await inkUntil(([text, missing]) => text === 0 && missing > 0);
   check(
     'the space of text whose font is on the way stays blank, a character without a font is a box',
     held[0] === 0 && held[1] > 0 && !khmer.releasedAt,
