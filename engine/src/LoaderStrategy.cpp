@@ -1227,8 +1227,19 @@ private:
     void setDefersLoading(ResourceLoader& loader, bool defers) final
     {
         // In a later task: the page's script is still running when its dialog ends
-        if (RefPtr load = defers ? nullptr : m_loads.get(&loader))
+        if (defers)
+            return;
+        if (RefPtr load = m_loads.get(&loader))
             runOnEngineThread([load = load.releaseNonNull()] { load->runDeferred(); });
+        // ResourceLoader::start held a data: or blob: request before it had a handle.
+        else if (!loader.deferredRequest().isNull()) {
+            runOnEngineThread([loader = Ref { loader }] {
+                if (loader->reachedTerminalState() || loader->defersLoading() || loader->deferredRequest().isNull())
+                    return;
+                loader->setRequest(loader->takeDeferredRequest());
+                loader->start();
+            });
+        }
     }
     void crossOriginRedirectReceived(ResourceLoader*, const URL&) final { }
     void servePendingRequests(ResourceLoadPriority) final { }

@@ -78,8 +78,15 @@ first scroll was 24 ms there, 57 ms in the engine and 187 ms on the Moto. One se
 without a site's network or scripts.
 
 On iPhone 15 and iPad 10 a second `data:` tab opened right after the first page loaded
-stayed blank. New foreground tabs now start visible (#1092). Both tabs returned on both devices
-after a reload with the demo's running mark left in place, as after an unexpected end.
+stayed blank. New foreground tabs now start visible (#1092). Views created hidden also resume
+their local requests (#1093). Of two started while the front page loaded, one shown right away
+and one left hidden, neither loaded in 5.5 s before. After, measured from the start of the front
+page, they loaded in 0.45 to 1.30 s and 1.46 to 2.32 s on the iPhone (two runs), 1.61 and 2.62 s
+on the iPad (one run). A third closed right away never loaded.
+
+On both devices a reload with the demo's running mark left in place, as after an unexpected
+end, brought both tabs back. Simulated memory pressure discarded a background web page and
+kept the active tab. We did not force an OS shutdown.
 
 ## Page loads on phones (2026-12-26)
 

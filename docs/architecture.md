@@ -317,8 +317,10 @@ for 1 s, after keys or text while the focus stays in a text field for up to 10 s
 view loads a new page until its load event (at most 10 s), and after a view became visible (a switch of tabs, urgent
 like input) until it made the frame that was due, which comes before its own waiting tasks
 (`HiddenViews.cpp`, #364, #394, #419, #531, #537), so a heavy page loading in a background tab does not
-hold up typing in, loading or switching to the front one. The demo creates a new foreground
-tab visible so that its first load never enters this wait (#1092). A script of a hidden view that already
+hold up typing in, loading or switching to the front one. When the wait ends, the loader strategy
+also restarts `data:` and `blob:` requests that WebCore held before making a handle (#1093).
+The demo creates a new foreground tab visible so that its first load never enters this wait
+(#1092). A script of a hidden view that already
 runs when input, a call of the host or a compositor answer comes pauses at its next safepoint
 (patch 0149, #585): the sending thread sets the safepoint trap, the engine thread runs the urgent
 work in the nested event loop of dialogs while the page waits and the view holds back like below
