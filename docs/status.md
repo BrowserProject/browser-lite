@@ -1352,10 +1352,13 @@ CPU times are medians of three alternating runs in Node on a shared machine. The
    Weak references gave 2 to 30 second page hits in a local check. On the
    server 10 of 10 second pages saved CPU to idle or cutoff, 8 of 10 throttled.
    Unthrottled, Commerzbank took more CPU to load (316 to 555 and 300 to
-   1340 ms) but 8 and 6 % less to cutoff. First visits were noisy. With throttling 7 of 10
-   saved CPU to load (median of all pairs -4.9 %). On Trivago alone the two
-   changes were -74 and +379 %. The JS heap after full GC stayed at 4 MB
-   after leaving six more pages (local `memory-release-test.mjs`).
+   1340 ms) but 8 and 6 % less to cutoff. First visits were noisy. With
+   throttling 7 of 10 saved CPU to load (median of all pairs -4.9 %). On
+   Trivago alone the two changes were -74 and +379 %. A repeat on the second
+   machine gave +0.1 % to load (-50 to +24), also +0.1 % before repeating
+   one pair after a post-load probe timed out. The JS heap after full GC stayed
+   at 4 MB after leaving six more pages in Chromium and Firefox
+   (`memory-release-test.mjs`).
 
    First visits, local Chromium. JSC already keeps function boundaries and captures
    so parsing an outer function again can skip inner ones. Disabling that shortcut
