@@ -3,7 +3,12 @@
 // getPreloadedPackage instead of requesting them again.
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { loadDeferredCode, loadEngineFiles, provideEngineFiles } from '../dist/engine.js';
+import {
+  loadDeferredCode,
+  loadEngineFactory,
+  loadEngineFiles,
+  provideEngineFiles,
+} from '../dist/engine.js';
 import { BrowserLiteError } from '../dist/index.js';
 
 // Smallest module: one exported function f
@@ -78,6 +83,18 @@ test('every engine file is requested once, before the start waits', async () => 
   assert.ok((await files.wasm) instanceof WebAssembly.Module);
   assert.deepEqual(new Uint8Array(await files.data), DATA);
   assert.equal(requests.length, 3);
+});
+
+test('an empty engine.js cannot reuse another release on upgrade or rollback', async () => {
+  const old = `${base()}engine.js`;
+  const next = `${base()}engine.js`;
+  fakeHost();
+  const first = await loadEngineFactory(old);
+  globalThis.document.head.append = (script) => script.onload();
+  await assert.rejects(loadEngineFactory(next), { code: 'engine-load-failed' });
+  assert.equal(await loadEngineFactory(old), first);
+  fakeHost();
+  assert.notEqual(await loadEngineFactory(next), first);
 });
 
 test('engine.wasm without application/wasm compiles after the download', async () => {

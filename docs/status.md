@@ -3,6 +3,11 @@
 Where the project stands, what was measured, what is open. Numbers like #142 refer to
 [decisions.md](decisions.md); real sites are in [compatibility.md](compatibility.md).
 
+## Release rehearsal of 2026-12-28
+
+- An empty engine script after a successful start now rejects instead of taking the previous
+  factory (#1260). Valid files from different builds still need deployment checks.
+
 ## Compatibility checks of 2026-12-28
 
 - In Chromium, next53 and next67 with their matching packages gave the same

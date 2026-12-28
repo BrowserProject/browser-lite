@@ -517,32 +517,39 @@ export async function loadDeferredCode(
   }
 }
 
-/** Adds the script to the page; false when it did not load. */
-function runScript(url: string): Promise<boolean> {
-  return new Promise((resolve) => {
+// A classic script reports load even for an empty or syntactically invalid response.
+// Take its factory in the load handler and leave none for a different release to pick up.
+function runScript(url: string): Promise<Factory | null> {
+  return new Promise((resolve, reject) => {
+    const scope = globalThis as { createBrowserLiteEngine?: Factory | undefined };
     const script = document.createElement('script');
     script.src = url;
     script.async = true;
-    script.onload = () => resolve(true);
+    script.onload = () => {
+      const create = scope.createBrowserLiteEngine;
+      scope.createBrowserLiteEngine = undefined;
+      if (typeof create === 'function') resolve(create);
+      else
+        reject(
+          new BrowserLiteError('engine-load-failed', `${url} did not define the engine factory`),
+        );
+    };
     script.onerror = () => {
       script.remove();
-      resolve(false);
+      resolve(null);
     };
     document.head.append(script);
   });
 }
 
 async function runEngineScript(scriptUrl: string): Promise<Factory> {
-  if (!(await runScript(scriptUrl))) {
-    // The element does not tell why it failed. A request does, and tries again
-    await loadEngineFile(scriptUrl, (response) => response.arrayBuffer());
-    if (!(await runScript(scriptUrl)))
-      throw new BrowserLiteError('engine-load-failed', `Could not load ${scriptUrl}`);
-  }
-  const create = (globalThis as { createBrowserLiteEngine?: Factory }).createBrowserLiteEngine;
-  if (typeof create !== 'function')
-    throw new BrowserLiteError('engine-load-failed', `${scriptUrl} is no engine`);
-  return create;
+  const create = await runScript(scriptUrl);
+  if (create) return create;
+  // The element does not tell why it failed. A request does, and tries again
+  await loadEngineFile(scriptUrl, (response) => response.arrayBuffer());
+  const retry = await runScript(scriptUrl);
+  if (!retry) throw new BrowserLiteError('engine-load-failed', `Could not load ${scriptUrl}`);
+  return retry;
 }
 
 /** Loads engine.js once per URL (a classic script, it defines createBrowserLiteEngine). */

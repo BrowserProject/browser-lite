@@ -557,6 +557,17 @@ The engine and `@browser-lite/core` share a contract ([engine/abi.json](../engin
 always deploy the engine release with the same version as the core. Serve the new engine in a new
 folder. Stored data in OPFS and the HTTP cache stay.
 
+1. Upload the complete engine folder first, including precompressed files, chunks and `lazy/`.
+   Check it against the release archive. Exclude the folder from HTML fallback routes.
+2. Switch the HTML, core and service worker together. Revalidate the HTML and service worker.
+   Keep both releases' engine folders and app assets available while old pages may still run.
+3. To roll back, restore the previous app and service worker with their original engine URL.
+   Leave the newer folder in place too. Never replace individual files at an immutable URL.
+
+A successful script response without an engine factory fails with `engine-load-failed` even after
+another engine ran in the same page. The loader cannot detect every mix of valid files. A missing
+chunk after startup can break a running page. Restore the complete folder and reload the page.
+
 ## Resource use
 
 - Memory: one WebAssembly memory of 256 MB that grows up to 4 GB (about 1 GB in a 32 bit browser)

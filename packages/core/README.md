@@ -362,7 +362,8 @@ A feature without its service is missing for the pages, like in a browser withou
 
 `createBrowser` and friends throw `BrowserLiteError` with `code`:
 `unsupported` (`missing` lists the host features), `not-cross-origin-isolated`,
-`engine-load-failed`, `engine-missing` (an engine file answered 404, for example in the folder of
+`engine-load-failed` (check that `engine.js` defines the factory and all files come from the
+[same release](../../docs/embedding.md#updating-the-engine)), `engine-missing` (an engine file answered 404, for example in the folder of
 a release that is gone: reload the page, [Serving the engine](../../docs/embedding.md#serving-the-engine)),
 `already-running` (one browser per page; destroy it before creating the next), `invalid-options`, `storage-locked` (`clearStorage` while in use), `destroyed`, `crashed`.
 
