@@ -210,7 +210,8 @@ ran before the messages of ports and workers posted before its deadline) comes a
     thread never run inside its waits, #956),
     `FontPrefetch.cpp`
     (the fonts and dictionaries the rendered text outside Latin-1 needs, fetched side by side), `FontArrival.cpp`
-    (fonts the text went on without arrived: the text that may take them is laid out again),
+    (when lazy fonts arrive, drop cached placeholders and lay out affected text again,
+    [#1180](../docs/decisions.md)),
     `CanvasTextFonts.cpp` (the text of a 2D canvas waits for its lazy fonts like for local ones,
     patch 0171)
   - Platform: `ServiceWorkerWasm.cpp` (WebCore's service worker server, page and worker sides

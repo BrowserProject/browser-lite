@@ -1,0 +1,19 @@
+diff --git a/Source/WebCore/platform/graphics/FontCascadeFonts.cpp b/Source/WebCore/platform/graphics/FontCascadeFonts.cpp
+index 41acc6fcd8..dffa03985e 100644
+--- a/Source/WebCore/platform/graphics/FontCascadeFonts.cpp
++++ b/Source/WebCore/platform/graphics/FontCascadeFonts.cpp
+@@ -395,9 +395,12 @@
+         return GlyphData();
+ 
+ #if PLATFORM(WASM)
+-    // browser-lite: the font with this character is on the way (FontCache::systemFallbackForCharacterCluster)
+-    if (systemFallbackFont->isInterstitial())
++    // browser-lite: pruneSystemFallbacks must drop the mixed glyph page
++    // with this invisible placeholder when the real font arrives.
++    if (systemFallbackFont->isInterstitial()) {
++        addSystemFallbackFont(Ref { *systemFallbackFont });
+         return { 0, systemFallbackFont.get() };
++    }
+ #endif
+ 
+     if (systemFallbackShouldBeInvisible)

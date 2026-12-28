@@ -31,7 +31,7 @@ const latin = Array.from(
   (_, i) => `<p>Paragraph ${i} of Latin text that keeps its fonts.</p>`,
 ).join('');
 const page = (name, text) => `<!doctype html><title>${name}</title><body style="margin:20px">
-${latin}<span id="text" style="font:40px sans-serif">${text}</span>${latin}
+${latin}<div style="font:40px sans-serif"><span id="text">${text}</span></div>${latin}
 <script>
 const text = document.getElementById('text');
 const first = text.getBoundingClientRect().width;
@@ -41,6 +41,10 @@ const timer = setInterval(() => {
   if (width !== first) {
     clearInterval(timer);
     console.log('RESULT ${name}laidout=' + width);
+    const copy = document.createElement('span');
+    copy.textContent = text.textContent;
+    text.after(copy);
+    console.log('RESULT ${name}added=' + copy.getBoundingClientRect().width);
   }
 }, 100);
 addEventListener('pageshow', (event) => {
@@ -175,6 +179,12 @@ setTimeout(thai.release, HOLD_MS);
     'only the element with that text is laid out again, not the Latin paragraphs',
     arrivals().length === 1 && arrivals()[0] === 1,
     `elements per arrival: ${arrivals().join(', ')}`,
+  );
+  const added = await results.wait('thaiadded', 5000);
+  check(
+    'text added after arrival uses the real font through the original parent style',
+    added !== null && added === laidOut,
+    `laid out ${laidOut}, added ${added}`,
   );
 
   // A page left for another one before its font arrives comes back from the back/forward cache
