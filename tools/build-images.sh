@@ -34,17 +34,22 @@ smoke() { # <tag> <with-site>
     local RELAY_TOKEN
     RELAY_TOKEN="$(openssl rand -hex 32)"
     export RELAY_TOKEN
-    local args=(-e RELAY_TOKEN --read-only --cap-drop ALL -p 127.0.0.1::8080)
+    local listen=8080
+    [ "$with_site" = 0 ] && listen=9090
+    local args=(-e RELAY_TOKEN --read-only --cap-drop ALL --health-interval=1s -p "127.0.0.1::$listen")
+    [ "$with_site" = 0 ] && args+=(-e "PORT=$listen")
     [ -n "${BL_CPUSET:-}" ] && args+=(--cpuset-cpus "$BL_CPUSET")
     [ "$with_site" = 1 ] && args+=(--tmpfs "/data:uid=1000,gid=1000")
     bl_log "Testing $tag"
     docker run -d --name "$name" "${args[@]}" "$tag" >/dev/null
     # shellcheck disable=SC2064 # expand name now
     trap "docker logs $name; docker rm -f $name >/dev/null" EXIT
-    port="$(docker port "$name" 8080/tcp | head -1 | sed 's/.*://')"
+    port="$(docker port "$name" "$listen/tcp" | head -1 | sed 's/.*://')"
     local base="http://127.0.0.1:$port"
     timeout 30 sh -c "until curl -fs $base/healthz >/dev/null; do sleep 1; done" ||
         bl_die "$tag: /healthz does not answer"
+    timeout 30 sh -c "until [ \$(docker inspect --format '{{.State.Health.Status}}' $name) = healthy ]; do sleep 1; done" ||
+        bl_die "$tag: image health check failed on port $listen"
     curl -fs "$base/readyz" >/dev/null || bl_die "$tag: /readyz does not answer 200"
     code="$(printf 'Authorization: Bearer %s\n' "$RELAY_TOKEN" | curl -H @- -s -m 3 -o /dev/null -w '%{http_code}' -H 'Connection: Upgrade' -H 'Upgrade: websocket' \
         -H 'Sec-WebSocket-Version: 13' -H 'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==' "$base/wisp/" || true)"

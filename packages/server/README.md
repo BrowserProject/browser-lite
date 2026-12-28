@@ -96,7 +96,8 @@ or `Authorization: Bearer`, never from the URL; static tokens need 16 characters
 `browser-lite-server` serves the relay under `/wisp/`, optionally a site and the profile, and
 `/healthz` and `/readyz`, on one port. SIGTERM and SIGINT close connections and end with code 0. The server
 image (`SERVER_IMAGE:<version>` of `versions.env`, `Dockerfile` target `server`) runs it as user
-`node` with a healthcheck and the same variables, but `PORT` is 8080 there:
+`node` with the same variables. The default `PORT` is 8080 there. The health check uses
+`http://127.0.0.1:$PORT/healthz`, so keep a fixed port and listen on IPv4 in the container:
 `docker run -p 8080:8080 -e RELAY_SECRET=... -e ALLOWED_HOSTS=browser.example.com <image>`.
 
 | Variable | |
