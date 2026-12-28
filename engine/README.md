@@ -119,7 +119,8 @@ ran before the messages of ports and workers posted before its deadline) comes a
     `MemoryWatch.cpp` (releases caches above `BL_MEMORY_RELEASE_MB`, 192 MB or from the core 512 MB
     on hosts with 8 GB or more, the pages' compiled JS and the page left last in the
     back/forward cache only when memory is short (patch 0088), JSC's code cache at every release
-    and when a view leaves its page (patch 0102), a full GC soon after views closed, a release
+    and when a view closes (patch 0102), weak references to live bytecode during the next
+    load in the same HTTP cache partition (patch 0490), a full GC soon after views closed, a release
     is a task of its own after the next frame (`memory release` in the step log), one due within
     3 s of input waits until the user paused, only when memory is short it runs at once, finds the memory limit where it can be
     reached (`BL_MEMORY_RESERVE`), memory pressure

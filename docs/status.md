@@ -1355,6 +1355,12 @@ CPU times are medians of three alternating runs in Node on a shared machine. The
    changed CPU by -6.6 % to load (-22 to +55) and -8.5 % to cutoff
    (-24 to +2). No reliable 5 % saving across engine starts (#1151).
 
+   JSC already shares code within a VM. Skipping its cache clear on navigation
+   and memory release gave 2 to 51 hits on the second page. Server CPU changed
+   by -25.1 % to load (-76 to +150) and -25.2 % to idle or cutoff (-36 to +16).
+   Throttled, -11.6 % (-41 to +54) and -3.6 % (-27 to +5). Keeping strong
+   references this way retained old pages' code (#475).
+
    First visits, local Chromium. JSC already keeps function boundaries and captures
    so parsing an outer function again can skip inner ones. Disabling that shortcut
    raised elapsed time parsing on first call in five of six pairs (median +75 %,

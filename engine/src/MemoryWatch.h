@@ -17,11 +17,14 @@ void checkMemory(ReleaseCaches = ReleaseCaches::Yes);
 // BL_MEMORY_PRESSURE_MB, so work that only saves time later should not take more
 bool memoryIsShort();
 
-// A view left its page (a new document committed in its main frame) or closed: drops JSC's code
-// cache, so the bytecode and the sources of pages that are gone go with the next GC.
+// A main frame committed a document. Drop strong references to cached bytecode
+// and let the next load reuse live blocks in the same HTTP cache partition.
 void pageLeft();
 
-// A view closed: like pageLeft, and a full GC collects what its pages left once no view closed for
+// Drops unused keys from the previous page.
+void pageLoadEnded();
+
+// A view closed. Drop the code cache. A full GC collects what its pages left once no view closed for
 // a moment and the user does not work in a visible view. JSC itself learns of the garbage only at
 // its next full collection, which a big heap without allocations reached only after minutes.
 void viewClosed();
