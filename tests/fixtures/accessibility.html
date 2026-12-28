@@ -54,7 +54,7 @@ Two</textarea>
 <blockquote>Quoted</blockquote><hr>
 <iframe id="frame" title="Inner page" width="300" height="80" srcdoc="<h3>Inside</h3><button onclick='parent.log(1)'>Inner button</button>"></iframe>
 <form id="check"><input id="must" aria-label="Must" required><button id="try">Try</button></form>
-<article class="far" aria-label="Far away"><p><a id="down" href="#target">Down</a></p><h2 id="target">The part below</h2><p id="farText">Far text</p><button id="far">Far button</button></article>
+<article class="far" aria-label="Far away"><p><a id="down" href="#target">Down</a></p><h2 id="target">The part below</h2><p id="farText" tabindex="-1">Far text</p><button id="far">Far button</button></article>
 </main><footer><p>The end</p></footer>
 <script>
 const events=[]; window.log=(x)=>events.push(x);

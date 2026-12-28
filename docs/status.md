@@ -2855,8 +2855,8 @@ after resizing and the complex text page were byte identical.
 - Accessibility (#960): checked by the elements, axe-core and the browsers' own trees, not yet with a
   person and NVDA, JAWS, VoiceOver or TalkBack. Known gaps: text next to a link or a bold word is an
   element of its own, so a screen reader that goes line by line can stop at each. Tab entering
-  from outside uses focusable nodes in tree order, so it can include a programmatically focusable
-  element with negative tabindex or miss the positive tabindex order of the page. Also, on hosts with a mouse
+  from outside skips a negative tabindex (#1170) but uses tree order even for positive tabindex
+  values. Also, on hosts with a mouse
   the elements take no pointer, so reading what is under it finds the canvas; an element that a
   scroll box inside the page hides comes into view with a press or the focus, not while reading;
   `Element.ariaNotify()`, spelling errors, text selected outside fields and the addresses of links

@@ -895,7 +895,8 @@ assistive technology does comes back as DOM events of the elements, which nothin
 | `selectionchange` in the keyboard field | `select` |
 
 Reading a heading can put the host's focus on the body and its caret in the mirror. Enabled,
-focusable controls in the mirror are tab stops so Tab from that point can reenter the view (#1118).
+focusable controls in the mirror let Tab reenter the view (#1118). A negative tabindex
+keeps a node out of this sequence while allowing focus by script (#1170).
 Once inside, keys including Tab go to WebCore. The host's focus follows the page's: it lies on the element of the focused node, whose keys go to
 the page like those of the keyboard field, on the document's element while the page has no focus (or
 where a link into the page led to), and for a text field on the keyboard field ([Input](#input)). That field then takes the attributes of the

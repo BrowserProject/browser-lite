@@ -675,8 +675,11 @@ void Walk::add(AccessibilityObject& object, IntPoint parentOrigin, IntPoint docu
     }
 
     bool editable = isTextField(object);
-    if (object.canSetFocusAttribute())
+    if (object.canSetFocusAttribute()) {
         appendFlag(node.json, "focusable"_s, true);
+        if (RefPtr element = object.element(); element && element->tabIndexSetExplicitly().value_or(0) < 0)
+            appendFlag(node.json, "skipTab"_s, true);
+    }
     if (editable)
         appendFlag(node.json, "editable"_s, true);
     // The value of these; what is inside belongs to the browser
