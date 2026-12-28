@@ -8,10 +8,13 @@
 //
 //   node tests/core/websocket-tls-test.mjs [engine-dir]
 import crypto from 'node:crypto';
+import { subscribe } from 'node:diagnostics_channel';
 import http2 from 'node:http2';
 import https from 'node:https';
 import net from 'node:net';
 import path from 'node:path';
+import { createRelay } from '@browser-lite/server';
+import { authorizeToken } from '@browser-lite/server/token';
 import { WebSocketServer } from 'ws';
 import { makeCerts } from '../fixtures/certs.mjs';
 import {
@@ -21,6 +24,7 @@ import {
   finish,
   launch,
   openHost,
+  serve,
   startStack,
   timeLimit,
 } from '../lib/index.mjs';
@@ -138,6 +142,7 @@ const closeFrame = frame(8, Buffer.concat([Buffer.of(0x03, 0xe8), Buffer.from('b
 const deflateServer = new WebSocketServer({ noServer: true, perMessageDeflate: { threshold: 0 } });
 // The TCP connections under TLS by remote port
 const connections = new Map();
+const peers = new Map();
 let pongs = 0;
 let closes = 0;
 
@@ -168,10 +173,19 @@ function upgrade(request, socket, head) {
   socket.write(answer);
   if (kind === 'late') setTimeout(() => socket.write(text(Number(size))), 300);
   if (kind === 'end') socket.end(Buffer.concat([text(100000), text(50000)]));
-  if (kind === 'reset')
-    socket.write(Buffer.concat(Array(20).fill(text(10000))), () =>
-      setTimeout(() => connections.get(socket.remotePort)?.resetAndDestroy(), 20),
-    );
+  if (kind === 'reset') {
+    const tcp = connections.get(socket.remotePort);
+    const peer = peers.get(socket.remotePort);
+    socket.write(Buffer.concat(Array(20).fill(text(10000))), () => {
+      // A completed write only put the bytes into the sender's buffer. Reset as soon as
+      // the relay has read them, without waiting for the page to process any message.
+      const reset = () => {
+        if (peer.bytesRead < tcp.bytesWritten) peer.once('data', reset);
+        else tcp.resetAndDestroy();
+      };
+      reset();
+    });
+  }
   if (kind === 'flood') {
     let left = FLOOD;
     const more = () => {
@@ -212,6 +226,21 @@ const origins = {
 const silentURL = `wss://127.0.0.1:${await listen(silentServer)}/`;
 
 const stack = await startStack({ token: 'websocket-tls-token-0123456789abcdef' });
+// Run the relay here to observe the receiving ends of the test server's TCP connections.
+const relay = createRelay({
+  authorize: authorizeToken({ token: stack.token }),
+  allowedOrigins: [stack.origin],
+  policy: { allowPrivateAddresses: true, ports: 'any' },
+});
+const { server, url } = await serve((_req, res) => res.writeHead(404).end());
+server.on('upgrade', (req, socket, head) => {
+  if (!relay.handleUpgrade(req, socket, head)) socket.destroy();
+});
+subscribe('net.client.socket', ({ socket }) => {
+  socket.once('connect', () => {
+    if (socket.remotePort === port1) peers.set(socket.localPort, socket);
+  });
+});
 const browser = await launch();
 const page = await browser.newPage({ viewport: { width: 800, height: 600 } });
 await page.addInitScript((pem) => {
@@ -219,7 +248,10 @@ await page.addInitScript((pem) => {
 }, certs.ca);
 const results = collect(page);
 const result = async (key) => decodeURIComponent((await results.wait(key)) ?? 'none');
-await openHost(page, stack.app({ url: `${origins.http1}/` }));
+await openHost(
+  page,
+  stack.app({ url: `${origins.http1}/`, relay: `${url.replace('http:', 'ws:')}wisp/` }),
+);
 
 const everySize = SIZES.map((size) => `${size},ok`).join(' ');
 for (const [key, name] of [
