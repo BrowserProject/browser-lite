@@ -56,6 +56,7 @@ for (let i = 0; i < 31; i++) {
 }
 ratios.sort((a, b) => a - b);
 const ratio = ratios[ratios.length >> 1];
-if (ratio > 0.85)
+// 0.74 to 0.86 with the short path, about 1.05 without it
+if (ratio > 0.93)
     throw new Error("single identifiers took " + ratio + " times the full path");
 print("OK primary-expression " + ratio);
