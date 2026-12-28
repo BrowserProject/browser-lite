@@ -26,6 +26,8 @@ the `avif-*.avif` pictures of `core/avif-test.mjs`).
 
 `jsc/basics.js` and `core/regexp-test.mjs` check Unicode matches at a `lastIndex` inside a surrogate pair.
 
+`core/speculation-rules-test.mjs` checks prefetch requests and their tags after a rule change.
+
 The core suite includes `start-cancel-test.mjs` (failed downloads while waiting for the
 storage lock or writing a profile, corrupt Wasm and retry on the same page). The demo address
 bar test covers history reuse and invalidation. The profile and transport suites include

@@ -194,6 +194,9 @@ text like Chrome (`typedAddress`, `packages/core/src/address.ts`, #435): without
 right away for localhost, IP addresses, names without a dot and other ports; the engine gets the
 full address.
 
+Only immediate speculation rules need a scan of the links after style changes (#1022). A press
+checks the current rules again because the rule or its tag may have changed since that scan (#1121).
+
 A main frame navigation pauses the page being left until the answer of the new page (#337). A
 failed or stopped navigation ends as soon as its own loads ended, like in Chrome (patch 0146,
 #576): WebCore also waited until the page being left no longer delayed its load event, and a
