@@ -1,0 +1,64 @@
+diff --git a/Source/WebCore/dom/SelectorQuery.cpp b/Source/WebCore/dom/SelectorQuery.cpp
+index ebc8cb3..9917fc0 100644
+--- a/Source/WebCore/dom/SelectorQuery.cpp
++++ b/Source/WebCore/dom/SelectorQuery.cpp
+@@ -108,19 +108,36 @@ private:
+     const ContainerNode& m_root;
+ };
+ 
+-// browser-lite: false if already the first simple selector of the subject rules the element out.
+-static ALWAYS_INLINE bool mayMatchSubject(const CSSSelector& selector, const Element& element)
++// browser-lite: check the first simple selector before entering the interpreter.
++static ALWAYS_INLINE bool matchesQuerySelector(const CSSSelector& selector, const Element& element, const SelectorChecker& checker, SelectorChecker::CheckingContext& context)
+ {
+     switch (selector.match()) {
+     case CSSSelector::Match::Tag: {
+         auto& localName = selector.tagQName().localName();
+-        return element.localName() == localName || element.localName() == selector.tagLowercaseLocalName() || localName == starAtom();
++        if (element.localName() != localName && element.localName() != selector.tagLowercaseLocalName() && localName != starAtom())
++            return false;
++        break;
+     }
+     case CSSSelector::Match::Class:
+-        return element.hasClassName(selector.value());
++        if (!element.hasClassName(selector.value()))
++            return false;
++        break;
+     default:
+-        return true;
++        if (selector.isAttributeSelector()) {
++            auto& name = selector.attribute();
++            // getAttribute synchronizes just this name. Leave wildcard namespaces
++            // and names that need HTML case folding to the interpreter.
++            if (name.prefix() != starAtom() && name.localName() == name.localNameLowercase()) {
++                auto& value = element.getAttribute(name);
++                if (value.isNull())
++                    return false;
++                if (!selector.precedingInComplexSelector())
++                    return selector.match() == CSSSelector::Match::Set || SelectorChecker::attributeSelectorMatches(element, name, value, selector);
++            }
++        }
++        break;
+     }
++    return checker.match(selector, element, context);
+ }
+ 
+ template<typename Output> static ALWAYS_INLINE void appendOutputForElement(Output& output, Element& element)
+@@ -548,7 +565,7 @@ ALWAYS_INLINE void SelectorDataList::executeSingleSelectorData(const ContainerNo
+     auto checkingContext = queryCheckingContext(rootNode, selectorMatchingState.get());
+ 
+     for (auto& element : ElementsWithin(searchRootNode)) {
+-        if (mayMatchSubject(selectorData.selector, element) && selectorChecker.match(selectorData.selector, element, checkingContext)) {
++        if (matchesQuerySelector(selectorData.selector, element, selectorChecker, checkingContext)) {
+             appendOutputForElement(output, element);
+             if constexpr (std::is_same_v<OutputType, Element*>)
+                 return;
+@@ -565,7 +582,7 @@ ALWAYS_INLINE void SelectorDataList::executeSingleMultiSelectorData(const Contai
+ 
+     for (auto& element : ElementsWithin(rootNode)) {
+         for (auto& selector : m_selectors) {
+-            if (mayMatchSubject(selector.selector, element) && selectorChecker.match(selector.selector, element, checkingContext)) {
++            if (matchesQuerySelector(selector.selector, element, selectorChecker, checkingContext)) {
+                 appendOutputForElement(output, element);
+                 if constexpr (std::is_same_v<OutputType, Element*>)
+                     return;

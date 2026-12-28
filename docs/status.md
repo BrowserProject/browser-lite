@@ -1590,6 +1590,54 @@ CPU times are medians of three alternating runs in Node on a shared machine. The
 463 to 494 and 130 to 158 ms. For the script each run used the median of seven batches,
 1.62 to 1.74 and 0.45 to 0.72 ms. These measure fixed work, not page load time.
 
+### DOM queries during page loads
+
+One replay in Chromium per site with function counters in next75, all frames together.
+Queries count calls to `querySelector` and `querySelectorAll`. Intersections count targets
+checked, not callbacks. The counts include work after load until the engine thread used
+under 25 ms of CPU in 500 ms, from 1 s after load. The last three reached the 15 s
+cutoff instead. Counters slow the load and can increase timer and frame counts.
+
+| Page | Style resolutions | Layouts | Queries | Timers fired | Intersections |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| NDTV | 549 | 264 | 2199 | 1620 | 32080 |
+| Corriere | 188 | 76 | 945 | 317 | 9367 |
+| BBC | 46 | 28 | 53 | 624 | 3410 |
+| 20min | 968 | 116 | 1365 | 439 | 155619 |
+| Weather | 56 | 38 | 243 | 23 | 421 |
+| Allbirds | 413 | 109 | 8696 | 940 | 5154 |
+
+Playwright WebKit's timeline recorded 157 layouts on NDTV, 25 on Corriere and 14
+on BBC from the same recordings. Resource requests differed and only BBC reached
+idle in the native runs on these three sites. This does not isolate redundant work.
+
+In separate profiles, query traversal and matching took 0.1 to 2.8 percent of sampled
+busy time on the engine thread and intersection observers 0.2 to 0.9 percent. These
+include descheduling on a busy machine. Among script calls that forced style or layout,
+the most time was under `scrollHeight` on Corriere, `offsetHeight` on NDTV and
+`clientWidth` on 20min. MSN returned an empty page and CNN denied the load.
+
+In another replay we counted the main document's queries after commit. On Corriere,
+63 of 74 document queries starting with an attribute selector found nothing. On NDTV
+it was 90 of 91. A miss can visit the whole document.
+
+With #1240, a click checking for 160 absent widget attributes on 6000 elements
+took 31.5 ms of engine thread CPU (22 to 39) against 78 (67 to 88) on next75.
+From click to the handler's answer took 83 ms (24 to 148) against 136 (68 to 188).
+These are medians and ranges of four run medians per engine, five clicks per run,
+in Chromium on a busy machine. Each pair reversed the order of the previous pair.
+On the server, three more pairs gave 50 ms of CPU (49 to 56) before and 16 (13 to 17)
+after, with the answer in 82 ms (75 to 101) before and 36 (24 to 41) after.
+When all 3000 elements had the requested attribute, 100 queries took 28 and 31 ms
+of CPU before and 7 and 5 after (two local pairs, medians of three batches).
+
+Two pairs in opposite orders on the server did not establish a gain on whole pages.
+From navigation to idle, Corriere used 6.92 to 7.35 CPU seconds before and 5.75 to
+7.27 after. NDTV used 10.94 to 13.05 before (one run cut off) and 11.63 to 12.75
+after. A test button clicked at 2.7 CPU seconds answered in 34 to 117 ms before and
+96 to 113 after on Corriere, 176 to 249 before and 411 to 557 after on NDTV.
+The click can land in different tasks.
+
 ### First layout of the cards
 
 We loaded the [300 cards](../tests/fixtures/scroll-cards.html) at 390 by 844 in Chromium
