@@ -241,6 +241,10 @@ cold 1874 ms). The old check failed above 46 ms. Counting linked code blocks (#1
 in Chromium and Firefox gave 3014 both before and after the calls. Under pressure
 both went from zero to 3001.
 
+One of 12 Firefox traces of `left-page-gc` under load counted two documents.
+They were the current page and `interfaces.invalid`, the idle reader. With the
+reader off, all eight repeats gave one document (#1204).
+
 ## Long sessions on Linux (2026-12-28)
 
 One next67 engine per host ran for two hours on different shared machines. Ten views

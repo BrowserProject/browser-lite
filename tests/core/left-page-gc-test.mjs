@@ -75,9 +75,14 @@ async function leaveImages() {
   await results.wait('empty');
 }
 
-check('host page starts', await openHost(tab, stack.app({ url: `${siteURL}empty` })));
+// The idle reader of interface objects can create its own document between the two counts.
+check(
+  'host page starts',
+  await openHost(tab, stack.app({ url: `${siteURL}empty`, env: 'BL_IDLE_INTERFACES=0' })),
+);
 await results.wait('empty');
 const base = await documents();
+check('only the current document is live', base === 1, String(base));
 
 await leaveImages();
 check(
