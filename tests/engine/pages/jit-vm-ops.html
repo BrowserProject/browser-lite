@@ -40,6 +40,7 @@ function names(o) {
   return out.join(',');
 }
 
+const truth = (value) => value ? 1 : 0;
 const all = document.all;
 const nodes = document.querySelectorAll('span');
 const dataset = document.getElementById('a').dataset;
@@ -92,6 +93,7 @@ function checkAttributes(type) {
   }
 }
 for (let i = 0; i < ROUNDS; i++) {
+  check('document.all branch', truth(all) === 0 && truth(document) === 1);
   check('document.all object', !isObject(all));
   check('document.all function', !isFunction(all));
   check('document.all undefined', isUndefined(all));

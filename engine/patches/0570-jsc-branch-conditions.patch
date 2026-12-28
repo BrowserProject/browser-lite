@@ -1,0 +1,32 @@
+diff --git a/Source/JavaScriptCore/llint/LowLevelInterpreter32_64.asm b/Source/JavaScriptCore/llint/LowLevelInterpreter32_64.asm
+--- a/Source/JavaScriptCore/llint/LowLevelInterpreter32_64.asm
++++ b/Source/JavaScriptCore/llint/LowLevelInterpreter32_64.asm
+@@ -2024,9 +2024,26 @@
+ macro llintJumpTrueOrFalseOp(opcodeName, opcodeStruct, conditionOp, notUsed)
+     llintOpWithJump(op_%opcodeName%, opcodeStruct, macro (size, get, jump, dispatch)
+-        get(m_condition, t1)
+-        loadConstantOrVariablePayload(size, t1, BooleanTag, t0, .slow)
++        get(m_condition, t2)
++        loadConstantOrVariable(size, t2, t1, t0)
++        bieq t1, BooleanTag, .test
++        bieq t1, Int32Tag, .integer
++        bieq t1, CellTag, .cell
++        ori 1, t1
++        bineq t1, NullTag, .slow
++        move 0, t0
++    .test:
+         conditionOp(t0, .target)
+         dispatch()
+
++    .integer:
++        cineq t0, 0, t0
++        jmp .test
++
++    .cell:
++        bbb JSCell::m_type[t0], ObjectType, .slow
++        btbnz JSCell::m_flags[t0], MasqueradesAsUndefined, .slow
++        move 1, t0
++        jmp .test
++
+     .target:
+         jump(m_targetLabel)

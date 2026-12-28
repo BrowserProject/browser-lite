@@ -58,7 +58,11 @@ never baked into the code (the GC resets inline caches).
   types, the shapes of reads by name): other profiles write other bytes, which miss the map, never
   wrong ones.
 - **Entry**: the compiled function is `(cfr, block) -> status` and starts at a basic block.
-  `slow_path_enter` runs it from the first block and hands the C loop an `op_ret` of the `this`
+  The callee table counts live compiled blocks in 2048 buckets by `CodeBlock`
+  address. At a zero count `slow_path_enter` skips the executable lookup and
+  the compiled code map. Collisions only cause an extra lookup. Counts change
+  on successful install and release, independently of the callee table's GC
+  epoch (#1232). For a hit `slow_path_enter` runs the function from the first block and hands the C loop an `op_ret` of the `this`
   slot, where compiled code leaves the return value. A hot loop (`llint_loop_osr`) compiles the
   function and runs the rest of the call from the block after its `op_loop_hint`, then points the
   frame's bytecode offset (which the C loop reloads) at that `op_ret`.
@@ -1773,6 +1777,170 @@ and Vue initialization (16.21 and 15.76 ms) were within the spread of the runs. 
 (six rounds ranging from 0.950 to 1.027 on the server, two local series 1.02 and 1.03).
 In Chromium, inserting, checking and deleting 100 rows in Vue took 280 and 268 ms
 (eight alternating measurements, 256 to 288 and 248 to 288 ms).
+
+### Slow paths during a load
+
+Chromium, 2026-12-28, #1230. Replayed 791 responses recorded from public GETs
+on the five home pages. A fresh next75 engine per load after warm-up, until less
+than 25 ms of engine CPU in half a second from 1 s after load, or 3 s after load.
+The wait for load ended at 30 s (16.5 s for NDTV, which never reached load).
+MSN served a shell with 14 scripts and no body text. One run with counters and
+one with CPU sampling. The latter also cut off 20min before load. Scripts,
+workers and timers ran live, so the runs need not do the same amount of work.
+
+Busy engine thread samples in percent, ranked by estimated total cost across
+the five traces (sample fraction times thread CPU). The nearest slow path wins.
+Stop at a new interpreter entry, a parser, bytecode generator, GC, WebCore or
+a getter call. Charging those frames to the enclosing access put named reads at
+6.6 % on GitHub, mostly layout. Sampling misses short calls and inlined code.
+
+| Path | NDTV | 20min | Corriere | GitHub | MSN |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| get_by_id | 1.41 | 2.13 | 1.34 | 0.45 | 1.07 |
+| enter | 0.87 | 1.53 | 0.37 | 0.06 | 0.07 |
+| replace | 1.13 | 1.07 | 0.45 | 0.02 | 0 |
+| default call | 1.00 | 0.62 | 0.75 | 0.13 | 0.34 |
+| put_by_id | 0.49 | 0.95 | 0.54 | 0.25 | 0.46 |
+| JSON.parse | 0.20 | 1.02 | 0.49 | 0.49 | 0.83 |
+| get_by_val | 0.64 | 0.58 | 0.33 | 0.04 | 0 |
+| put_by_val | 0.41 | 0.64 | 0.24 | 0.10 | 0.15 |
+| jtrue and jfalse | 0.16 | 0.31 | 0.08 | 0.01 | 0 |
+
+Approximate entries in C++ from interpreter / compiled code. Temporary counters
+around slow paths, runtime functions and the JIT helpers used a shared flag
+inside `runCompiled`, cleared in `CLoop::execute`. A helper may call another
+row. Concurrent workers can affect the split. Calls handled entirely in Wasm
+do not appear. The call and apply row counts entries to the builtins, excluding
+forwarded calls. Map and Set count prototype functions. Iterator paths include
+arrays, destructuring and other iterables. Public fields use ordinary property
+operations. Template objects are constants initialized at link time.
+
+| Path | NDTV | 20min | Corriere | GitHub | MSN |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| enter | 861365/0 | 2616132/0 | 438282/16 | 149001/0 | 5163/0 |
+| runCompiled | 161393/7589 | 885500/59473 | 115396/20 | 23764/3 | 0/0 |
+| call or construct helper | 0/7729 | 0/226972 | 19/12004 | 0/9603 | 0/0 |
+| varargs helper | 0/23841 | 0/149542 | 0/0 | 0/0 | 0/0 |
+| link, default | 47799/0 | 61818/0 | 36684/6 | 14188/0 | 1830/0 |
+| link, virtual or polymorphic | 2122/0 | 3167/0 | 1856/1 | 957/0 | 43/0 |
+| get_by_id | 247263/4 | 544322/324 | 167954/9 | 110143/9 | 3248/0 |
+| put_by_id | 103415/0 | 79135/1186 | 47769/358 | 67047/16404 | 1768/0 |
+| get_by_val | 159000/398 | 291182/4956 | 176231/1663 | 14250/0 | 695/0 |
+| put_by_val | 53885/286 | 116012/1113 | 33881/3 | 7372/0 | 99/0 |
+| resolve_scope | 77/0 | 13668/0 | 739/3 | 21/0 | 25/0 |
+| get_from_scope | 1820/14 | 19406/158 | 2659/4 | 758/0 | 183/0 |
+| jtrue and jfalse | 896241/0 | 896127/0 | 249424/1 | 68903/0 | 878/0 |
+| new_func and expressions | 97329/0 | 267255/1015 | 84050/24 | 56773/1 | 1735/0 |
+| lexical environment | 50813/0 | 171889/1078 | 34802/79 | 37343/8 | 512/0 |
+| new_object | 68772/95 | 317329/1836 | 144871/74 | 35803/3 | 1038/0 |
+| create_this | 42660/44 | 39731/297 | 9480/0 | 8145/2267 | 29/0 |
+| in_by_id | 330/0 | 17873/0 | 2711/0 | 2119/0 | 5/0 |
+| typeof and tests | 53750/0 | 125660/11 | 33687/1 | 2441/0 | 93/0 |
+| instanceof | 59686/0 | 76453/0 | 6387/1 | 143/0 | 64/0 |
+| spread and array with spread | 1739/0 | 9488/0 | 1435/0 | 666/2 | 26/0 |
+| iterator open | 975/0 | 17029/137 | 1021/357 | 10352/1538 | 47/0 |
+| iterator next | 2593/0 | 40496/102 | 2155/0 | 19865/1539 | 127/0 |
+| strcat | 114721/0 | 31629/606 | 2626/0 | 1059/0 | 208/0 |
+| private field writes | 2/0 | 19/0 | 42/0 | 97/0 | 0/0 |
+| async functions | 376/0 | 837/0 | 397/0 | 1015/0 | 40/0 |
+| microtasks | 1490/0 | 3025/0 | 2410/1 | 874/0 | 17/0 |
+| throw | 18/0 | 147/1 | 19/0 | 0/0 | 4/0 |
+| catch | 56/0 | 133/0 | 112/0 | 1/0 | 8/0 |
+| call and apply | 131/0 | 159/0 | 48/0 | 0/0 | 0/0 |
+| bind | 123/0 | 8428/0 | 490/0 | 3024/0 | 9/0 |
+| Object.keys | 2345/0 | 14110/2741 | 2585/0 | 396/0 | 10/0 |
+| Object.assign | 2198/0 | 15600/10390 | 96967/9157 | 1396/0 | 11/0 |
+| Object.defineProperty | 1883/0 | 7945/0 | 2076/4 | 11577/2546 | 68/0 |
+| JSON.parse | 237/0 | 1023/0 | 271/0 | 12/0 | 14/0 |
+| JSON.stringify | 197/0 | 551/0 | 170/0 | 37/0 | 10/0 |
+| RegExp.exec | 11519/789 | 17348/7896 | 590/0 | 1658/0 | 8/0 |
+| Map | 68788/64505 | 79153/179978 | 16160/0 | 3378/0 | 119/0 |
+| Set | 18834/3341 | 34536/104452 | 20739/47504 | 20679/23364 | 4/0 |
+
+Cache state at slow path entry across both tiers. First means the first miss
+seen at a metadata address. A different structure compares two successive
+misses there and can overlap either repeat row. The address counts are estimates
+because GC can reuse addresses. The default call checks the seen flag before
+linking. Block counts include interpreter entries that ran compiled code.
+
+| Path | NDTV | 20min | Corriere | GitHub | MSN |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Reads, first | 36065 | 63124 | 34304 | 29389 | 1890 |
+| Reads, repeat with cache | 73435 | 231411 | 96173 | 47254 | 138 |
+| Reads, repeat without cache | 137767 | 250111 | 37486 | 33509 | 1220 |
+| Reads, different structure | 31227 | 119244 | 54923 | 29592 | 133 |
+| Writes, first | 88187 | 53229 | 40821 | 23792 | 1580 |
+| Writes, repeat with cache | 3846 | 6380 | 3198 | 3726 | 11 |
+| Writes, repeat without cache | 11382 | 20712 | 4108 | 55933 | 177 |
+| Writes, different structure | 4269 | 8847 | 3522 | 7124 | 17 |
+| Writes, property added | 100608 | 70759 | 43091 | 79263 | 1549 |
+| Code blocks entered once | 2757 | 1802 | 5289 | 1630 | 280 |
+| Code blocks entered twice | 950 | 858 | 1198 | 208 | 60 |
+| Code blocks entered more often | 4393 | 6012 | 3648 | 806 | 133 |
+| Default call, seen flag clear | 33867 | 44156 | 27270 | 12143 | 1529 |
+| Default call, seen flag set | 13932 | 17662 | 9420 | 2045 | 301 |
+| VM entry | 50777 | 385823 | 83681 | 40837 | 320 |
+
+A second structure alone would miss much of this work. Among named lookups
+including length and iterator helpers, 20min had 224721 accessors and 124953
+absences, NDTV had 176764 inherited values. The cache of own values cannot
+hold a getter. Prototype caching waits for repeated hits. Of 13668 scope
+resolutions on 20min, 12964 were closure variables with var injection checks.
+On the other four sites together 696 of 865 were still unresolved.
+
+In the C loop (#1231), `jtrue` and `jfalse` formerly called C++ for every
+non-boolean. In the shell with the JIT off, 6.14 million branches in unrolled
+pairs after warm-up took 691 and 582 ms of thread CPU on 0 and 2 (before and
+after, six alternating local pairs, paired ratios 0.68 to 0.88), 736 and 493
+on undefined and an object (0.58 to 0.77), 799 and 492 on null and an array
+(0.59 to 0.80). Booleans took 549 and 513 ms (0.83 to 1.02), strings 845 and
+723 (0.70 to 1.17). `tests/jsc/llint-branches.js` compares mixed conditions
+with booleans and checks values that still need the general conversion.
+
+Entry (#1232). With a compiled function keeping the table alive, an interpreted
+dispatcher called 1536 different functions 1280 times each after 128 initial
+calls. Thread CPU in the shell fell from 381 to 319 ms (six alternating pairs
+on the server, ratios 0.75 to 0.93). With 512 functions it took 211 and 188 ms
+(0.67 to 1.54). `tests/jsc/jit-entry.js` also checks the calls after a full GC.
+
+Earlier prototype caching (#1233). In the unchanged shell with the JIT off,
+80 new functions each read an inherited or absent property at 500 sites.
+Setting `prototypeHitCountForLLIntCaching` to one instead of two moved the cost
+of installing watchpoints into the first call. Across six alternating local
+pairs, first calls including compilation took 353 and 428 ms of thread CPU for
+inherited values (ratios 0.89 to 1.48), 219 and 267 for absent ones (0.88 to
+1.41). Second calls fell from 58 to 11 ms and 43 to 7 ms. The paired median
+ratios across both calls were 1.07 (0.76 to 1.28) and 1.04 (0.77 to 1.20).
+No clear saving.
+
+Combined changes (#1231 and #1232). Alternating next75 and the new build
+in both orders, Chromium on the server, engine thread CPU in ms to load
+(NDTV to DOMContentLoaded). Medians per build and median and range of paired
+changes. For Vue each measurement was the median of five cycles after one
+warm-up cycle, inserting, checking and removing 100 rows.
+
+| Work | Pairs | Before | After | Change in % |
+| --- | ---: | ---: | ---: | ---: |
+| NDTV | 4 | 7382 | 6871 | -1.5 (-18 to +11) |
+| 20min | 8 | 6503 | 5986 | -6.8 (-22 to +15) |
+| Corriere | 8 | 6031 | 5267 | -5.1 (-40 to +37) |
+| GitHub | 4 | 1160 | 1071 | -15.5 (-22 to +12) |
+| MSN shell | 4 | 399 | 277 | -30.6 (-65 to +12) |
+| Vue | 4 | 44 | 39 | -7.4 (-22 to +11) |
+
+Six of eight pairs on 20min used less CPU. The same responses did not ensure
+the same work. One second after load the DOM held 65 to 86 scripts on 20min
+and 77 to 86 on Corriere. With the JIT off, 20min changed by +6.7 % in four
+pairs (-0.2 to +140 %). The last baseline stopped with 57 scripts and 5856
+characters of text instead of 8050. These loads do not isolate a speedup.
+
+In the shell, fixed iterations of 15 Octane benchmarks after warm-up, four
+alternating pairs on the server, the geometric mean of median CPU ratios was
+0.998 (rounds 0.970 to 1.020). PdfJS and Box2D took more CPU in all four
+pairs (median ratios 1.14 and 1.15). Repeating Boyer, PdfJS and Box2D alone
+for four passes each, six pairs per machine, did not confirm a consistent loss.
+For the four passes together the median ratios were 1.01, 0.99 and 1.01 on
+the server (all pairs 0.95 to 1.16), 0.95, 1.00 and 0.97 locally (0.89 to 1.22).
 
 ## Phases
 
