@@ -1273,13 +1273,15 @@ CPU times are medians of three alternating runs in Node on a shared machine. The
 
 ### First layout of the cards
 
-The [300 cards](../tests/fixtures/scroll-cards.html) in a fresh engine in Chromium at
-390 by 844, without the idle warm-up. In one trace at 4 times CPU throttling the engine
-thread spent 244 ms of CPU time in the first read of the body height, then 72, 65 and
-61 ms on later loads. V8 compiled 884 functions on first call in 103 ms, then none.
-The heap stayed at 256 MiB. No samples showed waits for chunks or other threads.
+The [300 cards](../tests/fixtures/scroll-cards.html) at 390 by 844 in Chromium, without
+the idle warm-up. In two fresh engines before #1140 and #1141 the first read of the body
+height took 160 to 163 ms of engine thread CPU time, the next two loads 64 to 66 and
+49 to 55 ms. Chromium itself took 44 to 51 ms on the first load. V8 compiled functions
+on first call in 36 to 39 ms, then none. The heap stayed at 256 MiB.
 
-Of 231 samples of the first read outside that compilation, 22 were in style resolution
+One profile at 4 times CPU throttling found 884 such compilations (103 of 244 CPU ms)
+and no samples waiting for chunks or other threads. Of 231 samples of the first read
+outside that compilation, 22 were in style resolution
 and 139 in inline layout. Building the items took 77, including 53 in text widths and
 15 in HarfBuzz. Laying out lines took 61. Two samples were in ICU, one in FreeType's
 glyph loader. Of 216 samples on later loads, 59 were in style and 68 in inline layout.
@@ -1291,6 +1293,11 @@ calls, as did `optimizeLegibility`. Only `optimizeSpeed` avoided shaping in thes
 Adding character widths instead changed all 97 words with a following space by up to
 0.32 px at 16 px sans-serif. With 0.15 px letter spacing all lookups missed and
 36590 runs went through HarfBuzz on each layout.
+
+On another machine in three alternating runs, disabling V8's optimizing compiler cost
+154 to 181 ms on the fourth load against 78 to 82 ms with it. Adding longer paragraphs
+to the idle warm-up gave no clear gain on the first load after all 993 steps, 119 to
+133 ms against 127 to 131 ms. Both settings stayed as they were.
 
 ## Open: performance (by value)
 

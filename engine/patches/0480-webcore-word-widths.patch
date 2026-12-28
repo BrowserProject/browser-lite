@@ -1,5 +1,5 @@
 diff --git a/Source/WebCore/layout/formattingContexts/inline/InlineItemsBuilder.cpp b/Source/WebCore/layout/formattingContexts/inline/InlineItemsBuilder.cpp
-index 9227d20..d2a17c9 100644
+index 9227d20..787dcf3 100644
 --- a/Source/WebCore/layout/formattingContexts/inline/InlineItemsBuilder.cpp
 +++ b/Source/WebCore/layout/formattingContexts/inline/InlineItemsBuilder.cpp
 @@ -40,6 +40,7 @@
@@ -29,7 +29,7 @@ index 9227d20..d2a17c9 100644
 +    auto characters = text.span8().subspan(start, length);
 +    auto key = length + (end < text.length() && text[end] == space ? maxLength : 0);
 +    if (!m_entries)
-+        m_entries = makeUnique<std::array<Entry, capacity>>();
++        m_entries = makeUniqueWithoutFastMallocCheck<std::array<Entry, capacity>>();
 +    auto& entry = (*m_entries)[(RapidHash::computeHashAndMaskTop8Bits(characters) ^ font.generation() ^ key) % capacity];
 +    if (entry.length == key && entry.generation == font.generation() && entry.letterSpacing == font.letterSpacing() && entry.wordSpacing == font.wordSpacing() && equalSpans(std::span { entry.characters }.first(length), characters))
 +        return entry.width;
