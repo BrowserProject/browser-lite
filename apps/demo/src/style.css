@@ -2072,6 +2072,20 @@ svg.favicon {
   }
 }
 
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --fast: 0s;
+    --medium: 0s;
+    --slow: 0s;
+  }
+  .boot-card progress:indeterminate {
+    animation: none;
+  }
+  #progress {
+    transition: none;
+  }
+}
+
 /* Short transitions when tabs, sheets, menus and dialogs appear */
 @media (prefers-reduced-motion: no-preference) {
   .tab {

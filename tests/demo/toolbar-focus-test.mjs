@@ -167,5 +167,30 @@ check('compact: Tabs after the address', (await focus()) === 'tab-count');
 await page.keyboard.press('Tab');
 check('compact: Menu after Tabs', (await focus()) === 'menu-button');
 
+await page.emulateMedia({ reducedMotion: 'reduce' });
+await page.keyboard.press('Enter');
+await page.keyboard.press('End');
+await page.keyboard.press('Enter');
+await page.waitForSelector('#settings[open]');
+check(
+  'reduced motion stops progress and switch animations',
+  await page.evaluate(() => {
+    const card = document.createElement('div');
+    card.className = 'boot-card';
+    const progress = card.appendChild(document.createElement('progress'));
+    document.body.append(card);
+    const still = getComputedStyle(progress).animationName === 'none';
+    card.remove();
+    return (
+      still &&
+      ['#progress', '#settings input[type=checkbox]'].every((selector) =>
+        getComputedStyle(document.querySelector(selector))
+          .transitionDuration.split(',')
+          .every((s) => Number.parseFloat(s) === 0),
+      )
+    );
+  }),
+);
+
 await browser.close();
 finish();
