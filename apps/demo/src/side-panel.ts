@@ -96,8 +96,11 @@ export function openPanel(name: PanelName): void {
   if (current !== name) togglePanel(name);
 }
 
-/** Opens the panel `name`, or closes it when it is open (null closes any). */
-export function togglePanel(name: PanelName | null): void {
+/**
+ * Opens the panel, or closes it when it is open (null closes any). A keyboard shortcut
+ * moves focus into the panel even when it does not focus a search field.
+ */
+export function togglePanel(name: PanelName | null, fromShortcut = false): void {
   const hadFocus = panel.contains(document.activeElement);
   stopWatch?.();
   stopWatch = null;
@@ -120,7 +123,7 @@ export function togglePanel(name: PanelName | null): void {
   render();
   // The menu and the panels share this scroll container: one opened from another starts at its top
   panel.scrollTop = 0;
-  if (hadFocus && !panel.contains(document.activeElement))
+  if ((hadFocus || fromShortcut) && !panel.contains(document.activeElement))
     panel.querySelector<HTMLElement>('.panel-close')?.focus();
 }
 

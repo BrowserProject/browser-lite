@@ -9,6 +9,8 @@ In Chromium, Firefox and Playwright WebKit at 360 by 300 the buttons of a long p
 ended at y=356 before and y=236 after #1251. At 360 by 220 the bookmark editor started
 9 px above the window before and 8 px inside after. These are emulated window sizes.
 The test also doubles the demo text sizes for permission and sign-in prompts.
+At 320 by 200, History, Bookmarks and Downloads opened from the address field by shortcut
+now take focus and Escape returns to the menu button (#1252).
 
 ## Compatibility checks of 2026-12-28
 
