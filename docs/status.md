@@ -447,7 +447,8 @@ to 3.78 s on). The Guardian did not scroll in the cost run. The live runs did no
 - Arabic, Persian and Urdu words sit on one line with their dots and vowel signs where the font puts
   them, also accents, Hebrew, Indic and Southeast Asian marks and all of them in vertical text and on
   a canvas (#850, #851), compared with Chromium with the same font files.
-- Upright letters in vertical lines advance by height with their accents. Japanese and Chinese
+- Upright letters in vertical lines advance by height with their accents. Each letter of
+  `ffi`, a space and zero get a full advance (#1171). Japanese and Chinese
   text starts at the vertical origin of each glyph (#1075). Vertical punctuation uses the font's
   vertical forms in HTML and SVG (#949, #1077).
 - Text whose fallback font still loads is blank instead of a row of boxes (#852).

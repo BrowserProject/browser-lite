@@ -24,6 +24,7 @@ text { font: 60px 'Noto Sans JP'; writing-mode: vertical-rl }
 </style>
 <div>iiii</div><div style="left:80px">WWWW</div>
 <div style="left:160px">x&#x301;x&#x301;x&#x301;x&#x301;</div>
+<div style="left:500px">ffii</div><div style="left:580px">i 0i</div>
 <svg width="480" height="160" lang="ja">
   <text x="280" y="20">&#x3002;</text>
   <text x="360" y="20">&#x3001;</text>
@@ -42,12 +43,15 @@ const page = await browser.newPage();
 const results = collect(page);
 await openHost(page, stack.app({ url: site.url }));
 const heights = await results.wait('heights');
-const [narrow, wide, accented] = (heights ?? '').split(',').map(Number);
+const [narrow, wide, accented, ligature, spaced] = (heights ?? '').split(',').map(Number);
 check(
   'four upright letters advance by height regardless of width and accents',
   narrow >= 160 && narrow === wide && wide === accented,
   heights,
 );
+
+check('upright letters stay separate in ffi', ligature === narrow, heights);
+check('upright space and zero use vertical advances', spaced === narrow, heights);
 
 const clip = { ...(await canvasOrigin(page)), width: 480, height: 280 };
 let image;
