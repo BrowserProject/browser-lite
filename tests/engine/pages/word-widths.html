@@ -1,0 +1,85 @@
+<!doctype html>
+<title>Word widths</title>
+<!-- Patch 0480. Lay out the same words with different fonts, spacing and neighbours
+     together, then one block per layout. Compare the position and width of every line. -->
+<style>
+  body { margin: 0; font: 16px/22px sans-serif }
+  div { width: 167.75px }
+</style>
+<body>
+<script>
+const failures = [];
+const words = 'AV To office film ffi AV To office film ffi';
+const styles = [
+  '', 'font:18px serif', 'font-weight:bold', 'font-kerning:none',
+  'letter-spacing:0.25px', 'letter-spacing:-0.5px', 'word-spacing:3px',
+  'word-spacing:-1px', 'font-variant-ligatures:none', 'text-rendering:optimizeSpeed',
+  'text-rendering:optimizeLegibility', 'text-align:justify', 'word-break:break-all',
+  'direction:rtl;unicode-bidi:bidi-override', 'white-space:pre-wrap',
+];
+function make(style, text) {
+  const box = document.createElement('div');
+  box.style.cssText = style;
+  box.textContent = text;
+  document.body.append(box);
+  return box;
+}
+function geometry(box) {
+  const range = document.createRange();
+  range.selectNodeContents(box);
+  const top = box.getBoundingClientRect().top;
+  const lines = [...range.getClientRects()].map(r => [r.x, r.y - top, r.width, r.height].join());
+  return [box.scrollWidth, box.scrollHeight, ...lines].join('/');
+}
+const cases = styles.flatMap(style => [words, words + ' ', words + ' AV', 'AV\tTo\n' + words].map(text => [style, text]));
+const together = cases.map(args => make(...args));
+const expected = together.map(geometry);
+for (const box of together) box.remove();
+for (const [i, args] of cases.entries()) {
+  const box = make(...args);
+  if (geometry(box) !== expected[i]) failures.push(i);
+  box.remove();
+}
+
+// With visible overflow an ellipsis selects the full display builder without
+// cutting off the text. Include lines with scrollable overflow.
+for (const style of ['', 'text-align:right', 'font:italic 19px/23px serif', 'line-height:0.8']) {
+  for (const text of [words, words + ' ' + 'office'.repeat(9), '  AV   To\n' + words]) {
+    const box = make(style, text);
+    const full = make(style + ';text-overflow:ellipsis', text);
+    if (geometry(box) !== geometry(full)) failures.push('line');
+    box.remove();
+    full.remove();
+  }
+}
+
+// With letter spacing the font cascade does not cache widths. Compare words
+// repeated in many blocks to distinct words of the same length and shape.
+const sample = repeated => Array.from({ length: 120 }, (_, i) =>
+  Array.from({ length: 100 }, (_, j) => 'office' + (10000 + (repeated ? j % 8 : i * 100 + j))).join(' '));
+const common = sample(true);
+const distinct = sample(false);
+const host = document.createElement('section');
+host.style.letterSpacing = '0.25px';
+document.body.append(host);
+function time(texts) {
+  host.innerHTML = texts.map(text => '<p>' + text + '</p>').join('');
+  const start = performance.now();
+  const height = host.offsetHeight;
+  if (!height) failures.push('empty');
+  return performance.now() - start;
+}
+let slow = Infinity;
+let fast = Infinity;
+for (let i = 0; i < 5; ++i) {
+  const a = time(distinct);
+  const b = time(common);
+  if (i) {
+    slow = Math.min(slow, a);
+    fast = Math.min(fast, b);
+  }
+}
+console.log('WORDWIDTHS distinct=' + slow + ' repeated=' + fast);
+if (fast > slow * 0.7 + 4) failures.push('repeated shaping');
+console.log('WORDWIDTHS done=' + (failures.length ? failures.join(',') : 'ok'));
+</script>

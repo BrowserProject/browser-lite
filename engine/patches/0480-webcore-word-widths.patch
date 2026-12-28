@@ -1,0 +1,193 @@
+diff --git a/Source/WebCore/layout/formattingContexts/inline/InlineItemsBuilder.cpp b/Source/WebCore/layout/formattingContexts/inline/InlineItemsBuilder.cpp
+index 9227d20..787dcf3 100644
+--- a/Source/WebCore/layout/formattingContexts/inline/InlineItemsBuilder.cpp
++++ b/Source/WebCore/layout/formattingContexts/inline/InlineItemsBuilder.cpp
+@@ -40,6 +40,7 @@
+ #include "platform/text/TextSpacing.h"
+ #include <wtf/BitVector.h>
+ #include <wtf/Scope.h>
++#include <wtf/text/RapidHash.h>
+ #include <wtf/text/TextBreakIterator.h>
+ #include <wtf/unicode/CharacterNames.h>
+ 
+@@ -91,6 +92,32 @@ static inline bool NODELETE isTextOrLineBreak(const Box& layoutBox)
+     return layoutBox.isInFlow() && (layoutBox.isInlineTextBox() || (layoutBox.isLineBreakBox() && !layoutBox.isWordBreakOpportunity()));
+ }
+ 
++float WordWidthCache::width(const InlineTextBox& box, const FontCascade& font, unsigned start, unsigned end)
++{
++    auto measure = [&] {
++        return TextUtil::width(box, font, start, end, { }, TextUtil::UseTrailingWhitespaceMeasuringOptimization::Yes);
++    };
++    auto& text = box.content();
++    auto length = end - start;
++    if (!text.is8Bit() || length > maxLength || box.canUseSimplifiedContentMeasuring() || !box.style().collapseWhiteSpace() || box.style().unicodeBidi() != UnicodeBidi::Normal)
++        return measure();
++
++    // A following space may kern with the word. Keep that case separate even
++    // though TextUtil subtracts the advance of the space from the result.
++    auto characters = text.span8().subspan(start, length);
++    auto key = length + (end < text.length() && text[end] == space ? maxLength : 0);
++    if (!m_entries)
++        m_entries = makeUniqueWithoutFastMallocCheck<std::array<Entry, capacity>>();
++    auto& entry = (*m_entries)[(RapidHash::computeHashAndMaskTop8Bits(characters) ^ font.generation() ^ key) % capacity];
++    if (entry.length == key && entry.generation == font.generation() && entry.letterSpacing == font.letterSpacing() && entry.wordSpacing == font.wordSpacing() && equalSpans(std::span { entry.characters }.first(length), characters))
++        return entry.width;
++
++    auto width = measure();
++    entry = { font.generation(), font.letterSpacing(), font.wordSpacing(), key, { }, width };
++    memcpySpan(std::span { entry.characters }, characters);
++    return width;
++}
++
+ struct WidthAndGlyphOverflow {
+     InlineLayoutUnit width { 0.f };
+     std::optional<std::pair<LayoutUnit, LayoutUnit>> topBottomOverflow { };
+@@ -98,6 +125,10 @@ struct WidthAndGlyphOverflow {
+ static inline WidthAndGlyphOverflow nonWhitespaceContentWidth(const auto& inlineTextBox, auto startPosition, auto endPosition, auto mayHaveGlyphOverflow)
+ {
+     CheckedRef fontCascade = inlineTextBox.style().fontCascade();
++    // Leave unspaced text to the adaptive glyph geometry cache. Skipping
++    // lookups there would change which runs get sampled.
++    if (!mayHaveGlyphOverflow && (fontCascade->letterSpacing() || fontCascade->wordSpacing()) && WordWidthCache::current)
++        return { WordWidthCache::current->width(inlineTextBox, fontCascade.get(), startPosition, endPosition), { } };
+     if (!mayHaveGlyphOverflow)
+         return { TextUtil::width(inlineTextBox, fontCascade, startPosition, endPosition, { }, TextUtil::UseTrailingWhitespaceMeasuringOptimization::Yes), { } };
+ 
+diff --git a/Source/WebCore/layout/formattingContexts/inline/InlineItemsBuilder.h b/Source/WebCore/layout/formattingContexts/inline/InlineItemsBuilder.h
+index 4bd9740..1a986d5 100644
+--- a/Source/WebCore/layout/formattingContexts/inline/InlineItemsBuilder.h
++++ b/Source/WebCore/layout/formattingContexts/inline/InlineItemsBuilder.h
+@@ -38,10 +38,32 @@
+ 
+ namespace WebCore {
+ class Document;
++class FontCascade;
+ 
+ namespace Layout {
+ class InlineTextBox;
+ 
++// browser-lite: repeated short words, including those with letter or word spacing.
++// A layout may nest another one. Keep measurements only for the current pass.
++class WordWidthCache {
++public:
++    static inline WordWidthCache* current { nullptr };
++    float width(const InlineTextBox&, const FontCascade&, unsigned start, unsigned end);
++
++private:
++    static constexpr unsigned capacity = 512;
++    static constexpr unsigned maxLength = 16;
++    struct Entry {
++        unsigned generation;
++        float letterSpacing;
++        float wordSpacing;
++        unsigned length;
++        std::array<Latin1Character, maxLength> characters;
++        float width;
++    };
++    std::unique_ptr<std::array<Entry, capacity>> m_entries;
++};
++
+ class InlineItemsBuilder {
+ public:
+     InlineItemsBuilder(InlineContentCache&, const ElementBox& root, const SecurityOrigin&);
+diff --git a/Source/WebCore/layout/formattingContexts/inline/TextOnlySimpleLineBuilder.cpp b/Source/WebCore/layout/formattingContexts/inline/TextOnlySimpleLineBuilder.cpp
+index 66b9b57..005487c 100644
+--- a/Source/WebCore/layout/formattingContexts/inline/TextOnlySimpleLineBuilder.cpp
++++ b/Source/WebCore/layout/formattingContexts/inline/TextOnlySimpleLineBuilder.cpp
+@@ -26,10 +26,12 @@
+ #include "config.h"
+ #include "TextOnlySimpleLineBuilder.h"
+ 
++#include "FontCascadeInlines.h"
+ #include "InlineContentCache.h"
+ #include "InlineFormattingContext.h"
+ #include "StyleComputedStyle+GettersInlines.h"
+ #include "StyleComputedStyle+InitialInlines.h"
++#include <wtf/BitSet.h>
+ 
+ namespace WebCore {
+ namespace Layout {
+@@ -531,13 +533,34 @@ bool TextOnlySimpleLineBuilder::isEligibleForSimplifiedInlineLayoutByStyle(const
+     return isEligibleByStyle(style.get()) && (style.ptr() == firstLineStyle.ptr() || isEligibleByStyle(firstLineStyle.get()));
+ }
+ 
++// browser-lite: shaping a word with kerning does not require a search for
++// fallback fonts on every line. Check the same glyphs once for the paragraph.
++static bool usesOnlyPrimaryFont(const InlineTextBox& box)
++{
++    auto& text = box.content();
++    auto& style = box.style();
++    if (!text.is8Bit() || box.isCombined() || &style != &box.firstLineStyle() || !style.collapseWhiteSpace() || style.hyphens() == Hyphens::Auto)
++        return false;
++    auto& font = style.fontCascade();
++    if (font.isSmallCaps() || font.letterSpacing() || style.writingMode().isBidiRTL())
++        return false;
++
++    WTF::BitSet<256> seen;
++    for (auto character : text.span8()) {
++        if (seen.testAndSet(character))
++            continue;
++        // A hyphen inserted by the line breaker could need a different font.
++        if (character == 0xad || !font.canUseSimplifiedTextMeasuring(character, FontVariant::Auto, true, font.primaryFont()))
++            return false;
++    }
++    return true;
++}
++
+ bool TextOnlySimpleLineBuilder::isEligibleForSimplifiedDisplayBuild(const ElementBox& rootBlockContainer)
+ {
+     auto isSingleTextBox = is<InlineTextBox>(rootBlockContainer.firstChild()) && rootBlockContainer.firstChild() == rootBlockContainer.lastChild();
+     if (!isSingleTextBox)
+         return false;
+-    if (!downcast<InlineTextBox>(*rootBlockContainer.firstChild()).canUseSimplifiedContentMeasuring())
+-        return false;
+ 
+     auto& rootStyle = rootBlockContainer.style();
+     if (rootStyle.textOverflow() != Style::ComputedStyle::initialTextOverflow())
+@@ -548,7 +571,8 @@ bool TextOnlySimpleLineBuilder::isEligibleForSimplifiedDisplayBuild(const Elemen
+         return false;
+     if (rootStyle.lineBoxContain() != Style::ComputedStyle::initialLineBoxContain())
+         return false;
+-    return true;
++    auto& box = downcast<InlineTextBox>(*rootBlockContainer.firstChild());
++    return box.canUseSimplifiedContentMeasuring() || usesOnlyPrimaryFont(box);
+ }
+ 
+ }
+diff --git a/Source/WebCore/layout/formattingContexts/inline/InlineFormattingContext.cpp b/Source/WebCore/layout/formattingContexts/inline/InlineFormattingContext.cpp
+index 032b4e3..890a967 100644
+--- a/Source/WebCore/layout/formattingContexts/inline/InlineFormattingContext.cpp
++++ b/Source/WebCore/layout/formattingContexts/inline/InlineFormattingContext.cpp
+@@ -321,7 +321,9 @@ UniqueRef<InlineLayoutResult> InlineFormattingContext::lineLayout(AbstractLineBu
+         auto lineLayoutResult = lineBuilder.layoutInlineContent(lineInput, previousLine, isFirstFormattedLineCandidate);
+         auto hasContentfulInFlowContent = lineLayoutResult.hasContentfulInFlowContent();
+ 
+-        auto canUseSimplifiedDisplayContentBuild = mayUseSimplifiedDisplayContentBuild && hasContentfulInFlowContent;
++        // Keep the full builder's scrollable overflow for shaped text.
++        auto canUseSimplifiedDisplayContentBuild = mayUseSimplifiedDisplayContentBuild && hasContentfulInFlowContent
++            && (lineLayoutResult.contentGeometry.logicalWidth <= lineLayoutResult.lineGeometry.logicalWidth || downcast<InlineTextBox>(*root().firstChild()).canUseSimplifiedContentMeasuring());
+         auto lineBox = canUseSimplifiedDisplayContentBuild ? LineBoxBuilder { *this, lineLayoutResult }.buildForRootInlineBoxOnly(lineIndex) : LineBoxBuilder { *this, lineLayoutResult }.build(lineIndex);
+         auto lineLogicalRect = createDisplayContentForInlineContent(lineBox, lineLayoutResult, constraints, layoutResult->displayContent, canUseSimplifiedDisplayContentBuild);
+         if (!canUseSimplifiedDisplayContentBuild) {
+diff --git a/Source/WebCore/page/LocalFrameViewLayoutContext.cpp b/Source/WebCore/page/LocalFrameViewLayoutContext.cpp
+index c65c700..58fd5d4 100644
+--- a/Source/WebCore/page/LocalFrameViewLayoutContext.cpp
++++ b/Source/WebCore/page/LocalFrameViewLayoutContext.cpp
+@@ -31,6 +31,7 @@
+ #include "DocumentEnums.h"
+ #include "DocumentQuirks.h"
+ #include "FrameInlines.h"
++#include "InlineItemsBuilder.h"
+ #include "InspectorInstrumentation.h"
+ #include "IntersectionObserver.h"
+ #include "LayoutBoxGeometry.h"
+@@ -280,6 +281,8 @@ void LocalFrameViewLayoutContext::performLayout(bool canDeferUpdateLayerPosition
+ #ifndef NDEBUG
+         RenderTreeNeedsLayoutChecker checker(*renderView());
+ #endif
++        Layout::WordWidthCache wordWidths;
++        SetForScope wordWidthScope(Layout::WordWidthCache::current, &wordWidths);
+         layoutRoot->layout();
+ #if ENABLE(TEXT_AUTOSIZING)
+         {

@@ -67,7 +67,11 @@ GLib ports (patch 0076, #363). WTF compares strings, hashes 16 bit text, finds s
 reduces vectors with WASM SIMD (`CPU(WASM_SIMD128)`, patch 0212, #795), and the UTF-8 decoder
 copies ASCII in blocks of 16 bytes (patch 0215, #797). The HTML tokenizer copies runs of script and raw text
 up to a less-than sign, null or newline (patch 0382, #1052). A line looks for fallback fonts only for
-characters outside Latin-1 or missing in the primary font (patch 0214, #796). Layout lays a box with a percentage height out again only when
+characters outside Latin-1 or missing in the primary font (patch 0214, #796). For a single Latin-1
+text box covered by the primary font, the line builder can use just the root inline box
+even when the words need shaping. With letter or word spacing the inline item builder
+reuses short Latin-1 word widths for one layout (patch 0480, #1140, #1141).
+Layout lays a box with a percentage height out again only when
 what its percentages resolve against changed, not on every layout of its parent or of the block
 they resolve against, and a flex item with such descendants only after it was measured in the
 same layout (patch 0098, #461). While a grid measures its intrinsic column widths, an item

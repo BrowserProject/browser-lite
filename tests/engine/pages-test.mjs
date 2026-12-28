@@ -37,6 +37,8 @@
 //                  percentages resolve against changed (patch 0098): same geometry as a fresh
 //                  layout, a small change next to many of them costs a fraction of a full relayout
 //   html-raw-text.html  script and raw text at SIMD boundaries (patch 0382)
+//   word-widths.html  geometry with different fonts and spacing and the cost of measuring
+//                  repeated words in a layout (patch 0480)
 //   grid-widths.html  intrinsic grid widths after a change and the cost of nesting (patch 0380)
 //   grid-tracks.html  sparse rows and the cost of finding content-sized tracks (patch 0381)
 //   column-balancing.html  blocks inside one column keep their layout in the balancing passes of a
@@ -191,6 +193,7 @@ const CASES = [
   { name: 'absent-properties', wait: 'ABSENT done' },
   { name: 'percent-heights', size: [1000, 700], wait: 'PERCENT done' },
   { name: 'html-raw-text', wait: 'RAWTEXT done' },
+  { name: 'word-widths', size: [800, 600], wait: 'WORDWIDTHS done' },
   { name: 'grid-widths', size: [800, 600], wait: 'GRIDWIDTHS done' },
   { name: 'grid-tracks', size: [800, 600], wait: 'GRIDTRACKS done' },
   { name: 'column-balancing', size: [1000, 700], wait: 'COLUMNS done' },
