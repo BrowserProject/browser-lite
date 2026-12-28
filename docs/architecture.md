@@ -168,7 +168,9 @@ Selectors are matched by an interpreter (the CSS JIT of other ports makes machin
 descendant and the nearest `~` combinator, where WebKit recursed with a copied context per step;
 `:host`, `:scope`, `:visited` and rare pseudo-elements still take that path. DOM queries share one
 checker, look at the first simple selector first and count no references on the elements they
-pass (patch 0210, #794). A rule is tested against the ancestor filter before anything else
+pass (patch 0210, #794). When the first test is an attribute, a missing name can also
+rule out the element. Wildcard namespaces and names that need case folding still go through
+the checker (patch 0580, #1240). A rule is tested against the ancestor filter before anything else
 (patch 0211). A change of an element whose subtree is restyled anyway still reaches the later
 siblings that depend on it, and `:nth-last-child(n of S)` works on the root and at the top of a
 shadow tree (patches 0217 and 0218, #798).

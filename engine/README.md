@@ -19,6 +19,7 @@ image a compositing layer still showed, which the memory cache dropped and the l
 or extra transforms per moving image tile (#1193), or the text shadow a filtered layer cut off at its box, or the tiles a fling on a busy page
 ran away from, or the boxes with percentage heights every layout of a container laid out again,
 or repeated words with letter spacing that were shaped every time,
+or DOM queries that ran the selector interpreter even on elements missing the requested attribute,
 or nested grids that doubled the work of measuring their widths at every level,
 or the writes of `navigator.clipboard`, which the pasteboard of the WPE port dropped, or its
 reads, which WebKit only allows through a synchronous question to the embedder, or the
