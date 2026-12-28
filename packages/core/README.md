@@ -335,7 +335,8 @@ extension with the global `extension`), `onMessage` and `postMessage`, `storage`
   on by default). APIs that no WebKit browser has (EyeDropper, Battery, Keyboard, Network
   Information, ImageDecoder, File System Access pickers) are not offered: pages see a WebKit
   browser ([Identity](../../docs/compatibility.md#identity)).
-  With `touch` fingers on the canvas are touches for the page; what it leaves to the browser
+  With `touch` fingers on the canvas are touches for the page, each with its own pressure and
+  contact size. What the page leaves to the browser
   scrolls, taps, opens the menu on a long press and zooms with two fingers, also when the page
   answers late ([Input](../../docs/architecture.md#input)).
   The `clipboard` switch covers the `navigator.clipboard` API of the pages, whose text and HTML

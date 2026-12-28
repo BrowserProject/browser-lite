@@ -768,6 +768,7 @@ the event `context-menu` carries `spelling` (the selected or caret word, if miss
 3 corrections) and `bl_spelling_action` replaces it (`insertReplacementText`) or adds it to the
 dictionary, kept in `/data/spelling/custom-dictionary.txt` for all views. The preference
 `spellcheck` (flag 16 of `bl_set_preferences`) turns it off and takes the underlines away.
+Each finger keeps its own pressure and contact radii in `TouchEvent.touches` when another moves or lifts (#1090).
 Two fingers zoom the view (`touch-pinch.ts`) once the page answered both touchstarts without
 `preventDefault` and touch-action allows it; the movement until then is kept and the zoom catches
 up with it, also after the fingers lifted, so a pinch while the page keeps the engine thread busy

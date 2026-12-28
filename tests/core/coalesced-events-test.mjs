@@ -1,8 +1,9 @@
 // PointerEvent.getCoalescedEvents() of the pages (decisions 492 and 983): every trusted pointermove
 // of a finger, a pen or the mouse lists the moves it stands for, at least itself (drawing apps like
 // tldraw take their points only from there: a stroke with a finger was a dot), and all the moves the
-// host browser joined into one event. A finger that rests while another one moves has no pointermove,
-// other events have no list and no event has a prediction, as in Chromium.
+// host browser joined into one event. A finger that rests while another one moves has no pointermove
+// and keeps its own pressure and radius in touches. Other events have no list and no event has a
+// prediction, as in Chromium.
 //
 //   node tests/core/coalesced-events-test.mjs [engine-dir]
 import {
@@ -23,6 +24,11 @@ timeLimit();
 const PAGE = `<!doctype html><title>Coalesced events</title><meta name="viewport" content="width=device-width">
 <body style="margin:0;height:100vh;touch-action:none"><script>
 let log = [];
+addEventListener('touchend', (e) => {
+  if (e.touches.length !== 1) return;
+  const resting = e.touches[0];
+  console.log('RESULT resting=' + [resting.webkitForce.toFixed(1), resting.webkitRadiusX, resting.webkitRadiusY]);
+});
 const point = (e) => [e.clientX, e.clientY, e.pressure.toFixed(1), Math.round(e.width)].join();
 for (const type of ['pointerdown', 'pointermove', 'pointerup'])
   addEventListener(type, (e) => {
@@ -77,7 +83,7 @@ async function gesture(name, events) {
             clientY: top + y,
             pressure,
             width: 20,
-            height: 20,
+            height: pressure ? 24 : 1,
             movementX,
             button: type === 'pointermove' ? -1 : 0,
             buttons: type === 'pointerup' ? 0 : 1,
@@ -140,7 +146,7 @@ const two = await gesture('two', [
       [220, 220, 0.5, 0],
     ],
   ],
-  ['pointermove', 20, 'touch', [[60, 60, 0.5, 0]]],
+  ['pointermove', 20, 'touch', [[60, 60, 0.7, 0]]],
   ['pointerup', 21, 'touch', [[220, 220, 0, 0]]],
   ['pointerup', 20, 'touch', [[60, 60, 0, 0]]],
 ]);
@@ -151,10 +157,16 @@ check(
       'down first: 50,50,0.5,20 / ',
       'down second: 200,200,0.5,20 / ',
       'move second: 220,220,0.5,20 / 210,210,0.5,20 220,220,0.5,20 4ms',
-      'move first: 60,60,0.5,20 / 60,60,0.5,20',
+      'move first: 60,60,0.7,20 / 60,60,0.7,20',
       'up second: 220,220,0.0,20 / ',
       'up first: 60,60,0.0,20 / ',
     ].join('\n'),
+);
+
+check(
+  'lifting one finger leaves the other at its last pressure and radius',
+  (await results.wait('resting', 5000)) === '0.7,10,12',
+  results.get('resting'),
 );
 
 for (const pointer of ['pen', 'mouse']) {
