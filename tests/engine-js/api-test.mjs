@@ -16,6 +16,7 @@ import {
   multiMemoryRun,
   sec,
   str,
+  stringRun,
   wasm,
 } from '../fixtures/wasm-bytes.mjs';
 v8.setFlagsFromString('--expose-gc');
@@ -454,6 +455,11 @@ check(
   sim.memories.size === 0 && sim.guests.size === 0,
   sim.memories.size + ',' + sim.guests.size,
 );
+
+const strings = createBridgeSim();
+check('native string imports', (await stringRun(WebAssembly)) === 'ok');
+check('bridged string imports', (await stringRun(strings.WebAssembly)) === 'ok');
+strings.releaseRealm();
 
 console.log(failed ? `${failed} check(s) failed` : 'All checks ok');
 process.exit(failed ? 1 : 0);

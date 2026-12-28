@@ -1414,6 +1414,11 @@ memory's buffer, 4 % of the engine thread while hCaptcha's `hsw.js` ran (#637). 
 boundaries and no function escapes, the last guest wrapper releases the instance's memory
 retains directly. Tables, linked functions and escaped references still need host finalization
 (#723). Page workers run from the host event loop so finalizers fire (#183).
+Compilation and validation pass `builtins` and `importedStringConstants` to the host (#1290).
+The host's import list tells the bridge which names still need values from the page.
+The rewrite keeps the original memory imports in the page API and puts its own imports
+in a separate namespace. Strings cross as UTF-16 code units, including the results of
+imported functions. An import keeps its result buffers until the host has read them.
 Like the engine's polyfills (`callEngineFunction`), the API is evaluated with the source URL
 `browser-lite`, whose functions print as `[native code]` like JSC's builtins (patch 0169, #634).
 

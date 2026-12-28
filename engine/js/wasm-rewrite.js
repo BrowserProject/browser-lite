@@ -895,10 +895,17 @@ var blWasmRewrite = (function () {
     return { bytes, sections, find, types, imports, importedFuncs, importedGlobals, memories, funcTypes, exportsList, info };
   }
 
-  function rewrite(input) {
+  function rewrite(input, options) {
     const { bytes, sections, find, types, importedFuncs, importedGlobals, memories, funcTypes, exportsList, info } = analyze(input);
     if (!memories.length)
       return { bytes, info };
+
+    // Keep the added imports out of the page's string constant namespace.
+    let memoryModule = '__bl';
+    const names = new Set(info.imports.map((entry) => entry.module));
+    while (names.has(memoryModule) || memoryModule === options?.importedStringConstants)
+      memoryModule += '_';
+    info.memoryModule = memoryModule;
 
     // New types, imports, indices: per memory k grow (function) and base,
     // bytes, pages (globals) after the imported ones
@@ -980,14 +987,14 @@ var blWasmRewrite = (function () {
       w.u32(entries.length + 1 + 4 * memories.length);
       for (const entry of entries)
         w.raw(entry);
-      w.name('__bl'); w.name('memory'); w.raw([0x02, 0x03, 0x01]); w.u32(65536);
+      w.name(memoryModule); w.name('memory'); w.raw([0x02, 0x03, 0x01]); w.u32(65536);
       memories.forEach((memory, k) => {
-        w.name('__bl'); w.name('grow' + k); w.byte(0x00); w.u32(growType);
+        w.name(memoryModule); w.name('grow' + k); w.byte(0x00); w.u32(growType);
       });
       memories.forEach((memory, k) => {
-        w.name('__bl'); w.name('base' + k); w.byte(0x03); w.byte(0x7f); w.byte(0x01);
-        w.name('__bl'); w.name('bytes' + k); w.byte(0x03); w.byte(0x7e); w.byte(0x01);
-        w.name('__bl'); w.name('pages' + k); w.byte(0x03); w.byte(0x7f); w.byte(0x01);
+        w.name(memoryModule); w.name('base' + k); w.byte(0x03); w.byte(0x7f); w.byte(0x01);
+        w.name(memoryModule); w.name('bytes' + k); w.byte(0x03); w.byte(0x7e); w.byte(0x01);
+        w.name(memoryModule); w.name('pages' + k); w.byte(0x03); w.byte(0x7f); w.byte(0x01);
       });
       built.set(SECTION.import, w.bytes().slice());
     }

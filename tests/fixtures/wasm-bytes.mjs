@@ -211,6 +211,105 @@ export const manyRun = (WebAssembly) => {
   return [Object.keys(exports).length, exports.x0(), exports.x2999()].join();
 };
 
+// Compile the same bytes with and without JS string imports, as in Dart and Kotlin.
+export async function stringRun(W) {
+  const assert = (condition, what) => {
+    if (!condition) throw new Error(what);
+  };
+  const opts = { builtins: ['js-string'], importedStringConstants: '' };
+  const prefix = 'A\0\u4e00';
+  const suffix = '\ud83d\ude00\ud800';
+  const source = (ns, text) =>
+    wasm(
+      sec(1, [96, 2, 111, 111, 1, 100, 111], [96, 1, 111, 1, 111], [96, 1, 111, 1, 127]),
+      sec(
+        2,
+        [...str(ns), ...str(text), 3, 100, 111, 0],
+        [...str('env'), ...str('convert'), 0, 1],
+        [...str('wasm:js-string'), ...str('concat'), 0, 0],
+        [...str('wasm:js-string'), ...str('length'), 0, 2],
+      ),
+      sec(3, [1]),
+      sec(5, [0, 1]),
+      sec(7, [...str('join'), 0, 3], [...str('prefix'), 3, 0], [...str('size'), 0, 2]),
+      sec(10, code(35, 0, 32, 0, 16, 1, 16, 0)),
+    );
+  const bytes = source('', prefix);
+  const imports = { env: { convert: (s) => s + '!' } };
+  const response = () => new Response(bytes, { headers: { 'Content-Type': 'application/wasm' } });
+  const a = new W.Module(bytes, opts);
+  const plain = new W.Module(bytes);
+  assert(W.Module.imports(plain).length === 4, 'ordinary imports');
+  assert(
+    W.Module.imports(a)
+      .map((i) => i.name)
+      .join() === 'convert',
+    'resolved imports',
+  );
+  const pending = W.compileStreaming(Promise.resolve(response()), opts);
+  opts.builtins.length = 0;
+  opts.importedStringConstants = 'other';
+  const b = await pending;
+  const options = { builtins: ['js-string'], importedStringConstants: '' };
+  const custom = await W.compile(source('__bl', 'B'), {
+    ...options,
+    importedStringConstants: '__bl',
+  });
+  const other = new W.Instance(custom, imports);
+  for (const instance of [
+    new W.Instance(a, imports),
+    await W.instantiate(b, imports),
+    (await W.instantiate(bytes, imports, options)).instance,
+    (await W.instantiateStreaming(response(), imports, options)).instance,
+  ]) {
+    assert(instance.exports.prefix.value === prefix, 'constant global');
+    assert(instance.exports.join(suffix) === prefix + suffix + '!', 'concat and callback');
+    assert(instance.exports.size(suffix) === suffix.length, 'string length');
+    assert(other.exports.join('') === 'B!', 'independent modules');
+  }
+  const literal = wasm(
+    sec(2, [...str(''), ...str('foo'), 3, 111, 0]),
+    sec(7, [...str('value'), 3, 0]),
+  );
+  assert(
+    new W.Instance(new W.Module(literal, options)).exports.value.value === 'foo',
+    'no imports',
+  );
+  const explicit = new W.Instance(new W.Module(literal), { '': { foo: suffix } });
+  assert(explicit.exports.value.value === suffix, 'ordinary externref global');
+  const mixed = new W.Module(
+    wasm(
+      sec(2, [...str(''), ...str('foo'), 3, 111, 0], [...str('env'), ...str('mem'), 2, 0, 1]),
+      sec(7, [...str('mem'), 2, 0]),
+    ),
+    options,
+  );
+  const mem = new W.Memory({ initial: 1 });
+  assert(W.Module.imports(mixed)[0].name === 'mem', 'memory import');
+  assert(new W.Instance(mixed, { env: { mem } }).exports.mem === mem, 'memory identity');
+  const badName = (type) => wasm(sec(2, [...str(''), ...str('bad'), ...type]));
+  const badBuiltin = wasm(
+    sec(1, [96, 1, 127, 1, 127]),
+    sec(2, [...str('wasm:js-string'), ...str('length'), 0, 0]),
+  );
+  for (const invalid of [
+    badName([3, 127, 0]),
+    badName([3, 111, 1]),
+    badName([2, 0, 1]),
+    badBuiltin,
+  ]) {
+    assert(W.validate(invalid) && !W.validate(invalid, options), 'validation');
+    let rejected = false;
+    try {
+      await W.compile(invalid, options);
+    } catch (e) {
+      rejected = e instanceof W.CompileError;
+    }
+    assert(rejected, 'invalid string import');
+  }
+  return 'ok';
+}
+
 // Source text of all helpers for a test page
 export const source = Object.entries({
   leb,
@@ -224,6 +323,7 @@ export const source = Object.entries({
   multiMemoryRun,
   memory64Run,
   manyRun,
+  stringRun,
 })
   .map(([name, fn]) => `const ${name} = ${fn};`)
   .join('\n');

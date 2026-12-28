@@ -156,6 +156,9 @@ For navigation and scrolling, `core/wheel-commit-test.mjs` holds the stylesheet 
 a wheel and compares the host, page and pixels. `core/scroll-restore-test.mjs` holds
 part of the document and an image separately to check restoration before load.
 
+`core/wasm-strings-test.mjs` checks WebAssembly string imports in the host and in the
+engine, on a page and in a worker. `engine-js/api-test.mjs` runs the same cases in Node.
+
 `core/stress.mjs` is not part of a suite: it uses several views at random (navigation, gestures,
 forms, find, dialogs, fullscreen, printing, opening and closing) on the changing pages of
 `fixtures/stress-pages.mjs` until the engine ends, and prints the last actions and the stack. Run it
