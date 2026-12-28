@@ -1332,6 +1332,26 @@ CPU times are medians of three alternating runs in Node on a shared machine. The
    blocks, 1 to 113 were for function executables decoded from the late snapshot,
    69 to 3071 from the early one.
 
+   A second series on the first five sites allowed 10 s after load and then
+   navigated to another recorded page of the same site (private customers,
+   rooms, pricing, national news and the app respectively). Throttling paused
+   the renderer for 5 ms every 10 ms and doubled the sampling interval and
+   cutoff. CPU changes below are percentages, median and range of the five
+   site medians, two pairs each. Idle counts include both arms. The second
+   page already had the snapshot in memory.
+
+   | Server, snapshot | To load | To idle or cutoff | Reached idle |
+   | --- | ---: | ---: | ---: |
+   | Fresh engine | -9.7 (-37 to +98) | -11.5 (-27 to -7) | 4/20 |
+   | Fresh engine, throttled | -10.2 (-55 to +40) | -5.6 (-13 to +15) | 3/20 |
+   | Second page | -30.3 (-46 to +49) | -22.2 (-30 to +27) | 15/20 |
+   | Second page, throttled | -11.0 (-35 to +37) | -4.4 (-20 to +1) | 12/20 |
+
+   Only 4 of 10 fresh engines saved CPU to load, 5 of 10 throttled.
+   Even with no previous page and no VM hits, keeping JSC's code cache
+   changed CPU by -6.6 % to load (-22 to +55) and -8.5 % to cutoff
+   (-24 to +2). No reliable 5 % saving across engine starts (#1151).
+
    First visits, local Chromium. JSC already keeps function boundaries and captures
    so parsing an outer function again can skip inner ones. Disabling that shortcut
    raised elapsed time parsing on first call in five of six pairs (median +75 %,
