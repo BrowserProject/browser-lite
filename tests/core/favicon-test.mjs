@@ -95,6 +95,25 @@ const { url: siteURL } = await serve((req, res) => {
 const browser = await launch({ args: SWIFTSHADER });
 const stack = await startStack();
 const tab = await browser.newPage({ viewport: { width: 800, height: 500 } });
+// A page can change its icon indefinitely. Each decoding URL must go away, also on error.
+await tab.addInitScript(() => {
+  const icons = new Set();
+  window.iconURLs = { created: 0, icons };
+  const create = URL.createObjectURL;
+  const revoke = URL.revokeObjectURL;
+  URL.createObjectURL = (blob) => {
+    const url = create(blob);
+    if (blob.type === 'image/svg+xml') {
+      icons.add(url);
+      window.iconURLs.created++;
+    }
+    return url;
+  };
+  URL.revokeObjectURL = (url) => {
+    icons.delete(url);
+    revoke(url);
+  };
+});
 const results = collect(tab);
 check('host page started a browser', await openHost(tab, stack.app({ url: `${siteURL}a` })));
 
@@ -242,6 +261,21 @@ check(
   '/favicon.ico asked once',
   iconRequests.filter((path) => path === '/favicon.ico').length === 1,
   iconRequests.join(),
+);
+
+await evalPage(tab, `document.querySelector('link[rel=icon]').href = 'data:image/svg+xml,invalid'`);
+check(
+  'a broken icon fails to decode',
+  await waitFor(async () => (await count(/^icon-image:invalid$/)) > 0, 20000),
+);
+const [created, left] = await tab.evaluate(() => [
+  window.iconURLs.created,
+  window.iconURLs.icons.size,
+]);
+check(
+  'the host releases the URLs after decoding the icons',
+  created === (await count(/^icon-image:/)) && left === 0,
+  `${left} of ${created} left`,
 );
 
 await browser.close();

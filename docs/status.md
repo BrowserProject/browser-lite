@@ -234,6 +234,11 @@ The runs do not establish the cause of every failure. In `damage` one comparison
 input differed from the full frame in the blurred box by at most two levels per channel
 (4420 pixels).
 
+## Long sessions on Linux (2026-12-28)
+
+The core test host kept a blob URL for every favicon. In Chromium and Firefox the favicon
+test left 13 of 13 URLs live, now zero in both (#1200). This was in the test host only.
+
 ## WebGL on phones (2026-12-26)
 
 - WebGL frames no longer go through `readPixels` in Chromium with a GPU (#920), a call into WebGL takes

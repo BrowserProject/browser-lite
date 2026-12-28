@@ -154,6 +154,9 @@ Each end becomes a small case in `core/stress-cases-test.mjs` (#848).
 
 ## Harness
 
+`core/favicon-test.mjs` counts the host's SVG icon URLs through changes, Back and a broken
+image. The temporary URL for each decode must be revoked on either outcome.
+
 Every browser test starts its own servers with `startStack()` of `lib/`: the page under test
 (`app: 'core'` the host page, `app: 'demo'` the demo with the profile store) and a relay, both
 `browser-lite-server` on free ports (ready when `/healthz` answers), plus local test servers.
