@@ -51,7 +51,7 @@ it (#103, #483). WebCore calls the Cache API's connection on the thread of the p
 that uses it (WebKit2's only sends messages), so the engine's runs a worker's call on the engine
 thread and settles its promise with a copy for the worker (#567). Like WebKit2's, the page a
 service worker or shared worker runs in has no sandbox, so its placeholder document, which the
-worker's loads are checked against, has the worker's origin (#484). A service worker gets the
+worker's loads are checked against, has the worker's origin (#484) and the script's upgrade policy for redirects (#1072). A service worker gets the
 page's request without the headers the loader added for the network (#982). Redirects ask the
 service workers again (#1010), and a request with a preflight one of them leaves alone goes back to
 WebCore for the preflight (#1011). The workers share the engine's process, so a service worker that does

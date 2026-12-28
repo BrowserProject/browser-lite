@@ -499,6 +499,7 @@ Real devices on BrowserStack, demo builds of the working tree:
   events when the user switches them (before, pages always saw `no-preference`, so sites kept
   their animations and autoplaying carousels for users who asked for less motion, #623;
   `forced-colors` stays `none` like in WebKit and in Chrome outside Windows),
+  upgrades of insecure redirects in shared and service workers under `upgrade-insecure-requests` (#1072),
   synchronous `XMLHttpRequest`, where only its page waits like below a dialog (before it always
   failed with `NetworkError`, so Akamai's bot check reloaded amazon.de in a loop, #471),
   permission prompts like Chrome's that go away when their page is left and close with Escape
