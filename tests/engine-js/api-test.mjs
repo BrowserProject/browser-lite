@@ -459,8 +459,14 @@ check(
 );
 
 const strings = createBridgeSim();
-check('native string imports', (await stringRun(WebAssembly)) === 'ok');
-check('bridged string imports', (await stringRun(strings.WebAssembly)) === 'ok');
+// Node 22 knows neither string constants nor the builtins
+const constant = wasm(sec(2, [...str(''), ...str('text'), 3, 0x6f, 0]));
+const resolved = new WebAssembly.Module(constant, { importedStringConstants: '' });
+if (WebAssembly.Module.imports(resolved).length) console.log('skip string imports: not in node');
+else {
+  check('native string imports', (await stringRun(WebAssembly)) === 'ok');
+  check('bridged string imports', (await stringRun(strings.WebAssembly)) === 'ok');
+}
 check('native JS exception tag', jsTagRun(WebAssembly) === 'ok');
 check('bridged JS exception tag', jsTagRun(strings.WebAssembly) === 'ok');
 check('native indexed access inside an import', indexedRun(WebAssembly, 512));
