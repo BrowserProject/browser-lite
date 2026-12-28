@@ -1,0 +1,33 @@
+diff --git a/Source/JavaScriptCore/parser/Lexer.h b/Source/JavaScriptCore/parser/Lexer.h
+index 60a71c6..a8108d3 100644
+--- a/Source/JavaScriptCore/parser/Lexer.h
++++ b/Source/JavaScriptCore/parser/Lexer.h
+@@ -70,4 +70,5 @@ public:
+     JSTokenType lexWithoutClearingLineTerminator(JSToken*, OptionSet<LexerFlags>, bool strictMode);
+     bool nextTokenIsColon();
++    T currentCharacter() const { return m_current; }
+     int lineNumber() const { return m_lineNumber; }
+     ALWAYS_INLINE int currentOffset() const { return offsetFromSourcePtr(m_code); }
+diff --git a/Source/JavaScriptCore/parser/Parser.cpp b/Source/JavaScriptCore/parser/Parser.cpp
+index faa294f..0d8e7c1 100644
+--- a/Source/JavaScriptCore/parser/Parser.cpp
++++ b/Source/JavaScriptCore/parser/Parser.cpp
+@@ -4283,4 +4283,18 @@ template <typename TreeBuilder> TreeExpression Parser<LexerType>::parseAssignmen
+     failIfStackOverflow();
+
++    // A delimiter immediately after a simple primary rules out operators, member
++    // access and arrow parameters. Keep the primary parser's checks and scope effects.
++    switch (m_lexer->currentCharacter()) {
++    case ',':
++    case ';':
++    case ')':
++    case ']':
++    case '}':
++    case ':':
++        if (match(IDENT) || match(INTEGER) || match(DOUBLE) || match(STRING) || match(THISTOKEN) || match(NULLTOKEN) || match(TRUETOKEN) || match(FALSETOKEN))
++            return parsePrimaryExpression(context);
++        break;
++    }
++
+     if (match(YIELD) && !canUseIdentifierYield())
+         return parseYieldExpression(context);

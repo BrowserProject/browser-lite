@@ -1470,7 +1470,9 @@ caches on 32 bit (#62), add caches for `instanceof` and missing properties (#143
 whose structure does not list all own properties, such as module namespaces, #431), keep a
 second structure in the cache of a property read (`get_by_id`, `get_length`) and read a
 string's `length` without the slow path (patch 0179, #648) and leave mini
-mode off (#122). Scripts are compiled to bytecode on every visit: a persistent bytecode cache
+mode off (#122). When a delimiter immediately follows a simple identifier, number, string,
+boolean, `null` or `this`, the assignment expression parser goes straight to the primary
+expression parser (patch 0370, #1041). Scripts are compiled to bytecode on every visit: a persistent bytecode cache
 brought no measurable gain and was removed (#215). A JIT to WebAssembly compiles hot functions
 (on by default, [jit.md](jit.md)).
 `JSON.parse` of a string it parsed before (20min.ch parses the same 27 KB config about 1300 times

@@ -31,6 +31,7 @@ compiles() {
 
 for jit in 0 1; do
 run basics "$here/basics.js"
+run primary-expression "$here/primary-expression.js"
 run calls "$here/calls.js"
 run resizable "$here/resizable.js"
 run calls-gc --slowPathAllocsBetweenGCs=10 "$here/calls.js"
@@ -420,6 +421,18 @@ else
     echo "FAIL  jit-stack-probe (jit): $probes"
     fail=1
 fi
+
+# Two copies run often. The rest run once or a few times from a compiled loop.
+for test in jit-cold-copies jit-cold-callers; do
+    copies="$(BL_JIT=2 node "$jsc" "$here/$test.js" 2>&1)"
+    count="$(grep -c '^\[jit\] anonymous#.* bytes' <<< "$copies" || true)"
+    if grep -q "^OK $test" <<< "$copies" && [ "$count" = 2 ]; then
+        echo "ok    $test (jit)"
+    else
+        echo "FAIL  $test (jit): $count compiles (expected 2)"
+        fail=1
+    fi
+done
 
 # The realms of jit-shared-code.js share modules: the second realm's compiles of the script's
 # functions reuse the first one's (the JIT logs each reuse)
