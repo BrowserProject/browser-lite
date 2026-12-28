@@ -561,7 +561,11 @@ EncodedJSValue bridgeHost(JSGlobalObject* globalObject, CallFrame* callFrame, ui
     }
     int results = bl_wasm_dispatch(realmId, op, args, count, out, std::max(resultCount, slotCapacity));
     s.callbackTexts.clear();
-    RELEASE_AND_RETURN(scope, JSValue::encode(readPairs(globalObject, realmId, out, results)));
+    auto* read = readPairs(globalObject, realmId, out, results);
+    // An aborted read missed cache replacements of the host.
+    if (scope.exception()) [[unlikely]]
+        clearWebAssemblyStrings();
+    return JSValue::encode(read);
 }
 
 EncodedJSValue bridgeMemoryCreate(JSGlobalObject* globalObject, CallFrame* callFrame, uint32_t realmId)
