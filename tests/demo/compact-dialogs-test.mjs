@@ -77,7 +77,14 @@ await page.setViewportSize(landscape);
 await page.locator('#menu-button').tap();
 await page.locator('#side-panel .panel-icon', { hasText: 'Bookmark' }).tap();
 await page.waitForSelector('#bookmark-bubble');
+// The toolbar and its bubble move in a ResizeObserver, after layout.
+const settled = () =>
+  page.evaluate(
+    () =>
+      new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))),
+  );
 await page.setViewportSize(portrait);
+await settled();
 await screenshot(page, `compact-bookmark-${BROWSER}`);
 await fits('bookmark fits after rotation', '#bookmark-bubble', 'body');
 await page.locator('#bookmark-name').tap();
@@ -87,6 +94,7 @@ await page.evaluate(() => {
   document.documentElement.style.height = '320px';
   document.documentElement.style.setProperty('--keyboard-height', '420px');
 });
+await settled();
 await screenshot(page, `compact-covered-${BROWSER}`);
 await fits('bookmark fits above a keyboard covering the page', '#bookmark-bubble', 'body');
 await page.evaluate(() => {
@@ -94,6 +102,7 @@ await page.evaluate(() => {
   document.documentElement.style.removeProperty('--keyboard-height');
 });
 await page.setViewportSize({ width: 360, height: 220 });
+await settled();
 await screenshot(page, `compact-editor-${BROWSER}`);
 await fits('bookmark fits above keyboard', '#bookmark-bubble', 'body');
 await page.locator('.bookmark-done').tap();
