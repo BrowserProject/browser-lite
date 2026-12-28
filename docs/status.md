@@ -2772,6 +2772,10 @@ browser (Safari keeps Cmd+L, T and W for itself).
   update the widget positions and lay out a frame again, whose `performLayout` aborts on its
   first release assert (the document is in a render tree update). Not reproduced in Chromium, not
   in 6 runs on an iPhone 16 on 2026-11-01 (3 of them with the JIT and the slabs, scrolling).
+- Damage regions (#574): moving five animated squares between rows five times left 206 region
+  canvases in Firefox and 1118 in Chromium. A request could include the same key among new and
+  dropped regions. Only current damage asks for a canvas now and recent allocations keep their
+  slots. The same runs stayed at or below the limit of eight.
 - Hidden views in Firefox (#1081): in 5 of 103 runs of the moving box the base canvas alone
   was white. The box was in the complete frame every time, but in 80 runs its host animation
   still moved. With the animation held, all six samples of each of 105 hidden frames showed

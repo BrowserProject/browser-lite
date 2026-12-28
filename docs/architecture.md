@@ -384,7 +384,9 @@ a small canvas of its own over the view canvas, which keeps its last frame (`Dam
 whole view per frame before). Damage that keeps coming at one place over two tiles or more a frame
 (a pulsing ad placeholder over 12 tiles, a spinner on the corner of 4) gets a region instead, one
 canvas fitted to the damage of its last 16 frames, since every canvas costs the host about the
-same per frame however small it is (#574). The compositor draws all tiles and regions in one
+same per frame however small it is (#574). Only places damaged in this frame ask for one of
+the eight regions. A canvas requested or used in the last 12 frames keeps its slot so a pending
+request can reach the host and come back. The compositor draws all tiles and regions in one
 size of its WebGL canvas, the bounding size of the tiles of the last 2 to 4 seconds, each in the
 top left corner, which is what its host canvas shows (`object-fit: none`): every new size of the
 WebGL canvas reallocates its drawing buffer, which two regions of other sizes did twice a frame

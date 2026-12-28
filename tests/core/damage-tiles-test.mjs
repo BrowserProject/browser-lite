@@ -564,6 +564,38 @@ clip = await recordClip(browser, 3);
     (await regionCount()) === 0 && held > 0 && held <= inPage,
     `${await regionCount()} regions, ${held} canvases with pixels in the workers, ${inPage} in the page`,
   );
+
+  // Five pulses on tile corners, then five on the next row. Both rows fit on the page
+  // but their ten hot spots compete for eight region canvases.
+  for (const y of [128, 256]) {
+    await evalPage(
+      page,
+      `for (const box of document.querySelectorAll('.pulse')) box.remove();
+      for (let i = 1; i <= 5; i++) {
+        const pulse = document.createElement('div');
+        pulse.className = 'pulse';
+        pulse.style.cssText = 'width:24px;height:24px;will-change:transform;left:' +
+          (128 * i - 12) + 'px;top:${y - 12}px';
+        document.body.append(pulse);
+      }`,
+    );
+    const row = () =>
+      page.evaluate((y) => {
+        const canvases = [...document.querySelectorAll('[data-bl-tiles] canvas')];
+        return new Set(
+          canvases
+            .filter((canvas) => canvas.style.top === `${y - 16}px` && canvas.style.width === '32px')
+            .map((canvas) => canvas.style.left),
+        ).size;
+      }, y);
+    check(
+      `region: all five pulses at y=${y} get canvases`,
+      await waitFor(async () => (await row()) === 5, 15000),
+    );
+  }
+  await page.waitForTimeout(500);
+  const count = await regionCount();
+  check('region: at most eight canvases after moving the pulses', count >= 5 && count <= 8, count);
   await page.close();
 }
 

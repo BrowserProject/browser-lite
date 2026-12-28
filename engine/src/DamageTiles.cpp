@@ -201,7 +201,7 @@ void DamageTiles::planRegions(const IntRect& view, uint64_t maxArea, StringBuild
             dropRegion(i);
     }
     for (auto& spot : m_hotSpots) {
-        if (spot.frames < regionAfterFrames)
+        if (spot.lastFrame != m_frame || spot.frames < regionAfterFrames)
             continue;
         // The damage of its recent frames, on the grid of regions
         auto damaged = spot.rect();
@@ -225,6 +225,10 @@ void DamageTiles::planRegions(const IntRect& view, uint64_t maxArea, StringBuild
         if (m_regions.size() >= maxRegions) {
             size_t unused = notFound;
             for (size_t i = 0; i < m_regions.size(); ++i) {
+                // Give a new canvas time to arrive. In particular, never drop one in the
+                // same event that asks for it: the host would keep an orphan canvas.
+                if (m_frame - m_regions[i].lastUsed < regionAfterFrames)
+                    continue;
                 if (!m_shown.contains(m_regions[i].key) && (unused == notFound || m_regions[i].lastUsed < m_regions[unused].lastUsed))
                     unused = i;
             }
