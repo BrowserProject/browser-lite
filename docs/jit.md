@@ -1884,6 +1884,15 @@ hold a getter. Prototype caching waits for repeated hits. Of 13668 scope
 resolutions on 20min, 12964 were closure variables with var injection checks.
 On the other four sites together 696 of 865 were still unresolved.
 
+In the C loop (#1231), `jtrue` and `jfalse` formerly called C++ for every
+non-boolean. In the shell with the JIT off, 6.14 million branches in unrolled
+pairs after warm-up took 691 and 582 ms of thread CPU on 0 and 2 (before and
+after, six alternating local pairs, paired ratios 0.68 to 0.88), 736 and 493
+on undefined and an object (0.58 to 0.77), 799 and 492 on null and an array
+(0.59 to 0.80). Booleans took 549 and 513 ms (0.83 to 1.02), strings 845 and
+723 (0.70 to 1.17). `tests/jsc/llint-branches.js` compares mixed conditions
+with booleans and checks values that still need the general conversion.
+
 ## Phases
 
 1. Infrastructure: emitter, install, entry and tier-up hooks, functions without calls (loops,

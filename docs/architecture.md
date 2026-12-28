@@ -1500,8 +1500,10 @@ JSC runs the C loop interpreter (`ENABLE_JIT=OFF`). Patches turn on the interpre
 caches on 32 bit (#62), add caches for `instanceof` and missing properties (#143; not on objects
 whose structure does not list all own properties, such as module namespaces, #431), keep a
 second structure in the cache of a property read (`get_by_id`, `get_length`) and read a
-string's `length` without the slow path (patch 0179, #648) and leave mini
-mode off (#122). When a delimiter immediately follows a simple identifier, number, string,
+string's `length` without the slow path (patch 0179, #648). The C loop branches directly
+on booleans, int32 values, null, undefined and objects without the
+`MasqueradesAsUndefined` flag (patch 0570, #1231). Mini mode stays off (#122).
+When a delimiter immediately follows a simple identifier, number, string,
 boolean, `null` or `this`, the assignment expression parser goes straight to the primary
 expression parser (patch 0370, #1041). Persistent bytecode caching gave no consistent saving
 on repeat visits (#215, #1151). At main frame commit the common VM keeps weak references to
