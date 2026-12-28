@@ -1,6 +1,6 @@
 // Split engine (#238, tools/split-engine.mjs, engine/js/deferred.js): the chunks
 // engine.deferred-<n>.wasm load after the start. The start and a simple page need none of them,
-// nor does its connection (HTTP/2 over TLS)
+// nor does its connection (HTTP/2 over TLS) or the first keys pressed on the page
 // (otherwise engine/hot-functions.txt is out of date: tools/hot-functions.mjs). A page that needs
 // deferred code (XSLT) while they are held back still works: the engine thread reads its chunk
 // itself, in WebKit through the page main thread, and waits for it.
@@ -48,7 +48,15 @@ const PAGES = {
 <h1>Simple</h1><p>${'Some text of a simple page. '.repeat(30)}</p>
 <img src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='20' height='20'/%3E">
 <form><input value="text"><button>Go</button></form>
-<script>requestAnimationFrame(() => requestAnimationFrame(() => console.log('RESULT simple=1')));</script>`,
+<script>
+document.addEventListener('keydown', e => {
+  if (e.key === 'a') document.querySelector('input').focus();
+});
+document.querySelector('input').oninput = e => {
+  if (e.target.value.includes('b')) console.log('RESULT typed=' + e.target.value);
+};
+requestAnimationFrame(() => requestAnimationFrame(() => console.log('RESULT simple=1')));
+</script>`,
   // XSLTProcessor: code the common pages of engine/hot-functions.txt do not run
   xslt: `<!doctype html><title>XSLT</title><script>
 const parse = (text) => new DOMParser().parseFromString(text, 'application/xml');
@@ -124,6 +132,13 @@ check(
   await openHost(page, stack.app({ url: `https://127.0.0.1:${secure.address().port}/` })),
 );
 check('a simple page loads', (await results.wait('simple')) === '1');
+await page.keyboard.press('a');
+await page.keyboard.press('b');
+check(
+  'the first keys reach the page while the chunks are held back',
+  (await results.wait('typed'))?.includes('b') && !released,
+  results.get('typed'),
+);
 await page.waitForTimeout(1000);
 // The host asks for one chunk at a time
 check(

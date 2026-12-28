@@ -8,7 +8,7 @@
 // needing a chunk: functions newer than the list stay in engine.wasm. The start includes a page
 // with text in Arial and other scripts whose fonts come late (#255: the text goes on without them)
 // and a host with cameras, a microphone and a voice. Also a host without WebGL, which shows the frames
-// of the CPU, and there the end of a page with a form.
+// of the CPU, and there the end of a page with a form. The desktop presses keys on the local page.
 // Each part also runs on an emulated iPhone (touch, mobile pages, the demo's iPhone identity),
 // whose code a desktop never runs: without it an iPhone's first start waited 1.3 s for a chunk (#342).
 // The start also includes a page that runs the libraries of the network thread and the image
@@ -131,7 +131,15 @@ const LOCAL = `<!doctype html><title>Local</title><style>body{font:16px sans-ser
 <h1>Local page</h1><p>${'Some text for the first paint of a simple page. '.repeat(30)}</p>
 <img src="image.svg" width="200" height="100"><form><input name="q" value="text"><select><option>a</option></select><button>Go</button></form>
 <table><tr><th>a</th><td>1</td></tr></table>
-<script>console.log('Local page %s', 'ready', 1, { a: 1 });</script>`;
+<script>
+document.addEventListener('keydown', e => {
+  if (e.key === 'a') document.querySelector('input').focus();
+});
+document.querySelector('input').oninput = e => {
+  if (e.target.value.includes('b')) console.log('Local input received');
+};
+console.log('Local page %s', 'ready', 1, { a: 1 });
+</script>`;
 // Text in a family and in scripts whose fonts are lazy, in a grid (measured more than once)
 const FONTS = `<!doctype html><title>Scripts</title><style>body{font:16px sans-serif;margin:40px}
 h1{font-family:Arial}ul{display:grid;grid-template-columns:repeat(4,auto)}</style><h1>Scripts</h1><ul>
@@ -329,6 +337,18 @@ async function record(context, stack, pages, { lateFonts = false, phone = false 
   for (const [index, url] of pages.entries()) {
     if (index) await page.evaluate((address) => window.blTest.load(address), url);
     await page.waitForTimeout(seconds / 2);
+    if (!phone && url === local.url) {
+      // The first key reaches the page, the second edits a field. Both have to work
+      // before the host has downloaded the deferred chunks.
+      await page.evaluate(() => window.blTest.view().focus());
+      const typed = page.waitForEvent('console', {
+        predicate: (msg) => msg.text().includes('Local input received'),
+        timeout: TIMEOUT,
+      });
+      await page.keyboard.press('a');
+      await page.keyboard.press('b');
+      await typed;
+    }
     // Scrolling runs the code of lazy content and of the scrolling thread; a tap the touch code
     if (phone) {
       await page.touchscreen.tap(196, 500);
