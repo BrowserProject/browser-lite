@@ -61,10 +61,11 @@ const END =
   /\[warm-up\] (done|failed|a page is there|not with[^:]*): (\d+) steps, (\d+) ms \(longest (\d+) ms\)/;
 
 /** A new engine that shows `url`; its page, log and the end of the warm-up. */
-async function start(url, warmUp, servers = stack) {
+async function start(url, warmUp, { servers = stack, idleLoad = true } = {}) {
   const page = await (await browser.newContext()).newPage();
   const results = collect(page);
-  const ready = await openHost(page, servers.app({ url, log: '1', env: `BL_WARM_UP=${warmUp}` }));
+  const env = `BL_WARM_UP=${warmUp}${idleLoad ? '' : ',BL_LAZY_IDLE=0'}`;
+  const ready = await openHost(page, servers.app({ url, log: '1', env }));
   const end = () => results.logs.map((line) => END.exec(line)).find(Boolean);
   return {
     page,
@@ -86,15 +87,16 @@ const lazyFiles = () =>
     .filter(([path]) => path.startsWith('/engine/lazy/'))
     .map(([path]) => path);
 
-// The files an engine without the warm-up loads for the same view
-const plain = await start('about:blank', 0);
+// Keep the independent idle loader out of both request counts. It can still be fetching
+// fonts when the plain view closes, and its cache hits can hide requests by a step.
+const plain = await start('about:blank', 0, { idleLoad: false });
 await plain.page.waitForTimeout(4000);
 const known = new Set(lazyFiles());
 check('BL_WARM_UP=0 turns it off', plain.ready && !plain.end());
 await plain.close();
 
 {
-  const engine = await start('about:blank', 1);
+  const engine = await start('about:blank', 1, { idleLoad: false });
   const ended = await engine.ended();
   check('next to an empty view every step runs', /done/.test(ended), ended);
   await engine.page.waitForTimeout(2000);
@@ -188,7 +190,7 @@ if (!fs.existsSync(`${engineDir}/engine.deferred-0.wasm`)) {
     [...slow.engineRequests]
       .filter(([path]) => /deferred-\d+\.wasm$/.test(path))
       .reduce((sum, [, count]) => sum + count, 0);
-  const engine = await start('about:blank', 1, slow);
+  const engine = await start('about:blank', 1, { servers: slow });
   await engine.page.waitForTimeout(3000);
   check(
     'no thread reads a chunk while they are held back',

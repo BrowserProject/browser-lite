@@ -62,8 +62,8 @@ deleted what it stored, and looks at the first page of the next start.
 wheel and changing layers make the threads wait for each other,
 `threads-stop-test.mjs` checks that every engine thread leaves its waits at the end of the
 engine, `engine-release-test.mjs` that nothing of it stays, in WebKit without asking for a collection, while a callback of it is still held or a
-deferred chunk is on its way, `warm-up-test.mjs` that the engine's warm-up makes no request, waits for
-keys, takes no frame from a page opened with the start or during it and waits for chunks held back,
+deferred chunk is on its way, `warm-up-test.mjs` that the engine's warm-up makes no request
+(with idle file loading off in both runs of that comparison), waits for keys, takes no frame from a page opened with the start or during it and waits for chunks held back,
 `engine-cache-test.mjs` that later starts download no engine file again
 and report no download, and `lazy-files-test.mjs` that each lazy file is requested once. Both count the requests
 with the proxy of `lib/front-proxy.mjs` (`front` option of `startStack`). `own-worker-test.mjs`

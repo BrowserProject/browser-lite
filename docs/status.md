@@ -224,7 +224,9 @@ The runs used shared machines, with different builds as fixes landed. Of 609 run
 The focused runs of the corrected demo tests and of `accessibility-pointer`, `clipboard`,
 `compositing`, `media`, `network`, `paint-holding`, `smoke` and `websocket-tls` passed in Firefox.
 A container without sound failed `audio`, `webrtc` and one `smoke`. All passed with a sound
-output. One `warm-up` fetched two emoji shards.
+output. One `warm-up` counted two emoji shards. Delaying one idle font download in the
+control reproduced the failure with three shards in Firefox. With idle loading off on both
+sides the same 993 steps added no request (#1201).
 
 The local load average reached 117 on ten CPUs. In one run a 3 s image animation took 20 s.
 In `hover-history` the first restore came after the 10 s limit twice. On a quieter machine
