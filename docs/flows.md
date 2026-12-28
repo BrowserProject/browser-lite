@@ -113,8 +113,13 @@ captured. Some final captures timed out.
 - Grid notes. DataTables, Grid.js and Tabulator times are to a changed first cell
   after clicking the first header, before pressing Right, Down and scrolling.
   DataTables Next worked, the disabled check after Last failed in all three.
-  AG Grid uses an aria-sort change. The virtual viewport scroll check failed on Lite
-  and Chromium. WebKit did not expose the expected header in time. The Handsontable
+  AG Grid uses an aria-sort change. The first wheel in a repeat at the grid center
+  moved the outer page 188 px in both Lite and Chromium. The grid uses
+  `.ag-grid-viewport` and has no `.ag-body-viewport`. Center it in the window and
+  wheel 625 px over a data cell three quarters down the viewport. In both browsers
+  its scrollTop went from 0 to 625 and the row under the pointer from 2 to 17,
+  with the page still at 188. WebKit did not expose the expected header in time.
+  The Handsontable
   public demo path gave 404, so the tests used an embedded 80-row grid with version
   14.6.1. Edit Item 1 to Sample and undo, or sort Price, expand the selection with
   Shift+Down and Shift+Right and wheel down 510 px.
