@@ -245,6 +245,12 @@ One of 12 Firefox traces of `left-page-gc` under load counted two documents.
 They were the current page and `interfaces.invalid`, the idle reader. With the
 reader off, all eight repeats gave one document (#1204).
 
+Two of eight Firefox scans of 1400 fixed patterns took 251 and 282 ms with
+contention. Their busiest browser threads used 53 and 54 ms of CPU. The 200 ms
+CPU check (#1205) passed in both hosts with and without contention. Adding a
+redundant lookahead before the fixed prefix to bypass #1023 failed the check
+at 2252 ms in Chromium and 2952 ms in Firefox.
+
 ## Long sessions on Linux (2026-12-28)
 
 One next67 engine per host ran for two hours on different shared machines. Ten views

@@ -160,6 +160,10 @@ image. The temporary URL for each decode must be revoked on either outcome.
 `core/left-page-gc-test.mjs` and `core/abort-signal-gc-test.mjs` turn off the idle
 interface reader while counting documents. Its own document lasts through several tasks.
 
+`lib/cpu.mjs` reads Linux thread clocks for `bench/hosts.mjs` and the fixed patterns
+in `core/regexp-test.mjs`. The latter checks the busiest browser thread during the
+first scan, using the page's elapsed time if the clocks are unavailable.
+
 Every browser test starts its own servers with `startStack()` of `lib/`: the page under test
 (`app: 'core'` the host page, `app: 'demo'` the demo with the profile store) and a relay, both
 `browser-lite-server` on free ports (ready when `/healthz` answers), plus local test servers.

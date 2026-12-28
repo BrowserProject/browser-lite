@@ -9,8 +9,10 @@
 //
 //   node tests/core/regexp-test.mjs [engine-dir]
 import {
+  browserCpu,
   check,
   collect,
+  evalPage,
   finish,
   inWorkers,
   launch,
@@ -241,9 +243,12 @@ const { url: releaseURL } = await serve((req, res) => {
 const SCAN_PAGE = String.raw`<!doctype html><meta charset="utf-8"><title>Scan</title><script>
 const markup = Array.from({ length: 1000 }, (_, i) => '<a href="https://ads.example/c/' + i + '">item\u2026</a>\n').join('');
 const patterns = Array.from({ length: 1400 }, (_, i) => new RegExp('cdn' + i + '\\.example\\u002dads\\.com\\/creative' + i, 'im'));
-const start = performance.now();
-const found = patterns.filter((pattern) => pattern.test(markup)).length;
-console.log('RESULT scan=' + [found, markup.length, Math.round(performance.now() - start)]);
+window.scan = () => {
+  const start = performance.now();
+  const found = patterns.filter((pattern) => pattern.test(markup)).length;
+  console.log('RESULT scan=' + [found, markup.length, Math.round(performance.now() - start)]);
+};
+console.log('RESULT ready=1');
 </script>`;
 const { url: scanURL } = await serve((req, res) => {
   res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }).end(SCAN_PAGE);
@@ -252,11 +257,21 @@ const { url: scanURL } = await serve((req, res) => {
   const page = await browser.newPage();
   const results = collect(page);
   await openHost(page, stack.app({ url: scanURL }));
-  const [found, length, ms] = ((await results.wait('scan')) ?? '').split(',').map(Number);
+  check('scan page ready', (await results.wait('ready')) === '1');
+  // Keep the worker alive through both clock readings. Measure the first call of each pattern,
+  // ending on its result instead of including the polling interval of results.wait().
+  const done = page.waitForEvent('console', {
+    predicate: (msg) => msg.text().includes('RESULT scan='),
+  });
+  const cpu = browserCpu(stack);
+  await evalPage(page, 'scan()');
+  await done;
+  const elapsed = cpu();
+  const [found, length, ms] = (results.get('scan') ?? '').split(',').map(Number);
   check(
-    '1400 fixed texts in one ad take less than 200 ms',
-    !found && ms < 200,
-    `${length} characters, ${ms} ms`,
+    '1400 fixed texts in one ad take less than 200 ms of work',
+    found === 0 && length === 45890 && Number.isFinite(ms) && (elapsed ?? ms) < 200,
+    `${length} characters, ${ms} ms wall, ${elapsed === null ? 'no CPU clock' : Math.round(elapsed) + ' ms CPU'}`,
   );
   await page.close();
 }
