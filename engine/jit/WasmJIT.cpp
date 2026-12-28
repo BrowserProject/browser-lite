@@ -90,6 +90,7 @@
 #include <bit>
 #include <optional>
 #include <tuple>
+#include <utility>
 #include <wtf/HashMap.h>
 #include <wtf/HashSet.h>
 #include <wtf/Lock.h>
@@ -631,9 +632,15 @@ struct WarmUp {
     uint64_t lastFire { 0 };
     // The time its code ran in the interpreter, by samples (interpretedTimeBeforeCompile)
     Seconds interpreted;
+};
+
+// State local to a copy of shared code. In a loop over copies, crediting every
+// eighth call across all of them can fire repeatedly on the same few copies.
+struct BlockWarmUp {
     // Calls from compiled code through the general path since its last fire by them
     // (creditCompiledCaller)
     unsigned compiledCallerCalls { 0 };
+    bool firedOnce { false };
 };
 
 // The entries of this thread's VM. Their age counts in fires of the whole thread, not in time: a
@@ -641,7 +648,7 @@ struct WarmUp {
 // took over 1 % of the engine thread while a news site rendered a route (#632).
 struct WarmUps {
     HashMap<UnlinkedCodeBlock*, WarmUp> map;
-    HashSet<CodeBlock*> firedOnce;
+    HashMap<CodeBlock*, BlockWarmUp> blocks;
     uint64_t fires { 0 };
     size_t pruneAt { 0 };
     // The sample asked for (bl_jsc_jit_sample), when it was asked for
@@ -670,6 +677,11 @@ WarmUps& warmUps()
 {
     static thread_local WarmUps state;
     return state;
+}
+
+BlockWarmUp& blockWarmUpOf(CodeBlock* codeBlock)
+{
+    return warmUps().blocks.add(codeBlock, BlockWarmUp { }).iterator->value;
 }
 
 // The code of entries not fired among the thread's last fires went away or cooled down: dropped
@@ -1452,9 +1464,7 @@ uint32_t creditCompiledCaller(CodeBlock* callee)
     unsigned credit = compiledCallerCredit();
     if (!credit)
         return 0;
-    auto& map = warmUps().map;
-    auto it = map.find(callee->unlinkedCodeBlock());
-    auto& entry = it != map.end() ? it->value : warmUpOf(callee);
+    auto& entry = blockWarmUpOf(callee);
     if (++entry.compiledCallerCalls < credit)
         return 0;
     entry.compiledCallerCalls = 0;
@@ -17824,7 +17834,7 @@ void fireWarmUp(CodeBlock* codeBlock)
         // The counter can fire on the first call of a fresh copy of hot code. Even
         // when the module is shared, emitting it and making an instance cost more
         // than interpreting a few calls. Wait for this copy to fire again.
-        if (entry.fires >= fires && warmUps().firedOnce.add(codeBlock).isNewEntry)
+        if (entry.fires >= fires && !std::exchange(blockWarmUpOf(codeBlock).firedOnce, true))
             return;
         if (entry.fires < fires)
             ++entry.fires;
@@ -17891,7 +17901,7 @@ GenericEntry::~GenericEntry()
 
 void wasmJITForget(CodeBlock* codeBlock)
 {
-    warmUps().firedOnce.remove(codeBlock);
+    warmUps().blocks.remove(codeBlock);
     auto it = compiledCode().find(codeBlock);
     if (it == compiledCode().end())
         return;

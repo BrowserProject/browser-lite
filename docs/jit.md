@@ -90,8 +90,9 @@ never baked into the code (the GC resets inline caches).
   before (by the hash of its script's text, its range in it and its kind) also starts warm
   in another `UnlinkedCodeBlock` of it, such as a new document's copy (#669). Once warm, the
   shared counter can fire on the first call of a fresh `CodeBlock`. The JIT waits for a second
-  fire on that block before compiling it (#1040). The first fire goes in a set until the block
-  goes away. The entries of the shared warm-up map age in
+  fire on that block before compiling it (#1040). The first fire and the calls from compiled
+  code toward the next fire belong to that block until it goes away (#1042). The entries of
+  the shared warm-up map age in
   fires of the thread instead of a clock read at every fire (the host's `performance.now()`, about
   0.7 us in a worker of Chromium), and once the map has 4096 entries those not fired among the
   last 65536 fires go; the next pruning waits until the map doubled. Before, while more than 4096
@@ -108,7 +109,7 @@ never baked into the code (the GC resets inline caches).
   interpreter runs. The `jsc` shell has no embedder and counts only fires.
   A function that compiled code calls while it is not compiled (an obfuscated VM's handlers, each
   a function of its own, called from the VM's compiled dispatch) also gets a fire for every 8 such
-  calls (#680, `BL_JIT_CALLEE_CREDIT` sets the number for A/B runs, 0 turns it off): it reaches
+  calls to that copy (#680, #1042, `BL_JIT_CALLEE_CREDIT` sets the number for A/B runs, 0 turns it off). It reaches
   its warm-up after about a seventh of the calls (a handler of 2 KB after about 3000 instead of
   20000), where Turnstile's handlers had run up to 17000 times through a VM entry each. A large
   function still compiles by its sampled time too, whichever comes first. A smaller number (4 or

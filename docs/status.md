@@ -1137,8 +1137,8 @@ browser (Safari keeps Cmd+L, T and W for itself).
 ## Open: performance (by value)
 
 1. JavaScript of a page load. Copies of hot functions that run only once can inherit
-   a hot interpreter counter. The JIT now waits for a second fire on the copy (#1040,
-   [jit.md](jit.md)). In Chromium profiles of GitHub, Corriere and NDTV (2026-12-28),
+   a hot interpreter counter. The JIT now waits for a second fire on the copy and counts
+   calls from compiled code toward each fire per copy (#1040, #1042, [jit.md](jit.md)). In Chromium profiles of GitHub, Corriere and NDTV (2026-12-28),
    JIT compilation and installation together took at most 1.6 % of the busy engine
    thread. The effect is much larger for repeated `new Function` with the same bodies.
    On those loads, parsing took 10 to 14 %, bytecode generation 6 %, linking 1 to 2 %,

@@ -422,15 +422,17 @@ else
     fail=1
 fi
 
-# Two copies of the same function run often. A thousand others run just once.
-copies="$(BL_JIT=2 node "$jsc" "$here/jit-cold-copies.js" 2>&1)"
-count="$(grep -c '^\[jit\] anonymous#.* bytes' <<< "$copies" || true)"
-if grep -q '^OK jit-cold-copies' <<< "$copies" && [ "$count" = 2 ]; then
-    echo "ok    jit-cold-copies (jit)"
-else
-    echo "FAIL  jit-cold-copies (jit): $count compiles (expected 2)"
-    fail=1
-fi
+# Two copies run often. The rest run once or a few times from a compiled loop.
+for test in jit-cold-copies jit-cold-callers; do
+    copies="$(BL_JIT=2 node "$jsc" "$here/$test.js" 2>&1)"
+    count="$(grep -c '^\[jit\] anonymous#.* bytes' <<< "$copies" || true)"
+    if grep -q "^OK $test" <<< "$copies" && [ "$count" = 2 ]; then
+        echo "ok    $test (jit)"
+    else
+        echo "FAIL  $test (jit): $count compiles (expected 2)"
+        fail=1
+    fi
+done
 
 # The realms of jit-shared-code.js share modules: the second realm's compiles of the script's
 # functions reuse the first one's (the JIT logs each reuse)
