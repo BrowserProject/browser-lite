@@ -123,7 +123,7 @@ select popup) are in the same sheet.
   (#422).
 - **Find bar** (Ctrl+F): Enter and Shift+Enter in the field and the up and down buttons go to
   the next and previous match, F3 and Ctrl+G too; Escape closes it from anywhere in the bar, also
-  after a click on a button took the focus (#376). Like Chrome each tab has its own: switching
+  after a click on a button took the focus (#376). Closing cancels a pending search. Each tab has its own: switching
   tabs shows the bar of the tab with its text and result or none, and a new document in the tab
   (a navigation or reload) closes it (#390). The count shows only the result of the text in the
   field (a result of an earlier search is dropped, typing clears it), past 1000 matches as
