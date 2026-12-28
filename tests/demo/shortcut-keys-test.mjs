@@ -31,6 +31,7 @@ addEventListener('keydown', (e) => {
     if (e.key === 'k') e.preventDefault();
     const start = performance.now();
     while (performance.now() - start < 600) {}
+    if (e.key.length === 1) console.log('RESULT shortcut=' + e.key);
   }
 });
 console.log('RESULT ready=1');
@@ -45,6 +46,8 @@ const page = await browser.newPage({ viewport: { width: 1000, height: 700 } });
 const results = collect(page);
 await page.goto(stack.app({ url: siteURL }));
 check('page loaded', (await results.wait('ready', TIMEOUT)) === '1');
+// The script reports ready before layout. Click the page only once the first frame is there.
+await page.waitForFunction(() => window.blTest.flags.firstPaint, null, { timeout: TIMEOUT });
 const box = await canvasOrigin(page);
 
 const bars = () =>
@@ -59,8 +62,12 @@ async function typeAfter(combo, text) {
   await page.mouse.click(box.x + 300, box.y + 300);
   await page.waitForTimeout(300);
   const before = results.get('keys') ?? '';
+  results.delete('shortcut');
   await page.keyboard.press(combo);
   await page.keyboard.type(text, { delay: 40 });
+  // Both Control and its letter keep the page busy. Check delivery in the original
+  // window after the page has actually handled the shortcut.
+  check(`${combo} reaches the page`, (await results.wait('shortcut')) === combo.at(-1));
   await page.waitForTimeout(1500);
   const keys = results.get('keys') ?? '';
   return { page: keys.slice(before.length), ...(await bars()) };
