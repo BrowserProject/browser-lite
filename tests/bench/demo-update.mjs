@@ -85,7 +85,8 @@ const { url } = await serve((req, res) => {
           open.result.close();
           await window.registration;
           const worker=await fetch('/probe').then(r=>r.text());
-          document.title=[get.result,localStorage.saved,document.cookie.includes('login=yes'),document.cookie.includes('session=valid'),worker==='controlled'].join('/');
+          document.title=location.pathname==='/write'?'written':
+            [get.result,localStorage.saved,document.cookie.includes('login=yes'),document.cookie.includes('session=valid'),worker==='controlled'].join('/');
         };
       };
     }
@@ -102,11 +103,19 @@ async function open(name) {
   await page.goto(stack.app(name ? { url: url + name } : {}));
   return page;
 }
-async function title(page, expected) {
+async function title(page, expected, path = expected) {
   await page
     .waitForFunction(
-      (want) => window.blTest?.view()?.title === want && window.blTest.flags.firstPaint,
-      expected,
+      ([want, address]) => {
+        const view = window.blTest?.view();
+        return (
+          view?.url === address &&
+          view.title === want &&
+          !view.loading &&
+          window.blTest.flags.firstPaint
+        );
+      },
+      [expected, url + path],
       { timeout: 45000 },
     )
     .catch(async (error) => {
@@ -125,9 +134,9 @@ await title(page, 'first');
 await page.evaluate((url) => {
   window.blTest.open(url);
 }, url + 'write');
-await page.waitForFunction(() => window.blTest.view().title.startsWith('saved/'));
+await title(page, 'written', 'write');
 await page.evaluate((url) => window.blTest.load(url), url + 'read');
-await title(page, ready);
+await title(page, ready, 'read');
 const read = pageReader(page);
 let tabCount = 2;
 await page.evaluate(() => {
@@ -174,7 +183,7 @@ async function active(from, to) {
   await title(page, 'another');
   tabCount++;
   await page.locator('#tab-list .tab').nth(1).click();
-  await title(page, ready);
+  await title(page, ready, 'read');
   check(
     'new view on original engine',
     await page.evaluate(
@@ -185,7 +194,7 @@ async function active(from, to) {
   await evalPage(page, 'music.pause()');
 }
 async function restored(page, target, start) {
-  await title(page, ready);
+  await title(page, ready, 'read');
   console.log('restored ms', Date.now() - start);
   const state = await page.evaluate((url) => {
     const { settings, profile, view, views, options } = window.blTest;
