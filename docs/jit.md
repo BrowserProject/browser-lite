@@ -485,18 +485,23 @@ never baked into the code (the GC resets inline caches).
   Numbers by the profile (#690): `+`, `-`, `*`, `/` and the bit operations but `>>>` read their
   site's `BinaryArithProfile`; where it saw a number that is no int32, an inline path of two
   numbers follows the int32 one (f64 arithmetic stored as a double, ToInt32 of the bit operations
-  inline), and only other values call the out-of-line function. `>>>` has no profile and takes the
-  path of two numbers at every site (#704): its operands are the uint32 values of hashes, doubles
-  above 2^31, and ToUint32 has the bits of ToInt32. `/` has no int32 path: where its
+  inline), and only other values call the out-of-line function. At `+`, `-` and `*` sites where
+  both nonconstant operands have only been doubles (#1192), check the tags and load both f64
+  values from the frame. On a miss the shared helper keeps a mixed pair's result as a double
+  and passes two int32 to the interpreter to box the result.
+  `>>>` has no profile and takes the path of two numbers at every site (#704): its operands are
+  the uint32 values of hashes, doubles above 2^31, and ToUint32 has the bits of ToInt32.
+  `/` has no int32 path: where its
   profile saw numbers on both sides it divides two numbers inline and stores an int32 like the
   interpreter where both operands are int32 and the quotient is one (0 too, but not -0), else the
   double (the out-of-line function, which other values still call, had made an int32 of any integral
   quotient but 0, also of doubles, and a double of 0). `%` has its int32 path at the site and the one
   of two numbers out of line (#921): `x` minus `floor(x / y) * y` where that is exact, for `x` not below 0 and
-  `y` a power of two (random number generators) or both integers below 2^52, else `fmod` in C++. Overflow of int32 `+`, `-` and `*` is stored as a double inline at every
-  site (`*` also -0). Other sites keep only their int32 path: `s = s + j` takes 117 bytes instead of 113 (the
-  overflow), `d = d * h` at a site of doubles 155 instead of 131 (`jit-size.js` checks at most 118
-  and 160).
+  `y` a power of two (random number generators) or both integers below 2^52, else `fmod` in C++.
+  Where int32 arithmetic is inline, overflow is stored as a double there too (`*` also -0).
+  Other sites keep only their int32 path: `s = s + j` takes 117 bytes instead of 113 (the
+  overflow), `d = d * h` at a site of doubles 125 instead of 155 (`jit-size.js` checks at most 118
+  and 140).
   Beyond the interpreter, for hashing code (bot checks, fingerprinting, #424): bit operations
   and `~` also on doubles (ToInt32 inline, `i64.trunc_sat` below 2^63, so uint32 values above
   2^31 stay inline), `op_unsigned` (`x >>> 0`) and `>>>` with any result, elements of typed

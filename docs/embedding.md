@@ -202,8 +202,9 @@ Treat the file, its name and its links as untrusted. Isolate the renderer from t
 origin, disable PDF scripting and keep navigation inside WebKit. The
 [demo](../apps/demo/README.md#content-security-policy) shows the sandbox and its CSP.
 WebKit makes one request, also for a form result. Display starts after the response
-finishes. The demo holds Print until the file opens, including a password prompt (#1172).
-There are no extra range requests. The file and the reader's working memory must
+finishes. The demo handles pinch zoom inside the reader (#1190) and holds Print until the file
+opens, including a password prompt (#1172). A background view keeps the reader laid out but
+inert (#1191). There are no extra range requests. The file and the reader's working memory must
 fit on the device. Embedded surfaces follow the frame rectangle and clip. Overlapping page
 elements, rotation and nonrectangular clips are not reproduced by the overlay.
 

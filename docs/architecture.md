@@ -391,7 +391,9 @@ thread reuses one `ImageData` of the damage size for up to 500 ms between frames
 full rows in one operation from shared memory.
 Compositing follows WPE's Coordinated Graphics (`LayerTreeHostWasm.cpp`): the engine thread
 updates and flushes, tile threads paint, the compositor thread composites, so `transform` and
-`opacity` animations and scrolling continue while JS blocks (#94, #98). Blur and shadow run on
+`opacity` animations and scrolling continue while JS blocks (#94, #98). A leaf without a mask, replica or animated
+backing store client skips the transforms for children and future updates. Flat image layers
+outside the canvas clip skip batch setup (#1193). Blur and shadow run on
 the GPU with cached filtered layers (#156); `url()` and SVG filters on the CPU. Layers that are
 turned, skewed or seen in perspective have smoothed edges, but only on the outside of the layer, not
 between its tiles or where a plane in 3D cuts it (patches 0270 to 0272, #900 to #902); edges parallel

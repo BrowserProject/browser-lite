@@ -72,6 +72,12 @@ function branchD(a, b) {
     return r;
 }
 const doubleOps = { addD, subD, mulD, divD, andD, orD, xorD, shlD, sarD, shrD, lessD, lessEqD, greaterD, greaterEqD, branchD };
+// The two operands were always doubles before compilation. Repeat the same
+// edges with these functions to check misses of the two double guards.
+function sum(a, b) { return a + b; }
+function difference(a, b) { return a - b; }
+function product(a, b) { return a * b; }
+const pureOps = { sum, difference, product };
 const intOps = { addI, subI, mulI, divI, andI, orI };
 for (let i = 0; i < warmCalls; i++) {
     const x = (i & 15) + 0.5, y = (i & 7) + 1;
@@ -80,6 +86,8 @@ for (let i = 0; i < warmCalls; i++) {
         doubleOps[name](y, x);
         doubleOps[name](y, y);
     }
+    for (const name in pureOps)
+        pureOps[name](x, y + 0.25);
     for (const name in intOps)
         intOps[name](i & 255, (i & 7) + 1);
 }
@@ -94,8 +102,8 @@ const values = [
     // valueOf that runs the GC (allocates until a collection)
     { valueOf() { const junk = []; for (let i = 0; i < 2000; i++) junk.push({ i }); collected += junk.length; return 1.75; } },
 ];
-for (const name in Object.assign({}, doubleOps, intOps)) {
-    const f = doubleOps[name] || intOps[name];
+for (const name in Object.assign({}, doubleOps, intOps, pureOps)) {
+    const f = doubleOps[name] || intOps[name] || pureOps[name];
     for (let i = 0; i < values.length; i++) {
         for (let j = 0; j < values.length; j++)
             attempt(name + "(" + i + "," + j + ")", f, values[i], values[j]);

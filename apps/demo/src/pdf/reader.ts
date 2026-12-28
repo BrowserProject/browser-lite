@@ -125,6 +125,8 @@ export function open(port: MessagePort, worker: string): void {
     element('scale').textContent = `${Math.round(scale * 100)}%`;
   });
   new ResizeObserver(() => {
+    // Fitting to a hidden frame would shrink the document and reset its scroll position.
+    if (!scroll.clientWidth || !scroll.clientHeight) return;
     const scale = viewer.currentScaleValue;
     if (pdf && ['auto', 'page-width'].includes(scale)) viewer.currentScaleValue = scale;
     viewer.update();
@@ -149,27 +151,46 @@ export function open(port: MessagePort, worker: string): void {
     printPending = !pdf;
     if (pdf) void printPages(pdf);
   };
-  let distance = 0;
+  // PDF.js rounds every scale to hundredths. Measure from the first span so
+  // small moves accumulate, and refresh even long documents only once per frame.
+  let scalePerPixel = 0;
+  let target = 0;
+  let origin: [number, number] = [0, 0];
+  let pending: number | undefined;
+  const applyPinch = () => {
+    pending = undefined;
+    viewer.updateScale({ scaleFactor: target / viewer.currentScale, drawingDelay: 250, origin });
+  };
+  scroll.addEventListener('touchstart', (event) => {
+    const [a, b] = event.touches;
+    if (!a || !b || event.touches.length !== 2) return;
+    const span = Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY);
+    scalePerPixel = span ? viewer.currentScale / span : 0;
+  });
   scroll.addEventListener(
     'touchmove',
     (event) => {
       const [a, b] = event.touches;
-      if (!a || !b) return;
+      if (!a || !b || event.touches.length !== 2) return;
       event.preventDefault();
       const span = Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY);
-      if (distance && span)
-        viewer.updateScale({
-          scaleFactor: span / distance,
-          drawingDelay: 250,
-          origin: [(a.clientX + b.clientX) / 2, (a.clientY + b.clientY) / 2],
-        });
-      distance = span;
+      if (!span) return;
+      if (!scalePerPixel) scalePerPixel = viewer.currentScale / span;
+      target = scalePerPixel * span;
+      origin = [(a.clientX + b.clientX) / 2, (a.clientY + b.clientY) / 2];
+      pending ??= requestAnimationFrame(applyPinch);
     },
     { passive: false },
   );
-  scroll.ontouchend = scroll.ontouchcancel = () => {
-    distance = 0;
+  const finishPinch = () => {
+    scalePerPixel = 0;
+    if (pending !== undefined) {
+      cancelAnimationFrame(pending);
+      applyPinch();
+    }
   };
+  scroll.addEventListener('touchend', finishPinch);
+  scroll.addEventListener('touchcancel', finishPinch);
   scroll.addEventListener(
     'wheel',
     (event) => {

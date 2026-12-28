@@ -1,0 +1,117 @@
+diff --git a/Source/WebCore/platform/graphics/skia/SkiaCompositingLayer.cpp b/Source/WebCore/platform/graphics/skia/SkiaCompositingLayer.cpp
+index 526c5f3..343f2d4 100644
+--- a/Source/WebCore/platform/graphics/skia/SkiaCompositingLayer.cpp
++++ b/Source/WebCore/platform/graphics/skia/SkiaCompositingLayer.cpp
+@@ -375,7 +375,8 @@ void SkiaCompositingLayer::trackLayerRect(PaintContext& context, const FloatRect
+
+     layerRectTracker.recordVisit(m_layerRectID, layerRectInFrame);
+ #if PLATFORM(WASM)
+-    markOverlappedEmbedderLayers(context, layerRectInFrame, canCoverEmbedderLayers(context));
++    if (context.collectState->embedderLayers && !context.collectState->embedderLayers->isEmpty())
++        markOverlappedEmbedderLayers(context, layerRectInFrame, canCoverEmbedderLayers(context));
+ #endif
+ }
+
+@@ -412,7 +413,7 @@ bool SkiaCompositingLayer::canCoverEmbedderLayers(const PaintContext& context) c
+ bool SkiaCompositingLayer::collectEmbedderLayer(SkCanvas& canvas, PaintContext& context)
+ {
+     auto& state = *context.collectState;
+-    if (!state.embedderLayers || state.embedderLayersBlocked || !m_children.isEmpty() || m_mask || m_replica || isReplica() || m_blendMode
++    if (m_animations.isEmpty() || !state.embedderLayers || state.embedderLayersBlocked || !m_children.isEmpty() || m_mask || m_replica || isReplica() || m_blendMode
+         || m_preserves3D || isLeafOf3DRenderingContext() || m_backdrop.filter || filter() || m_contentsBuffer || m_debugBorder || m_repaintCount
+         || m_rect.isEmpty() || !m_visible || !m_contentsVisible || !hasVisualContent())
+         return false;
+@@ -584,8 +585,10 @@ bool SkiaCompositingLayer::computeTransformsAndAnimations(const TransformationMa
+ {
+     m_animationsState = syncAnimations(time);
+ #if PLATFORM(WASM)
+-    m_animationTime = time;
+-    m_parentTransform = parentTransform;
++    if (!m_animations.isEmpty()) {
++        m_animationTime = time;
++        m_parentTransform = parentTransform;
++    }
+ #endif
+     bool hasRunningAnimations = m_animationsState ? m_animationsState->isRunning : false;
+
+@@ -604,32 +607,38 @@ bool SkiaCompositingLayer::computeTransformsAndAnimations(const TransformationMa
+             .translate3d(origin.x() + (m_position.x() - m_boundsOrigin.x()), origin.y() + (m_position.y() - m_boundsOrigin.y()), m_anchorPoint.z())
+             .multiply(localTransform());
+
+-        combinedForChildren = m_transforms.combined;
+-        m_transforms.combined.translate3d(-origin.x(), -origin.y(), -m_anchorPoint.z());
++        // A leaf such as a moving map tile needs no transform for children
++        // or for a future backing store update.
++        if (m_children.isEmpty() && !m_mask && !m_replica && !isReplica() && !m_animatedBackingStoreClient)
++            m_transforms.combined.translate3d(-origin.x(), -origin.y(), -m_anchorPoint.z());
++        else {
++            combinedForChildren = m_transforms.combined;
++            m_transforms.combined.translate3d(-origin.x(), -origin.y(), -m_anchorPoint.z());
+
+-        if (isReplica())
+-            m_transforms.combined.translate(-m_position.x(), -m_position.y());
++            if (isReplica())
++                m_transforms.combined.translate(-m_position.x(), -m_position.y());
+
+-        if (!m_preserves3D)
+-            combinedForChildren.flatten();
+-        combinedForChildren.multiply(m_childrenTransform);
+-        combinedForChildren.translate3d(-origin.x(), -origin.y(), -m_anchorPoint.z());
++            if (!m_preserves3D)
++                combinedForChildren.flatten();
++            combinedForChildren.multiply(m_childrenTransform);
++            combinedForChildren.translate3d(-origin.x(), -origin.y(), -m_anchorPoint.z());
+
+-        m_transforms.futureCombined = futureParentTransform;
+-        m_transforms.futureCombined
+-            .translate3d(origin.x() + (m_position.x() - m_boundsOrigin.x()), origin.y() + (m_position.y() - m_boundsOrigin.y()), m_anchorPoint.z())
+-            .multiply(futureLocalTransform());
++            m_transforms.futureCombined = futureParentTransform;
++            m_transforms.futureCombined
++                .translate3d(origin.x() + (m_position.x() - m_boundsOrigin.x()), origin.y() + (m_position.y() - m_boundsOrigin.y()), m_anchorPoint.z())
++                .multiply(futureLocalTransform());
+
+-        futureCombinedForChildren = m_transforms.futureCombined;
+-        m_transforms.futureCombined.translate3d(-origin.x(), -origin.y(), -m_anchorPoint.z());
++            futureCombinedForChildren = m_transforms.futureCombined;
++            m_transforms.futureCombined.translate3d(-origin.x(), -origin.y(), -m_anchorPoint.z());
+
+-        if (isReplica())
+-            m_transforms.futureCombined.translate(-m_position.x(), -m_position.y());
++            if (isReplica())
++                m_transforms.futureCombined.translate(-m_position.x(), -m_position.y());
+
+-        if (!m_preserves3D)
+-            futureCombinedForChildren.flatten();
+-        futureCombinedForChildren.multiply(m_childrenTransform);
+-        futureCombinedForChildren.translate3d(-origin.x(), -origin.y(), -m_anchorPoint.z());
++            if (!m_preserves3D)
++                futureCombinedForChildren.flatten();
++            futureCombinedForChildren.multiply(m_childrenTransform);
++            futureCombinedForChildren.translate3d(-origin.x(), -origin.y(), -m_anchorPoint.z());
++        }
+
+ #if ENABLE(DAMAGE_TRACKING)
+         // browser-lite: the embedder shows the layer and animates its transform itself
+@@ -966,6 +975,8 @@ void SkiaCompositingLayer::paintSelf(SkCanvas& canvas, PaintContext& context)
+
+ TransformationMatrix SkiaCompositingLayer::combinedTransform(const PaintContext& context) const
+ {
++    if (context.accumulatedReplicaTransform.isIdentity())
++        return m_transforms.combined;
+     TransformationMatrix transform(context.accumulatedReplicaTransform);
+     transform.multiply(m_transforms.combined);
+     return transform;
+@@ -1003,5 +1014,12 @@ void SkiaCompositingLayer::paintContents(SkCanvas& canvas, PaintContext& context
+     SkM44 transform(combinedTransform(context));
+
+     const auto ctm = transform.asM33();
++    // Reject a flat image outside the clip before setting up the batch.
++    // The 2D test is sufficient only if the image plane stays at z = 0.
++    if (m_imageBackingStore && !m_backingStore && !m_contentsBuffer && !m_contentsSolidColor.isValid()
++        && ctm.isScaleTranslate() && !transform.rc(2, 0) && !transform.rc(2, 1) && !transform.rc(2, 3)
++        && canvas.quickReject(ctm.mapRect(SkRect(m_contentsRect))))
++        return;
++
+     // Under a perspective also edges parallel to the pixels are antialiased
+     const bool enableAntialias = ctm.hasPerspective() || hasSlantedEdges(canvas, ctm, SkRect(paintedLayerRect()));

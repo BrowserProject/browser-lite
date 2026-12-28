@@ -378,8 +378,8 @@ fi
 # cases): at most half of what they were with everything inline (about 260 and 230), `s = s ^ c`
 # and `s = s + j` below the 94 and 123 they took before the register cache; a read by name at
 # most 60 bytes more than the 77 it took without its inline check; a product of doubles whose
-# profile saw them (inline, about 155) at most 30 more than its out-of-line call (131)
-for kind in ifmov:130 xor:90 add:118 dmul:160 prop:137; do
+# profile saw only doubles (about 125, 155 before #1192) below the old inline path
+for kind in ifmov:130 xor:90 add:118 dmul:140 prop:137; do
     name="${kind%%:*}"
     limit="${kind#*:}"
     per="$(sed -n "s/^\[jit\] stmt_${name}_\([15]\)#.*: \([0-9]*\) bytes.*/\1 \2/p" <<< "$sizes" | sort | awk '{ size[$1] = $2 } END { if (size[1] && size[5]) printf "%.0f", (size[5] - size[1]) / 800 }')"

@@ -3848,6 +3848,7 @@ private:
     // The compiled module's imports by their index in runtimeHelpers(), and its own helpers
     Vector<uint32_t> m_imports;
     Vector<std::pair<Helper, OpcodeID>> m_moduleHelpers;
+    bool m_hasDoubleArithmetic { false };
     void emitModuleHelpers();
     // In a helper function that takes the context: its parameter (pushContext)
     uint32_t m_helperContext { noLocal };
@@ -11266,6 +11267,16 @@ void Compiler::emitOutOfLineFunction(OpcodeID opcode, bool strings)
         switch (kind) {
         case Kind::Arithmetic:
             bothNumbers();
+            if (m_hasDoubleArithmetic && !strings) {
+                // A site specialized for doubles can miss on two int32. Let the
+                // slow path box their result, and keep mixed pairs as doubles.
+                m_body->localGet(lhsTag);
+                m_body->localGet(rhsTag);
+                m_body->op(Op::I32And);
+                m_body->i32Const(int32Tag);
+                m_body->op(Op::I32Ne);
+                m_body->op(Op::I32And);
+            }
             m_body->ifThen();
             numbers(f64Op);
             m_body->localSet(m_x);
@@ -11638,9 +11649,9 @@ void Compiler::emitArithmetic(const JSInstructionStream::Ref& instruction, uint8
         return;
     // The ropes of strings only where the profile saw an operand that is no number: the bytes they
     // add to op_add's function cost the inlining of the function at sites of numbers
+    auto* profile = codeBlock()->binaryArithProfileForPC(instruction.ptr());
     Helper helper = Helper::OutOfLine;
     if constexpr (std::is_same_v<Bytecode, OpAdd>) {
-        auto* profile = codeBlock()->binaryArithProfileForPC(instruction.ptr());
         if (profile && (profile->lhsObservedType().sawNonNumber() || profile->rhsObservedType().sawNonNumber()))
             helper = Helper::StringAdd;
     }
@@ -11648,6 +11659,34 @@ void Compiler::emitArithmetic(const JSInstructionStream::Ref& instruction, uint8
     ResultScope result(*this, bytecode.m_dst);
     uint32_t lhsTag = tagInto(bytecode.m_lhs, m_t1);
     uint32_t rhsTag = tagInto(bytecode.m_rhs, m_t2);
+    // A product or sum of matrix elements: the frame already holds both doubles.
+    // Check their tags and leave any other operands to the shared helper.
+    auto onlyDouble = [](ObservedType type) {
+        return type.sawNumber() && !type.sawInt32() && !type.sawNonNumber();
+    };
+    if (profile && onlyDouble(profile->lhsObservedType()) && onlyDouble(profile->rhsObservedType())
+        && !bytecode.m_lhs.isConstant() && !bytecode.m_rhs.isConstant()) {
+        m_hasDoubleArithmetic = true;
+        for (auto tag : { lhsTag, rhsTag }) {
+            m_body->localGet(tag);
+            m_body->i32Const(lowestTag);
+            m_body->op(Op::I32LtU);
+        }
+        m_body->op(Op::I32And);
+        m_body->ifThen(Hint::Likely);
+        storeDoubleOf(bytecode.m_dst, [&] {
+            for (auto reg : { bytecode.m_lhs, bytecode.m_rhs }) {
+                address(reg);
+                m_body->f64Load(slot(reg));
+            }
+            m_body->op(f64Op);
+        }, true);
+        m_body->elseThen();
+        callOutOfLine(instruction, bytecode.m_lhs, lhsTag, bytecode.m_rhs, rhsTag, bytecode.m_dst, helper, false);
+        m_body->end();
+        resultFromMemory();
+        return;
+    }
     // Every path but an int32 result leaves the result in the frame only (resultFromMemory below)
     auto otherwise = [&] {
         bool check = numbers && bothNumbers(bytecode.m_lhs, lhsTag, bytecode.m_rhs, rhsTag);

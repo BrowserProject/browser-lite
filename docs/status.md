@@ -108,8 +108,33 @@ Moto G71, Galaxy S25, Pixel 9, macOS Safari, Windows Firefox, Chrome and Edge. I
 
 With the engine of #1031 and the viewer of #1061, https://arxiv.org/pdf/1706.03762 (15 pages) opened on
 an iPhone 15 (Safari), a Pixel 9 (Chrome) and macOS (Safari) with sharp text, its links and the controls of the
-viewer in reach. Not tried on a device: printing, passwords, files of 50 MB.
+viewer in reach. Printing was not tried on a device.
 The desktop test requests Print before a password retry and checks the pages prepared after unlock (#1172).
+
+On next67 with #1190 a scripted pinch on page 19 of a generated 500 page file took the Moto
+from 54% to 62%, and on page 17 the iPhone from 51% to 59%. Both stayed at the starting scale
+before. The test dispatched 24 one pixel moves inside the viewer, not a physical gesture.
+
+BrowserStack, next67, one run per file with #1190. The generated PDFs had 500 text pages,
+64 pages with different JPEGs (46,287,201 bytes) and four encrypted pages (AES-256).
+All three devices scrolled, rejected a wrong password, accepted the right one and highlighted
+the only match on the last page of each file. Find includes the PDF.js delay, sampled every
+100 ms. Memory is the sum of width times height times four bytes of attached canvases after
+scrolling and WebAssembly memory in use (MiB). Neither counts the host PDF.js heap or total
+process memory.
+
+| Device | Find ms, text / JPEG / locked | Canvas MiB, same order | Engine MiB | Pinch on text |
+|---|---|---|---|---|
+| Moto G71 Chrome | 567 / 328 / 306 | 48 / 48 / 19 | 51 / 94 / 50 | 54% to 62% |
+| iPhone 15 Safari | 362 / 369 / 360 | 57 / 57 / 23 | 49 / 94 / 49 | 51% to 59% |
+| iPad 10 Safari | 360 / 412 / 360 | 123 / 123 / 49 | 59 / 102 / 58 | 113% to 129% |
+
+Hiding the view for two seconds and showing it again kept the last page on both Apple
+devices. The Moto returned to page 1 on both long documents. Ignoring empty resize reports
+(#1191) kept page 500 on a repeat. This tests view visibility, not suspension by the OS.
+Save through `view.savePage()` opened the original PDF in Safari on both devices. Chrome
+stayed in the reader. The device tests could not verify files on disk. The Chromium and
+Firefox demo tests compare the bytes and name after a click on Download.
 
 ## Animation and scrolling on phones (2026-12-28)
 
@@ -270,6 +295,76 @@ with the trial split, `background`, `host-layers`, `hover-history`, `memory-rele
 The runs do not establish the cause of every failure. In `damage` one comparison after wheel
 input differed from the full frame in the blurred box by at most two levels per channel
 (4420 pixels).
+
+## WebGL and maps on phones (2026-12-28)
+
+BrowserStack, next67 and the first version of #1192, twice in turn per phone. Ranges cover
+4.8 s samples after warmup. These are different fixtures from December 26. The page
+measured requestAnimationFrame intervals and time inside the callbacks. Shown is the
+change in the engine's `framesShown` per second, sampled every 100 ms. Composition measures
+the compositor worker's frame call. The workers overlap, so the times do not add up.
+
+| Device and scene | Page fps before | Shown/s before | Callback ms before | Compose ms before | Page fps after | Callback ms after |
+|---|---|---|---|---|---|---|
+| Moto G71 Chrome, three.js | 16.4 to 19.0 | 16.2 to 18.8 | 41.6 to 49.6 | 1.9 to 2.7 | 19.1 to 19.9 | 37.2 to 39.5 |
+| Moto, Leaflet | 58.5 to 59.9 | 57.8 to 59.2 | 1.3 to 1.8 | 3.5 to 3.8 | 59.1 to 59.5 | 1.4 to 1.7 |
+| Moto, MapLibre lines | 54.2 to 55.5 | 54.4 to 55.3 | 12.4 to 12.9 | 2.0 to 2.1 | 51.8 to 57.0 | 11.9 to 13.5 |
+| iPhone 15 Safari, three.js | 60.0 to 60.1 | 59.1 to 60.2 | 5.0 to 5.3 | 0.58 to 0.62 | 60.0 | 4.6 to 4.9 |
+| iPhone, Leaflet | 60.1 to 60.4 | 59.0 to 60.0 | 0.58 to 0.69 | 1.35 to 1.51 | 60.3 to 60.5 | 0.66 to 0.77 |
+| iPhone, MapLibre lines | 60.2 to 60.4 | 60.2 to 60.4 | 1.94 to 2.27 | 1.46 to 1.49 | 60.1 to 60.4 | 1.90 to 2.21 |
+
+- At 360x490, three.js r160 rotated 300 boxes with shadows and antialiasing. Leaflet 1.9.4
+  panned over 96 px raster tiles. MapLibre 5.15 rotated and panned over 500 GeoJSON lines
+  of 20 points. Neither map showed a clear gain from #1192.
+- The first version grew the tiny function in jit-size from 816 to 864 bytes. Only
+  modules with a specialized site now need a check for two int32 in the helper. The
+  tiny function is 816 bytes again, a double multiplication 125 bytes instead of 155.
+- In a separate run with the JIT off, the iPhone three.js callback took 15.0 to
+  15.4 ms and the Moto 42 to 44 ms. The latter overlaps the normal range. We could
+  not separate compiled from interpreted time within one callback.
+- A separate three.js run replaced seven draw and uniform methods by empty functions.
+  On the Moto the callback took 28.4 to 29.2 ms with the calls removed in the page,
+  33.4 to 35.5 ms with the calls removed in host WebGL and 45.3 to 45.6 ms normally.
+  On the iPhone it took 4.2 to 4.3, 4.5 and 5.1 to 5.4 ms respectively. The first includes
+  script and remaining GL calls, the second adds bindings, state tracking and validation,
+  the third adds host submission and any stalls. Differences are estimates. Timing 1268
+  host calls individually cost enough to raise the Moto callback to 57 to 61 ms.
+- WebGL calls stay in the engine worker. A Moto three.js frame took 0.17 to 0.18 ms to
+  blit, make a bitmap and send it, 0.37 to 0.69 ms to reach the compositor worker.
+  The iPhone read pixels in 1.9 to 2.1 ms (MapLibre lines 3.1 to 3.2). Forcing reads
+  on the Moto cost 6.7 to 7.8 ms and brought three.js down to 12.7 to 13.6 fps.
+  Neither host exposed GPU timer queries. GPU execution and the host's final display
+  composition are unmeasured.
+- External styles failed to load from the test page. A generated vector tile with 1024
+  buildings, roads and points in 28 MapLibre style layers gave 27.6 to 31.1 fps on the
+  Moto, 27.7 to 30.5 with both changes (27.4 to 30.4 shown). On the iPhone both ran at
+  60 fps. This did not reproduce the slow map from December 26.
+- Moving the loaded OpenStreetMap pane by up to 90 px for six seconds gave 60 page
+  frames/s and 53 shown on the Moto, 60 and 53 on the iPhone (six tiles), 62 and 55
+  in Windows Chrome (24 tiles). Desktop Google Maps stopped at the consent page.
+  The Moto OpenStreetMap run had the JIT off.
+
+With the final #1192 and #1193 build the Moto three.js callback took 38.7 to 40.5 ms
+(51 to 54 ms between frames, p90 65 to 67 ms, 18.4 to 19.3 shown/s). The preceding
+next67 run gave 43.1 to 44.1 ms (54 to 55 ms, p90 67 ms, 18.1 to 18.2 shown/s).
+The iPhone took 5.0 ms before and 4.6 to 4.8 ms after, both near 60 fps. The first sample
+of a cold Moto load was as low as 7 fps. These numbers describe warm frames.
+
+### Moving image tiles
+
+[tiles.html](../tests/bench/tiles.html) moves 280 images of 40x40 separately inside
+a 360x490 clip. Each cell gives the two runs in order, alternating next67 and the
+patches (#1192, #1193). Page fps is the median of five 4.8 s samples after warmup.
+The engine counters include warmup.
+
+| Device | Page fps before / after | Shown/s before / after | Composition ms before / after |
+|---|---|---|---|
+| Moto G71 | 42.0, 43.3 / 44.3, 46.5 | 34.7, 35.2 / 35.9, 39.4 | 11.72, 11.51 / 10.18, 9.53 |
+| iPhone 15 | 60.1, 60.1 / 60.1, 60.1 | 49.8, 49.9 / 50.3, 50.0 | 2.03, 2.03 / 1.91, 1.89 |
+
+On the Moto skipping just the unused transforms still took 11.4 ms. Most savings came
+from rejecting flat images outside the clip. Turning off damage tracking on a similar
+grid did not help (11.0 to 12.1 ms). The 44 fps test threshold is for this Moto only.
 
 ## WebGL on phones (2026-12-26)
 
