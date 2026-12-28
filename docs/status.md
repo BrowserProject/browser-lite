@@ -80,6 +80,36 @@ numbers are in decisions 931 to 933, 953, 954 and 966 to 969.
   after it is left, until the next memory release (`Document::m_querySelectorAllResults`). Found with the
   warm-up, which clears it for its own page.
 
+## Host browsers on Linux (2026-12-28)
+
+`tests/bench/hosts.mjs` (#1088), three rounds of Chromium, Firefox and Playwright's WebKit in
+turn on the same shared machine, 3 CPUs, 4 GB, Xvfb. Median ms of CPU time on the busiest
+browser thread still there at the end of each step. Each run starts a fresh browser, without
+a cached engine. Software graphics, no Apple devices.
+
+| Work | Chromium | Firefox | WebKit |
+|---|---:|---:|---:|
+| Start to engine ready | 549 | 1300 | 938 |
+| First page, 500 rows, to first paint | 532 | 263 | 301 |
+| 30 animation frames scrolling 50 px each | 87 | 100 | 104 |
+| 30000 canvas fills and a read | 87 | 125 | 106 |
+| WebGL 2 context, 3000 scissored clears and a read | 19 | 95 | unavailable |
+| Same again on that context | 10 | 59 | unavailable |
+| A 3 s VP8 clip to the end | 154 | 91 | 168 |
+| Warm JS loop, 3 million integer steps | 68 | 71 | 63 |
+
+- A control without the engine running, three rounds on another Linux machine: reading the
+  64 MB Wasm file on localhost took 300, 685 and 1165 ms of CPU time, then compiling its bytes
+  took 156, 470 and 150 ms. The engine streams the compilation. Wall times on both machines
+  moved with load (Firefox start 2.7 to 5.4 s on the first machine).
+- Firefox spent the WebGL time on its CanvasRenderer thread. In one control the same clears on
+  the host page with the context already made took 70 ms there and 10 in Chromium. WebKit has
+  WebGL on that page but none in the engine worker. The clip reached 74 frames in WebKit after
+  #1084. Before it stopped too early in all five runs.
+- Host keydown to page keydown, median of 15, wall ms at 1 ms resolution. Right after first
+  paint 1, 885 and 178 ms (Firefox 167 to 1197). A second burst after 1.2 s, 50 ms apart,
+  took 0, 1 and 1 ms. The first keys could wait for deferred code (#1089).
+
 ## WebGL on phones (2026-12-26)
 
 - WebGL frames no longer go through `readPixels` in Chromium with a GPU (#920), a call into WebGL takes
