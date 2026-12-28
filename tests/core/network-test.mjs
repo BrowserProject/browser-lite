@@ -705,17 +705,23 @@ check(
 // reconnects by itself and the page is online again, one event each
 await page.evaluate(() =>
   window.blTest.eval(
-    'for (const type of ["offline", "online"]) addEventListener(type, () => console.log("NET " + type + " " + navigator.onLine))',
+    'for (const type of ["offline", "online"]) addEventListener(type, () => console.log("NET " + type + " " + navigator.onLine)); console.log("NET listening")',
   ),
 );
-await page.waitForTimeout(500);
+check(
+  'network listeners installed',
+  await waitFor(() => consoleLines.some((line) => line.includes('NET listening'))),
+);
 const netEventsFrom = consoleLines.length;
-await stack.restartRelay();
+// The transport stays online if its immediate reconnect succeeds. Keep the relay
+// down for that attempt, then let the transport reconnect by itself.
+await stack.stopRelay();
 const wentOffline = await waitFor(
   () => consoleLines.some((line) => line.includes('NET offline false')),
   10000,
 );
 check('relay gone: offline event, navigator.onLine false', wentOffline);
+await stack.restartRelay();
 const cameBack = await waitFor(
   () => consoleLines.some((line) => line.includes('NET online true')),
   20000,
