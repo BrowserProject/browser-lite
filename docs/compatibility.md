@@ -13,6 +13,9 @@ A completed navigation can still be a challenge, a block, a site error or a cons
 The summary and `WARN` lines flag known titles and the untitled network block message (#719).
 These hints do not change the engine verdict. Check the screenshot and interactions separately.
 
+The [longer flows](flows.md) compare interactions, timings and errors in browser-lite,
+native WebKit and Chromium. They include the editor checks below.
+
 ## Copy in editors on 2026-12-28
 
 [ProseMirror](https://prosemirror.net/examples/basic/), [Lexical](https://playground.lexical.dev/)

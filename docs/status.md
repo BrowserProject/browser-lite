@@ -163,6 +163,12 @@ engine main had in the night before (WebKit 2.54.1), on two busy machines (load 
   same on both engines. The sites and the runs above come from the engine before #825, 5 rounds with
   the one after it agree.
 
+## Longer flows on 2026-12-28
+
+The [comparison with native WebKit and Chromium](flows.md) covers 107 flows and attempts.
+It led to one clipboard write for all formats of a selection (#1100) and a relay check
+on the host's offline event (#1101). The table records the checks before these fixes.
+
 ## Survey of 98 popular sites on 2026-12-27
 
 - 93 loaded, 4 showed only a bot check (codepen, sciencedirect, fandom, quora). www.ndtv.com did not
