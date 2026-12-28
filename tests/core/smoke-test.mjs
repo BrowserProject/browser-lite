@@ -132,11 +132,32 @@ const pages = http.createServer((req, res) => {
     return res.writeHead(200, { 'Content-Type': 'text/html' }).end(MORE);
   // Work queued behind each other: 40 loads whose load events each take 100 ms, and a button
   if (url.pathname === '/busy-input')
-    return res
-      .writeHead(200, { 'Content-Type': 'text/html' })
-      .end(
-        "<title>busy-input</title><button id=b style='position:absolute;left:0;top:0;width:300px;height:100px'>b</button><script>let done = 0; let clicked = -1; const spin = (ms) => { const end = performance.now() + ms; while (performance.now() < end); }; document.getElementById('b').onclick = () => { clicked = done; document.title = 'clicked:' + done; }; for (let i = 0; i < 40; i++) { const x = new XMLHttpRequest(); x.onload = () => { spin(100); done++; if (clicked < 0) document.title = 'busy:' + done; }; x.open('GET', '/file.txt?' + i); x.send(); }</script>",
-      );
+    return res.writeHead(200, { 'Content-Type': 'text/html' }).end(
+      `<title>busy-input</title>
+        <button id=b style="position:absolute;left:0;top:0;width:300px;height:100px">b</button>
+        <script>
+        const finished = [];
+        let pressed;
+        let clicked = false;
+        const button = document.getElementById('b');
+        button.onmousedown = () => { pressed = finished.length; };
+        button.onclick = () => {
+          clicked = true;
+          document.title = 'clicked:' + JSON.stringify({ pressed, finished });
+        };
+        for (let i = 0; i < 40; i++) {
+          const x = new XMLHttpRequest();
+          x.onload = () => {
+            const end = performance.now() + 100;
+            while (performance.now() < end);
+            finished.push(Date.now());
+            if (!clicked) document.title = 'busy:' + finished.length;
+          };
+          x.open('GET', '/file.txt?' + i);
+          x.send();
+        }
+        </script>`,
+    );
   // Deferred and async scripts of 100 ms each: their order holds while input makes them yield
   if (url.pathname === '/script-order')
     return res
@@ -785,31 +806,42 @@ try {
   // Input before queued work: a click while load events of 100 ms each wait runs after one or two
   // of them, not after the whole queue (about 10 locally before)
   await page.evaluate((url) => window.blTest.load(url), `${PAGE_URL}busy-input`);
-  const busyStarted = await waitFor(() => /^busy:[2-9]$/.test(window.blTest.view()?.title ?? ''));
-  // Work keeps running between Playwright commands. Count it at the actual press.
+  const busyStarted = await waitFor(
+    () => Number(window.blTest.view()?.title?.match(/^busy:(\d+)$/)?.[1]) >= 2,
+  );
+  // Match each host event to its page handler. The last title can lag behind the
+  // actual work, and the host may send the release much later than the press.
   await page.evaluate(() => {
-    window.busyAtPress = null;
-    window.addEventListener(
-      'pointerdown',
-      () => {
-        window.busyAtPress = window.blTest.view()?.title;
-      },
-      { capture: true, once: true },
-    );
+    window.inputTimes = {};
+    for (const event of ['pointerdown', 'pointerup']) {
+      window.addEventListener(
+        event,
+        () => {
+          window.inputTimes[event] = Date.now();
+        },
+        { capture: true, once: true },
+      );
+    }
   });
   await page.mouse.click(150, 50);
-  const atPress = await page.evaluate(() => window.busyAtPress);
-  const doneAtClick = Number(atPress?.split(':')[1]);
-  await waitFor(() => /^clicked:/.test(window.blTest.view()?.title ?? ''));
-  const clickedAfter = await page.evaluate(() => window.blTest.view()?.title);
+  const clicked = await waitFor(() => /^clicked:/.test(window.blTest.view()?.title ?? ''));
+  const { pointerdown, pointerup } = await page.evaluate(() => window.inputTimes);
+  const { pressed, finished = [] } = clicked
+    ? JSON.parse(await page.evaluate(() => window.blTest.view().title.slice('clicked:'.length)))
+    : {};
+  const countBefore = (time) => finished.filter((end) => end < time).length;
+  const down = countBefore(pointerdown);
+  const up = countBefore(pointerup);
   check(
     'input runs before queued work',
     busyStarted &&
-      /^busy:\d+$/.test(atPress) &&
-      doneAtClick <= 35 &&
-      /^clicked:\d+$/.test(clickedAfter) &&
-      Number(clickedAfter.split(':')[1]) - doneAtClick <= 4,
-    `${doneAtClick} -> ${clickedAfter}`,
+      clicked &&
+      pointerdown <= pointerup &&
+      down >= 2 &&
+      up <= 35 &&
+      pressed - down <= 4 &&
+      finished.length - up <= 4,
+    `press ${down} -> ${pressed}, release ${up} -> ${finished.length}`,
   );
 
   // Error page of the engine (English default template) for a host that does not exist
@@ -1130,9 +1162,11 @@ try {
   const leave = await context.newPage();
   await leave.goto(stack.app({ url: `${PAGE_URL}ticker` }));
   const tick = () => leave.evaluate(() => Number(window.blTest.view()?.title?.split(':')[1] ?? -1));
-  await leave.waitForFunction(() => window.blTest.view()?.title === 'tick:3', undefined, {
-    timeout: WAIT,
-  });
+  await leave.waitForFunction(
+    () => Number(window.blTest.view()?.title?.match(/^tick:(\d+)$/)?.[1]) >= 3,
+    undefined,
+    { timeout: WAIT },
+  );
   await leave.evaluate((url) => window.blTest.view().load(url), `${PAGE_URL}late-empty`);
   await leave.waitForTimeout(300);
   const pausedFrom = await tick();
