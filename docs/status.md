@@ -1999,6 +1999,12 @@ The check went from 7.03 (4.90 to 10.03) to 6.99 (5.68 to 9.70) s.
 Paired changes ranged from 856 ms faster to 1873 ms slower (median 7 ms
 faster). The busiest thread took 5.34 and 5.32 s CPU at the medians.
 
+With #1331 six pairs of the map (next87 and next90 at the same time, four CPUs
+each, server load about 20) took less CPU on the busiest thread for the first visit
+in all six, by 41 to 629 ms (median 80 of about 5000), and after a restart of the
+browser in five of six (median 110 of about 3900). Two more visits in the same
+browser showed no clear difference. Wall times varied too much to compare.
+
 Delaying the background fetches of the deferred engine chunks for 3 s did
 not consistently help. On next84 the Swiss map took 4.31 to 5.41 s before
 and 4.26 to 6.47 after. Angular took 3.74 to 9.28 and 4.75 to 9.67,
