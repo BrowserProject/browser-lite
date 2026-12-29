@@ -60,11 +60,24 @@ export const pagePixel = (page, x, y) =>
   page.evaluate(([x, y]) => (window.blTest.view() ? window.blTest.pagePixel(x, y) : null), [x, y]);
 
 /**
+ * Screenshot of the host page. Playwright's WebKit without a window shows the last frame of a
+ * worker canvas only from the second one on (Safari on a phone at once).
+ */
+export async function shownScreenshot(page, options) {
+  if (BROWSER === 'webkit') {
+    await page.screenshot(options);
+    await afterLayout(page);
+    await page.waitForTimeout(200);
+  }
+  return page.screenshot(options);
+}
+
+/**
  * Color { r, g, b } of the host page at x, y as Chromium shows it (a screenshot of one pixel):
  * the canvas of the view together with what lies behind it, like the video overlay (#232).
  */
 export async function screenPixel(page, x, y) {
-  const png = await page.screenshot({ clip: { x, y, width: 1, height: 1 } });
+  const png = await shownScreenshot(page, { clip: { x, y, width: 1, height: 1 } });
   // One pixel: the row after the filter byte is the raw color, every PNG filter predicts 0
   let data = Buffer.alloc(0);
   for (let offset = 8; offset < png.length; ) {

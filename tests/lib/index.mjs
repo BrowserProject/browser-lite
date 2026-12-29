@@ -35,6 +35,7 @@ export {
   near,
   pagePixel,
   screenPixel,
+  shownScreenshot,
   screenshot,
   shownPixel,
   traceCpu,

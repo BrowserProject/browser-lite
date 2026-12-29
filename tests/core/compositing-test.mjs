@@ -23,6 +23,7 @@ import {
   screenshot,
   serve,
   shownPixel,
+  shownScreenshot,
   startStack,
   timeLimit,
   waitFor,
@@ -118,7 +119,7 @@ const pixelAt = (x, y, target = page) => pagePixel(target, x, y);
 async function rows(target, ys) {
   if (BROWSER === 'chromium')
     return target.evaluate((ys) => ys.map((y) => window.blTest.pageRow(y)), ys);
-  const image = decodePNG(await target.screenshot());
+  const image = decodePNG(await shownScreenshot(target));
   return ys.map((y) => Array.from({ length: image.width }, (_, x) => image.pixel(x, y)));
 }
 

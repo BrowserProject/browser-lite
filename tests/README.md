@@ -127,8 +127,13 @@ docker run --rm --network host --ipc=host -e BL_BROWSER=webkit -v "$PWD:$PWD" -w
   mcr.microsoft.com/playwright:v1.66.1-noble node tests/run.mjs core --engine=<dir>
 ```
 
-There WebKit has no WebGL in workers (`core/webgl-frames-test.mjs` says so and ends), OPFS, `MediaRecorder` or fake camera and Playwright does not route
-requests of workers, so the tests of those fail; it finds Safari's differences in the rest.
+There WebKit has no WebGL in workers (`core/webgl-frames-test.mjs` says so and ends), `MediaRecorder`,
+fake camera or clipboard permission, two peer connections of a page do not reach each other, and Playwright does not route requests of workers. A context of
+`newContext()` has no OPFS and loses the Cache API on a reload, one of `launchProfile()` keeps both. Mouse
+events have the screen position 0,0. So the tests of those fail. The last frame of a worker canvas shows
+only from the second screenshot on, on an iPhone 15 at once: take them with `shownScreenshot()`. On
+2026-12-29 126 of the 169 core suites passed. The others failed on one of these limits, except
+`core/storage-integrity-test.mjs`: the page crashed in one of four runs, cause unknown.
 
 Checks that need a Chromium-only API (CDP, V8 tracing) print `skip <name> (skipped in firefox)`
 instead (`chromiumOnly()` of `lib/browser.mjs`); `permissions()` drops permissions that Firefox

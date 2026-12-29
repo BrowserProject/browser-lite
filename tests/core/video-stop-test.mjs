@@ -17,15 +17,16 @@ import {
   canvasOrigin,
   check,
   chromiumOnly,
-  oneCluster,
   collect,
   evalPage,
   finish,
   launch,
   load,
+  oneCluster,
   openHost,
   serve,
   serveBytes,
+  shownScreenshot,
   startStack,
   timeLimit,
 } from '../lib/index.mjs';
@@ -227,7 +228,8 @@ async function scenario(label, search, params) {
   const origin = await canvasOrigin(page);
   const shown = async () =>
     numberOf(
-      decodePNG(await page.screenshot({ clip: { ...origin, width: 320, height: 240 } })).pixel,
+      decodePNG(await shownScreenshot(page, { clip: { ...origin, width: 320, height: 240 } }))
+        .pixel,
     );
   const hostShows = () =>
     page.evaluate(

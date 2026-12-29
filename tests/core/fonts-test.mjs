@@ -16,6 +16,7 @@ import {
   launch,
   openHost,
   serve,
+  shownScreenshot,
   startStack,
   timeLimit,
   watchErrors,
@@ -218,7 +219,9 @@ await tab.evaluate((url) => window.blTest.load(url), `${siteURL}khmer`);
   const { x, y } = await canvasOrigin(tab);
   // Dark pixels per line of the page
   const ink = async () => {
-    const image = decodePNG(await tab.screenshot({ clip: { x, y, width: 300, height: 120 } }));
+    const image = decodePNG(
+      await shownScreenshot(tab, { clip: { x, y, width: 300, height: 120 } }),
+    );
     const lines = [0, 0];
     for (let row = 0; row < image.height; row++)
       for (let column = 0; column < image.width; column++)

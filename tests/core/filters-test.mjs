@@ -18,6 +18,7 @@ import {
   openHost,
   serve,
   shownPixel,
+  shownScreenshot,
   startStack,
   timeLimit,
 } from '../lib/index.mjs';
@@ -235,7 +236,7 @@ await openHost(page, stack.app({ url: `${url}shared` }));
 const shown = async (name) => {
   await results.wait(name, 60000);
   await page.waitForTimeout(1000);
-  return decodePNG(await page.screenshot());
+  return decodePNG(await shownScreenshot(page));
 };
 const shared = await shown('shown');
 await evalPage(page, "show('-own')");

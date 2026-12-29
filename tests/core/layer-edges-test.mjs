@@ -21,6 +21,7 @@ import {
   recordClip,
   serve,
   serveBytes,
+  shownScreenshot,
   startStack,
   timeLimit,
 } from '../lib/index.mjs';
@@ -284,7 +285,7 @@ if (BROWSER === 'webkit') {
     const corners = JSON.parse(await results.wait('corners'));
     await page.waitForTimeout(1500);
     const origin = await canvasOrigin(page);
-    const shot = decodePNG(await page.screenshot());
+    const shot = decodePNG(await shownScreenshot(page));
     await context.close();
     const reaches = new Map();
     for (const cell of cells)

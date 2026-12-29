@@ -8,6 +8,7 @@ import {
   launch,
   openHost,
   serve,
+  shownScreenshot,
   startStack,
   timeLimit,
 } from '../lib/index.mjs';
@@ -63,7 +64,7 @@ function ink(left, top, width, height) {
 }
 
 for (let attempt = 0; attempt < 50; attempt++) {
-  image = decodePNG(await page.screenshot({ clip }));
+  image = decodePNG(await shownScreenshot(page, { clip }));
   if (ink(80, 20, 80, 55) && ink(400, 20, 80, 90)) break;
   await page.waitForTimeout(200);
 }
