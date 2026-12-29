@@ -425,6 +425,12 @@ a cached engine. Software graphics, no Apple devices.
 
 The core host now installs the Firefox worker listener also for packaged engines (#1320).
 
+A partial sweep with next84 in 4 GB containers without a sound output passed 119 of 124
+core scripts. Three failures were missing sound, `heap-above-2gib` passed with 9 GB and
+`frame-pause` on repeat. Open: `serviceworker-restart` failed once in CI on 3a8df8c0,
+where data a page deleted right before it was left came back. 275 such deletions in
+Playwright Firefox with 2 CPUs did not repeat it. The test now names the round.
+
 Three runs under Xvfb of each of 155 core and 48 demo scripts, including their usual skips.
 The runs used shared machines, with different builds as fixes landed. Of 609 runs,
 57 failed in 41 scripts. The counts below include failures before a fix.
