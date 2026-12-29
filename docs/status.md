@@ -1999,6 +1999,13 @@ The check went from 7.03 (4.90 to 10.03) to 6.99 (5.68 to 9.70) s.
 Paired changes ranged from 856 ms faster to 1873 ms slower (median 7 ms
 faster). The busiest thread took 5.34 and 5.32 s CPU at the medians.
 
+The figures above come from the core test host, which turns the idle warm-up
+(#932) off. With it, as shipped for a user who starts on an empty tab, the first
+visit in a new profile took 1.1 to 1.9 times as long as in WebKit on the map (four
+rounds, medians 3.4 and 2.2 s) and 1.1 to 1.6 times on Angular (three rounds, 2.8 and
+2.3 s), all builds measured at the same time under server load of about 26. On the map
+it was 1.2 to 1.5 s faster than without the warm-up in all four rounds. Angular and visits after a restart of the browser showed no consistent gain.
+
 With #1331 six pairs of the map (next87 and next90 at the same time, four CPUs
 each, server load about 20) took less CPU on the busiest thread for the first visit
 in all six, by 41 to 629 ms (median 80 of about 5000), and after a restart of the
