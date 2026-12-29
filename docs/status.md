@@ -3,6 +3,17 @@
 Where the project stands, what was measured, what is open. Numbers like #142 refer to
 [decisions.md](decisions.md); real sites are in [compatibility.md](compatibility.md).
 
+## Comparing next79 and next90 (2026-12-29)
+
+The same 200 URLs as below, each in both engines one after the other in alternating
+order, with the packages and test host of next90 in Chromium. All 200 verdicts agreed:
+187 loaded without a notice, 11 showed a challenge or consent, two failed (certificate,
+redirects). On 185 loads with matching titles the median first paint was 3.4 and 3.3 s,
+CPU of the busiest worker 2.97 and 2.79 s. Paired changes had a median of 0 and -1.1 %
+(10th to 90th percentile -20 to +23 % and -17 to +16 %). 17 URLs whose text length or
+CPU differed most ran three more times with 9 s after the load: none differed
+consistently. Screenshots were not compared.
+
 ## Comparing next73 and next79 (2026-12-28)
 
 [200 public URLs](../tests/compat/sample-2026-12-28.txt) on 197 hosts, 120 URLs
