@@ -65,8 +65,10 @@ Chromium (worker heap sampled up to 945 MiB). RSS includes other memory too.
 On devices the editor started on a Pixel 9, and Run was enabled about two minutes
 later. On an iPhone 15 (iOS 27) only the cookie bar showed because Safari threw while
 listing the imports. With #1330 the editor showed within 50 s there, on 2026-12-29.
-Run stayed disabled, and in the next four minutes the page started over at least twice
-without a `pagehide`, as when iOS ends a web content process. Cause not measured yet. Open.
+Run stayed disabled. In a second session iOS ended the page after 61 and 58 s, when the
+engine's memory had grown to 1135 and 1101 MB, then the demo opened its start page
+instead of restoring DartPad a third time. Its compiler worker needs more memory than
+an iPhone 15 gives a page. Open.
 
 Two alternating warm Chromium runs walked 1, 64 and 1024 KiB of ASCII via
 `length`, `substring` and one `charCodeAt` per character. All sums matched.
