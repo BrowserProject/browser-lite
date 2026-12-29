@@ -10,7 +10,8 @@ import vm from 'node:vm';
 export const MAX_MEMORY_PAGES = 32768;
 export const MAX_CALL_DEPTH = 64;
 
-export function createBridgeSim() {
+/** `host`: the browser's WebAssembly, for browsers that differ from node. */
+export function createBridgeSim(host = WebAssembly) {
   const P = 65536;
   const SLOT = 16;
   const wasmMemory = new WebAssembly.Memory({ initial: 256, maximum: 65536, shared: true });
@@ -26,7 +27,7 @@ export function createBridgeSim() {
       return new Float64Array(wasmMemory.buffer);
     },
     Module: {},
-    WebAssembly,
+    WebAssembly: host,
     BigInt,
     FinalizationRegistry,
     WeakRef,

@@ -1260,7 +1260,26 @@ var blWasmRewrite = (function () {
     return { bytes: out.bytes().slice(), info };
   }
 
+  // The smallest module with one import: a function without parameters and results or an
+  // immutable externref global
+  function importModule({ module, name, kind }) {
+    const types = new Writer(), imports = new Writer(), out = new Writer();
+    types.raw([1, 0x60, 0, 0]);
+    imports.byte(1);
+    imports.name(module);
+    imports.name(name);
+    imports.raw(kind === 'function' ? [0x00, 0] : [0x03, 0x6f, 0x00]);
+    out.raw([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00]);
+    for (const [id, body] of [[SECTION.type, types], [SECTION.import, imports]]) {
+      out.byte(id);
+      out.u32(body.length);
+      out.raw(body.bytes());
+    }
+    return out.bytes();
+  }
+
   rewrite.analyze = analyze;
+  rewrite.importModule = importModule;
   rewrite.CompileError = CompileError;
   return rewrite;
 })();

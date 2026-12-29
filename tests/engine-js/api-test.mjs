@@ -473,5 +473,53 @@ check('native indexed access inside an import', indexedRun(WebAssembly, 512));
 check('bridged indexed access inside an import', indexedRun(strings.WebAssembly, 512));
 strings.releaseRealm();
 
+// Safari 27 also describes the types of the imports and throws for types without a name in JS,
+// Playwright's WebKit does not. Here for every module that defines an array type
+class SafariModule extends WebAssembly.Module {
+  #arrays;
+  constructor(bytes, options) {
+    super(bytes, options);
+    this.#arrays = bytes.includes(0x5e);
+  }
+  static imports(module) {
+    if (module.#arrays) throw new TypeError('unable to produce import descriptors');
+    return WebAssembly.Module.imports(module);
+  }
+}
+const safari = createBridgeSim(
+  Object.create(WebAssembly, { Module: { value: SafariModule }, validate: { value: () => true } }),
+);
+{
+  const bytes = wasm(
+    sec(1, [0x5e, 0x78, 1], [0x60, 1, 0x63, 0, 0], [0x60, 0, 0]),
+    sec(
+      2,
+      [...str('text'), ...str('constant'), 3, 0x6f, 0],
+      [...str('env'), ...str('take'), 0, 1],
+      [...str('wasm:js-string'), ...str('unknown'), 0, 2],
+    ),
+    sec(3, [2]),
+    sec(7, [...str('run'), 0, 2]),
+    sec(10, code(0xd0, 0, 0x10, 0)),
+  );
+  const { Module, Instance } = safari.WebAssembly;
+  const module = new Module(bytes, { builtins: ['js-string'], importedStringConstants: 'text' });
+  const names = Module.imports(module).map(({ name }) => name);
+  const constants = WebAssembly.Module.imports(resolved).length ? ['constant'] : [];
+  check(
+    'imports of a module with types JS cannot name',
+    names.join() === [...constants, 'take', 'unknown'].join(),
+    names,
+  );
+  const taken = [];
+  new Instance(module, {
+    text: { constant: 'constant' },
+    env: { take: (value) => taken.push(value) },
+    'wasm:js-string': { unknown() {} },
+  }).exports.run();
+  check('call with a value of such a type', taken.length === 1 && taken[0] === null, taken);
+}
+safari.releaseRealm();
+
 console.log(failed ? `${failed} check(s) failed` : 'All checks ok');
 process.exit(failed ? 1 : 0);

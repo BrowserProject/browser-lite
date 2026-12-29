@@ -346,6 +346,32 @@ var blWasmHost = (function () {
     }
   }
 
+  // Tells which imports the host resolves itself, for a module that compiled with these options.
+  // Not from the module's own import list: Safari describes the types there and throws for types
+  // without a name in JS. A module of ours with only that import has none of them.
+  function hostImports(options) {
+    let constants;
+    const functions = new Map();
+    const resolves = (entry) => {
+      try {
+        return !WebAssembly.Module.imports(new WebAssembly.Module(blWasmRewrite.importModule(entry), options)).length;
+      } catch {
+        // The host knows the builtin, with another signature
+        return true;
+      }
+    };
+    return (entry) => {
+      if (entry.kind === 'global' && entry.module === options.importedStringConstants)
+        return constants ??= resolves(entry);
+      if (entry.kind !== 'function' || !options.builtins.some((name) => entry.module === 'wasm:' + name))
+        return false;
+      const key = entry.module + ' ' + entry.name;
+      if (!functions.has(key))
+        functions.set(key, resolves(entry));
+      return functions.get(key);
+    };
+  }
+
   function compile(bytes, options) {
     let result;
     try {
@@ -368,19 +394,8 @@ var blWasmHost = (function () {
       new WebAssembly.Module(bytes, options);
     const module = new WebAssembly.Module(result.bytes, options);
     if (options) {
-      // The host omits resolved builtins and constants from reflection. Keep
-      // the types of the remaining imports and the original memory positions.
-      const visible = WebAssembly.Module.imports(module);
-      let index = 0;
-      info.imports = info.imports.filter((entry) => {
-        if (entry.kind === 'memory')
-          return true;
-        const next = visible[index];
-        if (!next || next.module !== entry.module || next.name !== entry.name || next.kind !== entry.kind)
-          return false;
-        index++;
-        return true;
-      });
+      const resolved = hostImports(options);
+      info.imports = info.imports.filter((entry) => !resolved(entry));
     }
     return [0, { module, info }, JSON.stringify(info)];
   }
