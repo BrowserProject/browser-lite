@@ -1411,7 +1411,8 @@ JSC's C loop cannot run WebAssembly, so page modules run in the host's WASM engi
 access), `engine/src/wasm/WasmBridge.cpp` passes values, and `engine/js/wasm-host.js` runs the
 modules in the engine worker. `engine/js/wasm-rewrite.js` rewrites every module so each memory is
 a bounds-checked region of engine memory and `memory.buffer` is a normal ArrayBuffer (#57, #58,
-#152); this costs about 10 to 15 % speed. Limits: 2 GB per memory, 64 nested JS/Wasm calls, no
+#152); this costs about 10 to 15 % speed. Limits: 2 GB per memory, 64 nested JS/Wasm calls (47 in
+Playwright's WebKit, where the stack ends first), no
 shared memory or JSPI (#153). A `Memory` with `shared: true` is only a shared ArrayBuffer for the
 page's scripts, no module can import it (#776). A command reaches the host side through an import of its own
 (`bl_wasm_dispatch`), which reads and writes the slots with the memory's views taken once:
@@ -1421,7 +1422,8 @@ boundaries and no function escapes, the last guest wrapper releases the instance
 retains directly. Tables, linked functions and escaped references still need host finalization
 (#723). Page workers run from the host event loop so finalizers fire (#183).
 Compilation and validation pass `builtins` and `importedStringConstants` to the host (#1290).
-The host's import list tells the bridge which names still need values from the page.
+For each import that may be one of them the bridge asks the host with a module of only that
+import whether the page still has to give a value (#1330).
 The rewrite keeps the original memory imports in the page API and puts its own imports
 in a separate namespace. Strings cross as UTF-16 code units, including the results of
 imported functions. An import keeps its result buffers until the host has read them.

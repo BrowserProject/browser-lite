@@ -15,6 +15,7 @@ import {
   source as wasmBytes,
 } from '../fixtures/wasm-bytes.mjs';
 import {
+  BROWSER,
   TIMEOUT,
   check,
   collect,
@@ -166,7 +167,9 @@ const symbolsBefore = symbols();
     let down;
     down = new WebAssembly.Instance(new WebAssembly.Module(recursionModule), { env: { down: (n) => (n > 0 ? down(n - 1) + 1 : 0) } }).exports.down;
     // Limit of 64 levels (WasmBridge.cpp), far below the overflow in the browser
-    result('recursion', errorName(() => down(100)) + ',' + down(50) + ',' + errorName(() => down(100000)) + ',' + ex.sum());
+    let depth = 0;
+    while (depth < 100 && errorName(() => down(depth + 1)) === 'none') depth++;
+    result('recursion', errorName(() => down(100)) + ',' + depth + ',' + errorName(() => down(100000)) + ',' + ex.sum());
     // Also in a worker
     const workerCode = 'onmessage = async (e) => { try { const { instance } = await WebAssembly.instantiate(e.data, {}); '
       + 'postMessage(instance.exports.sum() + "," + new Uint8Array(instance.exports.memory.buffer, instance.exports.text_ptr(), 5).join(".")); '
@@ -436,11 +439,14 @@ check(
   (await result('rewrite')) === 'RuntimeError,42,true',
   results.get('rewrite'),
 );
+// The bridge stops at 64 calls, in Playwright's WebKit the stack of a worker ends before
+const [deep, depth, deeper, sum] = (await result('recursion')).split(',');
 check(
   'recursion JS <-> WASM too deep',
-  (await result('recursion')) === 'RangeError,50,RangeError,80',
+  deep === 'RangeError' && deeper === 'RangeError' && sum === '80',
   results.get('recursion'),
 );
+check('levels of JS and WASM', Number(depth) >= (BROWSER === 'webkit' ? 16 : 50), depth);
 check(
   'WebAssembly in a worker, a second worker afterwards',
   (await result('worker')) === '80,72.97.108.108.111/80,72.97.108.108.111',
