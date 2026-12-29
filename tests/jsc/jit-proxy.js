@@ -1,4 +1,4 @@
-// Reads and writes of proxies in compiled code, whose traps run without a VM entry (docs/jit.md,
+// Reads and writes of proxies and `in` in compiled code, whose traps run without a VM entry (docs/jit.md,
 // Fast paths): by name, by key, by index and of `length`; what a trap gets, traps that are not
 // compiled functions, changed and removed traps, no trap, the invariants of the target, revoked
 // proxies, exceptions, strict and sloppy writes, a proxy of a proxy, recursion without an end.
@@ -126,5 +126,67 @@ for (let round = 0; round < rounds; round++)
 for (let round = 0; round < 3; round++) {
     check("endless get", attempt(byName, endless), "RangeError");
     check("endless set", attempt(setName, endless, 1), "RangeError");
+}
+// `in`: what the trap gets, its result as a boolean, invariants, exceptions
+const has = (o, k) => k in o;
+const hasName = (o) => "a" in o;
+const asking = new Proxy(target, { has(...values) { last = [this, ...values]; return Reflect.has(...values); } });
+const always = (value) => new Proxy({ a: 1 }, { has: () => value });
+const answers = [[always(1), true], [always(""), false], [always({}), true], [always(undefined), false],
+    [new Proxy({ a: 1 }, {}), true], [new Proxy({}, { has: null }), false], [new Proxy({ a: 1 }, { has: 1 }), "TypeError"],
+    [new Proxy({}, { has() { throw "thrown"; } }), "thrown"], [new Proxy(frozen, { has: () => false }), "TypeError"],
+    [new Proxy(Object.preventExtensions({ a: 1 }), { has: () => false }), "TypeError"],
+    [new Proxy(new Proxy({}, { has: (t, k) => k === "a" }), {}), true]];
+const revocableHas = Proxy.revocable({}, { has: () => true });
+const endlessHas = new Proxy({}, { has: (t, k) => k in endlessHas });
+for (let round = 0; round < rounds; round++) {
+    for (const key of ["a", symbol, "missing" + round]) {
+        check("has", has(asking, key), key !== "missing" + round);
+        check("has key", last[2], key); check("has target", last[1], target); check("has arguments", last.length, 3);
+    }
+    check("has index", has(asking, 5), true); check("has index key", last[2], "5");
+    for (const [i, [proxy, expected]] of answers.entries()) {
+        check("in " + i, attempt(hasName, proxy), expected);
+        check("in by key " + i, attempt(has, proxy, "a"), expected);
+    }
+    if (round === rounds / 2) revocableHas.revoke();
+    check("revoked, in", attempt(has, revocableHas.proxy, "a"), round < rounds / 2 ? true : "TypeError");
+}
+for (let round = 0; round < 3; round++)
+    check("endless in", attempt(has, endlessHas, "a"), "RangeError");
+
+// Traps of class instances (Vue 3): shared by the proxies of all instances with that structure,
+// changes on the instance and anywhere on its prototype chain count at once
+class Base { get(t, k) { return "base " + k; } has() { return true; } }
+class Derived extends Base { set(t, k, v) { t.seen = v; return true; } }
+for (let round = 0; round < rounds; round++) {
+    const target = { a: 0 };
+    const handler = new Derived();
+    const proxy = new Proxy(target, handler);
+    const other = new Proxy({}, new Derived());
+    check("class", byName(proxy), "base a"); check("class in", has(proxy, "b"), true);
+    setName(proxy, round); check("class set", target.seen, round);
+    Derived.prototype.get = () => "derived";
+    check("shadowed on the chain", byName(proxy), "derived"); check("shadowed, other proxy", byName(other), "derived");
+    Derived.prototype.get = () => "replaced";
+    check("replaced on the chain", byName(proxy), "replaced");
+    Derived.prototype.get = undefined;
+    check("undefined on the chain", byName(proxy), 0);
+    Derived.prototype.get = 1;
+    check("no function on the chain", attempt(byName, proxy), "TypeError");
+    delete Derived.prototype.get;
+    check("chain again", byName(proxy), "base a");
+    handler.get = () => "own";
+    check("own trap", byName(proxy), "own"); check("own trap, other proxy", byName(other), "base a");
+    delete handler.get;
+    check("own trap gone", byName(proxy), "base a");
+    Object.defineProperty(handler, "get", { get() { return () => this === handler; }, configurable: true });
+    check("trap from a getter", byName(proxy), true); check("trap from a getter again", byName(proxy), true);
+    Object.setPrototypeOf(handler, { has: () => false });
+    check("other prototype", has(proxy, "a"), false);
+    Object.setPrototypeOf(handler, null); delete handler.get;
+    check("no prototype", byName(proxy), 0); check("no prototype, in", has(proxy, "seen"), true);
+    Object.setPrototypeOf(handler, new Proxy({}, { get: (t, k) => k === "get" ? () => "from a proxy" : undefined }));
+    check("prototype is a proxy", byName(proxy), "from a proxy"); check("prototype is a proxy again", byName(proxy), "from a proxy");
 }
 print("OK jit-proxy");

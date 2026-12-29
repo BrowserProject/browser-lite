@@ -2152,6 +2152,36 @@ ProxyObject* asProxy(JSObject* object)
     return object->type() == ProxyObjectType ? uncheckedDowncast<ProxyObject>(object) : nullptr;
 }
 
+enum class MegamorphicWalk : uint8_t { Get, Cache, CacheGetters, Primitive };
+
+JSValue getMegamorphic(VM&, JSGlobalObject*, CallFrame*, JSObject*, UniquedStringImpl*, MegamorphicWalk = MegamorphicWalk::Get);
+
+// A trap of a proxy's handler, null without one. ProxyObject remembers in each proxy where a plain
+// object keeps its traps. Vue 3's handlers are instances of classes and each reactive object is a
+// proxy of its own, so ask the VM's megamorphic cache by the handler's structure first.
+JSObject* proxyTrap(VM& vm, JSGlobalObject* globalObject, CallFrame* callFrame, ProxyObject* proxy, JSObject* handler, const Identifier& name, ProxyObject::HandlerTrap trap)
+{
+    auto scope = DECLARE_THROW_SCOPE(vm);
+    bool cacheable = handler->type() == FinalObjectType && handler->structure()->propertyAccessesAreCacheable();
+    if (cacheable) {
+        if (auto* entry = findLoadEntry(vm.ensureMegamorphicCache(), handler->structureID(), name.impl())) {
+            JSCell* holder = entry->m_holder;
+            if (!holder)
+                return nullptr;
+            JSValue value = asObject(holder == JSCell::seenMultipleCalleeObjects() ? handler : holder)->getDirect(entry->m_offset);
+            if (value.isCell() && value.asCell()->type() == JSFunctionType)
+                return asObject(value);
+            cacheable = false;
+        }
+    }
+    CallData callData;
+    JSObject* result = proxy->getHandlerTrap(globalObject, handler, callData, name, trap);
+    RETURN_IF_EXCEPTION(scope, nullptr);
+    if (cacheable)
+        getMegamorphic(vm, globalObject, callFrame, handler, name.impl(), MegamorphicWalk::Cache);
+    return result;
+}
+
 // A read of a proxy from compiled code like ProxyObject's performProxyGet, whose generic call of
 // the trap made a VM entry (every property a Vue component reads goes through one). Nothing when
 // the interpreter's slow path has to do it (a revoked proxy, no room in a stack), before anything
@@ -2163,8 +2193,7 @@ std::optional<JSValue> getFromProxy(VM& vm, JSGlobalObject* globalObject, ThrowS
     if (!handler.isObject() || !calleeFrame || key.isPrivateName() || !vm.isSafeToRecurseSoft()) [[unlikely]]
         return std::nullopt;
     JSObject* target = proxy->target();
-    CallData callData;
-    JSObject* trap = proxy->getHandlerTrap(globalObject, asObject(handler), callData, vm.propertyNames->get, ProxyObject::HandlerTrap::Get);
+    JSObject* trap = proxyTrap(vm, globalObject, callFrame, proxy, asObject(handler), vm.propertyNames->get, ProxyObject::HandlerTrap::Get);
     RETURN_IF_EXCEPTION(scope, JSValue());
     if (!trap) {
         PropertySlot slot(proxy, PropertySlot::InternalMethodType::Get);
@@ -2184,6 +2213,29 @@ std::optional<JSValue> getFromProxy(VM& vm, JSGlobalObject* globalObject, ThrowS
     return result;
 }
 
+// `key in proxy` from compiled code like ProxyObject's performHasProperty, as getFromProxy reads
+std::optional<bool> hasInProxy(VM& vm, JSGlobalObject* globalObject, ThrowScope& scope, CallFrame* callFrame, ProxyObject* proxy, const ProxyKey& key)
+{
+    JSValue handler = proxy->handler();
+    CallFrame* calleeFrame = frameAboveRegisters(vm, callFrame, 3);
+    if (!handler.isObject() || !calleeFrame || key.isPrivateName() || !vm.isSafeToRecurseSoft()) [[unlikely]]
+        return std::nullopt;
+    JSObject* target = proxy->target();
+    JSObject* trap = proxyTrap(vm, globalObject, callFrame, proxy, asObject(handler), vm.propertyNames->has, ProxyObject::HandlerTrap::Has);
+    RETURN_IF_EXCEPTION(scope, false);
+    if (!trap)
+        RELEASE_AND_RETURN(scope, target->hasProperty(globalObject, key.name(vm)));
+    JSValue result = callAboveRegisters(vm, globalObject, scope, callFrame, calleeFrame, trap, { handler, target, key.toValue(vm) });
+    RETURN_IF_EXCEPTION(scope, false);
+    bool found = result.toBoolean(globalObject);
+    RETURN_IF_EXCEPTION(scope, false);
+    if (!found && target->structure()->isNonExtensibleOrHasNonConfigurableProperties()) [[unlikely]] {
+        ProxyObject::validateNegativeHasTrapResult(globalObject, target, key.name(vm));
+        RETURN_IF_EXCEPTION(scope, false);
+    }
+    return found;
+}
+
 // A write to a proxy from compiled code like ProxyObject's performPut, as getFromProxy reads:
 // false when the interpreter's slow path has to do it
 bool putToProxy(VM& vm, JSGlobalObject* globalObject, ThrowScope& scope, CallFrame* callFrame, ProxyObject* proxy, const ProxyKey& key, JSValue value, bool isStrict)
@@ -2192,8 +2244,7 @@ bool putToProxy(VM& vm, JSGlobalObject* globalObject, ThrowScope& scope, CallFra
     CallFrame* calleeFrame = frameAboveRegisters(vm, callFrame, 5);
     if (!handler.isObject() || !calleeFrame || key.isPrivateName() || !vm.isSafeToRecurseSoft()) [[unlikely]]
         return false;
-    CallData callData;
-    JSObject* trap = proxy->getHandlerTrap(globalObject, asObject(handler), callData, vm.propertyNames->set, ProxyObject::HandlerTrap::Set);
+    JSObject* trap = proxyTrap(vm, globalObject, callFrame, proxy, asObject(handler), vm.propertyNames->set, ProxyObject::HandlerTrap::Set);
     RETURN_IF_EXCEPTION(scope, true);
     JSObject* target = proxy->target();
     if (!trap) {
@@ -2237,8 +2288,6 @@ std::optional<JSValue> readMegamorphicEntry(VM& vm, JSGlobalObject* globalObject
     return value;
 }
 
-enum class MegamorphicWalk : uint8_t { Get, Cache, CacheGetters, Primitive };
-
 // Whether the object answers a name by its own lookup, which no cache of its structure knows
 // (proxies, exotic objects of WebCore). Typed arrays look up indexes and numeric strings
 // themselves, other names like objects; arrays and String.prototype (a String object) only their
@@ -2257,7 +2306,7 @@ bool hasOwnLookup(JSGlobalObject* globalObject, JSObject* object, UniquedStringI
 // CacheGetters does with getters alone, and reads nothing (an object that answers by its own lookup
 // ends the walk); returns whether it did. Primitive reads for a primitive from its prototype, the base: a data property
 // or an absence, else the empty value (a getter would get the primitive as this).
-JSValue getMegamorphic(VM& vm, JSGlobalObject* globalObject, CallFrame* callFrame, JSObject* baseObject, UniquedStringImpl* uid, MegamorphicWalk walk = MegamorphicWalk::Get)
+JSValue getMegamorphic(VM& vm, JSGlobalObject* globalObject, CallFrame* callFrame, JSObject* baseObject, UniquedStringImpl* uid, MegamorphicWalk walk)
 {
     auto scope = DECLARE_THROW_SCOPE(vm);
     PropertySlot slot(baseObject, PropertySlot::InternalMethodType::Get);
@@ -3123,7 +3172,8 @@ UGPRPair inByValFromCompiledCode(CallFrame* callFrame, const JSInstruction* pc)
     auto bytecode = pc->as<OpInByVal>();
     JSValue base = callFrame->r(bytecode.m_base).jsValue();
     JSValue subscript = callFrame->r(bytecode.m_property).jsValue();
-    if (!base.isObject() || !subscript.isString())
+    auto* proxy = base.isObject() ? asProxy(asObject(base)) : nullptr;
+    if (!base.isObject() || !(subscript.isString() || (proxy && subscript.isSymbol())))
         return llint_slow_path_in_by_val(callFrame, pc);
     CodeBlock* codeBlock = callFrame->codeBlock();
     VM& vm = codeBlock->vm();
@@ -3132,10 +3182,18 @@ UGPRPair inByValFromCompiledCode(CallFrame* callFrame, const JSInstruction* pc)
     callFrame->setCurrentVPC(pc);
     {
         auto scope = DECLARE_THROW_SCOPE(vm);
-        Identifier name = asString(subscript)->toIdentifier(globalObject);
+        Identifier name = subscript.toPropertyKey(globalObject);
         if (scope.exception()) [[unlikely]]
             return encodeResult(exceptionInstructions(), callFrame);
         UniquedStringImpl* uid = name.impl();
+        if (proxy) {
+            auto found = hasInProxy(vm, globalObject, scope, callFrame, proxy, { uid, 0, subscript });
+            if (!found)
+                return llint_slow_path_in_by_val(callFrame, pc);
+            RETURN_IF_EXCEPTION(scope, encodeResult(exceptionInstructions(), callFrame));
+            callFrame->uncheckedR(bytecode.m_dst) = jsBoolean(*found);
+            return encodeResult(pc, callFrame);
+        }
         if (keyedReadIsCacheable(vm, asObject(base), uid) && uid != vm.propertyNames->length.impl()) {
             auto found = hasMegamorphic(vm, globalObject, asObject(base), uid);
             if (!found) [[unlikely]]

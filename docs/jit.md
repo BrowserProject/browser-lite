@@ -341,7 +341,9 @@ never baked into the code (the GC resets inline caches).
   indexed by the atom hash and checked by atom identity. The callee table
   clears these non-owning pointers at both GC boundaries (#1311). An index
   uses the numeric string cache. A keyed access already has its JS value.
-  `has` and the other traps go through `ProxyObject`.
+  `key in proxy` calls the `has` trap the same way (`hasInProxy`). `proxyTrap` finds these three
+  traps in the megamorphic cache by the handler's structure, so all proxies whose handlers are
+  instances of one class share it (#1331). The other traps go through `ProxyObject`.
 - **Property access inline** (`get_by_id`, `get_length`, `put_by_id`): a site whose interpreter
   cache was filled when its function compiled checks that case at the site, like JSC's baseline
   JIT, instead of calling the `getById` helper for every read (a third of Richards' time and a
